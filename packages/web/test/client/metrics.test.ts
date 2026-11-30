@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeAnalytics, computeResultCosts, computeSpend, fmtDur, fmtNum, fmtUsd, median, monthLabel, niceTicks, providerOf, recentMonths, shortBranch, PROVIDER_COLORS, SERIES_COLORS, type AnalyticsTaskRow, type AnalyticsData, type SpendMonth, type SpendRow } from '../../client/src/metrics.js';
+import { computeAnalytics, computeResultCosts, computeSpend, fmtDur, fmtNum, median, monthLabel, niceTicks, providerOf, recentMonths, shortBranch, PROVIDER_COLORS, SERIES_COLORS, type AnalyticsTaskRow, type AnalyticsData, type SpendMonth, type SpendRow } from '../../client/src/metrics.js';
 
 const NOW = Date.parse('2026-06-11T12:00:00.000Z');
 const daysAgo = (d: number) => new Date(NOW - d * 86400000).toISOString();
@@ -311,11 +311,6 @@ describe('spend', () => {
   it('lists the current UTC month and the previous ones, labelled', () => {
     expect(recentMonths(Date.parse('2026-01-15T00:00:00.000Z'), 3)).toEqual(['2026-01', '2025-12', '2025-11']);
     expect(monthLabel('2026-10')).toBe('Oct 2026');
-  });
-
-  it('formats dollars with cents and thousands separators', () => {
-    expect(fmtUsd(9314.04)).toBe('$9,314.04');
-    expect(fmtUsd(0)).toBe('$0.00');
   });
 
   it('picks nice ticks that cover the max', () => {

@@ -34,6 +34,7 @@ export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, bu
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
 export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
+export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
 export { isPrFeedbackMarker, parsePrFeedbackComment, buildPrFeedbackComment, isFeedbackEvalMarker, parseFeedbackEvalComment, buildFeedbackEvalComment, FEEDBACK_DISPOSITIONS, type FeedbackDisposition, type ParsedPrFeedback, type ParsedFeedbackEval } from './prFeedback.js';
 export { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 export { applyFeedbackFix } from './ops/applyFeedbackFix.js';
@@ -157,6 +158,7 @@ import { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideI
 import { getEngineSettings, setEngineSettings } from './engineSettings.js';
 import { getAgentModels, setAgentModels, getAgentModelDefaults, reportAgentModelDefaults } from './agentModels.js';
 import { getModelPrices, setModelPrices } from './modelPrices.js';
+import { getDisplayCurrency, setDisplayCurrency } from './displayCurrency.js';
 import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
 import { nowIso } from './time.js';
@@ -263,6 +265,9 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     setModelPrices: (prices: unknown) => setModelPrices(db, prices),
     /** Price usage recorded before its model had a price, as an estimate (see ops/estimatePastCosts.ts). */
     estimatePastCosts: () => estimatePastCosts(db, getModelPrices(db)),
+    /** The board's display currency: costs stay USD, DKK converts at one human-set rate. */
+    getDisplayCurrency: () => getDisplayCurrency(db),
+    setDisplayCurrency: (input: unknown) => setDisplayCurrency(db, input),
     getKv: (key: string) => getKv(db, key),
     setKv: (key: string, value: string) => setKv(db, key, value),
     captureNotifications: (input: CaptureNotificationsInput) => captureNotifications(db, input),

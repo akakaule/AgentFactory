@@ -1,4 +1,4 @@
-import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, CiMode, WorkspaceDiagnosis } from './types.js';
+import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis } from './types.js';
 import type { AnalyticsData, SpendMonth } from './metrics.js';
 
 export interface TaskDiff {
@@ -131,6 +131,8 @@ export const api = {
   // the WHOLE table: a save replaces it
   setModelPrices: (prices: ModelPrices) => req<{ prices: ModelPrices }>('/api/model-prices', { method: 'PUT', body: JSON.stringify(prices) }),
   estimatePastCosts: () => req<{ rows: number; usd: number }>('/api/model-prices/estimate-past', { method: 'POST' }),
+  getDisplayCurrency: () => req<DisplayCurrency>('/api/display-currency'),
+  setDisplayCurrency: (b: DisplayCurrency) => req<DisplayCurrency>('/api/display-currency', { method: 'PUT', body: JSON.stringify(b) }),
   updateWorkspace: (name: string, b: {
     repoPath?: string; policy?: string | null; verifyCommand?: string | null; pat?: string | null; promptOverrides?: Record<string, string>; adoSync?: AdoSyncSettings | null;
     baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null;

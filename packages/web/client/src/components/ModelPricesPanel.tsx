@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { ModelPrices } from '../types.js';
 import { api } from '../api.js';
 import { modelIdError } from '../agentModelMeta.js';
+import { formatMoney, useDisplayCurrency } from '../currency.js';
+import { DisplayCurrencyCard } from './DisplayCurrencyCard.js';
 
 const FIELDS = [
   { key: 'input', label: 'input', head: 'Input' },
@@ -38,6 +40,7 @@ const toPrices = (rows: Row[]): ModelPrices =>
 /** Agents › Prices: USD per 1M tokens for models whose CLI reports no cost (Codex). Save sends the
  *  whole table; the OTLP receiver prices each event as it arrives. */
 export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
+  const cur = useDisplayCurrency();
   const [loaded, setLoaded] = useState<ModelPrices | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [saving, setSaving] = useState(false);
@@ -71,17 +74,18 @@ export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
     api.estimatePastCosts()
       .then((r) => setEstimated(r.rows === 0
         ? 'No past usage left to price with these models.'
-        : `Priced ${r.rows} past usage rows: about $${r.usd.toFixed(2)}, estimated at 90% cached input.`))
+        : `Priced ${r.rows} past usage rows: about ${formatMoney(r.usd, cur)}, estimated at 90% cached input.`))
       .catch((e: Error) => setErr(e.message))
       .finally(() => setEstimating(false));
   };
 
   return (
     <div className="af-models">
+      <DisplayCurrencyCard />
       <section className="af-mcard" aria-label="Model prices">
         <table className="af-prices">
           <thead>
-            <tr><th>Model</th>{FIELDS.map((f) => <th key={f.key}>{f.head} <span className="af-prices-unit">$/1M</span></th>)}<th aria-label="Actions" /></tr>
+            <tr><th>Model</th>{FIELDS.map((f) => <th key={f.key}>{f.head} <span className="af-prices-unit">USD/1M</span></th>)}<th aria-label="Actions" /></tr>
           </thead>
           <tbody>
             {rows.map((r, i) => {

@@ -38,6 +38,7 @@ vi.mock('../../client/src/api.js', () => ({
     listWorkspaces: vi.fn(),
     createWorkspace: vi.fn().mockResolvedValue({}),
     getAgentModels: vi.fn().mockResolvedValue({ settings: { global: {}, workspaces: {} }, defaults: {}, catalog: [] }),
+    getDisplayCurrency: vi.fn().mockResolvedValue({ currency: 'USD', usdToDkk: null }),
     getAnalytics: vi.fn().mockResolvedValue({ tasks: [], stranded: [] }),
     getSpend: vi.fn().mockResolvedValue({ month: '2026-10', dataUpTo: null, rows: [] }),
     whoami: vi.fn().mockResolvedValue({ kind: 'user', userId: 1 }),

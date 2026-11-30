@@ -302,10 +302,6 @@ export function computeResultCosts(
   };
 }
 
-export function fmtUsd(n: number): string {
-  return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
 // ---------------------------------------------------------------- spend panel
 
 export type Provider = 'Anthropic' | 'OpenAI' | 'Other';

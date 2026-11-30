@@ -6,6 +6,7 @@ import { wsColor } from '../wsColor.js';
 import { computeAnalytics, fmtDur, fmtNum, shortBranch, type AnalyticsData } from '../metrics.js';
 import { I } from '../icons.js';
 import { SpendPanel } from './SpendPanel.js';
+import { formatMoney, useDisplayCurrency } from '../currency.js';
 
 interface Props {
   ws: string;
@@ -41,6 +42,8 @@ type TokGroup = 'model' | 'workspace' | 'branch' | 'stage';
 const TASK_ROWS = 20;
 
 export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
+  const cur = useDisplayCurrency();
+  const money = (usd: number) => formatMoney(usd, cur);
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tokGroup, setTokGroup] = useState<TokGroup>('model');
@@ -133,7 +136,7 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
             <div className="an-kpi">
               {k.cost.per == null
                 ? <div className="v na">n/a</div>
-                : <div className="v">${k.cost.per.toFixed(2)}</div>}
+                : <div className="v">{money(k.cost.per)}</div>}
               <div className="l">Cost / accepted task</div>
               <div className="d">{k.cost.reported} of {k.cost.total} reported</div>
             </div>
@@ -229,14 +232,14 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
           {/* Cost per result — spend divided by what it bought, next to the rework behind it */}
           {a.resultCosts && (() => {
             const rc = a.resultCosts;
-            const usd = (n: number | null) => n == null ? <span className="dim">n/a</span> : '$' + n.toFixed(2);
+            const usd = (n: number | null) => n == null ? <span className="dim">n/a</span> : money(n);
             const per = (n: number | null, d: number) => n == null ? <span className="dim">—</span>
               : <>{n}{d > 0 && <span className="dim"> · {(n / d).toFixed(1)} / result</span>}</>;
             return (
               <section className="an-panel span" aria-label="Cost per result">
                 <div className="an-ph">
                   <h3>Cost per result</h3><small>· priced spend ÷ results, {rangeLabel}</small>
-                  {rc.totalSpend > 0 && <span className="right">${rc.totalSpend.toFixed(2)} spent</span>}
+                  {rc.totalSpend > 0 && <span className="right">{money(rc.totalSpend)} spent</span>}
                 </div>
                 <div className="an-tablewrap">
                   <table className="an-table">
@@ -264,7 +267,7 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
                   Spend counts every attempt, including ones that were sent back, so rework raises the cost per result instead of hiding.
                   A merged PR carries all implementation-stage spend (worker, review, visualization, PR feedback) and its send-backs include {rc.repairs} delivery repair{rc.repairs === 1 ? '' : 's'};
                   an approved spec carries all spec-stage spend; AI review spend is also part of those two rows.
-                  {rc.otherSpend > 0.005 && <> ${rc.otherSpend.toFixed(2)} sat outside both stages (legacy plan stage or reports with no session).</>}
+                  {rc.otherSpend > 0.005 && <> {money(rc.otherSpend)} sat outside both stages (legacy plan stage or reports with no session).</>}
                   {' '}Unpriced usage is left out, never counted as $0.
                 </div>
               </section>
@@ -276,7 +279,7 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
             <div className="an-ph">
               <h3>Spend by workspace</h3><small>· done tasks, {rangeLabel}</small>
               {a.workspaceSpend.some((w) => w.cost != null) && (
-                <span className="right">${a.workspaceSpend.reduce((s, w) => s + (w.cost ?? 0), 0).toFixed(2)} total</span>
+                <span className="right">{money(a.workspaceSpend.reduce((s, w) => s + (w.cost ?? 0), 0))} total</span>
               )}
             </div>
             <div className="an-tablewrap">
@@ -296,8 +299,8 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
                       <td className="r mono">{w.tokensIn == null ? <span className="dim">n/a</span> : fmtNum(w.tokensIn)}</td>
                       <td className="r mono">{w.tokensOut == null ? <span className="dim">n/a</span> : fmtNum(w.tokensOut)}</td>
                       <td className="r mono">{w.tokens == null ? <span className="dim">n/a</span> : fmtNum(w.tokens)}</td>
-                      <td className="r mono">{w.cost == null ? <span className="dim">n/a</span> : '$' + w.cost.toFixed(2)}</td>
-                      <td className="r mono">{w.costPerTask == null ? <span className="dim">n/a</span> : '$' + w.costPerTask.toFixed(2)}</td>
+                      <td className="r mono">{w.cost == null ? <span className="dim">n/a</span> : money(w.cost)}</td>
+                      <td className="r mono">{w.costPerTask == null ? <span className="dim">n/a</span> : money(w.costPerTask)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -326,7 +329,7 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
                       <td className="r mono">{t.tokensIn == null ? <span className="dim">n/a</span> : fmtNum(t.tokensIn)}</td>
                       <td className="r mono">{t.tokensOut == null ? <span className="dim">n/a</span> : fmtNum(t.tokensOut)}</td>
                       <td className="r mono">{t.tokens == null ? <span className="dim">n/a</span> : fmtNum(t.tokens)}</td>
-                      <td className="r mono">{t.cost == null ? <span className="dim">n/a</span> : '$' + t.cost.toFixed(2)}</td>
+                      <td className="r mono">{t.cost == null ? <span className="dim">n/a</span> : money(t.cost)}</td>
                     </tr>
                   ))}
                 </tbody>
