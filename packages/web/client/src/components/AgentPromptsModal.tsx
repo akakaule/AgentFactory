@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AgentPrompts, EngineSettings, AgentEngine } from '../types.js';
 import { api } from '../api.js';
+import { useEscapeToClose } from '../useEscapeToClose.js';
 import { AGENT_PROMPT_FIELDS } from '../agentPromptMeta.js';
 import { AgentModelsPanel } from './AgentModelsPanel.js';
 import { ModelPricesPanel } from './ModelPricesPanel.js';
@@ -15,6 +16,7 @@ const ENGINE_TOGGLES: ReadonlyArray<{ key: AgentEngine; label: string }> = [
  *  (Workspaces modal). Effective prompt an agent runs with = workspace override ?? global ?? ''.
  *  Prices: USD per 1M tokens for pricing Codex usage, which reports no cost of its own. */
 export function AgentPromptsModal({ onClose }: { onClose: () => void }) {
+  useEscapeToClose(onClose);
   const [tab, setTab] = useState<'models' | 'prompts' | 'prices'>('models');
   const [values, setValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);

@@ -30,6 +30,7 @@ import { TaskDependencies } from './TaskDependencies.js';
 import { IntakePanel } from './IntakePanel.js';
 import { TaskText } from './TaskText.js';
 import { I } from '../icons.js';
+import { useEscapeToClose } from '../useEscapeToClose.js';
 
 interface Props {
   taskKey: string;
@@ -149,16 +150,8 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
 
   useEventStream(refetch);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      // a diff/transcript/visualization modal layered on top handles its own Escape — don't double-close
-      if (document.querySelector('.af-diffmodal, .af-txmodal, .af-vizmodal, .af-rv-overlay')) return;
-      onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  // a diff/transcript/visualization/review modal layered on top handles its own Escape — don't double-close
+  useEscapeToClose(onClose, { skip: () => !!document.querySelector('.af-diffmodal, .af-txmodal, .af-vizmodal, .af-rv-overlay') });
 
   const afterMutation = () => {
     refetch();
