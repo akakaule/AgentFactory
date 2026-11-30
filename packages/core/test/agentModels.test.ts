@@ -82,6 +82,7 @@ describe('agent model settings: storage + validation', () => {
 
   it('the catalogue lists both engines for the dropdowns', () => {
     expect(MODEL_CATALOG.filter((m) => m.engine === 'claude').map((m) => m.id)).toContain('claude-opus-5-5');
+    expect(MODEL_CATALOG.filter((m) => m.engine === 'claude').map((m) => m.id)).toContain('claude-fable-5-2');
     expect(MODEL_CATALOG.filter((m) => m.engine === 'codex').map((m) => m.id)).toContain('gpt-6.1-sol');
   });
 });
