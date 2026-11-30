@@ -8,6 +8,11 @@
  *  spec stage was skipped still has it at implementation, where the worker submits the criteria. */
 export const PLACEHOLDER_ACCEPTANCE_CRITERIA = 'To be defined by the description stage.';
 
+/** The most criteria a spec writer should produce: each one is a review checkpoint, and long lists
+ *  make the implementation slower and the review stricter than most tasks warrant. Guidance in the
+ *  spec-stage prompts, not a validation rule — an author's own longer list is kept as written. */
+export const MAX_SPEC_CRITERIA = 8;
+
 export interface AcceptanceCriterion { id: string; name: string | null; text: string }
 export interface ParsedCriteria { items: AcceptanceCriterion[]; general: string | null }
 

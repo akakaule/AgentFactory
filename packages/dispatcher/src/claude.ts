@@ -1,3 +1,4 @@
+import { MAX_SPEC_CRITERIA } from '@agentfactory/core';
 import type { McpServerSpec } from './types.js';
 import type { PermissionMode } from './config.js';
 
@@ -69,7 +70,8 @@ export function buildWorkerPrompt(): string {
     'source-reference lines, such as an ADO work-item link, at the top) and write objectively',
     'verifiable acceptance criteria from the title, spec, activity, and images - if the task',
     'already has acceptance criteria, keep them and only sharpen what is ambiguous; keep the spec and',
-    'criteria proportionate to the task and add no scope it did not ask for; make no repository',
+    'criteria proportionate to the task and add no scope it did not ask for; write as few criteria as',
+    `cover the task, at most ${MAX_SPEC_CRITERIA} acceptance criteria; make no repository`,
     'changes at all, then call `submit_result` with summary, spec, and acceptanceCriteria.',
     'Step 3 when the stage is plan: read the workspace repository at the payload repoPath read-only and',
     'write a step-by-step implementation plan - files to change, approach, test plan - grounded in the',
