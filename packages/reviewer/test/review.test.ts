@@ -128,6 +128,8 @@ describe('buildReviewPrompt', () => {
   it('description: reviews spec + AC as the deliverable, no diff, mentions auto-advance', () => {
     const p = buildReviewPrompt({ task: detail({ stage: 'description' }), engine: 'codex' });
     expect(p).toContain('FEATURE DESCRIPTION');
+    expect(p).toMatch(/more than 8 acceptance criteria/i);
+    expect(p).toMatch(/do not ask for more criteria/i);
     expect(p).toContain('=== SPEC (the deliverable under review) ===');
     expect(p).not.toContain('=== DIFF ===');
     expect(p).toContain('advances the task to its next stage automatically');

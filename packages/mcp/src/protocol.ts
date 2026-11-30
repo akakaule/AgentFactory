@@ -1,3 +1,5 @@
+import { MAX_SPEC_CRITERIA } from '@agentfactory/core';
+
 /**
  * The worker protocol delivered as data in the claim payload — computed fresh by the
  * server on every claim, so it can never go stale the way a tool description does.
@@ -55,11 +57,13 @@ export const NO_HARD_WRAP =
 /** Spec writers tend to inflate a task: extra criteria for docs, evidence and polish nobody asked for
  *  make the implementation slower and the review stricter than the task warrants. */
 export const PROPORTIONATE_SPEC =
-  'Keep the spec and criteria proportionate to the task: say what to change and how to tell it is done, nothing more. Do not add criteria for work the task did not ask for (extra docs, benchmarks, captured evidence, refactors, follow-up hardening); note such ideas in the summary instead.';
+  'Keep the spec and criteria proportionate to the task: say what to change and how to tell it is done, nothing more. Do not add criteria for work the task did not ask for (extra docs, benchmarks, captured evidence, refactors, follow-up hardening); note such ideas in the summary instead. ' +
+  `Write as few acceptance criteria as cover what was asked — at most ${MAX_SPEC_CRITERIA} acceptance criteria; fold related checks into one criterion rather than splitting them.`;
 
 /** The author already wrote acceptance criteria: they are the definition of done, not a draft. */
 export const KEEP_EXISTING_CRITERIA =
-  'This task already has acceptance criteria from its author: keep them as the criteria, with their number and scope. Only sharpen what would block implementing or checking them (an ambiguous term, a missing expected value), and add a criterion only for a requirement the spec states that none of them covers.';
+  'This task already has acceptance criteria from its author: keep them as the criteria, with their number and scope. Only sharpen what would block implementing or checking them (an ambiguous term, a missing expected value), and add a criterion only for a requirement the spec states that none of them covers. ' +
+  `Do not grow the list past ${MAX_SPEC_CRITERIA}; if the author wrote more, keep theirs as written.`;
 
 /** The board numbers acceptance criteria AC1…ACn by list position and names each by its prefix. */
 export const NUMBERED_CRITERIA =

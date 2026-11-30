@@ -1,5 +1,5 @@
 import type { TaskDetail, BranchDiff, EvidenceItem } from '@agentfactory/core';
-import { isAiReviewMarker, parseAiReviewComment, isFeedbackEvalMarker, parseAcceptanceCriteria } from '@agentfactory/core';
+import { isAiReviewMarker, parseAiReviewComment, isFeedbackEvalMarker, parseAcceptanceCriteria, MAX_SPEC_CRITERIA } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 const DEFAULT_MAX_DIFF_CHARS = 120000;
@@ -155,6 +155,9 @@ function docPrompt(task: TaskDetail, engine: ReviewEngine, systemPrompt: string 
       '(wrong or missing intent, unverifiable criteria), "warning" = a gap worth a look,',
       '"info" = worth knowing, not blocking.',
       'If an original field was not recorded, state that limitation; do not invent its contents.',
+      `Keep the criteria minimal: more than ${MAX_SPEC_CRITERIA} acceptance criteria is a "warning" (fold related`,
+      'ones together) unless the original acceptance criteria already had that many. Do not ask for more criteria',
+      `when that would take the list past ${MAX_SPEC_CRITERIA}; ask to sharpen or merge existing ones instead.`,
     ].join('\n');
     deliverable = [
       '=== ORIGINAL REQUEST (comparison baseline) ===',

@@ -88,6 +88,7 @@ describe('buildProtocol stage shapes', () => {
     const finish = buildProtocol({ stage: 'description', repoPath: 'c:/Git/App', key: 'AF-5' }).finish.join('\n');
     expect(finish).toMatch(/proportionate/i);
     expect(finish).toMatch(/do not add criteria for work the task did not ask for/i);
+    expect(finish).toMatch(/at most 8 acceptance criteria/i);
     // no author criteria to keep: the writer defines them
     expect(finish).not.toMatch(/already has acceptance criteria/i);
   });
@@ -96,6 +97,7 @@ describe('buildProtocol stage shapes', () => {
     const finish = buildProtocol({ stage: 'description', repoPath: 'c:/Git/App', key: 'AF-6', existingCriteria: true }).finish.join('\n');
     expect(finish).toMatch(/already has acceptance criteria/i);
     expect(finish).toMatch(/keep them/i);
+    expect(finish).toMatch(/do not grow the list past 8/i);
     expect(finish).toMatch(/proportionate/i);
   });
 
