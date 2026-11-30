@@ -6,6 +6,7 @@ import { AGENT_PROMPT_FIELDS } from '../agentPromptMeta.js';
 import { AdoSyncSection, toDraft, fromDraft, type AdoSyncDraft } from './AdoSyncSection.js';
 import { WorkspaceAgentModels, workspaceModelsValid } from './WorkspaceAgentModels.js';
 import { RepoProfileSection, toProfileDraft, profilePatch, normalizeProfileDraft, type ProfileDraft } from './RepoProfileSection.js';
+import { useEscapeToClose } from '../useEscapeToClose.js';
 
 interface Props {
   workspaces: Workspace[];
@@ -193,6 +194,7 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved }: {
 }
 
 export function WorkspacesModal({ workspaces, focusWorkspace, onCreated, onClose }: Props) {
+  useEscapeToClose(onClose);
   const [name, setName] = useState('');
   const [repoPath, setRepoPath] = useState('');
   const [error, setError] = useState<string | null>(null);

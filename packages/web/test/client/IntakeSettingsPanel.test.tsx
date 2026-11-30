@@ -42,6 +42,13 @@ describe('IntakeSettingsPanel', () => {
     api.setIntakeSettings.mockReset();
   });
 
+  it('closes on Escape, like the ✕', async () => {
+    const onClose = vi.fn();
+    await open({ onClose });
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the opt-in count, saved opt-ins first, and a disabled Save until something changes', async () => {
     await open();
     expect(screen.getByText(/of 3 opted in/)).toHaveTextContent('1 of 3 opted in');

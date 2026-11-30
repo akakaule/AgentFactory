@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { IntakeSettings, Workspace } from '../types.js';
 import { api } from '../api.js';
+import { useEscapeToClose } from '../useEscapeToClose.js';
 
 // every field counts as an edit; workspace order doesn't
 const comparable = (s: IntakeSettings) => JSON.stringify({ ...s, workspaces: [...s.workspaces].sort(), autoApproveWorkspaces: [...s.autoApproveWorkspaces].sort() });
@@ -12,6 +13,7 @@ const QUEUE_GATE_HELP: Record<IntakeSettings['queueGate'], string> = {
 };
 
 export function IntakeSettingsPanel({ workspaces, onSaved, onClose }: { workspaces: Workspace[]; onSaved: () => void; onClose: () => void }) {
+  useEscapeToClose(onClose);
   const [saved, setSaved] = useState<IntakeSettings | null>(null);
   const [settings, setSettings] = useState<IntakeSettings | null>(null);
   const [error, setError] = useState<string | null>(null);

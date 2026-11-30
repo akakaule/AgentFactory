@@ -23,6 +23,13 @@ const noop = () => {};
 describe('WorkspacesModal — git PAT is settable in the web UI', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it('closes on Escape, like the ✕', async () => {
+    const onClose = vi.fn();
+    render(<WorkspacesModal workspaces={[ws()]} onCreated={() => {}} onClose={onClose} />);
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('renders a masked PAT field showing "not set" and Saves { pat } when a token is entered', async () => {
     const user = userEvent.setup();
     render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
