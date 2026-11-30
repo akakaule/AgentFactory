@@ -1,6 +1,7 @@
 import type { Task } from '../types.js';
 import { STATUS_LABELS, STATUS_COLORS } from '../status.js';
 import { shortTime } from '../time.js';
+import { formatMoney, useDisplayCurrency } from '../currency.js';
 
 // active work first, archive last (per the design handoff)
 const ORDER: Record<Task['status'], number> = {
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export function ListView({ tasks, multiWs, onOpen }: Props) {
+  const cur = useDisplayCurrency();
   const rows = tasks.slice().sort(
     (x, y) => (ORDER[x.status] - ORDER[y.status]) || (Date.parse(y.updatedAt) - Date.parse(x.updatedAt)),
   );
@@ -55,7 +57,7 @@ export function ListView({ tasks, multiWs, onOpen }: Props) {
                   </span>
                 </td>
                 <td className="k c-owner">{t.claimedAt ? (t.claimedBy ?? 'agent') : 'you'}</td>
-                <td className="k r cost c-cost" style={t.costUsd == null ? { color: 'var(--ink-3)' } : undefined}>{t.costUsd == null ? '—' : '$' + t.costUsd.toFixed(2)}</td>
+                <td className="k r cost c-cost" style={t.costUsd == null ? { color: 'var(--ink-3)' } : undefined}>{t.costUsd == null ? '—' : formatMoney(t.costUsd, cur)}</td>
                 <td className="k c-time" style={{ color: 'var(--ink-3)' }}>{shortTime(t.updatedAt)}</td>
               </tr>
             ))}

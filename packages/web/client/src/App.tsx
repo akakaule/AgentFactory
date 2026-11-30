@@ -4,6 +4,7 @@ import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
 import { useWorkspaces } from './useWorkspaces.js';
 import { api, getToken, setToken, setUnauthorizedHandler } from './api.js';
+import { setDisplayCurrencyState } from './currency.js';
 import { ListView } from './views/ListView.js';
 import { BoardView } from './views/BoardView.js';
 import { ArchiveView } from './views/ArchiveView.js';
@@ -74,6 +75,11 @@ export function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [authReason, setAuthReason] = useState<string | undefined>(undefined);
   useEffect(() => { setUnauthorizedHandler(() => setAuthNeeded(true)); }, []);
+  // board-wide display currency for every cost (USD until loaded; reloaded after a sign-in)
+  useEffect(() => {
+    if (authNeeded) return;
+    api.getDisplayCurrency().then(setDisplayCurrencyState).catch(() => {});
+  }, [authNeeded]);
   // A browser signed in with a SERVICE token reads fine but 403s on every human action
   // (approve, send back, edit). Check the stored token once and send it back to sign-in.
   useEffect(() => {
