@@ -3,9 +3,10 @@ import { boardSchema, otelConfigSchema, repoPathOverridesSchema, xorDbBoard } fr
 
 /**
  * The review engines the supervisor can drive. Codex is the default — an independent
- * second opinion on the (typically Claude) dispatcher's work; Claude is also supported.
+ * second opinion on the (typically Claude) dispatcher's work; Claude and Antigravity (agy,
+ * driven through core's ACP runner) are also supported.
  */
-export const REVIEW_ENGINES = ['codex', 'claude'] as const;
+export const REVIEW_ENGINES = ['codex', 'claude', 'antigravity'] as const;
 export type ReviewEngine = (typeof REVIEW_ENGINES)[number];
 
 const reasoningEffortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -13,7 +14,7 @@ export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 const reviewerProfileSchema = z.object({
   engine: z.enum(REVIEW_ENGINES),
   model: z.string().min(1).optional(),
-  /** codex: `-c model_reasoning_effort=…`; claude: `--effort …`. Omitted = the CLI's own default. */
+  /** codex: `-c model_reasoning_effort=…`; claude: `--effort …`; antigravity: the ACP thought level. Omitted = the CLI's own default. */
   reasoningEffort: reasoningEffortSchema.optional(),
 }).strict();
 export type ReviewerProfile = z.infer<typeof reviewerProfileSchema>;

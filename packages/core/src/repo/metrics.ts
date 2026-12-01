@@ -1,5 +1,6 @@
 import type { DB } from '../db.js';
 import { AGENT_ROLES, STAGE_ORDER, type AgentRole, type Stage, type TaskModelCost, type TaskRoleCost, type TaskTokenUsage } from '../types.js';
+import { ANTIGRAVITY_REPORTER_PREFIX } from '../antigravity.js';
 
 export interface TokenAggregate {
   model: string | null;
@@ -99,8 +100,10 @@ export function tokenBreakdownFor(db: DB, taskId: number): TaskTokenUsage[] {
       stage = sessions[nextSession++]!.stage;
     }
     // the OTLP receiver records Claude Code as 'otel:claude-code'; 'otel:claude' is the older label
+    // the dispatcher/reviewer record Antigravity usage from the ACP result as 'antigravity:<label>'
     const agent = m.reported_by === 'otel:codex' ? 'codex'
-      : m.reported_by === 'otel:claude-code' || m.reported_by === 'otel:claude' ? 'claude' : null;
+      : m.reported_by === 'otel:claude-code' || m.reported_by === 'otel:claude' ? 'claude'
+      : m.reported_by?.startsWith(ANTIGRAVITY_REPORTER_PREFIX) ? 'antigravity' : null;
     const key = JSON.stringify([stage, m.role, agent, m.model]);
     const row = out.get(key) ?? { stage, role: m.role, agent, model: m.model, tokensIn: null, tokensOut: null, costUsd: null, costEstimated: false };
     row.tokensIn = sum(row.tokensIn, m.tokens_in);

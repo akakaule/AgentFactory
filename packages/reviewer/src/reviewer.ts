@@ -2,13 +2,14 @@ import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
 import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ReviewRevision, AgentModels, ModelProfile } from '@agentfactory/core';
 import { formatReviewRevision, claudeOtelEnv, resolveHost, type AgentRole, type OtelSession } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
+import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
+import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
 import { collectReview, combinedReview, reviewFingerprint, type ReviewRound } from './reviewRound.js';
 import { createConsensus, collectBallot, consensusReview } from './consensus.js';
 import { buildConsensusPrompt } from './consensusPrompt.js';
 import type { ReviewerDeps, SpawnedChild, LogWriter } from './types.js';
-import { buildEngineArgs } from './engine.js';
+import { buildEngineArgs, buildAgyReviewConfig } from './engine.js';
 import { buildReviewPrompt, ensureMarker, buildFeedbackEvalPrompt, ensureFeedbackEvalMarker } from './review.js';
 import { buildVisualizationPrompt, extractHtml, sanitizeMermaid, MAX_VISUALIZATION_BYTES } from './viz.js';
 import type { BranchDiff } from '@agentfactory/core';
@@ -155,7 +156,8 @@ export class Reviewer {
   /** Board engine toggles, read once per tick. A failed read keeps the previous tick's answer. */
   private async refreshEngineSettings(): Promise<void> {
     try {
-      this.engineSettings = await this.deps.core.getEngineSettings();
+      // normalized: a board older than an engine omits its key (a missing engine reads as its default)
+      this.engineSettings = normalizeEngineSettings(await this.deps.core.getEngineSettings());
     } catch (err) {
       this.console.warn(`[reviewer] could not read engine settings; keeping previous: ${(err as Error).message}`);
     }
@@ -478,7 +480,7 @@ export class Reviewer {
    */
   private applyOtel(env: NodeJS.ProcessEnv, engine: ReviewEngine, session: OtelSession): void {
     const otel = this.config.otel;
-    if (!otel) return;
+    if (!otel || engine === 'antigravity') return; // agy exports no OTel: its usage comes from the runner result
     if (engine === 'claude') {
       Object.assign(env, claudeOtelEnv(otel, session));
     } else {
@@ -642,7 +644,8 @@ export class Reviewer {
     }
     const label = `${workspace}#${key}-r${attempt}`;
     const fileBase = `${this.deps.logDir}/${key}-review-${attempt}`;
-    this.launchSession({ workspace, key, stage, mode, attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, bound });
+    try { this.launchSession({ workspace, key, stage, mode, attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, bound }); }
+    catch (err) { await this.burnAttempt(key, attempt, reservation.maxAttempts, `could not launch ${mode}: ${(err as Error).message}`, reservation.id, executionId); return false; }
     this.console.log(`[reviewer] ${mode === 'feedback-eval' ? 'evaluating feedback on' : 'reviewing'} ${key} (${stage}) via ${engine} — ${label}, log ${fileBase}.log`);
     return true;
   }
@@ -700,7 +703,14 @@ export class Reviewer {
 
     const label = `${workspace}#${key}-viz${attempt}`;
     const fileBase = `${this.deps.logDir}/${key}-viz-${attempt}`;
-    this.launchSession({ workspace, key, stage: detail.stage, mode: 'visualize', attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, vizKey, ...(bound ? { bound } : {}) });
+    try {
+      this.launchSession({ workspace, key, stage: detail.stage, mode: 'visualize', attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, vizKey, ...(bound ? { bound } : {}) });
+    } catch (err) {
+      const reason = `could not launch visualization: ${(err as Error).message}`;
+      this.burnVizAttempt(key, vizKey, attempt, reservation.maxAttempts, reason);
+      await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason });
+      return false;
+    }
     this.console.log(`[reviewer] visualizing ${key} via ${engine} — ${label}, log ${fileBase}.log`);
     return true;
   }
@@ -759,11 +769,22 @@ export class Reviewer {
     vizKey?: string | undefined;
   }): void {
     const { workspace, key, stage, mode, attempt, maxAttempts, reservationId, executionId, engine, model, prompt, label, fileBase, vizKey } = opts;
-    const outputFile = engine === 'codex' ? `${fileBase}.out` : null;
+    const outputFile = engine === 'codex' || engine === 'antigravity' ? `${fileBase}.out` : null;
     if (outputFile) this.deps.clearOutput(outputFile);
+    const command = this.resolveCommand(engine);
     const logWriter = this.deps.openLog(`${fileBase}.log`);
     const otelSession: OtelSession = { taskKey: key, workspace, worker: label, role: OTEL_ROLE[mode] };
-    const args = buildEngineArgs({
+    let spawnCommand = command;
+    let args: string[];
+    if (engine === 'antigravity') {
+      if (!this.deps.agyRunner || !this.deps.writeFile) throw new Error('Antigravity is not wired into this reviewer (agyRunner/writeFile)');
+      const configPath = `${fileBase}.agy.json`;
+      this.deps.writeFile(configPath, JSON.stringify(buildAgyReviewConfig({
+        agy: command, cwd: this.deps.logDir, outputFile: outputFile!, model, reasoningEffort: opts.reasoningEffort,
+      }), null, 2));
+      spawnCommand = this.deps.agyRunner.command;
+      args = [...this.deps.agyRunner.args, '--config', configPath];
+    } else args = buildEngineArgs({
       engine,
       model,
       reasoningEffort: opts.reasoningEffort,
@@ -773,7 +794,7 @@ export class Reviewer {
     const env: NodeJS.ProcessEnv = { ...(this.deps.baseEnv ?? {}) };
     if (this.config.otel) this.applyOtel(env, engine, otelSession);
 
-    const child = this.deps.spawn({ command: this.resolveCommand(engine), args, cwd: this.deps.logDir, env, stdin: prompt });
+    const child = this.deps.spawn({ command: spawnCommand, args, cwd: this.deps.logDir, env, stdin: prompt });
     const session: ReviewSession = {
       bound: opts.round?.bound ?? opts.bound,
       label,
@@ -812,7 +833,19 @@ export class Reviewer {
       this.appendLog(session, `\n[reviewer] spawn error: ${err.message}\n`);
       this.trackReap(session, null);
     });
-    child.on('exit', (code) => this.trackReap(session, code));
+    // Reap on 'close' — every output line read, so a final result line printed just before exit
+    // still counts — falling back shortly after 'exit' if a descendant keeps the pipes open.
+    let exitCode: number | null = null;
+    let closeTimer: NodeJS.Timeout | null = null;
+    child.on('exit', (code) => {
+      exitCode = code;
+      closeTimer = setTimeout(() => this.trackReap(session, exitCode), this.deps.stdioCloseGraceMs ?? 2000);
+      closeTimer.unref?.();
+    });
+    child.on('close', (code) => {
+      if (closeTimer) clearTimeout(closeTimer);
+      this.trackReap(session, closeTimer ? exitCode : code);
+    });
     if (opts.round?.deadlineMs !== undefined) {
       const remaining = Math.min(this.config.reviewMinutes * 60000, opts.round.deadlineMs - this.deps.now());
       session.deadlineTimer = setTimeout(() => {
@@ -834,6 +867,12 @@ export class Reviewer {
   /** CLI errors are not review JSON, even when a wrapper exits zero. Codex final-file
    * recovery keeps its existing semantics; Claude streaming output is not that artifact. */
   private claudeFailure(session: ReviewSession, code: number | null, output: string): string | null {
+    if (session.engine === 'antigravity') {
+      // the runner reports agy/ACP errors (not logged in, unknown model, refusal) as NDJSON events
+      if (!agyFailed(session.stdout) && (code === 0 || output.trim())) return null;
+      const error = agyError(session.stdout);
+      return `antigravity ${code === 0 ? 'failed' : `exited code ${code ?? 'null'}`}${error ? `: ${error.slice(0, 500)}` : ''}`;
+    }
     if (session.engine !== 'claude') return null;
     const errorLine = output.trimStart().match(/^Error:[^\r\n]*/i)?.[0];
     if (code === 0 && !errorLine) return null;
@@ -858,6 +897,7 @@ export class Reviewer {
   private async reapSettled(session: ReviewSession, code: number | null): Promise<void> {
     if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
     session.logWriter.end();
+    if (session.engine === 'antigravity') await this.recordAgyUsage(session);
     // A cancelled task is not a failed review: no failure note, no burnt attempt, no next round
     // member. Core already refunded the attempt; this settle is an idempotent no-op backstop.
     if (session.humanCancelled) {
@@ -1042,6 +1082,25 @@ export class Reviewer {
   }
 
   /** The verdict text: codex's captured final message (file), or claude's stdout. */
+  /** Antigravity usage, read from the runner's ACP result (agy exports no OTel). Best-effort. */
+  private async recordAgyUsage(session: ReviewSession): Promise<void> {
+    if (!this.deps.core.addTaskMetrics) return;
+    const m = parseAgyMetrics(session.stdout);
+    if (m.tokensIn === undefined && m.tokensOut === undefined) return;
+    try {
+      await this.deps.core.addTaskMetrics(session.key, {
+        reportedBy: `${ANTIGRAVITY_REPORTER_PREFIX}${session.label}`, role: OTEL_ROLE[session.mode],
+        ...(m.model ? { model: m.model } : {}),
+        ...(m.tokensIn !== undefined ? { tokensIn: m.tokensIn } : {}),
+        ...(m.tokensOut !== undefined ? { tokensOut: m.tokensOut } : {}),
+        ...(m.tokensCached !== undefined ? { tokensCached: m.tokensCached } : {}),
+        ...(session.executionId ? { executionId: session.executionId } : {}),
+      });
+    } catch (err) {
+      this.console.warn(`[reviewer] failed to record Antigravity usage for ${session.key}: ${(err as Error).message}`);
+    }
+  }
+
   private readVerdict(session: ReviewSession): string {
     if (session.outputFile) return this.deps.readOutput(session.outputFile);
     return session.stdout;

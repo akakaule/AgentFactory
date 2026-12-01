@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process';
-import { createWriteStream, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities } from '@agentfactory/core';
 import { installCrashGuard } from './crashGuard.js';
@@ -117,7 +118,10 @@ function lookupEngine(name: string): string | null {
 const deps: ReviewerDeps = {
   core,
   spawn: realSpawn,
-  resolveEngine: (engine) => resolveEngineCommand(engine, { platform: process.platform, env: process.env, lookup: lookupEngine }),
+  resolveEngine: (engine) => resolveEngineCommand(engine, { platform: process.platform, env: process.env, lookup: lookupEngine, fileExists: existsSync }),
+  // core's Antigravity ACP runner (exported subpath); agy reviews run under it
+  agyRunner: { command: process.execPath, args: [createRequire(import.meta.url).resolve('@agentfactory/core/antigravity-runner')] },
+  writeFile: (path, contents) => writeFileSync(path, contents),
   computeDiff: (repoPath, branch) => branchDiff(repoPath, branch),
   fetchRef: (repoPath, ref) => fetchRemoteRef(repoPath, ref),
   revisionDiff: (repoPath, baseSha, headSha) => revisionDiff(repoPath, baseSha, headSha),

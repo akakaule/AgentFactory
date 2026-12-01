@@ -60,6 +60,11 @@ export const MODEL_CATALOG: ReadonlyArray<ModelCatalogEntry> = [
   { engine: 'codex', id: 'gpt-6-sol', label: 'GPT-6 Sol' },
   { engine: 'codex', id: 'gpt-6-astra', label: 'GPT-6 Astra' },
   { engine: 'codex', id: 'gpt-6-luna', label: 'GPT-6 Luna' },
+  // Antigravity takes the thought level separately (effort); a full `agy models` id such as
+  // `gemini-4-neon-high` also works as a custom model id.
+  { engine: 'antigravity', id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+  { engine: 'antigravity', id: 'gemini-4-carbon', label: 'Gemini 4 Carbon' },
+  { engine: 'antigravity', id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
 ];
 
 /** Excludes spaces, quotes, `=`, `;`, `&`, `|`, `%`, `^`, newlines and a leading `-` (§8). */
@@ -170,7 +175,8 @@ export function resolveReviewers<T = ModelProfile>(models: AgentModels, workspac
 /** A profile's CLI flags, appended after the engine's global args. Unset fields add nothing. */
 export function modelProfileArgs(profile: ModelProfile): string[] {
   const args: string[] = [];
-  if (profile.engine === 'claude') {
+  if (profile.engine === 'claude' || profile.engine === 'antigravity') {
+    // antigravity: read back by the ACP runner config builder (agyProfileFromArgs), never a shell
     if (profile.model) args.push('--model', profile.model);
     if (profile.effort) args.push('--effort', profile.effort);
   } else {
@@ -237,7 +243,7 @@ const unquote = (v: string): string => v.replace(/^(["'])(.*)\1$/, '$2');
 
 /**
  * The profile a config file describes for one stage: `engine` plus the model and effort parsed
- * from `<engine global args> + <stage args>` (last value wins, as on the CLI). Claude reads
+ * from `<engine global args> + <stage args>` (last value wins, as on the CLI). Claude and Antigravity read
  * `--model`/`--effort`; Codex reads `-m`/`--model`, `-c model=…` and `-c model_reasoning_effort=…`.
  * Stage args that are not model/effort go to `extraArgs`, since a board setting drops them.
  */
@@ -256,7 +262,7 @@ export function profileFromArgs(engine: AgentEngine, globalArgs: readonly string
     const inline = flag !== a ? a.slice(eq + 1) : undefined;
     const value = inline ?? next;
     const width = inline !== undefined ? 1 : 2;
-    if (engine === 'claude' && (flag === '--model' || flag === '--effort') && value !== undefined) {
+    if ((engine === 'claude' || engine === 'antigravity') && (flag === '--model' || flag === '--effort') && value !== undefined) {
       if (flag === '--model') model = value; else effort = value;
       i += width - 1;
     } else if (engine === 'codex' && (flag === '-m' || flag === '--model') && value !== undefined) {

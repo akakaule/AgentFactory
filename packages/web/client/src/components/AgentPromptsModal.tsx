@@ -9,12 +9,13 @@ import { ModelPricesPanel } from './ModelPricesPanel.js';
 const ENGINE_TOGGLES: ReadonlyArray<{ key: AgentEngine; label: string }> = [
   { key: 'claude', label: 'Claude enabled' },
   { key: 'codex', label: 'Codex enabled' },
+  { key: 'antigravity', label: 'Antigravity enabled' },
 ];
 
 /** The Agents modal. Models: the engine switches and the GLOBAL per-step engine/model/effort.
  *  System prompts: the GLOBAL default agent system prompts. A workspace can override either per repo
  *  (Workspaces modal). Effective prompt an agent runs with = workspace override ?? global ?? ''.
- *  Prices: USD per 1M tokens for pricing Codex usage, which reports no cost of its own. */
+ *  Prices: USD per 1M tokens for pricing Codex and Antigravity usage, which report no cost of their own. */
 export function AgentPromptsModal({ onClose }: { onClose: () => void }) {
   useEscapeToClose(onClose);
   const [tab, setTab] = useState<'models' | 'prompts' | 'prices'>('models');
@@ -80,7 +81,8 @@ export function AgentPromptsModal({ onClose }: { onClose: () => void }) {
             <label key={e.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px' }}>
               <input
                 type="checkbox"
-                checked={engines?.[e.key].enabled ?? true}
+                // a board older than an engine omits its key: missing reads as off (Antigravity is opt-in)
+                checked={engines ? engines[e.key]?.enabled === true : e.key !== 'antigravity'}
                 disabled={engines === null}
                 onChange={(ev) => toggleEngine(e.key, ev.target.checked)}
               />

@@ -481,7 +481,7 @@ export interface AgentSessionView {
 }
 
 /** Which agent CLI produced a transcript. */
-export type TranscriptEngine = 'claude' | 'codex';
+export type TranscriptEngine = 'claude' | 'codex' | 'antigravity';
 
 /**
  * One normalized block of an agent session transcript, parsed from the engine's raw JSONL
@@ -543,7 +543,7 @@ export type AgentRole = (typeof AGENT_ROLES)[number];
 export interface TaskTokenUsage {
   stage: Stage | null;
   role: AgentRole | null;
-  agent: 'codex' | 'claude' | null;
+  agent: 'codex' | 'claude' | 'antigravity' | null;
   model: string | null;
   tokensIn: number | null;
   tokensOut: number | null;
@@ -680,6 +680,9 @@ export interface RecordVerificationInput {
 export interface AddTaskMetricsInput {
   model?: string; tokensIn?: number; tokensOut?: number; costUsd?: number; reportedBy?: string; executionId?: string;
   role?: AgentRole;
+  /** The cached part of `tokensIn`. When present and no `costUsd` came with the report, the board
+   *  prices it from `model_prices` (Antigravity reports tokens only, and exports no OTel). */
+  tokensCached?: number;
 }
 export interface AddCommentInput { actor: Actor; body: string; actorUserId?: number | null; executionId?: string | undefined; }
 export interface AddAttachmentInput { filename: string; mime: string; dataBase64: string; }

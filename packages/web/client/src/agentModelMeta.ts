@@ -6,8 +6,13 @@ export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'ma
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
 export const MAX_REVIEWERS = 4;
 
-export const ENGINE_LABEL: Record<AgentEngine, string> = { claude: 'Claude', codex: 'Codex' };
-export const otherEngine = (e: AgentEngine): AgentEngine => (e === 'claude' ? 'codex' : 'claude');
+/** Mirrors core's AGENT_ENGINES order — also the order a switched-off engine falls back in. */
+export const AGENT_ENGINES: readonly AgentEngine[] = ['claude', 'codex', 'antigravity'];
+export const ENGINE_LABEL: Record<AgentEngine, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+/** The engine after `e`, cycling — the suggestion for a newly added reviewer. */
+export const nextEngine = (e: AgentEngine): AgentEngine => AGENT_ENGINES[(AGENT_ENGINES.indexOf(e) + 1) % AGENT_ENGINES.length]!;
+/** A board older than an engine omits its key: a missing engine reads as off. */
+const isOn = (engines: EngineSettings, e: AgentEngine): boolean => engines[e]?.enabled === true;
 
 /** The single-profile roles the Models tab edits (review is a list, handled on its own). */
 export type ProfileRole = 'description' | 'implementation' | 'visualization' | 'feedbackEval';
@@ -45,6 +50,7 @@ export function toProfile(p: ReportedProfile | ModelProfile): ModelProfile {
 /** The parts of the command line this feature controls, e.g. `claude -p --model x --effort high`. */
 export function commandPreview(p: ModelProfile): string {
   if (p.engine === 'claude') return ['claude -p', p.model && `--model ${p.model}`, p.effort && `--effort ${p.effort}`].filter(Boolean).join(' ');
+  if (p.engine === 'antigravity') return ['agy acp', p.model && `--model ${p.model}`, p.effort && `--effort ${p.effort}`].filter(Boolean).join(' ');
   return ['codex exec', p.model && `-m ${p.model}`, p.effort && `-c model_reasoning_effort="${p.effort}"`].filter(Boolean).join(' ');
 }
 
@@ -94,16 +100,16 @@ export function sourceText(d: FileDefault): string {
 
 /** What actually runs when a step's engine is switched off (§5.3), or null when it is on. */
 export function engineOffNote(engine: AgentEngine, engines: EngineSettings | null): string | null {
-  if (!engines || engines[engine].enabled) return null;
-  const other = otherEngine(engine);
-  if (!engines[other].enabled) return 'Both engines are switched off: this step waits until one is back on.';
+  if (!engines || isOn(engines, engine)) return null;
+  const other = AGENT_ENGINES.find((e) => e !== engine && isOn(engines, e));
+  if (!other) return 'All engines are switched off: this step waits until one is back on.';
   return `${ENGINE_LABEL[engine]} is switched off: this step runs on ${ENGINE_LABEL[other]} at its default model and effort.`;
 }
 
 export function reviewerOffNote(list: ModelProfile[], index: number, engines: EngineSettings | null, catalog: ReadonlyArray<{ id: string; label: string }> = []): string | null {
   const p = list[index];
-  if (!p || !engines || engines[p.engine].enabled) return null;
-  const remaining = list.filter((r) => engines[r.engine].enabled);
+  if (!p || !engines || isOn(engines, p.engine)) return null;
+  const remaining = list.filter((r) => isOn(engines, r.engine));
   if (remaining.length === 0) return `${ENGINE_LABEL[p.engine]} is switched off: no reviewer can run, so reviews wait.`;
   if (remaining.length === 1) return `${ENGINE_LABEL[p.engine]} is switched off: this reviewer is skipped and ${describeProfile(remaining[0]!, catalog)} reviews alone.`;
   return `${ENGINE_LABEL[p.engine]} is switched off: this reviewer is skipped.`;

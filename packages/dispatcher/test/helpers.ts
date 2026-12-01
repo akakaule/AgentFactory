@@ -18,13 +18,26 @@ export class FakeChild extends EventEmitter {
   emitStderr(text: string): void {
     this.stderr.emit('data', text);
   }
-  /** Emits 'exit' and returns a drain promise: the supervisor's reap is async (#45 awaits),
-   *  so tests `await child.exit(0)` before asserting on post-reap state. */
+  /** Emits 'exit' then 'close' (output fully read, as a real child does) and returns a drain
+   *  promise: the supervisor's reap is async (#45 awaits), so tests `await child.exit(0)` before
+   *  asserting on post-reap state. */
   exit(code: number | null, signal: NodeJS.Signals | null = null): Promise<void> {
     if (!this.exited) {
       this.exited = true;
       this.emit('exit', code, signal);
+      this.emit('close', code, signal);
     }
+    return new Promise((r) => setImmediate(r));
+  }
+  /** Only 'exit': the process is gone but its output is still being read (see close()). */
+  exitBeforeOutput(code: number | null): Promise<void> {
+    this.exited = true;
+    this.emit('exit', code, null);
+    return new Promise((r) => setImmediate(r));
+  }
+  /** The output pipes close (after exitBeforeOutput). */
+  close(code: number | null): Promise<void> {
+    this.emit('close', code, null);
     return new Promise((r) => setImmediate(r));
   }
   fail(err: Error): Promise<void> {

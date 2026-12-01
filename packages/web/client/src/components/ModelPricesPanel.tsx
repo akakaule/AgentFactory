@@ -37,8 +37,9 @@ function rowsError(rows: Row[]): string | null {
 const toPrices = (rows: Row[]): ModelPrices =>
   Object.fromEntries(rows.map((r) => [r.id.trim(), { input: price(r.input)!, cachedInput: price(r.cachedInput)!, output: price(r.output)! }]));
 
-/** Agents › Prices: USD per 1M tokens for models whose CLI reports no cost (Codex). Save sends the
- *  whole table; the OTLP receiver prices each event as it arrives. */
+/** Agents › Prices: USD per 1M tokens for models whose CLI reports no cost (Codex, Antigravity). Save
+ *  sends the whole table; Codex events are priced as they arrive over OTLP, Antigravity sessions when
+ *  the supervisor records their usage. */
 export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
   const cur = useDisplayCurrency();
   const [loaded, setLoaded] = useState<ModelPrices | null>(null);
@@ -108,7 +109,7 @@ export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
             })}
           </tbody>
         </table>
-        {rows.length === 0 && <p className="af-mcard-hint">No prices: Codex rows show no cost.</p>}
+        {rows.length === 0 && <p className="af-mcard-hint">No prices: Codex and Antigravity rows show no cost.</p>}
         {invalid && <div className="af-err" role="alert">{invalid}</div>}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <button type="button" className="af-mini" onClick={() => edit([...rows, { id: '', isNew: true, input: '', cachedInput: '', output: '' }])}>+ Add model</button>
@@ -128,7 +129,8 @@ export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
         </button>
       </footer>
       <p className="af-mcard-hint">
-        Prices Codex usage as each event arrives (Claude reports its own cost). Price past usage fills in older
+        Prices Codex usage as each event arrives and Antigravity usage as each session ends, by model id
+        (e.g. gemini-4-neon; Claude reports its own cost). Price past usage fills in older
         unpriced rows as an estimate (90% cached input), marked ≈. Use the standard API rates: fast mode and very
         long prompts bill higher, so those rows are estimates.
       </p>

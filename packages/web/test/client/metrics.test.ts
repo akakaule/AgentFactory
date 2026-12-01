@@ -304,6 +304,7 @@ describe('spend', () => {
     expect(providerOf('gpt-6.1-sol')).toBe('OpenAI');
     expect(providerOf('GPT-5 Codex')).toBe('OpenAI');
     expect(providerOf('gpt-5-codex')).toBe('OpenAI');
+    expect(providerOf('gemini-4-neon')).toBe('Google');
     expect(providerOf('mistral-large')).toBe('Other');
     expect(providerOf(null)).toBe('Other');
   });

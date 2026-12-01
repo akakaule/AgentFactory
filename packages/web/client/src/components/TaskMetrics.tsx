@@ -42,7 +42,7 @@ function TokenBreakdown({ rows }: { rows: Usage[] }) {
               {group.map(row => <tr key={JSON.stringify([row.role, row.agent, row.model])}>
                 <td>{stageLabel(stage)}</td>
                 <td>{roleLabel(row.role)}</td>
-                <td>{row.agent === 'codex' ? 'Codex' : row.agent === 'claude' ? 'Claude' : 'Unknown'}</td>
+                <td>{row.agent === 'codex' ? 'Codex' : row.agent === 'claude' ? 'Claude' : row.agent === 'antigravity' ? 'Antigravity' : 'Unknown'}</td>
                 <th scope="row" className="af-token-model">{row.model ?? 'Unknown'}</th>
                 <td>{exactTokens(row.tokensIn)}</td><td>{exactTokens(row.tokensOut)}</td>
                 <td>{exactTokens(sumTokens([row.tokensIn, row.tokensOut]))}</td>

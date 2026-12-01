@@ -304,13 +304,13 @@ export function computeResultCosts(
 
 // ---------------------------------------------------------------- spend panel
 
-export type Provider = 'Anthropic' | 'OpenAI' | 'Other';
+export type Provider = 'Anthropic' | 'OpenAI' | 'Google' | 'Other';
 export type SpendSplit = 'provider' | 'workspace';
 export type SpendMetric = 'cost' | 'tokens';
-const PROVIDERS: Provider[] = ['Anthropic', 'OpenAI', 'Other'];
+const PROVIDERS: Provider[] = ['Anthropic', 'OpenAI', 'Google', 'Other'];
 
 /** Validated (CVD + contrast) against the dark panel surface. Fixed per provider, never by rank. */
-export const PROVIDER_COLORS: Record<Provider, string> = { Anthropic: '#9085e9', OpenAI: '#199e70', Other: '#c98500' };
+export const PROVIDER_COLORS: Record<Provider, string> = { Anthropic: '#9085e9', OpenAI: '#199e70', Google: '#3987e5', Other: '#c98500' };
 /** Validated dark categorical order for the workspace split: assigned in order, never cycled. */
 export const SERIES_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
 const FOLDED = 'Other';
@@ -321,6 +321,7 @@ export function providerOf(model: string | null): Provider {
   if (!model) return 'Other';
   if (/claude|anthropic/i.test(model)) return 'Anthropic';
   if (/gpt|codex|openai/i.test(model)) return 'OpenAI';
+  if (/gemini|google/i.test(model)) return 'Google';
   return 'Other';
 }
 

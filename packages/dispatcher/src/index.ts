@@ -5,7 +5,7 @@ import { createWriteStream, mkdirSync, readFileSync, writeFileSync, statSync, ex
 import { resolve, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities } from '@agentfactory/core';
+import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveAgyCommand } from '@agentfactory/core';
 import { installCrashGuard } from './crashGuard.js';
 import { loadConfig } from './config.js';
 import { Dispatcher } from './dispatcher.js';
@@ -71,6 +71,8 @@ if (config.board) {
 const requireFrom = createRequire(import.meta.url);
 const mcpEntry = requireFrom.resolve('@agentfactory/mcp/dist/index.js');
 const mcp: McpServerSpec = { command: process.execPath, args: [mcpEntry] };
+// The Antigravity ACP runner ships in core's dist (exported subpath); agy workers run under it.
+const agyRunner: McpServerSpec = { command: process.execPath, args: [requireFrom.resolve('@agentfactory/core/antigravity-runner')] };
 
 const logDir = resolve(dirname(configPath), 'logs');
 mkdirSync(logDir, { recursive: true });
@@ -202,6 +204,8 @@ const deps: DispatcherDeps = {
   spawn: realSpawn,
   resolveClaude: () => resolveClaudeCommand({ platform: process.platform, env: process.env, lookup: lookupClaude }),
   resolveCodex: () => resolveCodexCommand({ platform: process.platform, env: process.env, lookup: lookupClaude, fileExists: existsSync }),
+  resolveAgy: () => resolveAgyCommand({ platform: process.platform, env: process.env, lookup: lookupClaude, fileExists: existsSync }),
+  agyRunner,
   mcp,
   openLog,
   writeMcp,
@@ -223,7 +227,8 @@ const wsDesc = config.workspaces
   : `all${config.excludeWorkspaces.length ? ` except [${config.excludeWorkspaces.join(', ')}]` : ''}`;
 console.log(
   `[dispatcher] starting — ${config.board ? `board ${config.board.url}` : `db ${config.db}`}, workspaces ${wsDesc}, ` +
-    `maxConcurrent ${config.maxConcurrent}, poll ${config.pollSeconds}s, permission ${config.permissionMode}${config.codexPermissionMode ? ` (codex ${config.codexPermissionMode})` : ''}`,
+    `maxConcurrent ${config.maxConcurrent}, poll ${config.pollSeconds}s, permission ${config.permissionMode}${config.codexPermissionMode ? ` (codex ${config.codexPermissionMode})` : ''}` +
+    `${config.antigravityPermissionMode ? ` (antigravity ${config.antigravityPermissionMode})` : ''}`,
 );
 console.log(`[dispatcher] mcp entry ${mcpEntry}; logs ${logDir}`);
 
