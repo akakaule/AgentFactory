@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { nextAction, remainingConcerns } from '../../client/src/reviewConcerns.js';
+import { cardConcerns, nextAction, nextActionHint, remainingConcerns } from '../../client/src/reviewConcerns.js';
 import type { ReviewBrief, ReviewIssue, TaskDetailView } from '../../client/src/types.js';
 
 const issue = (id: string, group: ReviewIssue['group']): ReviewIssue => ({
@@ -116,5 +116,46 @@ describe('nextAction', () => {
 
   it('has nothing to suggest for statuses outside the table', () => {
     for (const status of ['backlog', 'queued', 'in_progress', 'done'] as const) expect(nextAction(task({ status }))).toBeNull();
+  });
+});
+
+describe('cardConcerns', () => {
+  it('leaves out what the verdict sentence, issue list and evidence line already say', () => {
+    const t = task({
+      status: 'blocked',
+      verifyCommand: 'npm test',
+      evidence: [],
+      failure: { reason: 'crash', detail: null, source: 'dispatcher', attempt: 1, maxAttempts: 3, skipListed: false, at: 't' },
+      submission: submission({ freshness: 'unknown', lastObservation: { headSha: null, source: 'git', observedAt: 't2', error: 'origin unreachable' } }),
+      aiReview: { binding: 'stale' } as TaskDetailView['aiReview'],
+      reviewBrief: brief([issue('F1', 'must'), issue('F2', 'call')], {
+        criteria: [{ id: 'AC1', name: 'Race', text: 'x', status: 'not_met', issueIds: ['F1'] }],
+      }),
+    });
+    expect(cardConcerns(t)).toEqual([
+      'Revision freshness unknown: origin unreachable. Approving records that.',
+      'This AI review is for an older revision.',
+      'Failed: crash',
+      'Blocked',
+    ]);
+  });
+
+  it('a must-fix review with nothing else has no extra concerns', () => {
+    expect(cardConcerns(task({ reviewBrief: brief([issue('F1', 'must')]) }))).toEqual([]);
+  });
+});
+
+describe('nextActionHint', () => {
+  const stale = submission({ freshness: 'stale', lastObservation: { headSha: 'def5678', source: 'git', observedAt: 't2', error: null } });
+
+  it('says nothing when the primary button already says it', () => {
+    expect(nextActionHint(task({ reviewBrief: brief([issue('F1', 'must')]) }), true)).toBeNull();
+    expect(nextActionHint(task({ branch: 'feature/AF-150-x' }), true)).toBeNull();
+    expect(nextActionHint(task({ stage: 'description' }), false)).toBeNull();
+  });
+
+  it('keeps a hint that adds something', () => {
+    expect(nextActionHint(task({ reviewBrief: brief([issue('F1', 'must')]), submission: stale }), true)).toBe('Request changes: the branch moved');
+    expect(nextActionHint(task({ reviewBrief: brief([issue('F2', 'call')]) }), true)).toBe('Decide each your-call issue, then request changes or approve anyway');
   });
 });
