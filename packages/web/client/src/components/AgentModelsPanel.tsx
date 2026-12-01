@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentModelLayer, AgentModelsView, EngineSettings, ModelProfile, ReportedProfile } from '../types.js';
 import { api } from '../api.js';
 import {
-  MAX_REVIEWERS, ROLE_LABEL, engineOffNote, fileDefault, getRole, otherEngine, reviewerListError,
+  MAX_REVIEWERS, ROLE_LABEL, engineOffNote, fileDefault, getRole, nextEngine, reviewerListError,
   reviewerOffNote, sourceText, toProfile, withRole, modelIdError, type ProfileRole,
 } from '../agentModelMeta.js';
 import { ModelProfileEditor } from './ModelProfileEditor.js';
@@ -105,7 +105,7 @@ export function AgentModelsPanel({ engines, onClose }: { engines: EngineSettings
           {listErr && <div className="af-err" role="alert">{listErr}</div>}
           <div className="af-mcard-foot">
             <button type="button" className="af-mini" disabled={reviewers.length >= MAX_REVIEWERS}
-              onClick={() => setReviewers([...reviewers, { engine: otherEngine(reviewers.at(-1)?.engine ?? 'claude') }])}>
+              onClick={() => setReviewers([...reviewers, { engine: nextEngine(reviewers.at(-1)?.engine ?? 'claude') }])}>
               + Add reviewer
             </button>
             <label>

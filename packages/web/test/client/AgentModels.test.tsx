@@ -38,7 +38,7 @@ import { api } from '../../client/src/api.js';
 const mocked = api as unknown as Record<'getAgentModels' | 'setAgentModels' | 'updateWorkspace', ReturnType<typeof vi.fn>>;
 const sentDoc = () => mocked.setAgentModels.mock.calls[0]![0];
 
-const ENGINES_ON = { claude: { enabled: true }, codex: { enabled: true } };
+const ENGINES_ON = { claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } };
 
 describe('Agents › Models tab', () => {
   beforeEach(() => {
@@ -67,7 +67,7 @@ describe('Agents › Models tab', () => {
   });
 
   it('shows what happens when an engine is switched off', async () => {
-    render(<AgentModelsPanel engines={{ claude: { enabled: true }, codex: { enabled: false } }} onClose={() => {}} />);
+    render(<AgentModelsPanel engines={{ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } }} onClose={() => {}} />);
     const review = await screen.findByRole('region', { name: 'Review' });
     expect(within(review).getByRole('note').textContent).toContain('Codex is switched off: this reviewer is skipped and Claude · Opus 5.5 · high reviews alone');
     const user = userEvent.setup();

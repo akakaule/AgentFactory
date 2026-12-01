@@ -29,6 +29,7 @@ export const agentPromptsBody = z.record(z.string(), z.string());
 export const engineSettingsBody = z.object({
   claude: z.object({ enabled: z.boolean() }).optional(),
   codex: z.object({ enabled: z.boolean() }).optional(),
+  antigravity: z.object({ enabled: z.boolean() }).optional(),
 }).strict();
 export const StageEnum = z.enum(['description', 'plan', 'implementation']);
 const LinkKindEnum = z.enum(['branch', 'pr', 'worktree', 'log', 'url']);

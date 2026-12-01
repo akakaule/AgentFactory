@@ -52,6 +52,8 @@ describe('AgentPromptsModal — global agent system prompts', () => {
     const codex = await screen.findByRole('checkbox', { name: 'Codex enabled' });
     await waitFor(() => expect(codex).not.toBeChecked());
     expect(screen.getByRole('checkbox', { name: 'Claude enabled' })).toBeChecked();
+    // a board that never stored the Antigravity key shows it off (opt-in engine)
+    expect(screen.getByRole('checkbox', { name: 'Antigravity enabled' })).not.toBeChecked();
 
     await user.click(codex);
     await waitFor(() => expect(api.setEngineSettings).toHaveBeenCalledWith({ codex: { enabled: true } }));

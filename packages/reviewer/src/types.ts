@@ -1,4 +1,4 @@
-import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport } from '@agentfactory/core';
+import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 /**
@@ -26,6 +26,8 @@ export interface ReviewerCore {
   /** Report this reviewer's config-file model defaults so the board can show them. */
   reportAgentModelDefaults?(report: AgentModelDefaultsReport): Awaitable<void>;
   addComment(key: string, input: { actor: Actor; body: string; executionId?: string | undefined }): Awaitable<Activity>;
+  /** Records a session's usage (Antigravity: read from the runner's ACP result; it exports no OTel). */
+  addTaskMetrics?(key: string, input: AddTaskMetricsInput): Awaitable<unknown>;
   reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined }): Awaitable<Execution | null>;
   touchExecution?(id: string): Awaitable<boolean>;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): Awaitable<RetryReservation | null>;
@@ -75,8 +77,12 @@ export interface ReviewerDeps {
   /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
   host?: string | null | undefined;
   spawn: SpawnFn;
-  /** Resolves a review engine CLI command (cached per engine after first call). */
+  /** Resolves a review engine CLI command (cached per engine after first call); for antigravity, the agy executable. */
   resolveEngine: (engine: ReviewEngine) => string;
+  /** How to launch core's Antigravity ACP runner (`node <core>/dist/bin/antigravityRunner.js`). */
+  agyRunner?: { command: string; args: string[] } | undefined;
+  /** Writes a per-session runner config file (Antigravity). */
+  writeFile?: ((path: string, contents: string) => void) | undefined;
   /** Computes a branch's merge-base diff (production: core's `branchDiff`). */
   computeDiff: (repoPath: string, branch: string) => Promise<BranchDiff>;
   /** Fetches a ref from origin into refs/remotes/origin/<ref> (production: core's `fetchRemoteRef`);

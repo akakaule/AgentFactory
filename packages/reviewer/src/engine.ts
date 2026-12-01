@@ -1,4 +1,4 @@
-import { codexOtelOverride, type OtelConfig, type OtelSession } from '@agentfactory/core';
+import { codexOtelOverride, resolveAgyCommand, type AgyRunnerConfig, type OtelConfig, type OtelSession } from '@agentfactory/core';
 import type { ReviewEngine, ReasoningEffort } from './config.js';
 
 /**
@@ -26,6 +26,7 @@ export function pickFromWhich(platform: NodeJS.Platform, output: string): string
 const OVERRIDE_ENV: Record<ReviewEngine, string> = {
   codex: 'AGENTFACTORY_CODEX_BIN',
   claude: 'AGENTFACTORY_CLAUDE_BIN',
+  antigravity: 'AGENTFACTORY_AGY_BIN',
 };
 
 export interface ResolveEngineOpts {
@@ -33,13 +34,17 @@ export interface ResolveEngineOpts {
   env: NodeJS.ProcessEnv;
   /** Returns the first resolved path for a command, or null if unresolved. */
   lookup: (name: string) => string | null;
+  /** Antigravity's default Windows install is not on PATH; checked when the lookup misses. */
+  fileExists?: ((path: string) => boolean) | undefined;
 }
 
 /**
  * Resolve a review engine's command. `AGENTFACTORY_{CODEX,CLAUDE}_BIN` overrides everything;
  * else use the PATH lookup; else fall back to the platform's default shim name.
  */
-export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup }: ResolveEngineOpts): string {
+export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup, fileExists }: ResolveEngineOpts): string {
+  // agy: AGENTFACTORY_AGY_BIN, else PATH `agy`, else %LOCALAPPDATA%/agy/bin/agy.exe (throws when absent)
+  if (engine === 'antigravity') return resolveAgyCommand({ platform, env, lookup, fileExists: fileExists ?? (() => false) });
   const override = env[OVERRIDE_ENV[engine]];
   if (override && override.trim().length > 0) return override;
   const found = lookup(engine);
@@ -85,4 +90,24 @@ export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, ot
   if (model) args.push('--model', model);
   if (reasoningEffort) args.push('--effort', reasoningEffort);
   return args;
+}
+
+/**
+ * The ACP runner config for one Antigravity review/visualization session: read-only (every
+ * permission request denied, no MCP servers), the final agent message captured to `outputFile`
+ * like codex's `--output-last-message`.
+ */
+export function buildAgyReviewConfig(opts: {
+  agy: string; cwd: string; outputFile: string; model?: string | undefined; reasoningEffort?: ReasoningEffort | undefined;
+}): AgyRunnerConfig {
+  return {
+    command: opts.agy,
+    cwd: opts.cwd,
+    mode: 'default',
+    readOnly: true,
+    ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.reasoningEffort ? { effort: opts.reasoningEffort } : {}),
+    mcpServers: [],
+    outputFile: opts.outputFile,
+  };
 }
