@@ -1072,22 +1072,40 @@ a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%,
 .af-rv { --rv-must: var(--st-blocked); --rv-call: var(--st-progress); --rv-should: var(--accent-2); --rv-fyi: var(--ink-2); --rv-clear: var(--st-done); display: flex; flex-direction: column; gap: 18px; margin-bottom: 8px; }
 .af-rv-muted { color: var(--ink-2); font-size: 13px; }
 .af-rv-error { margin: 6px 0 0; color: var(--st-blocked); font-size: 13.5px; }
-.af-rv-revision { margin: 6px 0 0; color: var(--ink-2); font-size: 13px; }
-.af-rv-concerns { margin: 10px 0 0; }
-.af-rv-concerns ol { margin: 4px 0 0; padding-left: 20px; font-size: 13.5px; color: var(--ink-1); }
-.af-rv-concerns li + li { margin-top: 2px; }
-.af-rv-concerns li.stale { color: var(--st-blocked); }
-.af-rv-evidence { margin: 10px 0 0; }
-.af-rv-evidence ul { margin: 4px 0 0; padding-left: 20px; font-size: 13.5px; color: var(--ink-1); }
-.af-rv-evidence li + li { margin-top: 2px; }
-.af-rv-evidence li.stale, .af-rv-evidence li.failed, .af-rv-evidence li.errored, .af-rv-evidence li.timed_out { color: var(--st-blocked); }
-.af-rv-evidence li.unverified, .af-rv-evidence .none { color: var(--ink-3); }
-.af-rv-evidence .none { margin: 4px 0 0; font-size: 13.5px; }
+/* Verdict card: the blocking issues, by name, each a jump to its card */
+.af-rv-blocking { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.af-rv-blocking button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-left: 3px solid var(--g, var(--line)); border-radius: 9px; background: var(--panel); color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.af-rv-blocking li.must { --g: var(--st-blocked); } .af-rv-blocking li.call { --g: var(--st-progress); }
+.af-rv-blocking button:hover { background: color-mix(in srgb, var(--g) 8%, var(--panel)); }
+.af-rv-blocking .af-rv-badge { flex: none; }
+.af-rv-blocking .id { flex: none; font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--ink-2); }
+.af-rv-blocking .title { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.af-rv-blocking .crit, .af-rv-blocking .state { flex: none; font-size: 12px; color: var(--ink-2); }
+.af-rv-blocking .state { color: var(--active-2); }
+.af-rv-blocking .go { flex: none; color: var(--ink-3); }
+.af-rv-progress { margin: -4px 0 0; font-size: 13px; color: var(--active-2); }
+.af-rv-issue.flash { box-shadow: 0 0 0 2px color-mix(in srgb, var(--g, var(--accent)) 70%, transparent); transition: box-shadow .3s; }
+/* Verdict card: what still stands in the way, beyond the issues */
+.af-rv-callouts { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.af-rv-callouts li { padding: 8px 12px; border-radius: 8px; font-size: 13.5px; line-height: 1.5; color: var(--ink-1); background: color-mix(in srgb, var(--st-progress) 10%, transparent); border: 1px solid color-mix(in srgb, var(--st-progress) 30%, transparent); }
+.af-rv-callouts li.stale { color: var(--ink); background: color-mix(in srgb, var(--st-blocked) 12%, transparent); border-color: color-mix(in srgb, var(--st-blocked) 40%, transparent); }
+/* Verdict card: one verification line, the rest in a collapsed history */
+.af-rv-evidence { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.af-rv-evidence .status { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-size: 13.5px; font-weight: 600; color: var(--tone, var(--ink-2)); }
+.af-rv-evidence .status.passed { --tone: var(--st-done); } .af-rv-evidence .status.failed { --tone: var(--st-blocked); }
+.af-rv-evidence .status.stale { --tone: var(--st-progress); } .af-rv-evidence .status.unverified { --tone: var(--ink-2); }
+.af-rv-evidence .status .ic { display: inline-flex; }
+.af-rv-evidence .history { font-size: 13px; color: var(--ink-2); }
+.af-rv-evidence .history summary { cursor: pointer; color: var(--accent-2); }
+.af-rv-evidence .history ul { margin: 6px 0 0; padding-left: 18px; }
+.af-rv-evidence .history li + li { margin-top: 2px; }
+.af-rv-evidence .history li.failed, .af-rv-evidence .history li.errored, .af-rv-evidence .history li.timed_out { color: var(--st-blocked); }
+.af-rv-evidence .history li.unverified, .af-rv-evidence .history li.stale { color: var(--ink-3); }
 .af-rv-next { margin: 10px 0 0; font-size: 13.5px; font-weight: 600; color: var(--ink-1); }
 /* in the drawer's flex action rows the line takes its own row above the buttons */
 .af-d-tags > .af-rv-next, .af-delivery-acts > .af-rv-next { flex-basis: 100%; margin: 0; }
-.af-rv-changed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 8px 0 0; font-size: 13px; color: var(--ink-1); }
-.af-rv-changed .files { color: var(--ink-2); }
+.af-rv-verdict .af-rv-next { margin: -4px 0 0; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.af-rv-verdict .actions .af-rv-link.open { margin-left: auto; font-size: 13.5px; }
 .af-rv-link { padding: 0; border: 0; background: none; color: var(--accent-2); font-size: 13px; font-weight: 500; cursor: pointer; }
 .af-rv-link:hover { text-decoration: underline; }
 .af-rv-clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }

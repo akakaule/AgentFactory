@@ -15,6 +15,8 @@ interface Props {
   onDecide: (d: ReviewDecision) => void;
   onEvidence: () => void;
   onCriterion: (id: string) => void;
+  /** Briefly highlighted: the human just jumped here from the verdict card. */
+  flash?: boolean;
 }
 
 const DECISIONS: Array<[ReviewDecision, string]> = [['must', 'Must fix'], ['should', 'Should fix'], ['dismiss', 'Dismiss']];
@@ -64,12 +66,12 @@ function Agreement({ issue, names, onEvidence }: Pick<Props, 'issue' | 'names' |
 }
 
 /** One distinct issue: what is wrong, how to fix it, where the reviewers stand, and the human's decision. */
-export function ReviewIssueCard({ issue, criteria, names, decision, readOnly, onDecide, onEvidence, onCriterion }: Props) {
+export function ReviewIssueCard({ issue, criteria, names, decision, readOnly, onDecide, onEvidence, onCriterion, flash = false }: Props) {
   const loc = locationOf(issue);
   const rowOf = new Map(criteria.map((r) => [r.id, r]));
   const titleId = `af-rv-issue-${issue.id}`;
   return (
-    <article className={'af-rv-issue ' + issue.group} data-issue={issue.id} aria-labelledby={titleId}>
+    <article className={'af-rv-issue ' + issue.group + (flash ? ' flash' : '')} data-issue={issue.id} aria-labelledby={titleId}>
       <div className="hd">
         <span className={'af-rv-badge ' + issue.group}>{GROUP_LABEL[issue.group]}</span>
         <h5 id={titleId}><span className="id">{issue.id}</span> {issue.title}</h5>

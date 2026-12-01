@@ -11,7 +11,7 @@ import { ReviewEvidenceSection } from './ReviewEvidenceSection.js';
 import { ReviewSendBack } from './ReviewSendBack.js';
 import { ReviewApprove } from './ReviewApprove.js';
 import { ConsensusDiscussion } from './ConsensusDiscussion.js';
-import { approveLabel, nextAction, remainingConcerns, revisionLines } from '../reviewConcerns.js';
+import { approveLabel, cardConcerns, nextActionHint, revisionLines } from '../reviewConcerns.js';
 import { NextAction } from './NextAction.js';
 import { I } from '../icons.js';
 
@@ -34,6 +34,9 @@ const GROUP_SUB: Record<ReviewGroup, string> = {
   fyi: 'Worth knowing, not blocking.',
 };
 
+/** A your-call row's current decision, shown on the verdict card's blocking list. */
+const DECIDED: Record<ReviewDecisions[string] & string | 'none', string> = { none: 'Undecided', must: 'Must fix', should: 'Should fix', dismiss: 'Dismissed' };
+
 type Filter = { kind: 'group'; group: ReviewGroup } | { kind: 'criterion'; id: string } | null;
 type Overlay = { kind: 'evidence'; issueId: string } | { kind: 'sendback' } | { kind: 'approve' } | null;
 
@@ -55,8 +58,18 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [diff, setDiff] = useState<{ key: string; parsed: ParsedDiff | null; error: string | null } | null>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
+  const [flashId, setFlashId] = useState<string | null>(null);
 
   useEffect(() => { setDecisions(defaultDecisions(brief)); setFilter(null); }, [signature]);
+
+  // A blocking-issue row jumps to its card (the filter cleared first, so the card is rendered).
+  useEffect(() => {
+    if (!flashId) return;
+    document.querySelector(`[data-issue="${CSS.escape(flashId)}"]`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    const t = setTimeout(() => setFlashId(null), 1600);
+    return () => clearTimeout(t);
+  }, [flashId]);
+  const jumpTo = (id: string) => { setFilter(null); setFlashId(id); };
 
   // The "What changed" row and the evidence panel read the task's existing diff — fetched once, again when the task changes.
   const branchLink = task.links.some((l) => l.kind === 'branch');
@@ -76,9 +89,17 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
   const blocking = brief?.headline === 'changes_needed' || brief?.headline === 'your_call';
   const label = approveLabel(task.stage, willDeliver);
   const revision = revisionLines(task);
-  const concerns = remainingConcerns(task, decisions);
-  const next = nextAction(task, willDeliver);
-  const summaryLine = task.resultSummary?.split('\n')[0]?.trim() || null;
+  const concerns = cardConcerns(task);
+  const hint = nextActionHint(task, willDeliver);
+  const blockingIssues = brief && !readOnly
+    ? [...brief.issues.filter((i) => i.group === 'must'), ...brief.issues.filter((i) => i.group === 'call')] : [];
+  const undecided = blockingIssues.filter((i) => i.group === 'call' && decisions[i.id] === undefined).length;
+  const meta = brief ? [
+    brief.reviewers.length ? [...names.values()].join(' + ') : null,
+    revision.line ?? (brief.headSha ? `commit ${brief.headSha.slice(0, 7)}` : null),
+    brief.counts.merged ? `${brief.counts.merged} duplicate${brief.counts.merged === 1 ? '' : 's'} merged` : null,
+    brief.counts.rejected === 0 && brief.reviewers.length > 1 ? '0 rejected' : null,
+  ].filter(Boolean).join(' · ') : revision.line;
   const fileCount = diff?.key === task.updatedAt ? diff.parsed?.files.length ?? null : null;
   const approveBlocked = task.stage === 'implementation' && task.submission?.freshness === 'stale';
 
@@ -107,9 +128,37 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
           <div className="tx">
             <span className="eyebrow">AI review</span>
             <h3 id="af-rv-verdict-title">{brief ? HEADLINE_TITLE[brief.headline] : 'No AI review yet'}</h3>
+            {(meta || (brief && brief.counts.rejected > 0)) && (
+              <div className="meta" title={brief?.reviewers.join(' + ')}>
+                {meta && <span aria-label="Review details">{meta}</span>}
+                {brief && brief.counts.rejected > 0 && (
+                  <details className="af-rv-rejected">
+                    <summary>{`${brief.counts.rejected} rejected`}</summary>
+                    <ul>{brief.rejected.map((r) => <li key={r.id}>{`${r.id} ${r.title} · raised by ${names.get(r.source) ?? r.source}`}</li>)}</ul>
+                  </details>
+                )}
+              </div>
+            )}
           </div>
         </div>
         {brief && <p className="sentence">{reviewSentence(brief)}</p>}
+        {blockingIssues.length > 0 && (
+          <ul className="af-rv-blocking" aria-label="Blocking issues">
+            {blockingIssues.map((i) => (
+              <li key={i.id} className={i.group}>
+                <button type="button" onClick={() => jumpTo(i.id)}>
+                  <span className={'af-rv-badge ' + i.group}>{GROUP_LABEL[i.group]}</span>
+                  <span className="id">{i.id}</span>
+                  <span className="title">{i.title}</span>
+                  {i.criteria && i.criteria.length > 0 && <span className="crit">{i.criteria.join(', ')}</span>}
+                  {i.group === 'call' && <span className="state">{DECIDED[decisions[i.id] ?? 'none']}</span>}
+                  <span className="go" aria-hidden="true">→</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {undecided > 0 && <p className="af-rv-progress" aria-live="polite">{`${undecided} ${undecided === 1 ? 'issue needs' : 'issues need'} your decision`}</p>}
         {brief && brief.issues.length > 0 && (
           <div className="pills" role="group" aria-label="Filter issues by group">
             {GROUPS.filter((g) => brief.counts[g] > 0).map((g) => {
@@ -123,42 +172,19 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
             })}
           </div>
         )}
-        {brief && (
-          <div className="meta" title={brief.reviewers.join(' + ')}>
-            {[
-              brief.counts.merged ? `${brief.counts.merged} duplicate${brief.counts.merged === 1 ? '' : 's'} merged` : null,
-              brief.counts.rejected === 0 && brief.reviewers.length > 1 ? '0 rejected' : null,
-              brief.headSha ? `commit ${brief.headSha.slice(0, 7)}` : null,
-              brief.reviewers.length ? [...names.values()].join(' + ') : null,
-            ].filter(Boolean).join(' · ')}
-            {brief.counts.rejected > 0 && (
-              <details className="af-rv-rejected">
-                <summary>{`${brief.counts.rejected} rejected`}</summary>
-                <ul>{brief.rejected.map((r) => <li key={r.id}>{`${r.id} ${r.title} · raised by ${names.get(r.source) ?? r.source}`}</li>)}</ul>
-              </details>
-            )}
-          </div>
-        )}
-        {revision.line && <p className="af-rv-revision">{revision.line}</p>}
         {concerns.length > 0 && (
-          <div className="af-rv-concerns">
-            <span className="eyebrow">Remaining concerns</span>
-            <ol aria-label="Remaining concerns">
-              {concerns.map((c) => <li key={c} className={c === revision.stale ? 'stale' : undefined}>{c}</li>)}
-            </ol>
-          </div>
+          <ul className="af-rv-callouts" aria-label="Concerns">
+            {concerns.map((c) => <li key={c} className={c === revision.stale ? 'stale' : undefined}>{c}</li>)}
+          </ul>
         )}
         {task.evidence && <ReviewEvidenceSection evidence={task.evidence} />}
-        <NextAction sentence={next} />
-        <div className="af-rv-changed" role="group" aria-label="What changed">
-          <span className="eyebrow">What changed</span>
-          {summaryLine && <span className="sum">{summaryLine}</span>}
-          {fileCount !== null && <span className="files">{`${fileCount} ${fileCount === 1 ? 'file' : 'files'}`}</span>}
-          <button type="button" className="af-rv-link" onClick={onOpenChanges}>Open changes</button>
-        </div>
         <div className="actions">
           {blocking ? <>{requestButton}{approveButton}</> : <>{approveButton}{requestButton}</>}
+          <button type="button" className="af-rv-link open" onClick={onOpenChanges}>
+            {fileCount !== null ? `Open changes · ${fileCount} ${fileCount === 1 ? 'file' : 'files'}` : 'Open changes'}
+          </button>
         </div>
+        <NextAction sentence={hint} />
         {approveError && <p className="af-rv-error" role="alert">{approveError}</p>}
       </section>
 
@@ -186,7 +212,7 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
                   <span className="sub">{GROUP_SUB[g]}</span>
                 </div>
                 {items.map((issue) => (
-                  <ReviewIssueCard key={issue.id} issue={issue} criteria={brief.criteria} names={names}
+                  <ReviewIssueCard key={issue.id} issue={issue} criteria={brief.criteria} names={names} flash={issue.id === flashId}
                     decision={decisions[issue.id]} readOnly={readOnly}
                     onDecide={(d) => setDecisions((prev) => ({ ...prev, [issue.id]: d }))}
                     onEvidence={() => setOverlay({ kind: 'evidence', issueId: issue.id })}
