@@ -116,6 +116,7 @@ export const taskMetricsSchema = z
     model: nonEmpty.optional(),
     tokensIn: z.number().int().nonnegative().optional(),
     tokensOut: z.number().int().nonnegative().optional(),
+    tokensCached: z.number().int().nonnegative().optional(),
     costUsd: z.number().nonnegative().optional(),
     reportedBy: nonEmpty.optional(),
     role: z.enum(AGENT_ROLES).optional(),

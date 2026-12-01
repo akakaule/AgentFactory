@@ -1,0 +1,216 @@
+/**
+ * The Antigravity ACP runner: a one-shot bridge that lets supervisors treat `agy` like any other
+ * headless CLI. It spawns `agy acp`, opens one session in `cwd` with the configured MCP servers,
+ * sets the mode / model / thought level, sends the prompt, answers permission requests without a
+ * human (board MCP tools allowed, everything else denied unless permissions are skipped), and prints
+ * NDJSON to stdout:
+ *
+ *   {type:'init', sessionId, model, effort, mode}
+ *   {type:'update', update}                       ACP session/update, minus command-list noise
+ *   {type:'permission', tool, decision}           'allow' | 'deny'
+ *   {type:'result', stopReason, model, effort, usage}  or  {type:'error', message}
+ *
+ * Exit code 0 only for a turn that ended `end_turn`. A hand-rolled JSON-RPC subset keeps core free
+ * of an ACP dependency. `src/bin/antigravityRunner.ts` is the process entry.
+ */
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { agyRunnerConfigSchema, AGY_EFFORT_ORDER, type AgyRunnerConfig } from './antigravity.js';
+
+export interface AgyRunIo {
+  env: NodeJS.ProcessEnv;
+  /** One NDJSON line (without the newline). */
+  write: (line: string) => void;
+  /** agy's own stderr, passed through for the session log. */
+  stderr: (text: string) => void;
+  writeFile: (path: string, text: string) => void;
+}
+
+/** Session/update kinds that are UI chatter, not transcript. */
+const NOISE = new Set(['available_commands_update', 'usage_update', 'session_info_update', 'current_mode_update', 'config_option_update']);
+
+interface SelectOption { value: string }
+interface ConfigOption { id: string; currentValue?: unknown; options?: unknown }
+interface PermissionOption { optionId: string; kind?: string }
+
+class RpcError extends Error {}
+
+const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+const optionValues = (o: ConfigOption | undefined): string[] =>
+  Array.isArray(o?.options) ? (o.options as SelectOption[]).map((x) => record(x)['value']).filter((v): v is string => typeof v === 'string') : [];
+
+/** The requested effort if offered, else the nearest lower offered level, else the lowest offered. */
+export function pickEffort(offered: readonly string[], requested: string): string | undefined {
+  if (offered.includes(requested)) return requested;
+  const rank = (v: string): number => (AGY_EFFORT_ORDER as readonly string[]).indexOf(v);
+  const want = rank(requested);
+  const lower = offered.filter((v) => rank(v) >= 0 && rank(v) <= want).sort((a, b) => rank(b) - rank(a));
+  return lower[0] ?? offered[0];
+}
+
+export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: AgyRunIo): Promise<number> {
+  const emit = (event: Record<string, unknown>): void => io.write(JSON.stringify(event));
+  let config: ReturnType<typeof agyRunnerConfigSchema.parse>;
+  try {
+    config = agyRunnerConfigSchema.parse(rawConfig);
+  } catch (err) {
+    emit({ type: 'error', message: `invalid runner config: ${(err as Error).message}` });
+    return 2;
+  }
+
+  const child = spawn(config.command, [...config.args, 'acp', ...(config.skipPermissions ? ['--dangerously-skip-permissions'] : [])], {
+    cwd: config.cwd, env: io.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+  });
+  child.stderr.on('data', (d: Buffer) => io.stderr(d.toString()));
+
+  let nextId = 1;
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  let closed: Error | null = null;
+  const fail = (err: Error): void => {
+    if (closed) return;
+    closed = err;
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+  };
+  child.on('error', (err) => fail(new Error(`could not start agy: ${err.message}`)));
+  child.on('exit', (code, signal) => fail(new Error(`agy exited (${signal ?? `code ${code ?? 'null'}`}) before the turn finished`)));
+  child.stdin.on('error', () => { /* agy gone: the exit handler reports it */ });
+
+  const send = (msg: Record<string, unknown>): void => {
+    if (!closed) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+  };
+  const request = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    if (closed) return Promise.reject(closed);
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      send({ id, method, params });
+    });
+  };
+
+  // The last agent message: chunks accumulate until a tool call starts a new message.
+  let message = '';
+  let lastMessage = '';
+  const endMessage = (): void => {
+    if (message.trim()) lastMessage = message;
+    message = '';
+  };
+  const allowTool = (name: string): boolean =>
+    config.skipPermissions === true || (!config.readOnly && config.allowMcpServers.some((s) => name.startsWith(`mcp_${s}_`)));
+
+  const onRequest = (id: unknown, method: string, params: Record<string, unknown>): void => {
+    if (method !== 'session/request_permission') {
+      send({ id, error: { code: -32601, message: `method not supported by the AgentFactory runner: ${method}` } });
+      return;
+    }
+    const call = record(params['toolCall']);
+    endMessage();
+    const tool = String(call['name'] ?? call['title'] ?? 'unknown');
+    const allowed = allowTool(tool);
+    const options = (Array.isArray(params['options']) ? params['options'] : []) as PermissionOption[];
+    const pick = (kinds: string[]): PermissionOption | undefined => kinds.map((k) => options.find((o) => o.kind === k)).find(Boolean);
+    const option = allowed ? pick(['allow_once', 'allow_always']) : pick(['reject_once', 'reject_always']);
+    emit({ type: 'permission', tool, decision: allowed ? 'allow' : 'deny' });
+    send({ id, result: { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } } });
+  };
+
+  const onUpdate = (update: Record<string, unknown>): void => {
+    const kind = update['sessionUpdate'];
+    if (kind === 'agent_message_chunk') {
+      const text = record(update['content'])['text'];
+      if (typeof text === 'string') message += text;
+    } else if (kind === 'tool_call') endMessage();
+    if (typeof kind === 'string' && NOISE.has(kind)) return;
+    emit({ type: 'update', update });
+  };
+
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    let msg: Record<string, unknown>;
+    try { msg = record(JSON.parse(line)); } catch { return; }
+    const method = msg['method'];
+    if (typeof method === 'string') {
+      if (msg['id'] !== undefined) onRequest(msg['id'], method, record(msg['params']));
+      else if (method === 'session/update') onUpdate(record(record(msg['params'])['update']));
+      return;
+    }
+    const p = typeof msg['id'] === 'number' ? pending.get(msg['id']) : undefined;
+    if (!p) return;
+    pending.delete(msg['id'] as number);
+    if (msg['error'] !== undefined) {
+      const e = record(msg['error']);
+      p.reject(new RpcError(String(e['message'] ?? 'request failed')));
+    } else p.resolve(msg['result']);
+  });
+
+  const stop = (): void => {
+    closed ??= new Error('runner finished');
+    child.stdin.end();
+    if (child.exitCode === null) child.kill();
+  };
+
+  try {
+    await request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: 'agentfactory', version: '1' },
+    });
+    const session = record(await request('session/new', {
+      cwd: config.cwd,
+      mcpServers: config.mcpServers.map((s) => ({
+        name: s.name, command: s.command, args: s.args,
+        env: s.envKeys.map((name) => ({ name, value: io.env[name] ?? '' })),
+      })),
+    }));
+    const sessionId = session['sessionId'];
+    if (typeof sessionId !== 'string') throw new Error('agy returned no session id');
+
+    if (config.mode) {
+      const modes = record(session['modes']);
+      const available = (Array.isArray(modes['availableModes']) ? modes['availableModes'] : []).map((m) => record(m)['id']);
+      if (!available.includes(config.mode)) throw new Error(`agy does not offer mode "${config.mode}"`);
+      if (modes['currentModeId'] !== config.mode) await request('session/set_mode', { sessionId, modeId: config.mode });
+    }
+
+    const configOptions = (Array.isArray(session['configOptions']) ? session['configOptions'] : []) as ConfigOption[];
+    const modelOption = configOptions.find((o) => o.id === 'model');
+    const levelOption = configOptions.find((o) => o.id === 'thought_level');
+    let model = typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : undefined;
+    let effort = typeof levelOption?.currentValue === 'string' ? levelOption.currentValue : undefined;
+    let fullModelId = false;
+    if (config.model && config.model !== model) {
+      const fullIds = (Array.isArray(record(session['models'])['availableModels']) ? record(session['models'])['availableModels'] as unknown[] : [])
+        .map((m) => record(m)['modelId']);
+      if (optionValues(modelOption).includes(config.model)) {
+        await request('session/set_config_option', { sessionId, configId: 'model', value: config.model });
+        model = config.model;
+      } else if (fullIds.includes(config.model)) {
+        // a full id (`gemini-4-neon-high`) already names the thought level
+        await request('session/set_model', { sessionId, modelId: config.model });
+        model = config.model;
+        fullModelId = true;
+      } else {
+        throw new Error(`agy does not offer model "${config.model}" (offered: ${[...optionValues(modelOption), ...fullIds].join(', ')})`);
+      }
+    }
+    if (config.effort && !fullModelId) {
+      const level = pickEffort(optionValues(levelOption), config.effort);
+      if (level && level !== effort) {
+        await request('session/set_config_option', { sessionId, configId: 'thought_level', value: level });
+        effort = level;
+      }
+    }
+
+    emit({ type: 'init', sessionId, model: model ?? null, effort: effort ?? null, mode: config.mode ?? null });
+    const result = record(await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] }));
+    const finalMessage = (message.trim() ? message : lastMessage).trim();
+    if (config.outputFile) io.writeFile(config.outputFile, finalMessage);
+    const stopReason = typeof result['stopReason'] === 'string' ? result['stopReason'] : 'unknown';
+    emit({ type: 'result', stopReason, model: model ?? null, effort: effort ?? null, usage: result['usage'] ?? null });
+    return stopReason === 'end_turn' ? 0 : 1;
+  } catch (err) {
+    emit({ type: 'error', message: (err as Error).message });
+    return 1;
+  } finally {
+    stop();
+  }
+}
