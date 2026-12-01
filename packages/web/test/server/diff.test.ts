@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
-import { initGitRepo, addBranchWithChange, cleanupRepo } from './helpers/gitFixtures.js';
+import { initGitRepo, addBranchWithChange, cleanupRepo, gitIn } from './helpers/gitFixtures.js';
 
 describe('GET /api/tasks/:key/diff', () => {
   let core: ReturnType<typeof openCore>;
@@ -94,6 +94,53 @@ describe('GET /api/tasks/:key/diff', () => {
     const task = submittedTask('fix', [{ kind: 'branch', label: 'task/AF-gone', url: 'http://example.com/b' }]);
 
     expect((await app.request(`/api/tasks/${task.key}/diff`)).status).toBe(404);
+  });
+
+  /** A repo whose `origin` (a local bare repo) holds `branch`, pushed and then deleted locally —
+   *  what a worker leaves behind once it pushed and removed its worktree + branch. */
+  const pushedAndDeletedLocally = (branch: string) => {
+    const dir = track(initGitRepo());
+    const origin = track(mkdtempSync(join(tmpdir(), 'af-origin-')));
+    gitIn(origin, 'init', '--bare', '-b', 'main');
+    gitIn(dir, 'remote', 'add', 'origin', origin);
+    gitIn(dir, 'push', '-q', 'origin', 'main');
+    addBranchWithChange(dir, branch, 'feature.txt', 'pushed work\n');
+    gitIn(dir, 'push', '-q', 'origin', branch);
+    gitIn(dir, 'branch', '-D', branch);
+    return dir;
+  };
+
+  it('a pushed branch whose local copy is gone diffs from origin', async () => {
+    const dir = pushedAndDeletedLocally('feature/AF-9-pushed');
+    core.createWorkspace({ name: 'pushed', repoPath: dir });
+    const task = submittedTask('pushed', [{ kind: 'branch', label: 'feature/AF-9-pushed', url: 'http://example.com/b' }]);
+
+    const res = await app.request(`/api/tasks/${task.key}/diff`);
+    expect(res.status).toBe(200);
+    const body = await res.json() as { branch: string; diff: string };
+    expect(body.branch).toBe('feature/AF-9-pushed');
+    expect(body.diff).toContain('+pushed work');
+  });
+
+  it('fetches the branch from origin when not even the remote-tracking ref is here', async () => {
+    const dir = pushedAndDeletedLocally('feature/AF-10-fetched');
+    gitIn(dir, 'update-ref', '-d', 'refs/remotes/origin/feature/AF-10-fetched');
+    core.createWorkspace({ name: 'fetched', repoPath: dir });
+    const task = submittedTask('fetched', [{ kind: 'branch', label: 'feature/AF-10-fetched', url: 'http://example.com/b' }]);
+
+    const res = await app.request(`/api/tasks/${task.key}/diff`);
+    expect(res.status).toBe(200);
+    expect((await res.json() as { diff: string }).diff).toContain('+pushed work');
+  });
+
+  it('a branch gone locally and on origin is still a 404', async () => {
+    const dir = pushedAndDeletedLocally('feature/AF-11-other');
+    core.createWorkspace({ name: 'gone', repoPath: dir });
+    const task = submittedTask('gone', [{ kind: 'branch', label: 'feature/AF-11-missing', url: 'http://example.com/b' }]);
+
+    const res = await app.request(`/api/tasks/${task.key}/diff`);
+    expect(res.status).toBe(404);
+    expect((await res.json() as { message: string }).message).toMatch(/feature\/AF-11-missing/);
   });
 
   it('workspace repoPath that is not a git repo → 422', async () => {
