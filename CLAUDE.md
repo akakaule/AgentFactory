@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-AgentFactory is a single-user local task board that serves as the **persistent state store + UI for an external agent loop**. The board never runs an agent itself — separate headless supervisors (`dispatcher`, `reviewer`) spawn `claude -p`/`codex` sessions that talk to the board over MCP, and a third supervisor (`watcher`) verifies delivery (PR merge with actual check results retained) over plain REST. The board owns lifecycle rules, state, and review; the agents do the work.
+AgentFactory is a single-user local task board that serves as the **persistent state store + UI for an external agent loop**. The board never runs an agent itself — separate headless supervisors (`dispatcher`, `reviewer`) spawn `claude -p`/`codex`/`agy` (Antigravity) sessions that talk to the board over MCP, and a third supervisor (`watcher`) verifies delivery (PR merge with actual check results retained) over plain REST. The board owns lifecycle rules, state, and review; the agents do the work.
 
 ## Commands
 
@@ -69,6 +69,35 @@ Model prices (`model_prices`, `core/src/modelPrices.ts`, Agents › Prices, huma
 are USD per 1M input/cached/output tokens. The OTLP receiver (`web/server/routes/otel.ts`) prices an event
 that arrives without a cost (Codex) on ingest, for the live feed and `task_metric`; Claude's own `cost_usd`
 always wins, and nothing is re-priced retroactively. Nothing stored reads as the built-in defaults.
+
+### Antigravity engine (`agy`)
+
+The third engine, `antigravity`, is Google Antigravity's CLI (Gemini 4 Neon/Carbon/Hydrogen). It is
+**off until enabled** in Agents › Engines: a missing `engine_settings` key reads as disabled, and a
+missing key from an older board reads as off in supervisors too. `agy -p` cannot take a per-session
+MCP server, so supervisors drive it over the Agent Client Protocol through a runner that core ships
+(`core/src/antigravityRunner.ts`, process entry `@agentfactory/core/antigravity-runner`). They spawn it
+like any CLI, with a JSON config file (`<key>-attempt-N.agy.json` / `<key>-review-N.agy.json` next to
+the logs) and the prompt on stdin.
+
+- **MCP env:** the board MCP env reaches the runner by key name only; the values come from the spawn
+  environment.
+- **Permissions:** board tools (`mcp_agentfactory_*`) are allowed and every other prompt is denied.
+  Reviews deny everything (`readOnly`).
+- **Denied calls:** agy ends a turn on a denied call without answering, so the runner nudges it to
+  continue, at most twice.
+- **Output:** the runner prints NDJSON (`init` / `update` / `permission` / `continue` / `result` /
+  `error`). That stream is the transcript (`parseTranscript(raw, 'antigravity')`), and the reviewer's
+  verdict comes from the runner's `outputFile`.
+- **Usage:** agy exports no OTel. Supervisors record usage from the `result` event as
+  `reportedBy: antigravity:<label>` with `tokensCached`, even when OTel is configured. `addTaskMetrics`
+  prices it from `model_prices` (enter Gemini rates under Agents › Prices).
+- **Finding agy:** `AGENTFACTORY_AGY_BIN` → `agy` on PATH → `%LOCALAPPDATA%\agy\bin\agy.exe`. The
+  installer does not add it to PATH.
+- **Workers:** `antigravityPermissionMode` defaults to `permissionMode`. `auto` lets agy run and retry
+  git commit/push itself. `antigravityArgs` takes `--model`/`--effort`. A model is an ACP option value
+  (`gemini-4-neon`) or a full `agy models` id (`gemini-4-neon-high`). An effort agy lacks falls back to
+  the nearest lower thought level.
 
 ### Lifecycle is the core invariant
 
