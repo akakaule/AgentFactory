@@ -6,7 +6,7 @@ import { boardSchema, otelConfigSchema, repoPathOverridesSchema, xorDbBoard } fr
  *  could otherwise only run via an explicit allow rule — a denied prompt blocks the task. */
 export const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'default', 'plan'] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
-export const WORKER_ENGINES = ['claude', 'codex'] as const;
+export const WORKER_ENGINES = ['claude', 'codex', 'antigravity'] as const;
 export type WorkerEngine = (typeof WORKER_ENGINES)[number];
 
 /**
@@ -54,6 +54,12 @@ export const baseConfigSchema = z.object({
   claudeArgs: z.array(z.string()).default([]),
   /** Codex-only global args; Claude flags are never forwarded to Codex. */
   codexArgs: z.array(z.string()).optional(),
+  /** Permission mode for Antigravity workers only; defaults to `permissionMode`. Maps onto agy's
+   *  ACP modes; `bypassPermissions` runs `agy acp --dangerously-skip-permissions`. Without it, the
+   *  runner allows the board's MCP tools and denies any other prompt agy's mode raises. */
+  antigravityPermissionMode: z.enum(PERMISSION_MODES).optional(),
+  /** Antigravity-only global profile args (`--model <id>`, `--effort <level>`), read by the runner config. */
+  antigravityArgs: z.array(z.string()).optional(),
   /** Unspecified stages retain Claude. */
   stageEngines: z.object({
     description: z.enum(WORKER_ENGINES).optional(),

@@ -7,6 +7,8 @@ export interface ParsedMetrics {
   model?: string;
   tokensIn?: number;
   tokensOut?: number;
+  /** The cached part of tokensIn, when the engine names it (Antigravity) — lets the board price it. */
+  tokensCached?: number;
   costUsd?: number;
   durationMs?: number;
 }

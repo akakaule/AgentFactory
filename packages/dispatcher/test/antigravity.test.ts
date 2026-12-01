@@ -1,0 +1,122 @@
+import { describe, it, expect } from 'vitest';
+import { Dispatcher } from '../src/dispatcher.js';
+import { parseConfig } from '../src/config.js';
+import { makeCore, makeDeps, makeFakeSpawn, seedQueuedStage } from './helpers.js';
+
+const ON = { enabled: true };
+const line = (e: unknown): string => JSON.stringify(e) + '\n';
+const RESULT = { type: 'result', stopReason: 'end_turn', model: 'gemini-4-neon', effort: 'high',
+  usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 400, cachedWriteTokens: 0, thoughtTokens: 5 } };
+
+function setup(configOverrides: Record<string, unknown> = {}) {
+  const core = makeCore();
+  core.setEngineSettings({ antigravity: ON });
+  const key = seedQueuedStage(core, 'ws', 'Implement', 'implementation');
+  const cfg = parseConfig({ db: ':memory:', workspaces: ['ws'], maxAttempts: 2, stageEngines: { implementation: 'antigravity' }, ...configOverrides });
+  const fake = makeFakeSpawn();
+  const written = new Map<string, string>();
+  const deps = {
+    ...makeDeps(core, fake.spawn, { writeMcp: (path: string, contents: string) => void written.set(path, contents) }),
+    resolveAgy: () => 'C:\\agy\\agy.exe',
+    agyRunner: { command: 'node', args: ['/abs/core/dist/bin/antigravityRunner.js'] },
+  };
+  const dispatcher = new Dispatcher(cfg, deps);
+  const runnerConfig = (i = 0): Record<string, unknown> => {
+    const args = fake.calls[i]!.req.args;
+    return JSON.parse(written.get(args[args.indexOf('--config') + 1]!)!) as Record<string, unknown>;
+  };
+  return { core, key, fake, dispatcher, runnerConfig };
+}
+
+describe('Antigravity worker engine', () => {
+  it('accepts the engine and its permission-mode override in the config', () => {
+    const cfg = parseConfig({ db: 'x', stageEngines: { implementation: 'antigravity' }, antigravityPermissionMode: 'bypassPermissions' });
+    expect(cfg.stageEngines?.implementation).toBe('antigravity');
+    expect(cfg.antigravityPermissionMode).toBe('bypassPermissions');
+    expect(() => parseConfig({ db: 'x', antigravityPermissionMode: 'yolo' })).toThrow();
+  });
+
+  it('spawns the ACP runner with a config file that names env keys, never secret values', async () => {
+    const { core, key, fake, dispatcher, runnerConfig } = setup({ permissionMode: 'auto' });
+    core.setAgentModels({ global: { stages: { implementation: { engine: 'antigravity', model: 'gemini-4-neon', effort: 'xhigh' } } }, workspaces: {} });
+    await dispatcher.tick();
+    const req = fake.calls[0]!.req;
+    expect(req.command).toBe('node');
+    expect(req.args.slice(0, 2)).toEqual(['/abs/core/dist/bin/antigravityRunner.js', '--config']);
+    expect(req).toHaveProperty('stdin', expect.stringContaining('get_next_task'));
+    expect(req.env['AGENTFACTORY_TASK_KEY']).toBe(key);
+    const config = runnerConfig();
+    expect(config).toMatchObject({
+      command: 'C:\\agy\\agy.exe', mode: 'auto', model: 'gemini-4-neon', effort: 'xhigh',
+      allowMcpServers: ['agentfactory'],
+      mcpServers: [{ name: 'agentfactory', command: 'node', args: ['/abs/mcp/dist/index.js'] }],
+    });
+    expect(config['skipPermissions']).toBeFalsy();
+    const envKeys = (config['mcpServers'] as { envKeys: string[] }[])[0]!.envKeys;
+    expect(envKeys).toEqual(expect.arrayContaining(['AGENTFACTORY_TASK_KEY', 'AGENTFACTORY_TOKEN', 'AGENTFACTORY_WORKER', 'AGENTFACTORY_EXECUTION_ID']));
+    expect(JSON.stringify(config)).not.toContain(key);
+    dispatcher.stop();
+  });
+
+  it('antigravityPermissionMode overrides permissionMode for Antigravity workers', async () => {
+    const { fake, dispatcher, runnerConfig } = setup({ permissionMode: 'acceptEdits', antigravityPermissionMode: 'bypassPermissions' });
+    await dispatcher.tick();
+    expect(fake.calls).toHaveLength(1);
+    expect(runnerConfig()).toMatchObject({ mode: 'auto', skipPermissions: true });
+    dispatcher.stop();
+  });
+
+  it('stays off until enabled on the board: the stage falls back to Claude', async () => {
+    const core = makeCore();
+    seedQueuedStage(core, 'ws', 'Implement', 'implementation');
+    const fake = makeFakeSpawn();
+    const dispatcher = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'], stageEngines: { implementation: 'antigravity' } }), makeDeps(core, fake.spawn));
+    await dispatcher.tick();
+    expect(fake.calls[0]!.req.command).toBe('claude.exe');
+    dispatcher.stop();
+  });
+
+  it('bounds runner failures before claim, even on exit zero', async () => {
+    const { core, key, fake, dispatcher } = setup();
+    await dispatcher.tick();
+    for (let i = 0; i < 2; i++) {
+      fake.calls[i]!.child.emitStdout(line({ type: 'error', message: 'agy does not offer model "x"' }));
+      await fake.calls[i]!.child.exit(0);
+      await dispatcher.tick();
+    }
+    expect(fake.calls).toHaveLength(2);
+    expect(core.getTask(key).failure).toMatchObject({ skipListed: true, attempt: 2 });
+    dispatcher.stop();
+  });
+
+  it('treats a denied permission before claim as a denial', async () => {
+    const { core, key, fake, dispatcher } = setup();
+    await dispatcher.tick();
+    fake.calls[0]!.child.emitStdout(line({ type: 'permission', tool: 'mcp_other_tool', decision: 'deny' }));
+    fake.calls[0]!.child.emitStdout(line(RESULT));
+    await fake.calls[0]!.child.exit(0);
+    expect(core.getTask(key).failure).toMatchObject({ reason: 'permission_denied', detail: expect.stringContaining('mcp_other_tool') });
+    dispatcher.stop();
+  });
+
+  it('records usage (even with OTel configured) and the transcript on submission', async () => {
+    const { core, key, fake, dispatcher } = setup({ otel: { endpoint: 'http://localhost:8787/v1/logs' } });
+    core.setModelPrices({ 'gemini-4-neon': { input: 2, cachedInput: 0.5, output: 10 } });
+    await dispatcher.tick();
+    const worker = fake.calls[0]!.req.env['AGENTFACTORY_WORKER']!;
+    core.claimNextTask({ taskKey: key, stage: 'implementation', claimedBy: worker });
+    fake.calls[0]!.child.emitStdout(line({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Implemented' } } }));
+    fake.calls[0]!.child.emitStdout(line(RESULT));
+    core.submitResult(key, { summary: 'Done' });
+    await fake.calls[0]!.child.exit(0);
+    const task = core.getTask(key);
+    expect(task.status).toBe('in_review');
+    expect(task.metrics.tokenBreakdown).toEqual([
+      expect.objectContaining({ role: 'worker', agent: 'antigravity', model: 'gemini-4-neon', tokensIn: 1400, tokensOut: 50 }),
+    ]);
+    // 600 * 2 + 400 * 0.5 + 50 * 10 per 1M
+    expect(task.metrics.costUsd).toBeCloseTo(0.0019);
+    expect(core.getTranscript(key)).toMatchObject({ engine: 'antigravity', state: 'final', blocks: [expect.objectContaining({ text: 'Implemented' })] });
+    dispatcher.stop();
+  });
+});

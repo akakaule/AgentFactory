@@ -1,11 +1,13 @@
 import { buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost } from '@agentfactory/core';
 import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
+import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
+import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
 import type { DispatcherDeps, SpawnedChild, LogWriter, RetryReservationLike, ExecutionLike } from './types.js';
 import { buildWorkerPrompt, buildMcpConfig, buildSpawnArgs } from './claude.js';
 import { parseCliMetrics, hasMetrics, parsePermissionDenials, type ParsedMetrics } from './metrics.js';
 import { buildCodexArgs, parseCodexMetrics, codexFailed } from './codex.js';
+import { buildAgyRunnerConfig } from './antigravity.js';
 
 /** Live state for one spawned worker session. */
 interface Session {
@@ -173,7 +175,8 @@ export class Dispatcher {
   /** Board engine toggles, read once per tick. A failed read keeps the previous tick's answer. */
   private async refreshEngineSettings(): Promise<void> {
     try {
-      this.engineSettings = await this.deps.core.getEngineSettings();
+      // normalized: a board older than an engine omits its key (a missing engine reads as its default)
+      this.engineSettings = normalizeEngineSettings(await this.deps.core.getEngineSettings());
     } catch (err) {
       this.console.warn(`[dispatcher] could not read engine settings; keeping previous: ${(err as Error).message}`);
     }
@@ -196,7 +199,7 @@ export class Dispatcher {
     const stages: NonNullable<ReportedRoles['stages']> = {};
     for (const stage of ['description', 'plan', 'implementation'] as const) {
       const engine = this.config.stageEngines?.[stage] ?? 'claude';
-      const globalArgs = engine === 'codex' ? (this.config.codexArgs ?? []) : this.config.claudeArgs;
+      const globalArgs = this.engineGlobalArgs(engine);
       stages[stage] = profileFromArgs(engine, globalArgs, this.config.stageArgs?.[stage] ?? []);
     }
     try {
@@ -489,13 +492,13 @@ export class Dispatcher {
     for (const s of this.running.values()) {
       if (s.settled) continue;
       try {
-        if (s.engine === 'codex') {
+        if (s.engine === 'codex' || s.engine === 'antigravity') {
           const claimed = await this.findClaimed(s);
           if (claimed && s.stdout.length > s.transcriptOffset) {
             const end = s.stdout.lastIndexOf('\n') + 1;
             if (end > s.transcriptOffset) {
               await this.deps.core.appendTranscript(claimed.key, {
-                chunk: s.stdout.slice(s.transcriptOffset, end), attempt: s.attempt, sessionId: s.sessionId, engine: 'codex',
+                chunk: s.stdout.slice(s.transcriptOffset, end), attempt: s.attempt, sessionId: s.sessionId, engine: s.engine,
                 ...(s.executionId ? { executionId: s.executionId } : {}),
               });
               s.transcriptOffset = end;
@@ -526,9 +529,9 @@ export class Dispatcher {
   /** Persist a session's full transcript at exit so it survives worktree prune + ~/.claude GC. */
   private async persistTranscript(session: Session, key: string): Promise<void> {
     try {
-      if (session.engine === 'codex') {
+      if (session.engine === 'codex' || session.engine === 'antigravity') {
         if (session.stdout.trim()) await this.deps.core.saveTranscript(key, {
-          raw: session.stdout, attempt: session.attempt, sessionId: session.sessionId, engine: 'codex',
+          raw: session.stdout, attempt: session.attempt, sessionId: session.sessionId, engine: session.engine,
           ...(session.executionId ? { executionId: session.executionId } : {}),
         });
         return;
@@ -670,6 +673,13 @@ export class Dispatcher {
     return [...this.config.claudeArgs, ...stageArgs];
   }
 
+  /** An engine's global args from the config file (each engine only ever sees its own). */
+  private engineGlobalArgs(engine: WorkerEngine): string[] {
+    return engine === 'codex' ? (this.config.codexArgs ?? [])
+      : engine === 'antigravity' ? (this.config.antigravityArgs ?? [])
+      : this.config.claudeArgs;
+  }
+
   /** Spawn one session; returns false (no slot consumed) if the workspace can't be launched. */
   private async spawnSession(workspace: string, key: string, stage: Stage, reservation: LaunchReservation): Promise<boolean> {
     const attempt = reservation.attempt;
@@ -692,9 +702,23 @@ export class Dispatcher {
     const stageArgs = engine !== configured ? [] : profile ? modelProfileArgs(profile) : (this.config.stageArgs?.[stage] ?? []);
     if (engine !== configured) this.console.log(`[dispatcher] ${key}: ${configured} is disabled on the board; falling back to ${engine} for ${stage}`);
     const codexCommand = engine === 'codex' ? this.deps.resolveCodex() : null;
+    let agy: string | null = null;
+    if (engine === 'antigravity') {
+      if (!this.deps.resolveAgy || !this.deps.agyRunner) {
+        this.console.warn(`[dispatcher] ${key}: Antigravity is not wired into this dispatcher; not spawning`);
+        return false;
+      }
+      try {
+        agy = this.deps.resolveAgy();
+      } catch (err) {
+        this.console.warn(`[dispatcher] ${key}: ${(err as Error).message}; not spawning`);
+        return false;
+      }
+    }
     const label = `${workspace}#${key}-a${attempt}`;
     const logPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.log`;
     const mcpConfigPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.mcp.json`;
+    const agyConfigPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.agy.json`;
     const logWriter = this.deps.openLog(logPath);
 
     // ALL backend keys are written every time, the unused ones as '' (the MCP entry treats
@@ -756,7 +780,15 @@ export class Dispatcher {
       }
     }
 
-    const args = engine === 'codex' ? buildCodexArgs({
+    if (agy !== null) {
+      // the runner reads every MCP env value from its own (spawn) env by key, so the file holds no secret
+      this.deps.writeMcp(agyConfigPath, JSON.stringify(buildAgyRunnerConfig({
+        agy, cwd, mcp: this.deps.mcp, mcpEnvKeys: Object.keys(mcpEnv),
+        permissionMode: this.config.antigravityPermissionMode ?? this.config.permissionMode,
+        profileArgs: [...(this.config.antigravityArgs ?? []), ...stageArgs],
+      }), null, 2));
+    }
+    const args = agy !== null ? [...this.deps.agyRunner!.args, '--config', agyConfigPath] : engine === 'codex' ? buildCodexArgs({
       mcp: this.deps.mcp, mcpEnv, permissionMode: this.config.codexPermissionMode ?? this.config.permissionMode,
       codexArgs: [...(this.config.codexArgs ?? []), ...stageArgs],
       otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
@@ -771,8 +803,9 @@ export class Dispatcher {
     });
 
     const child = this.deps.spawn({
-      command: codexCommand?.command ?? this.resolveCommand(), args: [...(codexCommand?.args ?? []), ...args], cwd, env,
-      ...(engine === 'codex' ? { stdin: [systemPrompt, this.prompt].filter(Boolean).join('\n\n') } : {}),
+      command: agy !== null ? this.deps.agyRunner!.command : codexCommand?.command ?? this.resolveCommand(),
+      args: [...(codexCommand?.args ?? []), ...args], cwd, env,
+      ...(engine !== 'claude' ? { stdin: [systemPrompt, this.prompt].filter(Boolean).join('\n\n') } : {}),
     });
     const session: Session = {
       engine,
@@ -847,7 +880,9 @@ export class Dispatcher {
     session.logWriter.end();
 
     const claimed = await this.findClaimed(session);
-    const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout) : parseCliMetrics(session.stdout);
+    const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout)
+      : session.engine === 'antigravity' ? parseAgyMetrics(session.stdout)
+      : parseCliMetrics(session.stdout);
 
     // Persist the whole transcript before anything else — covers success, crash, timeout, and the
     // unclaimed-denial path equally, so a stranded/failed task stays reviewable post-mortem.
@@ -861,7 +896,7 @@ export class Dispatcher {
       : !claimed && (session.humanCancelled || (await this.tryGetTask(session.predictedKey))?.status === 'cancelled') ? session.claimedKey ?? session.predictedKey
       : null;
     if (cancelledKey) {
-      if (!this.config.otel && hasMetrics(metrics)) await this.recordMetrics(cancelledKey, session.label, metrics, session.executionId);
+      if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(cancelledKey, session, metrics);
       if (session.reservationId) {
         try {
           await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'task cancelled by a human' });
@@ -882,13 +917,18 @@ export class Dispatcher {
       // The session never claimed: empty queue, a lost race, a permission denial,
       // or a crash before claim. A denial is a misconfiguration — respawning would
       // burn a session per poll forever, so it consumes an attempt like a crash.
-      const denials = parsePermissionDenials(session.stdout);
+      const denials = session.engine === 'antigravity' ? agyPermissionDenials(session.stdout) : parsePermissionDenials(session.stdout);
       if (denials.length > 0) {
         await this.recordDenial(session, denials);
       } else if (session.engine === 'codex' && (code !== 0 || codexFailed(session.stdout) || session.timedOut)) {
         // A Codex startup/model/MCP failure must not spawn forever without a claim.
         // Reuse the existing bounded pre-claim failure path.
-        await this.recordUnclaimedCodexFailure(session);
+        await this.recordUnclaimedFailure(session, 'Codex exited before claiming its task; inspect the worker log', 'codex exited before claiming');
+      } else if (session.engine === 'antigravity' && (code !== 0 || agyFailed(session.stdout) || session.timedOut)) {
+        // Same bound for an agy/runner failure (not logged in, unknown model, ACP error).
+        const error = agyError(session.stdout);
+        await this.recordUnclaimedFailure(session,
+          `Antigravity exited before claiming its task${error ? `: ${error}` : ''}; inspect the worker log`, 'antigravity exited before claiming');
       } else if (code !== 0) {
         this.console.warn(`[dispatcher] ${session.label} exited (code ${code ?? 'null'}) without claiming a task`);
       } else {
@@ -927,7 +967,7 @@ export class Dispatcher {
     }
 
     // OTel (when configured) owns token capture — skip the stdout parse to avoid double-counting.
-    if (!this.config.otel && hasMetrics(metrics)) await this.recordMetrics(claimed.key, session.label, metrics, session.executionId);
+    if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(claimed.key, session, metrics);
 
     // the process exited: end its live session. submit_result already ended it on success;
     // this also clears a crashed in_progress session the agent never got to end before dying.
@@ -948,7 +988,7 @@ export class Dispatcher {
     }
   }
 
-  private async recordUnclaimedCodexFailure(session: Session): Promise<void> {
+  private async recordUnclaimedFailure(session: Session, detail: string, reason: string): Promise<void> {
     const task = await this.deps.core.getTask(session.predictedKey);
     if (task.status !== 'queued') { // another worker already took/settled it
       await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'task already advanced' });
@@ -956,11 +996,11 @@ export class Dispatcher {
     }
     await this.deps.core.addComment(task.key, { actor: 'agent', body: buildFailureComment({
       source: 'dispatcher', reason: session.timedOut ? 'timeout' : 'crashed',
-      detail: 'Codex exited before claiming its task; inspect the worker log',
+      detail,
       attempt: session.attempt, maxAttempts: session.maxAttempts,
       body: session.logTail,
     }), ...(session.executionId ? { executionId: session.executionId } : {}) });
-    await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: 'codex exited before claiming' });
+    await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason });
     if (session.attempt >= session.maxAttempts) this.skipList(task.key);
   }
 
@@ -1003,12 +1043,20 @@ export class Dispatcher {
     return undefined;
   }
 
-  private async recordMetrics(key: string, label: string, m: ParsedMetrics, executionId: string | null): Promise<void> {
-    const input: AddTaskMetricsInput & { executionId?: string } = { reportedBy: label, role: 'worker' };
+  /** OTel carries Claude/Codex usage when configured; agy exports none, so its runner result always counts. */
+  private recordsOwnMetrics(session: Session): boolean {
+    return !this.config.otel || session.engine === 'antigravity';
+  }
+
+  private async recordMetrics(key: string, session: Session, m: ParsedMetrics): Promise<void> {
+    const executionId = session.executionId;
+    const reportedBy = session.engine === 'antigravity' ? `${ANTIGRAVITY_REPORTER_PREFIX}${session.label}` : session.label;
+    const input: AddTaskMetricsInput & { executionId?: string } = { reportedBy, role: 'worker' };
     if (executionId) input.executionId = executionId;
     if (m.model !== undefined) input.model = m.model;
     if (m.tokensIn !== undefined) input.tokensIn = m.tokensIn;
     if (m.tokensOut !== undefined) input.tokensOut = m.tokensOut;
+    if (m.tokensCached !== undefined) input.tokensCached = m.tokensCached;
     if (m.costUsd !== undefined) input.costUsd = m.costUsd;
     try {
       await this.deps.core.addTaskMetrics(key, input);

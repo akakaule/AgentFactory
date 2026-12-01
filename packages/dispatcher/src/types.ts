@@ -110,6 +110,10 @@ export interface DispatcherDeps {
   /** Resolves the `claude` CLI command (cached after first call). */
   resolveClaude: () => string;
   resolveCodex: () => { command: string; args: string[] };
+  /** Resolves the `agy` executable for Antigravity workers (resolveAgyCommand). */
+  resolveAgy?: () => string;
+  /** How to launch the Antigravity ACP runner (`node <core>/dist/bin/antigravityRunner.js`). */
+  agyRunner?: McpServerSpec;
   /** The agentfactory MCP server launch spec, inlined into each session's --mcp-config. */
   mcp: McpServerSpec;
   /** Opens a per-session log file. */
