@@ -50,7 +50,7 @@ export function ReviewEvidenceSection({ evidence }: { evidence: EvidenceItem[] }
   return (
     <section className="af-rv-evidence" aria-label="Evidence">
       <p className={'status ' + tone} aria-label="Verification status">
-        <span className="ic" aria-hidden="true">{TONE_ICON[tone]({ width: 14, height: 14 })}</span>{text}
+        <span className="mark" aria-hidden="true">{TONE_ICON[tone]({ width: 14, height: 14 })}</span>{text}
       </p>
       {rest.length > 0 && (
         <details className="history">

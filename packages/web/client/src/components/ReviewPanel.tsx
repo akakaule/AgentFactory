@@ -159,7 +159,7 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
           </ul>
         )}
         {undecided > 0 && <p className="af-rv-progress" aria-live="polite">{`${undecided} ${undecided === 1 ? 'issue needs' : 'issues need'} your decision`}</p>}
-        {brief && brief.issues.length > 0 && (
+        {brief && GROUPS.filter((g) => brief.counts[g] > 0).length > 1 && (
           <div className="pills" role="group" aria-label="Filter issues by group">
             {GROUPS.filter((g) => brief.counts[g] > 0).map((g) => {
               const on = filter?.kind === 'group' && filter.group === g;

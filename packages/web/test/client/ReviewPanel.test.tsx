@@ -76,6 +76,12 @@ describe('ReviewPanel — verdict card', () => {
     expect(screen.queryByText('2 must-fix issues')).toBeNull();
   });
 
+  it('offers group filters only when there is more than one group to filter', () => {
+    const b = task().reviewBrief!;
+    renderPanel({ reviewBrief: { ...b, counts: { ...b.counts, call: 0, should: 0, fyi: 0 }, issues: b.issues.filter((i) => i.group === 'must') } });
+    expect(screen.queryByRole('group', { name: 'Filter issues by group' })).toBeNull();
+  });
+
   it('a blocking issue jumps to its card, clearing a filter that hides it', async () => {
     const { user } = renderPanel();
     const brief = task().reviewBrief!;

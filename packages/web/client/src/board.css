@@ -1094,7 +1094,7 @@ a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%,
 .af-rv-evidence .status { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-size: 13.5px; font-weight: 600; color: var(--tone, var(--ink-2)); }
 .af-rv-evidence .status.passed { --tone: var(--st-done); } .af-rv-evidence .status.failed { --tone: var(--st-blocked); }
 .af-rv-evidence .status.stale { --tone: var(--st-progress); } .af-rv-evidence .status.unverified { --tone: var(--ink-2); }
-.af-rv-evidence .status .ic { display: inline-flex; }
+.af-rv-evidence .status .mark { display: inline-flex; }
 .af-rv-evidence .history { font-size: 13px; color: var(--ink-2); }
 .af-rv-evidence .history summary { cursor: pointer; color: var(--accent-2); }
 .af-rv-evidence .history ul { margin: 6px 0 0; padding-left: 18px; }
