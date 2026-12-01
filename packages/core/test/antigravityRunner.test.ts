@@ -65,7 +65,7 @@ describe('Antigravity ACP runner', () => {
 
   it('read-only mode denies even the MCP tools', async () => {
     await run({ readOnly: true, allowMcpServers: ['agentfactory'] });
-    expect(agentLog().filter((e) => 'permission' in e).map((e) => (e['outcome'] as { optionId: string }).optionId)).toEqual(['deny', 'deny']);
+    expect(agentLog().filter((e) => 'permission' in e).map((e) => (e['outcome'] as { optionId: string }).optionId)).toEqual(['deny']);
   });
 
   it('allows every request under skipPermissions and passes the flag to agy', async () => {
@@ -98,7 +98,7 @@ describe('Antigravity ACP runner', () => {
   });
 
   it('streams updates without command-list noise and ends with usage', async () => {
-    const { events } = await run({});
+    const { events } = await run({ skipPermissions: true });
     expect(events[0]).toMatchObject({ type: 'init', sessionId: 'S1', model: 'gemini-4-neon' });
     const kinds = events.filter((e) => e['type'] === 'update').map((e) => (e['update'] as { sessionUpdate: string }).sessionUpdate);
     expect(kinds).not.toContain('available_commands_update');
@@ -107,6 +107,26 @@ describe('Antigravity ACP runner', () => {
       type: 'result', stopReason: 'end_turn', model: 'gemini-4-neon', effort: 'high',
       usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 400, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 1450 },
     });
+  });
+
+  it('continues a turn that a denial ended without an answer, summing usage across turns', async () => {
+    const out = join(dir, 'verdict.txt');
+    const { code, events, files } = await run({ allowMcpServers: ['agentfactory'], outputFile: out });
+    expect(code).toBe(0);
+    const prompts = agentLog().filter((e) => 'promptText' in e).map((e) => String(e['promptText']));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('denied');
+    expect(events.filter((e) => e['type'] === 'continue')).toEqual([{ type: 'continue', reason: 'permission denied: run_command' }]);
+    expect(events.at(-1)).toMatchObject({ type: 'result', stopReason: 'end_turn', continuations: 1,
+      usage: { inputTokens: 2000, outputTokens: 100, cachedReadTokens: 800, cachedWriteTokens: 0, thoughtTokens: 20, totalTokens: 2900 } });
+    expect(files.get(out)).toBe('Final answer: done.');
+  });
+
+  it('stops continuing after two nudges when every turn hits a denial', async () => {
+    const { code, events } = await run({}, 'always-deny');
+    expect(code).toBe(0);
+    expect(agentLog().filter((e) => 'promptText' in e)).toHaveLength(3);
+    expect(events.at(-1)).toMatchObject({ type: 'result', continuations: 2 });
   });
 
   it('writes the last agent message to outputFile', async () => {
@@ -121,7 +141,7 @@ describe('Antigravity ACP runner', () => {
   });
 
   it('exits non-zero on a refusal, an RPC error and an agent crash', async () => {
-    expect((await run({}, 'refuse')).code).not.toBe(0);
+    expect((await run({ skipPermissions: true }, 'refuse')).code).not.toBe(0);
     const rpc = await run({}, 'rpc-error');
     expect(rpc.code).not.toBe(0);
     expect(rpc.events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('model quota exhausted') });

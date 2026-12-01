@@ -21,26 +21,39 @@ const permission = (id, name, rawInput) => (notify(toolCall(id, name, rawInput))
   options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
 }));
 
+const USAGE = { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 400, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 1450 };
+const denied = (r) => r?.outcome?.optionId === 'deny';
+let prompts = 0;
+
+// Like real agy: a denied permission ends the turn at once, with no further message.
 async function prompt(id, params) {
+  prompts++;
+  log({ promptText: params.prompt?.[0]?.text });
   if (scenario === 'crash') { process.exit(3); }
   if (scenario === 'rpc-error') { send({ id, error: { code: -32000, message: 'model quota exhausted' } }); return; }
+  const endTurn = (stopReason = 'end_turn') => send({ id, result: { stopReason, usage: USAGE } });
+  if (prompts > 1 && scenario !== 'always-deny') {
+    // a continuation after a denial: the agent finishes without the denied tool
+    notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final answer: done.' } });
+    return endTurn();
+  }
   notify({ sessionUpdate: 'available_commands_update', availableCommands: [] });
   notify({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking it over' } });
   notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me ' } });
   notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'look.' } });
-  const mcp = await permission('c1', 'mcp_agentfactory_list_tasks', { status: 'queued' });
+  const mcp = await permission(`c1-${prompts}`, 'mcp_agentfactory_list_tasks', { status: 'queued' });
   log({ permission: 'mcp_agentfactory_list_tasks', outcome: mcp.outcome });
-  notify({ ...toolCall('c1', 'mcp_agentfactory_list_tasks', { status: 'queued' }), sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: '[]', content: [{ type: 'content', content: { type: 'text', text: '[]' } }] });
-  const cmd = await permission('c2', 'run_command', { CommandLine: 'git push origin HEAD' });
+  if (denied(mcp)) return endTurn();
+  notify({ ...toolCall(`c1-${prompts}`, 'mcp_agentfactory_list_tasks', { status: 'queued' }), sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: '[]', content: [{ type: 'content', content: { type: 'text', text: '[]' } }] });
+  const cmd = await permission(`c2-${prompts}`, 'run_command', { CommandLine: 'git push origin HEAD' });
   log({ permission: 'run_command', outcome: cmd.outcome });
-  notify({ ...toolCall('c2', 'run_command', { CommandLine: 'git push origin HEAD' }), sessionUpdate: 'tool_call_update', status: 'failed' });
+  if (denied(cmd)) {
+    notify({ ...toolCall(`c2-${prompts}`, 'run_command', { CommandLine: 'git push origin HEAD' }), sessionUpdate: 'tool_call_update', status: 'failed' });
+    return endTurn();
+  }
   notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final answer: ' } });
   notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done.' } });
-  log({ promptText: params.prompt?.[0]?.text });
-  send({ id, result: {
-    stopReason: scenario === 'refuse' ? 'refusal' : 'end_turn',
-    usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 400, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 1450 },
-  } });
+  endTurn(scenario === 'refuse' ? 'refusal' : 'end_turn');
 }
 
 createInterface({ input: process.stdin }).on('line', (line) => {

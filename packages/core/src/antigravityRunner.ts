@@ -35,6 +35,23 @@ interface PermissionOption { optionId: string; kind?: string }
 
 class RpcError extends Error {}
 
+/** Follow-up prompts after a turn a denial ended unanswered, per run. */
+const MAX_CONTINUATIONS = 2;
+
+const continuationPrompt = (tool: string): string =>
+  `The ${tool} call was denied by the AgentFactory supervisor's permission policy and will not be approved ` +
+  `in this session; do not retry it. Continue the task without it and finish with your final answer.`;
+
+/** Sum two ACP usage objects field by field (numeric fields only). */
+function addUsage(total: Record<string, number> | null, next: unknown): Record<string, number> | null {
+  if (!next || typeof next !== 'object') return total;
+  const out: Record<string, number> = { ...(total ?? {}) };
+  for (const [k, v] of Object.entries(next as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = (out[k] ?? 0) + v;
+  }
+  return out;
+}
+
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const optionValues = (o: ConfigOption | undefined): string[] =>
   Array.isArray(o?.options) ? (o.options as SelectOption[]).map((x) => record(x)['value']).filter((v): v is string => typeof v === 'string') : [];
@@ -95,6 +112,8 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     if (message.trim()) lastMessage = message;
     message = '';
   };
+  /** The tool denied most recently in the current turn (agy ends a turn on a denial, unanswered). */
+  let lastDenied: string | null = null;
   const allowTool = (name: string): boolean =>
     config.skipPermissions === true || (!config.readOnly && config.allowMcpServers.some((s) => name.startsWith(`mcp_${s}_`)));
 
@@ -110,6 +129,7 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     const options = (Array.isArray(params['options']) ? params['options'] : []) as PermissionOption[];
     const pick = (kinds: string[]): PermissionOption | undefined => kinds.map((k) => options.find((o) => o.kind === k)).find(Boolean);
     const option = allowed ? pick(['allow_once', 'allow_always']) : pick(['reject_once', 'reject_always']);
+    if (!allowed) lastDenied = tool;
     emit({ type: 'permission', tool, decision: allowed ? 'allow' : 'deny' });
     send({ id, result: { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } } });
   };
@@ -201,11 +221,27 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     }
 
     emit({ type: 'init', sessionId, model: model ?? null, effort: effort ?? null, mode: config.mode ?? null });
-    const result = record(await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] }));
+    // agy ends the turn on a denied permission without answering; nobody is there to approve, so
+    // tell it the call will not be approved and let it finish without it (bounded).
+    let text = prompt;
+    let continuations = 0;
+    let usage: Record<string, number> | null = null;
+    let stopReason: string;
+    for (;;) {
+      lastDenied = null;
+      const result = record(await request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }));
+      usage = addUsage(usage, result['usage']);
+      stopReason = typeof result['stopReason'] === 'string' ? result['stopReason'] : 'unknown';
+      if (stopReason !== 'end_turn' || lastDenied === null || message.trim() || continuations >= MAX_CONTINUATIONS) break;
+      continuations++;
+      emit({ type: 'continue', reason: `permission denied: ${lastDenied}` });
+      lastMessage = '';
+      text = continuationPrompt(lastDenied);
+    }
     const finalMessage = (message.trim() ? message : lastMessage).trim();
     if (config.outputFile) io.writeFile(config.outputFile, finalMessage);
-    const stopReason = typeof result['stopReason'] === 'string' ? result['stopReason'] : 'unknown';
-    emit({ type: 'result', stopReason, model: model ?? null, effort: effort ?? null, usage: result['usage'] ?? null });
+    emit({ type: 'result', stopReason, model: model ?? null, effort: effort ?? null, usage,
+      ...(continuations > 0 ? { continuations } : {}) });
     return stopReason === 'end_turn' ? 0 : 1;
   } catch (err) {
     emit({ type: 'error', message: (err as Error).message });
