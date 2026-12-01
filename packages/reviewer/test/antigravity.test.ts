@@ -64,6 +64,16 @@ describe('Antigravity review engine', () => {
     r.stop();
   });
 
+  it('records usage from a result line that arrives after exit', async () => {
+    const { core, key, calls, r } = setup({ engine: 'antigravity' }, () => aiReviewBody(0, 'antigravity'));
+    await r.tick();
+    await calls[0]!.child.exitBeforeOutput(0);
+    calls[0]!.child.emitStdout(line(RESULT));
+    await calls[0]!.child.close(0);
+    expect(core.getTask(key).metrics.tokenBreakdown).toEqual([expect.objectContaining({ agent: 'antigravity', tokensIn: 1000 })]);
+    r.stop();
+  });
+
   it('burns an attempt with the runner error when agy fails', async () => {
     const { core, key, calls, r } = setup({ engine: 'antigravity' });
     await r.tick();

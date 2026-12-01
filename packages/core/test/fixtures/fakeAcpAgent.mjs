@@ -54,6 +54,8 @@ async function prompt(id, params) {
   notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final answer: ' } });
   notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done.' } });
   endTurn(scenario === 'refuse' ? 'refusal' : 'end_turn');
+  // the final response is still in the pipe when the process exits
+  if (scenario === 'exit-after-result') process.exit(0);
 }
 
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -62,7 +64,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   log({ method: msg.method, params: msg.params });
   switch (msg.method) {
     case 'initialize':
-      return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'fake', version: '0' } } });
+      send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'fake', version: '0' } } });
+      // a broken transport: agy stops reading its input but the process lingers
+      if (scenario === 'close-stdin') { process.stdin.destroy(); setInterval(() => {}, 1000); }
+      return;
     case 'session/new':
       return send({ id: msg.id, result: {
         sessionId: 'S1',
@@ -73,8 +78,16 @@ createInterface({ input: process.stdin }).on('line', (line) => {
           { id: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }] },
         ],
       } });
-    case 'session/set_mode':
     case 'session/set_config_option':
+      // switching to Carbon narrows the thought levels it offers (and resets the current one)
+      if (msg.params.configId === 'model' && msg.params.value === 'gemini-4-carbon') {
+        return send({ id: msg.id, result: { configOptions: [
+          { id: 'model', type: 'select', currentValue: 'gemini-4-carbon', options: [{ value: 'gemini-4-neon' }, { value: 'gemini-4-carbon' }] },
+          { id: 'thought_level', type: 'select', currentValue: 'low', options: [{ value: 'low' }, { value: 'medium' }] },
+        ] } });
+      }
+      return send({ id: msg.id, result: {} });
+    case 'session/set_mode':
     case 'session/set_model':
       return send({ id: msg.id, result: {} });
     case 'session/prompt':

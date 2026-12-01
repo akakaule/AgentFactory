@@ -13,7 +13,7 @@
  * Exit code 0 only for a turn that ended `end_turn`. A hand-rolled JSON-RPC subset keeps core free
  * of an ACP dependency. `src/bin/antigravityRunner.ts` is the process entry.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { agyRunnerConfigSchema, AGY_EFFORT_ORDER, type AgyRunnerConfig } from './antigravity.js';
 
@@ -24,6 +24,8 @@ export interface AgyRunIo {
   /** agy's own stderr, passed through for the session log. */
   stderr: (text: string) => void;
   writeFile: (path: string, text: string) => void;
+  /** Receives the cleanup that ends agy's process tree, for the process entry's signal handlers. */
+  onStop?: (stop: () => void) => void;
 }
 
 /** Session/update kinds that are UI chatter, not transcript. */
@@ -37,6 +39,8 @@ class RpcError extends Error {}
 
 /** Follow-up prompts after a turn a denial ended unanswered, per run. */
 const MAX_CONTINUATIONS = 2;
+/** How long after agy exits a still-open output pipe (a lingering descendant) is waited on. */
+const EXIT_GRACE_MS = 2000;
 
 const continuationPrompt = (tool: string): string =>
   `The ${tool} call was denied by the AgentFactory supervisor's permission policy and will not be approved ` +
@@ -90,20 +94,33 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     pending.clear();
   };
   child.on('error', (err) => fail(new Error(`could not start agy: ${err.message}`)));
-  child.on('exit', (code, signal) => fail(new Error(`agy exited (${signal ?? `code ${code ?? 'null'}`}) before the turn finished`)));
-  child.stdin.on('error', () => { /* agy gone: the exit handler reports it */ });
+  child.stdin.on('error', (err) => fail(new Error(`agy closed its input: ${err.message}`)));
+  // Fail pending requests only once agy's output is fully read (a final response can still be in
+  // the pipe at `exit`). If a lingering descendant holds the pipe open, give up shortly after exit.
+  let exitStatus: string | null = null;
+  child.on('exit', (code, signal) => {
+    exitStatus = signal ?? `code ${code ?? 'null'}`;
+    setTimeout(() => fail(new Error(`agy exited (${exitStatus}) before the turn finished`)), EXIT_GRACE_MS).unref();
+  });
 
   const send = (msg: Record<string, unknown>): void => {
     if (!closed) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
   };
-  const request = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+  const request = (method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<unknown> => {
     if (closed) return Promise.reject(closed);
     return new Promise((resolve, reject) => {
       const id = nextId++;
-      pending.set(id, { resolve, reject });
+      const timer = timeoutMs === undefined ? null : setTimeout(() => {
+        // a live agy that stops answering (a broken transport) must not hang the session
+        fail(new Error(`agy did not answer ${method} within ${timeoutMs} ms`));
+      }, timeoutMs);
+      timer?.unref();
+      const settle = (): void => { if (timer) clearTimeout(timer); };
+      pending.set(id, { resolve: (v) => { settle(); resolve(v); }, reject: (e) => { settle(); reject(e); } });
       send({ id, method, params });
     });
   };
+  const setup = (method: string, params: Record<string, unknown>): Promise<unknown> => request(method, params, config.setupTimeoutMs);
 
   // The last agent message: chunks accumulate until a tool call starts a new message.
   let message = '';
@@ -144,7 +161,12 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     emit({ type: 'update', update });
   };
 
-  createInterface({ input: child.stdout }).on('line', (line) => {
+  const lines = createInterface({ input: child.stdout });
+  // every buffered line is delivered before 'close', so a final response is never lost to an exit
+  lines.on('close', () => fail(new Error(exitStatus
+    ? `agy exited (${exitStatus}) before the turn finished`
+    : 'agy closed its output before the turn finished')));
+  lines.on('line', (line) => {
     let msg: Record<string, unknown>;
     try { msg = record(JSON.parse(line)); } catch { return; }
     const method = msg['method'];
@@ -162,19 +184,24 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     } else p.resolve(msg['result']);
   });
 
+  // agy runs MCP servers and commands as its own children: end the whole tree, not just agy.
   const stop = (): void => {
     closed ??= new Error('runner finished');
     child.stdin.end();
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+    } else child.kill();
   };
+  io.onStop?.(stop);
 
   try {
-    await request('initialize', {
+    await setup('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'agentfactory', version: '1' },
     });
-    const session = record(await request('session/new', {
+    const session = record(await setup('session/new', {
       cwd: config.cwd,
       mcpServers: config.mcpServers.map((s) => ({
         name: s.name, command: s.command, args: s.args,
@@ -188,12 +215,12 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
       const modes = record(session['modes']);
       const available = (Array.isArray(modes['availableModes']) ? modes['availableModes'] : []).map((m) => record(m)['id']);
       if (!available.includes(config.mode)) throw new Error(`agy does not offer mode "${config.mode}"`);
-      if (modes['currentModeId'] !== config.mode) await request('session/set_mode', { sessionId, modeId: config.mode });
+      if (modes['currentModeId'] !== config.mode) await setup('session/set_mode', { sessionId, modeId: config.mode });
     }
 
     const configOptions = (Array.isArray(session['configOptions']) ? session['configOptions'] : []) as ConfigOption[];
     const modelOption = configOptions.find((o) => o.id === 'model');
-    const levelOption = configOptions.find((o) => o.id === 'thought_level');
+    let levelOption = configOptions.find((o) => o.id === 'thought_level');
     let model = typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : undefined;
     let effort = typeof levelOption?.currentValue === 'string' ? levelOption.currentValue : undefined;
     let fullModelId = false;
@@ -201,12 +228,18 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
       const fullIds = (Array.isArray(record(session['models'])['availableModels']) ? record(session['models'])['availableModels'] as unknown[] : [])
         .map((m) => record(m)['modelId']);
       if (optionValues(modelOption).includes(config.model)) {
-        await request('session/set_config_option', { sessionId, configId: 'model', value: config.model });
+        const switched = record(await setup('session/set_config_option', { sessionId, configId: 'model', value: config.model }));
         model = config.model;
+        // a model switch can change the thought levels on offer: use agy's answer when it gives one
+        if (Array.isArray(switched['configOptions'])) {
+          levelOption = (switched['configOptions'] as ConfigOption[]).find((o) => o.id === 'thought_level');
+          effort = typeof levelOption?.currentValue === 'string' ? levelOption.currentValue : undefined;
+        }
       } else if (fullIds.includes(config.model)) {
         // a full id (`gemini-4-neon-high`) already names the thought level
-        await request('session/set_model', { sessionId, modelId: config.model });
+        await setup('session/set_model', { sessionId, modelId: config.model });
         model = config.model;
+        effort = undefined;
         fullModelId = true;
       } else {
         throw new Error(`agy does not offer model "${config.model}" (offered: ${[...optionValues(modelOption), ...fullIds].join(', ')})`);
@@ -215,7 +248,7 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     if (config.effort && !fullModelId) {
       const level = pickEffort(optionValues(levelOption), config.effort);
       if (level && level !== effort) {
-        await request('session/set_config_option', { sessionId, configId: 'thought_level', value: level });
+        await setup('session/set_config_option', { sessionId, configId: 'thought_level', value: level });
         effort = level;
       }
     }
@@ -238,10 +271,17 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
       lastMessage = '';
       text = continuationPrompt(lastDenied);
     }
-    const finalMessage = (message.trim() ? message : lastMessage).trim();
+    // every nudge spent and agy still stopped at a denial without answering: that is a failure
+    const deniedTool: string | null = lastDenied;
+    const exhausted = stopReason === 'end_turn' && deniedTool !== null && !message.trim();
+    if (exhausted) stopReason = 'permission_denied';
+    const finalMessage = exhausted ? '' : (message.trim() ? message : lastMessage).trim();
     if (config.outputFile) io.writeFile(config.outputFile, finalMessage);
     emit({ type: 'result', stopReason, model: model ?? null, effort: effort ?? null, usage,
       ...(continuations > 0 ? { continuations } : {}) });
+    if (exhausted) {
+      emit({ type: 'error', message: `agy stopped after a denied ${deniedTool} call without answering, ${continuations} continuation(s) later` });
+    }
     return stopReason === 'end_turn' ? 0 : 1;
   } catch (err) {
     emit({ type: 'error', message: (err as Error).message });

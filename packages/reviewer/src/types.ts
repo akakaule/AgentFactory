@@ -50,6 +50,8 @@ export interface SpawnedChild {
   stdout: StreamLike | null;
   stderr: StreamLike | null;
   on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  /** After 'exit', once stdout/stderr are fully read. */
+  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   on(event: 'error', listener: (err: Error) => void): unknown;
   kill(signal?: NodeJS.Signals | number): boolean;
 }
@@ -83,6 +85,9 @@ export interface ReviewerDeps {
   agyRunner?: { command: string; args: string[] } | undefined;
   /** Writes a per-session runner config file (Antigravity). */
   writeFile?: ((path: string, contents: string) => void) | undefined;
+  /** How long after a session's 'exit' to wait for its output pipes to close (a lingering
+   *  descendant can hold them open) before reaping anyway. Default 2000 ms. */
+  stdioCloseGraceMs?: number | undefined;
   /** Computes a branch's merge-base diff (production: core's `branchDiff`). */
   computeDiff: (repoPath: string, branch: string) => Promise<BranchDiff>;
   /** Fetches a ref from origin into refs/remotes/origin/<ref> (production: core's `fetchRemoteRef`);

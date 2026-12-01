@@ -46,6 +46,9 @@ export const agyRunnerConfigSchema = z.object({
   allowMcpServers: z.array(z.string().min(1)).default([]),
   /** Where to write the final agent message (the reviewer's verdict file). */
   outputFile: z.string().min(1).optional(),
+  /** How long a setup request (initialize, session/new, set_*) may stay unanswered; the prompt itself
+   *  is bounded by the supervisor's session timeout instead. */
+  setupTimeoutMs: z.number().int().positive().default(60_000),
 }).strict();
 
 export type AgyRunnerConfig = z.input<typeof agyRunnerConfigSchema>;

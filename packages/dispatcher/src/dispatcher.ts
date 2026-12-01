@@ -45,6 +45,8 @@ interface Session {
   cancelled: boolean;
   /** Set when a human cancels this worker's task: core already settled the attempt and the fence. */
   humanCancelled: boolean;
+  /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
+  marked?: Promise<void>;
 }
 
 const LOG_TAIL_CHARS = 4000;
@@ -607,8 +609,9 @@ export class Dispatcher {
         continue;
       }
       try {
-        if (await this.spawnSession(workspace, task.key, task.stage, reservation)) spawned += 1;
-        else await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
+        const launched = await this.spawnSession(workspace, task.key, task.stage, reservation);
+        if (launched === true) spawned += 1;
+        else if (launched === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
       } catch (err) {
         await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: `spawn failed: ${(err as Error).message}` });
         throw err;
@@ -680,8 +683,8 @@ export class Dispatcher {
       : this.config.claudeArgs;
   }
 
-  /** Spawn one session; returns false (no slot consumed) if the workspace can't be launched. */
-  private async spawnSession(workspace: string, key: string, stage: Stage, reservation: LaunchReservation): Promise<boolean> {
+  /** Spawn one session; false = the workspace can't be launched (no slot consumed, reservation refunded); 'failed' = a launch failure that spent the attempt. */
+  private async spawnSession(workspace: string, key: string, stage: Stage, reservation: LaunchReservation): Promise<boolean | 'failed'> {
     const attempt = reservation.attempt;
     const cwd = await this.repoPath(workspace);
     if (!cwd) {
@@ -704,15 +707,14 @@ export class Dispatcher {
     const codexCommand = engine === 'codex' ? this.deps.resolveCodex() : null;
     let agy: string | null = null;
     if (engine === 'antigravity') {
-      if (!this.deps.resolveAgy || !this.deps.agyRunner) {
-        this.console.warn(`[dispatcher] ${key}: Antigravity is not wired into this dispatcher; not spawning`);
-        return false;
-      }
+      // A host that cannot run agy is a launch failure, not a free retry: it spends the attempt
+      // (and skip-lists at the cap) like a worker that crashed before claiming.
       try {
+        if (!this.deps.resolveAgy || !this.deps.agyRunner) throw new Error('Antigravity is not wired into this dispatcher');
         agy = this.deps.resolveAgy();
       } catch (err) {
-        this.console.warn(`[dispatcher] ${key}: ${(err as Error).message}; not spawning`);
-        return false;
+        await this.recordLaunchFailure(key, reservation, `could not launch Antigravity: ${(err as Error).message}`);
+        return 'failed';
       }
     }
     const label = `${workspace}#${key}-a${attempt}`;
@@ -740,8 +742,9 @@ export class Dispatcher {
     const localRepo = this.config.repoPathOverrides?.[workspace];
     if (localRepo) mcpEnv['AGENTFACTORY_REPO_PATH'] = localRepo;
     // The MCP config is written to a file rather than inlined: cmd.exe (the Windows .cmd
-    // spawn path) strips the JSON's embedded quotes from argv.
-    this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
+    // spawn path) strips the JSON's embedded quotes from argv. Only Claude reads it, and it holds
+    // the worker token, so no other engine gets one on disk.
+    if (engine === 'claude') this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
     const sessionId = this.deps.uuid();
     const systemPrompt = await this.deps.core.resolveAgentPrompt(`worker.${stage}` as AgentPromptKey, workspace);
     const env: NodeJS.ProcessEnv = {
@@ -833,11 +836,10 @@ export class Dispatcher {
       humanCancelled: false,
     };
     this.running.set(label, session);
-    try {
-      await this.deps.core.settleRetry(reservation.id, { state: 'running' });
-    } catch (err) {
+    // Listen before awaiting the board: a worker that exits during that call must still be reaped.
+    session.marked = Promise.resolve(this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
       this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
-    }
+    });
 
     child.stdout?.on('data', (chunk) => {
       const text = chunk.toString();
@@ -849,7 +851,20 @@ export class Dispatcher {
       this.appendLog(session, `\n[dispatcher] spawn error: ${err.message}\n`);
       this.trackReap(session, null);
     });
-    child.on('exit', (code) => this.trackReap(session, code));
+    // Reap on 'close' — every output line read, so a final result line printed just before exit
+    // still counts — falling back shortly after 'exit' if a descendant keeps the pipes open.
+    let exitCode: number | null = null;
+    let closeTimer: NodeJS.Timeout | null = null;
+    child.on('exit', (code) => {
+      exitCode = code;
+      closeTimer = setTimeout(() => this.trackReap(session, exitCode), this.deps.stdioCloseGraceMs ?? 2000);
+      closeTimer.unref?.();
+    });
+    child.on('close', (code) => {
+      if (closeTimer) clearTimeout(closeTimer);
+      this.trackReap(session, closeTimer ? exitCode : code);
+    });
+    await session.marked;
 
     this.console.log(`[dispatcher] spawned ${label} via ${engine} (${stage}, cwd ${cwd}, log ${logPath})`);
     return true;
@@ -870,6 +885,7 @@ export class Dispatcher {
     if (session.settled) return;
     session.settled = true;
     try {
+      await session.marked;
       await this.reapSettled(session, code);
     } finally {
       this.running.delete(session.label);
@@ -986,6 +1002,17 @@ export class Dispatcher {
       const note = code === 0 ? '' : ` (exited code ${code ?? 'null'} after advancing)`;
       this.console.log(`[dispatcher] ${session.label} finished ${claimed.key} -> ${claimed.status}${note}`);
     }
+  }
+
+  /** A session that could not even be launched: note it on the task, spend the attempt, skip-list at the cap. */
+  private async recordLaunchFailure(key: string, reservation: LaunchReservation, detail: string): Promise<void> {
+    this.console.warn(`[dispatcher] ${key}: ${detail}`);
+    await this.deps.core.addComment(key, { actor: 'agent', body: buildFailureComment({
+      source: 'dispatcher', reason: 'crashed', detail,
+      attempt: reservation.attempt, maxAttempts: reservation.maxAttempts,
+    }), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) });
+    await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason: detail.slice(0, 200) });
+    if (reservation.attempt >= reservation.maxAttempts) this.skipList(key);
   }
 
   private async recordUnclaimedFailure(session: Session, detail: string, reason: string): Promise<void> {

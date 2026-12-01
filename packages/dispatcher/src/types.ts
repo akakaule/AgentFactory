@@ -75,6 +75,8 @@ export interface SpawnedChild {
   stdout: StreamLike | null;
   stderr: StreamLike | null;
   on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  /** After 'exit', once stdout/stderr are fully read. */
+  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   on(event: 'error', listener: (err: Error) => void): unknown;
   kill(signal?: NodeJS.Signals | number): boolean;
 }
@@ -112,6 +114,9 @@ export interface DispatcherDeps {
   resolveCodex: () => { command: string; args: string[] };
   /** Resolves the `agy` executable for Antigravity workers (resolveAgyCommand). */
   resolveAgy?: () => string;
+  /** How long after a session's 'exit' to wait for its output pipes to close (a lingering
+   *  descendant can hold them open) before reaping anyway. Default 2000 ms. */
+  stdioCloseGraceMs?: number | undefined;
   /** How to launch the Antigravity ACP runner (`node <core>/dist/bin/antigravityRunner.js`). */
   agyRunner?: McpServerSpec;
   /** The agentfactory MCP server launch spec, inlined into each session's --mcp-config. */

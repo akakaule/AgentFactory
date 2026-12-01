@@ -8,24 +8,25 @@ const line = (e: unknown): string => JSON.stringify(e) + '\n';
 const RESULT = { type: 'result', stopReason: 'end_turn', model: 'gemini-4-neon', effort: 'high',
   usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 400, cachedWriteTokens: 0, thoughtTokens: 5 } };
 
-function setup(configOverrides: Record<string, unknown> = {}) {
+function setup(configOverrides: Record<string, unknown> = {}, extraDeps: (ctx: { core: ReturnType<typeof makeCore>; fake: ReturnType<typeof makeFakeSpawn> }) => Record<string, unknown> = () => ({})) {
   const core = makeCore();
   core.setEngineSettings({ antigravity: ON });
   const key = seedQueuedStage(core, 'ws', 'Implement', 'implementation');
-  const cfg = parseConfig({ db: ':memory:', workspaces: ['ws'], maxAttempts: 2, stageEngines: { implementation: 'antigravity' }, ...configOverrides });
+  const cfg = parseConfig({ ...(configOverrides['board'] ? {} : { db: ':memory:' }), workspaces: ['ws'], maxAttempts: 2, stageEngines: { implementation: 'antigravity' }, ...configOverrides });
   const fake = makeFakeSpawn();
   const written = new Map<string, string>();
   const deps = {
     ...makeDeps(core, fake.spawn, { writeMcp: (path: string, contents: string) => void written.set(path, contents) }),
     resolveAgy: () => 'C:\\agy\\agy.exe',
     agyRunner: { command: 'node', args: ['/abs/core/dist/bin/antigravityRunner.js'] },
+    ...extraDeps({ core, fake }),
   };
-  const dispatcher = new Dispatcher(cfg, deps);
+  const dispatcher = new Dispatcher(cfg, deps as ConstructorParameters<typeof Dispatcher>[1]);
   const runnerConfig = (i = 0): Record<string, unknown> => {
     const args = fake.calls[i]!.req.args;
     return JSON.parse(written.get(args[args.indexOf('--config') + 1]!)!) as Record<string, unknown>;
   };
-  return { core, key, fake, dispatcher, runnerConfig };
+  return { core, key, fake, dispatcher, runnerConfig, written };
 }
 
 describe('Antigravity worker engine', () => {
@@ -56,6 +57,77 @@ describe('Antigravity worker engine', () => {
     expect(envKeys).toEqual(expect.arrayContaining(['AGENTFACTORY_TASK_KEY', 'AGENTFACTORY_TOKEN', 'AGENTFACTORY_WORKER', 'AGENTFACTORY_EXECUTION_ID']));
     expect(JSON.stringify(config)).not.toContain(key);
     dispatcher.stop();
+  });
+
+  it('never writes the worker token to disk or argv in board mode', async () => {
+    const secret = 'tok-secret-123';
+    const { fake, dispatcher, written } = setup({ board: { url: 'http://board.test', token: 'supervisor-token', workerToken: secret } });
+    await dispatcher.tick();
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.req.env['AGENTFACTORY_TOKEN']).toBe(secret); // the runner forwards it from its env
+    expect([...written.keys()].every((p) => p.endsWith('.agy.json'))).toBe(true);
+    for (const contents of written.values()) expect(contents).not.toContain(secret);
+    expect(fake.calls[0]!.req.args.join(' ')).not.toContain(secret);
+    expect(String(fake.calls[0]!.req.stdin ?? '')).not.toContain(secret);
+    dispatcher.stop();
+  });
+
+  it('reaps a runner that exits while the board is still marking the attempt running', async () => {
+    const { core, key, fake, dispatcher } = setup({}, ({ core: c, fake: f }) => ({
+      core: {
+        ...c,
+        settleRetry: async (id: string, input: Parameters<typeof c.settleRetry>[1]) => {
+          if (input.state === 'running') {
+            // the runner dies while this (normally HTTP) call is still in flight
+            const child = f.calls.at(-1)!.child;
+            await new Promise((r) => setImmediate(r));
+            child.emitStdout(line({ type: 'error', message: 'invalid runner config: boom' }));
+            void child.exit(2);
+            await new Promise((r) => setImmediate(r));
+          }
+          return c.settleRetry(id, input);
+        },
+      },
+    }));
+    await dispatcher.tick();
+    await new Promise((r) => setImmediate(r));
+    expect(core.getTask(key).failure).toMatchObject({ detail: expect.stringContaining('invalid runner config: boom') });
+    expect(fake.calls).toHaveLength(1);
+    dispatcher.stop();
+  });
+
+  it('a missing agy spends attempts like any launch failure instead of retrying every poll', async () => {
+    const { core, key, fake, dispatcher } = setup({}, () => ({
+      resolveAgy: () => { throw new Error('Antigravity CLI (agy) not found; install it or set AGENTFACTORY_AGY_BIN'); },
+    }));
+    await dispatcher.tick();
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 1, detail: expect.stringContaining('agy) not found') });
+    await dispatcher.tick();
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 2, skipListed: true });
+    await dispatcher.tick();
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 2 });
+    expect(fake.calls).toHaveLength(0);
+    dispatcher.stop();
+  });
+
+  it('reads output that arrives after exit before reaping, and reaps anyway if the pipe never closes', async () => {
+    const { core, key, fake, dispatcher } = setup({}, () => ({ stdioCloseGraceMs: 20 }));
+    await dispatcher.tick();
+    core.claimNextTask({ taskKey: key, stage: 'implementation', claimedBy: fake.calls[0]!.req.env['AGENTFACTORY_WORKER']! });
+    core.submitResult(key, { summary: 'Done' });
+    await fake.calls[0]!.child.exitBeforeOutput(0);
+    fake.calls[0]!.child.emitStdout(line(RESULT)); // the final result line lands after exit
+    await fake.calls[0]!.child.close(0);
+    expect(core.getTask(key).metrics.tokensIn).toBe(1400);
+    dispatcher.stop();
+
+    // a lingering descendant holds the pipe: the session is still reaped after the grace period
+    const second = setup({}, () => ({ stdioCloseGraceMs: 20 }));
+    await second.dispatcher.tick();
+    await second.fake.calls[0]!.child.exitBeforeOutput(1);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(second.core.getTask(second.key).failure).not.toBeNull();
+    second.dispatcher.stop();
   });
 
   it('antigravityPermissionMode overrides permissionMode for Antigravity workers', async () => {

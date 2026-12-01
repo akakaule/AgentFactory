@@ -74,19 +74,26 @@ describe('Antigravity ACP runner', () => {
     expect(agentLog().filter((e) => 'permission' in e).map((e) => (e['outcome'] as { optionId: string }).optionId)).toEqual(['allow', 'allow']);
   });
 
-  it('sets the mode, model and thought level, falling back to the nearest lower offered effort', async () => {
-    await run({ mode: 'auto', model: 'gemini-4-carbon', effort: 'max' });
+  it('sets the mode and thought level, falling back to the nearest lower offered effort', async () => {
+    await run({ mode: 'auto', effort: 'max' });
     expect(requests('session/set_mode')).toEqual([{ sessionId: 'S1', modeId: 'auto' }]);
-    expect(requests('session/set_config_option')).toEqual([
-      { sessionId: 'S1', configId: 'model', value: 'gemini-4-carbon' },
-      { sessionId: 'S1', configId: 'thought_level', value: 'xhigh' },
-    ]);
+    expect(requests('session/set_config_option')).toEqual([{ sessionId: 'S1', configId: 'thought_level', value: 'xhigh' }]);
   });
 
-  it('accepts a full agy model id (model + level) through session/set_model', async () => {
-    await run({ model: 'gemini-4-carbon-low' });
+  it('picks the effort from the levels the switched-to model offers', async () => {
+    const { events } = await run({ model: 'gemini-4-carbon', effort: 'high', skipPermissions: true });
+    expect(requests('session/set_config_option')).toEqual([
+      { sessionId: 'S1', configId: 'model', value: 'gemini-4-carbon' },
+      { sessionId: 'S1', configId: 'thought_level', value: 'medium' },
+    ]);
+    expect(events.at(-1)).toMatchObject({ type: 'result', model: 'gemini-4-carbon', effort: 'medium' });
+  });
+
+  it('accepts a full agy model id (model + level) through session/set_model, reporting no separate effort', async () => {
+    const { events } = await run({ model: 'gemini-4-carbon-low', skipPermissions: true });
     expect(requests('session/set_model')).toEqual([{ sessionId: 'S1', modelId: 'gemini-4-carbon-low' }]);
     expect(requests('session/set_config_option')).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'result', model: 'gemini-4-carbon-low', effort: null });
   });
 
   it('fails before prompting when the requested model is not offered', async () => {
@@ -122,11 +129,27 @@ describe('Antigravity ACP runner', () => {
     expect(files.get(out)).toBe('Final answer: done.');
   });
 
-  it('stops continuing after two nudges when every turn hits a denial', async () => {
+  it('fails, keeping the usage, when two nudges still leave a denial unanswered', async () => {
     const { code, events } = await run({}, 'always-deny');
-    expect(code).toBe(0);
+    expect(code).not.toBe(0);
     expect(agentLog().filter((e) => 'promptText' in e)).toHaveLength(3);
-    expect(events.at(-1)).toMatchObject({ type: 'result', continuations: 2 });
+    expect(events.find((e) => e['type'] === 'result')).toMatchObject({ stopReason: 'permission_denied', continuations: 2,
+      usage: expect.objectContaining({ inputTokens: 3000 }) });
+    expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('mcp_agentfactory_list_tasks') });
+  });
+
+  it('still reads the final response when agy exits right after writing it', async () => {
+    const { code, events } = await run({ skipPermissions: true }, 'exit-after-result');
+    expect(code).toBe(0);
+    expect(events.at(-1)).toMatchObject({ type: 'result', stopReason: 'end_turn' });
+  });
+
+  it('fails promptly when agy stops reading its input but keeps running', async () => {
+    const started = Date.now();
+    const { code, events } = await run({ setupTimeoutMs: 500 }, 'close-stdin');
+    expect(code).not.toBe(0);
+    expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringMatching(/did not answer|closed its input|closed its output/) });
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 
   it('writes the last agent message to outputFile', async () => {

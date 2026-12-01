@@ -833,7 +833,19 @@ export class Reviewer {
       this.appendLog(session, `\n[reviewer] spawn error: ${err.message}\n`);
       this.trackReap(session, null);
     });
-    child.on('exit', (code) => this.trackReap(session, code));
+    // Reap on 'close' — every output line read, so a final result line printed just before exit
+    // still counts — falling back shortly after 'exit' if a descendant keeps the pipes open.
+    let exitCode: number | null = null;
+    let closeTimer: NodeJS.Timeout | null = null;
+    child.on('exit', (code) => {
+      exitCode = code;
+      closeTimer = setTimeout(() => this.trackReap(session, exitCode), this.deps.stdioCloseGraceMs ?? 2000);
+      closeTimer.unref?.();
+    });
+    child.on('close', (code) => {
+      if (closeTimer) clearTimeout(closeTimer);
+      this.trackReap(session, closeTimer ? exitCode : code);
+    });
     if (opts.round?.deadlineMs !== undefined) {
       const remaining = Math.min(this.config.reviewMinutes * 60000, opts.round.deadlineMs - this.deps.now());
       session.deadlineTimer = setTimeout(() => {
