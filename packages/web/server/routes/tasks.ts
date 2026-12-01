@@ -123,7 +123,22 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
       await fetchRemoteRef(task.repoPath, ref);
       diffRef = `origin/${ref}`;
     }
-    const { baseRef, diff, commits, headSha, baseSha } = await branchDiff(task.repoPath, diffRef);
+    let result: Awaited<ReturnType<typeof branchDiff>>;
+    try {
+      result = await branchDiff(task.repoPath, diffRef);
+    } catch (err) {
+      // A worker pushes its branch before submit and then removes its worktree and local branch, so
+      // a pushed code task's branch often lives only on origin: refresh origin/<ref> (best-effort, an
+      // offline origin keeps the remote-tracking ref it has) and diff that. Gone there too → the 404.
+      if (!(err instanceof NotFoundError) || task.kind === 'pr-review') throw err;
+      try { await fetchRemoteRef(task.repoPath, ref); } catch { /* offline/unknown: use what is here */ }
+      try {
+        result = await branchDiff(task.repoPath, `origin/${ref}`);
+      } catch {
+        throw err;
+      }
+    }
+    const { baseRef, diff, commits, headSha, baseSha } = result;
     return c.json({ branch: branchLink.label, baseRef, diff, commits, headSha, baseSha, submissionId: task.submission?.id ?? null });
   });
 
