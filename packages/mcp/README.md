@@ -15,6 +15,7 @@ This package implements the [Model Context Protocol](https://modelcontextprotoco
 | `report_progress` | Post a short, live progress milestone (and optional so-far token counts) for the in-progress task; ephemeral, distinct from `add_comment` |
 | `submit_result` | Submit a result for a completed task |
 | `update_status` | Transition a task to a new status |
+| `cancel_task` | Cancel a task that has not begun (backlog, or queued and never claimed), with a reason; only a human reopens it |
 
 **Task creation is human-only** — tasks are created via the web UI. The agent only consumes and progresses work items.
 

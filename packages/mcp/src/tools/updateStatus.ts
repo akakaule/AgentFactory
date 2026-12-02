@@ -13,7 +13,7 @@ export function registerUpdateStatus(server: McpServer, core: McpCore, opts: Ser
     {
       title: 'Update status',
       description:
-        'Move a task to a new status. As an agent, the sane uses are: move a task to "blocked" when you are stuck waiting on something, or move it from "blocked" back to "in_progress" when the blocker is resolved. When moving to "blocked", ALWAYS pass `note` with a one-line reason for why you are stuck (e.g. "needs a DB password", "ADO work item lacks acceptance criteria") — it is shown to the human as the focused block reason. Do NOT use this to move a task to "in_review" or "done" — use submit_result to hand off for review; humans approve.',
+        'Move a task to a new status. As an agent, the sane uses are: move a task to "blocked" when you are stuck waiting on something, or move it from "blocked" back to "in_progress" when the blocker is resolved. When moving to "blocked", ALWAYS pass `note` with a one-line reason for why you are stuck (e.g. "needs a DB password", "ADO work item lacks acceptance criteria") — it is shown to the human as the focused block reason. Do NOT use this to move a task to "in_review" or "done" — use submit_result to hand off for review; humans approve. To drop a task that has not begun, use cancel_task.',
       inputSchema: {
         key: taskKey,
         status: AgentStatusEnum,
@@ -37,7 +37,7 @@ export function registerUpdateStatus(server: McpServer, core: McpCore, opts: Ser
         if (current.status === 'cancelled') {
           return {
             isError: true as const,
-            content: [{ type: 'text' as const, text: 'this task was cancelled by a human — stop working on it; only a human can reopen it from the board' }],
+            content: [{ type: 'text' as const, text: 'this task was cancelled — stop working on it; only a human can reopen it from the board' }],
           };
         }
         if (decision && status !== 'blocked') {
