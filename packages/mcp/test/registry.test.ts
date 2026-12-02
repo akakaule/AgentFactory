@@ -7,7 +7,7 @@ describe('tool registry', () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ['add_comment', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'submit_result', 'update_status'].sort(),
+      ['add_comment', 'cancel_task', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'submit_result', 'update_status'].sort(),
     );
   });
 

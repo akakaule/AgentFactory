@@ -59,6 +59,16 @@ describe('MCP over createHttpCore (remote-worker wiring)', () => {
     expect(Buffer.from(image!.data!, 'base64').equals(png)).toBe(true);
   });
 
+  it('cancel_task cancels a backlog task through the board API, as the agent', async () => {
+    const { client, core } = await makeHttpBackedClient();
+    const t = core.createTask({ title: 'Duplicate', spec: 'S', acceptanceCriteria: 'A' });
+    const res = await client.callTool({ name: 'cancel_task', arguments: { key: t.key, reason: 'duplicate' } });
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.status).toBe('cancelled');
+    expect(task.activity.find((a) => a.toStatus === 'cancelled')).toMatchObject({ actor: 'agent', body: 'duplicate' });
+  });
+
   it('update_status runs as agent and blocked-flow works end to end', async () => {
     const { client, core } = await makeHttpBackedClient();
     const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });

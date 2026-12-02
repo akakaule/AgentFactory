@@ -50,6 +50,11 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   // fenced off — and reopenable by a human: to the queue, or (kind-gated) back to review.
   ...(['backlog', 'queued', 'in_progress', 'in_review', 'blocked', 'delivering', 'done'] as const)
     .map((from): TransitionRule => ({ from, to: 'cancelled', by: 'human' })),
+  // An agent may drop work that has not begun — a duplicate or obsolete task in backlog, or queued
+  // and never claimed. ops/updateStatus.ts also refuses a queued task that was ever claimed or has a
+  // live reservation, and requires a reason. Reopening stays human-only.
+  { from: 'backlog',     to: 'cancelled',   by: 'agent' },
+  { from: 'queued',      to: 'cancelled',   by: 'agent' },
   { from: 'cancelled',   to: 'queued',      by: 'human' },
   { from: 'cancelled',   to: 'in_review',   by: 'human' }, // pr-review reopen (kind-gated in updateStatus)
 ];

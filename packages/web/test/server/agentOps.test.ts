@@ -116,11 +116,20 @@ describe('agent ops — authorization boundary', () => {
     expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'done' }, service)).status).toBe(409);
   });
 
-  it('cancel is human-only: a service token is refused, a human cancels a claimed task', async () => {
+  it('an agent cancels only unstarted work: a claimed task is refused, a backlog task is cancelled with a reason', async () => {
+    const idle = core.createTask({ title: 'Duplicate', spec: 's', acceptanceCriteria: 'a' });
+    expect((await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'cancelled' }, service)).status).toBe(400);
+    const ok = await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'cancelled', note: 'duplicate' }, service);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('cancelling begun work is human-only: a service token is refused, a human cancels a claimed task', async () => {
     const t = queuedTask(core);
     core.claimNextTask({ claimedBy: 'w1' });
 
     expect((await post(app, `/api/tasks/${t.key}/status`, { status: 'cancelled' }, service)).status).toBe(403);
+    expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'cancelled', note: 'stop' }, service)).status).toBe(409);
     expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'cancelled' }, service)).status).toBe(409);
     const res = await post(app, `/api/tasks/${t.key}/status`, { status: 'cancelled', note: 'dropped' }, user);
     expect(res.status).toBe(200);

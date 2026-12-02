@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createCore, InvalidTransitionError, type Status } from '../src/index.js';
+import { createCore, InvalidTransitionError, ValidationError, type Status } from '../src/index.js';
 import { openDb } from '../src/db.js';
 import { runMigrations, widenCheck } from '../src/migrate.js';
 import { isValidTransition } from '../src/transitions.js';
@@ -37,10 +37,10 @@ function taskIn(status: Status) {
 const ALL: Status[] = ['backlog', 'queued', 'in_progress', 'in_review', 'blocked', 'delivering', 'done'];
 
 describe('cancelled transitions', () => {
-  it('every status can be cancelled by a human, never by an agent', () => {
+  it('every status can be cancelled by a human; an agent only cancels work that has not begun', () => {
     for (const from of ALL) {
       expect(isValidTransition(from, 'cancelled', 'human')).toBe(true);
-      expect(isValidTransition(from, 'cancelled', 'agent')).toBe(false);
+      expect(isValidTransition(from, 'cancelled', 'agent')).toBe(from === 'backlog' || from === 'queued');
     }
   });
 
@@ -120,6 +120,61 @@ describe('cancelling live work', () => {
     const { core, key } = taskIn('queued');
     core.updateStatus(key, 'cancelled', 'human');
     expect(core.claimNextTask({ claimedBy: 'worker-2' })).toBeNull();
+  });
+});
+
+describe('an agent cancelling work that has not begun', () => {
+  it('cancels a backlog task without an execution fence and records the reason as the agent', () => {
+    const { core, key } = taskIn('backlog');
+    const detail = core.updateStatus(key, 'cancelled', 'agent', null, 'duplicate of AF-2');
+    expect(detail.status).toBe('cancelled');
+    expect(detail.activity.find((a) => a.toStatus === 'cancelled')).toMatchObject({ actor: 'agent', fromStatus: 'backlog', body: 'duplicate of AF-2' });
+  });
+
+  it('cancels a queued task that was never claimed, so it is never claimed', () => {
+    const { core, key } = taskIn('queued');
+    expect(core.updateStatus(key, 'cancelled', 'agent', null, 'superseded').status).toBe('cancelled');
+    expect(core.claimNextTask({ claimedBy: 'worker-2' })).toBeNull();
+  });
+
+  it('ignores the fence of the agent claim on another task', () => {
+    const { core, key, claim } = taskIn('in_progress');
+    const other = core.createTask({ title: 'Other', spec: 's', acceptanceCriteria: 'a' }).key;
+    expect(core.updateStatus(other, 'cancelled', 'agent', null, 'not needed', claim!.executionId).status).toBe('cancelled');
+    expect(core.getTask(key).status).toBe('in_progress');
+  });
+
+  it('needs a reason', () => {
+    const { core, key } = taskIn('backlog');
+    expect(() => core.updateStatus(key, 'cancelled', 'agent')).toThrow(ValidationError);
+    expect(() => core.updateStatus(key, 'cancelled', 'agent', null, '  ')).toThrow(ValidationError);
+    expect(core.getTask(key).status).toBe('backlog');
+  });
+
+  it('refuses a queued task that has been worked before', () => {
+    const { core, key } = taskIn('in_progress');
+    core.updateStatus(key, 'queued', 'human'); // release the claim: queued again, but begun
+    expect(() => core.updateStatus(key, 'cancelled', 'agent', null, 'stop')).toThrow(/already begun/);
+    expect(core.getTask(key).status).toBe('queued');
+  });
+
+  it('refuses a queued task a dispatcher has already reserved', () => {
+    const { core, key } = taskIn('queued');
+    core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'dispatcher-1' });
+    expect(() => core.updateStatus(key, 'cancelled', 'agent', null, 'stop')).toThrow(/already begun/);
+    expect(core.getTask(key).status).toBe('queued');
+  });
+
+  it.each(['in_progress', 'in_review', 'blocked', 'delivering', 'done'] as const)('refuses a task in %s', (status) => {
+    const { core, key } = taskIn(status);
+    expect(() => core.updateStatus(key, 'cancelled', 'agent', null, 'stop')).toThrow(InvalidTransitionError);
+    expect(core.getTask(key).status).toBe(status);
+  });
+
+  it('cannot reopen what it cancelled', () => {
+    const { core, key } = taskIn('backlog');
+    core.updateStatus(key, 'cancelled', 'agent', null, 'duplicate');
+    expect(() => core.updateStatus(key, 'queued', 'agent')).toThrow(InvalidTransitionError);
   });
 });
 

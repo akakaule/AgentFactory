@@ -2,7 +2,7 @@ import type { DB } from '../db.js';
 import type { TaskDetail, Status, Actor, ExpectedRevision } from '../types.js';
 import { transaction } from '../transaction.js';
 import { assertTransition } from '../transitions.js';
-import { findRowByKey, toDetail, setStatus } from '../repo/tasks.js';
+import { findRowByKey, toDetail, setStatus, type TaskRow } from '../repo/tasks.js';
 import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { NotFoundError, InvalidTransitionError, ValidationError } from '../errors.js';
@@ -30,7 +30,10 @@ export function updateStatus(db: DB, key: string, status: Status, actor: Actor, 
 export function updateStatusWithinTransaction(db: DB, key: string, status: Status, actor: Actor, now: () => string = nowIso, actorUserId: number | null = null, note?: string, requestedFrom?: Status, executionId?: string, expected: ExpectedRevision | null = null): TaskDetail {
     const row = findRowByKey(db, key);
     if (!row) throw new NotFoundError(`task not found: ${key}`);
-    if (actor === 'agent') assertExecutionOwnership(db, row.id, key, executionId, { requireRunning: true });
+    // An agent cancelling work that has not begun acts on a task it does not own, so no execution
+    // fence applies (a worker's own fence names its claimed task); the task must be untouched instead.
+    if (actor === 'agent' && status === 'cancelled') assertAgentCancellable(db, row, note);
+    else if (actor === 'agent') assertExecutionOwnership(db, row.id, key, executionId, { requireRunning: true });
     // archived tasks are immutable for state — without this, done → queued would reopen
     // a task the board no longer shows
     if (row.archived_at !== null)
@@ -114,4 +117,17 @@ export function updateStatusWithinTransaction(db: DB, key: string, status: Statu
     if (status === 'queued' && actor === 'human' && (row.status === 'blocked' || row.status === 'done' || row.status === 'cancelled'))
       advanceRetryBudget(db, row.id, `dispatcher:${row.stage}`, ts, 'human re-queue');
     return toDetail(db, findRowByKey(db, key)!);
+}
+
+/**
+ * An agent may cancel only a task no one has started: in backlog, or queued with no claim ever
+ * recorded and no live reservation (a dispatcher about to spawn a worker). It must say why, since
+ * the reason is all a human sees when deciding whether to reopen it.
+ */
+function assertAgentCancellable(db: DB, row: TaskRow, note: string | undefined): void {
+  const begun = (row.status !== 'backlog' && row.status !== 'queued')
+    || liveExecutions(db, row.id).length > 0
+    || db.prepare("SELECT 1 FROM activity WHERE task_id = ? AND type = 'status_change' AND to_status = 'in_progress' LIMIT 1").get(row.id) !== undefined;
+  if (begun) throw new InvalidTransitionError(`${row.key} has already begun (${row.status}) — only a human can cancel it`);
+  if (!note?.trim()) throw new ValidationError('an agent cancelling a task must give a reason');
 }
