@@ -46,6 +46,10 @@ interface AdoBuild {
   definition?: { name?: string } | null;
 }
 interface AdoPrStatus {
+  id?: number;
+  iterationId?: number | null;
+  creationDate?: string;
+  updatedDate?: string;
   state: string; // succeeded | failed | error | pending | notSet | notApplicable
   context?: { name?: string; genre?: string } | null;
   targetUrl?: string | null;
@@ -87,6 +91,63 @@ function toPr(remote: { organization: string; project: string; repo: string }, p
     return { ...obs, mergeConflict: { detail: pr.mergeFailureMessage?.trim() || 'Azure DevOps reports mergeStatus=conflicts' } };
   }
   return obs;
+}
+
+const statusTimestamp = (s: AdoPrStatus): number | null => {
+  const raw = s.updatedDate ?? s.creationDate;
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** True when `candidate` is strictly newer than `current` (or tied, preferring later array order). */
+function isNewerAdoStatus(candidate: AdoPrStatus, current: AdoPrStatus): boolean {
+  if (typeof candidate.id === 'number' && typeof current.id === 'number' && candidate.id !== current.id) {
+    return candidate.id > current.id;
+  }
+  const candTs = statusTimestamp(candidate);
+  const currTs = statusTimestamp(current);
+  if (candTs !== null && currTs !== null && candTs !== currTs) {
+    return candTs > currTs;
+  }
+  const candIter = typeof candidate.iterationId === 'number' && candidate.iterationId > 0 ? candidate.iterationId : 0;
+  const currIter = typeof current.iterationId === 'number' && current.iterationId > 0 ? current.iterationId : 0;
+  if (candIter !== currIter) return candIter > currIter;
+  return true;
+}
+
+/**
+ * Filter ADO PR statuses to the latest iteration (plus iteration-less PR-level statuses) and keep
+ * only the newest status per `(context.genre, context.name)`. Azure DevOps' `/statuses` endpoint
+ * returns every historical status posted across all iterations, so without this a repaired PR
+ * would stay permanently failed on an earlier iteration's status.
+ */
+export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
+  let maxIterationId = 0;
+  for (const s of statuses) {
+    if (typeof s.iterationId === 'number' && s.iterationId > maxIterationId) maxIterationId = s.iterationId;
+  }
+  const currentIter = maxIterationId > 0
+    ? statuses.filter((s) => s.iterationId === maxIterationId || s.iterationId == null || s.iterationId <= 0)
+    : statuses;
+
+  const byContext = new Map<string, { idx: number; status: AdoPrStatus }>();
+  const unkeyed: Array<{ idx: number; status: AdoPrStatus }> = [];
+  currentIter.forEach((status, idx) => {
+    const name = status.context?.name;
+    if (!name) {
+      unkeyed.push({ idx, status });
+      return;
+    }
+    const key = `${status.context?.genre ?? ''}\0${name}`;
+    const prev = byContext.get(key);
+    if (!prev || isNewerAdoStatus(status, prev.status)) {
+      byContext.set(key, { idx, status });
+    }
+  });
+  return [...unkeyed, ...byContext.values()]
+    .sort((a, b) => a.idx - b.idx)
+    .map((entry) => entry.status);
 }
 
 /** Fold ADO PR statuses into one verdict (red beats pending beats green; none = no gate configured). */
@@ -239,7 +300,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         ?? remote.project;
       const artifactId = `vstfs:///CodeReview/CodeReviewId/${projectId}/${pr.pullRequestId}`;
       const evaluations = (await get(`${projectBase}/_apis/policy/evaluations?artifactId=${e(artifactId)}&api-version=${previewApiVersion}`)) as { value?: AdoPolicyEvaluation[] };
-      const merged = mergeAdoPolicyEvaluations(statuses.value ?? [], evaluations.value ?? []);
+      const merged = mergeAdoPolicyEvaluations(latestAdoPrStatuses(statuses.value ?? []), evaluations.value ?? []);
       // Merge completion is independent of checks; preserve the provider's actual status evidence.
       // PR statuses describe the PR, never the merge commit, so they are not post-merge evidence.
       return { pr: obs, checks: combineAdoStatuses(merged), observed: observedAdoStatuses(merged), checksTarget: 'head' };

@@ -1595,3 +1595,52 @@ describe('transcript capture', () => {
     expect(tr.blocks[0]).toMatchObject({ kind: 'text', text: 'thinking hard' });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Claude unclaimed exit settlement (regression: inverted settleRetry branch)
+// ---------------------------------------------------------------------------
+describe('Claude unclaimed exit settlement', () => {
+  it('consumes retry budget and skip-lists when Claude exits non-zero without claiming', async () => {
+    const core = makeCore();
+    const key = seedQueued(core, 'ws', 'Claude crash before claim');
+    const { spawn, calls } = makeFakeSpawn();
+    const log = makeFakeConsole();
+    const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, spawn, { console: log }));
+
+    await d.tick();
+    expect(calls).toHaveLength(1);
+    calls[0]!.child.emitStderr('Error: auth failed\n');
+    await calls[0]!.child.exit(1);
+
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, exhausted: false });
+    expect(core.getTask(key).failure).toMatchObject({ source: 'dispatcher', reason: 'crashed', attempt: 1, maxAttempts: 2 });
+    expect(d.isSkipListed(key)).toBe(false);
+
+    await d.tick();
+    expect(calls).toHaveLength(2);
+    await calls[1]!.child.exit(1);
+
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2, exhausted: true });
+    expect(d.isSkipListed(key)).toBe(true);
+
+    await d.tick();
+    expect(calls).toHaveLength(2); // no more spawns once cap reached
+  });
+
+  it('refunds the retry reservation when Claude exits cleanly (code 0) without claiming', async () => {
+    const core = makeCore();
+    const key = seedQueued(core, 'ws', 'Claude clean unclaimed exit');
+    const { spawn, calls } = makeFakeSpawn();
+    const log = makeFakeConsole();
+    const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, spawn, { console: log }));
+
+    await d.tick();
+    expect(calls).toHaveLength(1);
+    await calls[0]!.child.exit(0);
+
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0, exhausted: false });
+    expect(core.getTask(key).failure).toBeNull();
+    expect(d.isSkipListed(key)).toBe(false);
+    expect(core.getCurrentExecution(key)).toBeNull();
+  });
+});

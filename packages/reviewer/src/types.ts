@@ -1,4 +1,4 @@
-import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput } from '@agentfactory/core';
+import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput, GitAuth } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 /**
@@ -18,6 +18,8 @@ export interface ReviewerCore {
   getTask(key: string): Awaitable<TaskDetail>;
   // the configured reviewer/evaluator system prompt (workspace override → global default → '').
   resolveAgentPrompt(key: AgentPromptKey, workspace: string): Awaitable<string>;
+  /** Managed git auth for fetching private remote refs (optional for fake test cores). */
+  resolveGitAuth?(workspace: string): Awaitable<GitAuth | null>;
   /** Board-wide engine availability, re-read every tick so an operator toggle applies live. */
   getEngineSettings(): Awaitable<EngineSettings>;
   /** Board per-role engine/model/effort (app_kv agent_models), re-read every tick. Optional: a
@@ -92,7 +94,7 @@ export interface ReviewerDeps {
   computeDiff: (repoPath: string, branch: string) => Promise<BranchDiff>;
   /** Fetches a ref from origin into refs/remotes/origin/<ref> (production: core's `fetchRemoteRef`);
    *  used for pr-review tasks whose PR head isn't in the local store before diffing. */
-  fetchRef: (repoPath: string, ref: string) => Promise<void>;
+  fetchRef: (repoPath: string, ref: string, workspace?: string) => Promise<void>;
   /** Diffs one recorded revision, base..head exactly as submitted (production: core's
    *  `revisionDiff`); throws NotFoundError when the commits are not in the local clone. */
   revisionDiff: (repoPath: string, baseSha: string, headSha: string) => Promise<BranchDiff>;

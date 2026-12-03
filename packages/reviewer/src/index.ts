@@ -123,7 +123,13 @@ const deps: ReviewerDeps = {
   agyRunner: { command: process.execPath, args: [createRequire(import.meta.url).resolve('@agentfactory/core/antigravity-runner')] },
   writeFile: (path, contents) => writeFileSync(path, contents),
   computeDiff: (repoPath, branch) => branchDiff(repoPath, branch),
-  fetchRef: (repoPath, ref) => fetchRemoteRef(repoPath, ref),
+  fetchRef: async (repoPath, ref, workspace) => {
+    let auth = null;
+    if (workspace && core.resolveGitAuth) {
+      try { auth = await core.resolveGitAuth(workspace); } catch { /* fall back to ambient git credentials */ }
+    }
+    await fetchRemoteRef(repoPath, ref, { auth });
+  },
   revisionDiff: (repoPath, baseSha, headSha) => revisionDiff(repoPath, baseSha, headSha),
   openLog,
   readOutput,
