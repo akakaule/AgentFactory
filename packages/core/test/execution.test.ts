@@ -13,7 +13,7 @@ import { addTaskMetrics } from '../src/ops/addTaskMetrics.js';
 import { addTaskDependency } from '../src/ops/taskDependencies.js';
 import { beginDelivery, recordDeliveryCheck, failDelivery } from '../src/ops/delivery.js';
 import { reserveExecution, reconcileExecutions, EXECUTION_LEASE_MS } from '../src/ops/execution.js';
-import { settleRetry, getRetryBudget } from '../src/ops/retry.js';
+import { settleRetry, getRetryBudget, reconcileAbandonedRetryReservations } from '../src/ops/retry.js';
 import { InvalidTransitionError } from '../src/errors.js';
 import { getTask } from '../src/ops/getTask.js';
 
@@ -399,5 +399,28 @@ describe('execution reservation', () => {
     expect(second.id).not.toBe(first.id);
     expect(db.prepare('SELECT state FROM task_execution WHERE id = ?').get(first.id)).toEqual({ state: 'failed' });
     expect(getRetryBudget(db, task.key, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 2 }); // the crashed attempt still counts
+  });
+
+  it('startImmediately marks retry_attempt running atomically so abandoned reconciliation skips it', () => {
+    const db = makeTestDb();
+    const task = inReview(db);
+    const exec = reserveExecution(db, task.key, { operation: 'reviewer:implementation', maxAttempts: 2, owner: 'reviewer-1', startImmediately: true }, at(0))!;
+    expect(db.prepare('SELECT state FROM retry_attempt WHERE id = ?').get(exec.id)).toEqual({ state: 'running' });
+
+    // Even well past the grace period, abandoned-reservation reconciliation must not touch it.
+    expect(reconcileAbandonedRetryReservations(db, 30_000, at(120_000))).toBe(0);
+    expect(getRetryBudget(db, task.key, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1 });
+  });
+
+  it('reconcileAbandonedRetryReservations excludes reserved retry_attempt rows owned by a running execution', () => {
+    const db = makeTestDb();
+    const task = inReview(db);
+    const exec = reserveExecution(db, task.key, { operation: 'reviewer:implementation', maxAttempts: 2, owner: 'reviewer-1', startImmediately: true }, at(0))!;
+    // Simulate a legacy row where retry_attempt remained 'reserved' while task_execution is 'running'
+    db.prepare(`UPDATE retry_attempt SET state = 'reserved' WHERE id = ?`).run(exec.id);
+
+    expect(reconcileAbandonedRetryReservations(db, 30_000, at(120_000))).toBe(0);
+    expect(db.prepare('SELECT id FROM retry_attempt WHERE id = ?').get(exec.id)).toEqual({ id: exec.id });
+    expect(getRetryBudget(db, task.key, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1 });
   });
 });

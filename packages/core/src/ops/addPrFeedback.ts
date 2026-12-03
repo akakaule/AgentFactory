@@ -18,10 +18,10 @@ export interface AddPrFeedbackInput { feedback: string; author?: string | null; 
 export function addPrFeedback(db: DB, key: string, input: AddPrFeedbackInput, now: () => string = nowIso): TaskDetail {
   const feedback = (input.feedback ?? '').trim();
   if (!feedback) throw new ValidationError('feedback is required');
-  const row = findRowByKey(db, key);
-  if (!row) throw new NotFoundError(`task not found: ${key}`);
-  if (row.status !== 'delivering') throw new ValidationError(`PR feedback can only be added to a delivering task (got ${row.status})`);
   return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    if (row.status !== 'delivering') throw new ValidationError(`PR feedback can only be added to a delivering task (got ${row.status})`);
     const ts = now();
     advanceRetryBudget(db, row.id, 'reviewer:feedback-eval', ts, 'new delivery feedback');
     const body = buildPrFeedbackComment({ feedback, author: input.author ?? undefined, url: input.url ?? undefined });
