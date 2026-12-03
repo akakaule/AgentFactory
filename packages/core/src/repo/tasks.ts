@@ -9,7 +9,7 @@ import { attachmentsMeta } from './attachments.js';
 import { visualizationMetaFor } from './visualizations.js';
 import { verificationsFor } from './verifications.js';
 import { verificationEvidence } from '../verificationEvidence.js';
-import { latestSubmissionFor, reviewBinding, toSubmissionSummary, type DocContent } from './submissions.js';
+import { latestSubmissionFor, latestSubmissionsByTaskIds, submissionsByIds, reviewBindingFromRows, toSubmissionSummary, type DocContent, type SubmissionRow } from './submissions.js';
 import { deriveTaskMetrics } from '../metrics.js';
 import { parseAiReviewComment, summarizeAiReview } from '../aiReview.js';
 import { buildReviewBrief } from '../reviewBrief.js';
@@ -243,25 +243,44 @@ function failureAndTriage(db: DB, rows: TaskRow[]): { failures: Map<number, Fail
  * and whether a result supersedes it (pending). Malformed marker comments are skipped —
  * they degrade to plain comments and carry no chip.
  */
-function aiReviewByTaskIds(db: DB, ids: number[]): Map<number, AiReviewSummary> {
+function aiReviewByTaskIds(
+  db: DB,
+  rows: ReadonlyArray<DocContent & { id: number; stage: Stage; status: Status }>,
+  preloadedLatest?: Map<string, SubmissionRow>,
+): Map<number, AiReviewSummary> {
   const out = new Map<number, AiReviewSummary>();
-  if (ids.length === 0) return out;
-  const comments = latestAiReviewComments(db, ids);
+  if (rows.length === 0) return out;
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const comments = latestAiReviewComments(db, rows.map((r) => r.id));
   if (comments.size === 0) return out;
-  const results = latestResultIds(db, [...comments.keys()]);
+  const reviewedIds = [...comments.keys()];
+  const results = latestResultIds(db, reviewedIds);
+  const parsedEntries: Array<{ taskId: number; reviewId: number; parsed: NonNullable<ReturnType<typeof parseAiReviewComment>> }> = [];
+  const referencedSubIds: number[] = [];
   for (const [taskId, { id: reviewId, body }] of comments) {
     const parsed = parseAiReviewComment(body);
     if (!parsed) continue;
+    parsedEntries.push({ taskId, reviewId, parsed });
+    if (parsed.revision) referencedSubIds.push(parsed.revision.submissionId);
+  }
+  if (parsedEntries.length === 0) return out;
+  const subsById = submissionsByIds(db, referencedSubIds);
+  const latestByTaskStage = preloadedLatest ?? latestSubmissionsByTaskIds(db, parsedEntries.map((e) => e.taskId));
+  for (const { taskId, reviewId, parsed } of parsedEntries) {
+    const task = byId.get(taskId);
+    if (!task) continue;
     const resultId = results.get(taskId);
     const superseded = resultId !== undefined && resultId > reviewId;
-    const task = reviewedTaskFor(db, taskId);
-    const binding = parsed.revision ? reviewBinding(db, { ...task, id: taskId }, parsed.revision) : 'legacy';
+    const latestForStage = latestByTaskStage.get(`${taskId}:${task.stage}`);
+    const binding = parsed.revision
+      ? reviewBindingFromRows(task, parsed.revision, subsById.get(parsed.revision.submissionId), latestForStage)
+      : 'legacy';
     let summary = summarizeAiReview(parsed, superseded, binding);
     // An unbound green review cannot prove a tracked submission (it may predate a push the board
     // observes only later), so it reads pending until the reviewer posts a bound one. Unbound
     // findings keep their verdict — they still gate approval. A done task keeps its recorded
     // verdict, and tasks with no tracked submission keep the historical legacy reading.
-    if (summary?.verdict === 'clean' && binding === 'legacy' && task.status !== 'done' && latestSubmissionFor(db, taskId, task.stage) !== undefined)
+    if (summary?.verdict === 'clean' && binding === 'legacy' && task.status !== 'done' && latestForStage !== undefined)
       summary = summarizeAiReview(parsed, true, binding);
     if (summary) out.set(taskId, summary);
   }
@@ -280,13 +299,14 @@ export function submissionFor(db: DB, r: TaskRow): SubmissionSummary | null {
 
 /** Latest ai-review verdict for one task (or null). Used by the approve path. */
 export function aiReviewFor(db: DB, taskId: number): AiReviewSummary | null {
-  return aiReviewByTaskIds(db, [taskId]).get(taskId) ?? null;
+  const task = reviewedTaskFor(db, taskId);
+  return task ? (aiReviewByTaskIds(db, [{ ...task, id: taskId }]).get(taskId) ?? null) : null;
 }
 
 export function toDetail(db: DB, r: TaskRow): TaskDetail {
   const viz = visualizationMetaFor(db, r.id);
   const { failures, triage } = failureAndTriage(db, [r]);
-  const aiReview = aiReviewByTaskIds(db, [r.id]).get(r.id) ?? null;
+  const aiReview = aiReviewByTaskIds(db, [r]).get(r.id) ?? null;
   const intake = intakeForTask(db, r);
   const delivery = deliveryByTaskIds(db, [r.id]).get(r.id) ?? null;
   const submission = submissionFor(db, r);
@@ -412,7 +432,8 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = (db.prepare(sql).all as (...a: any[]) => unknown)(...vals) as TaskRow[];
   const ids = rows.map((r) => r.id);
-  const reviews = aiReviewByTaskIds(db, ids);
+  const latestSubmissions = latestSubmissionsByTaskIds(db, ids);
+  const reviews = aiReviewByTaskIds(db, rows, latestSubmissions);
   const { failures, triage } = failureAndTriage(db, rows);
   const deliveries = deliveryByTaskIds(db, ids);
   const intakes = intakeByTaskIds(db, rows);
@@ -421,10 +442,13 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   const costs = costByTaskIds(db, ids);
   const blocks = blockByRows(db, rows);
   // the brief (every issue with full evidence) is built for the cards that show it: tasks in review
-  return rows.map((r) => ({ ...toTask(r), aiReview: reviews.get(r.id) ?? null,
-    reviewBrief: r.status === 'in_review' ? buildReviewBrief(reviews.get(r.id) ?? null, r.acceptance_criteria, r.stage) : null, failure: failures.get(r.id) ?? null, failureTriage: triage.get(r.id) ?? null, delivery: deliveries.get(r.id) ?? null, intake: intakes.get(r.id) ?? null, intakeHold: holds.get(r.id) ?? null, block: blocks.get(r.id) ?? null,
-    queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
-    submission: r.status === 'in_review' ? submissionRef(db, r) : null, costUsd: costs.get(r.id) ?? null }));
+  return rows.map((r) => {
+    const latestSub = r.status === 'in_review' ? latestSubmissions.get(`${r.id}:${r.stage}`) : undefined;
+    return { ...toTask(r), aiReview: reviews.get(r.id) ?? null,
+      reviewBrief: r.status === 'in_review' ? buildReviewBrief(reviews.get(r.id) ?? null, r.acceptance_criteria, r.stage) : null, failure: failures.get(r.id) ?? null, failureTriage: triage.get(r.id) ?? null, delivery: deliveries.get(r.id) ?? null, intake: intakes.get(r.id) ?? null, intakeHold: holds.get(r.id) ?? null, block: blocks.get(r.id) ?? null,
+      queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
+      submission: latestSub ? { id: latestSub.id, headSha: latestSub.head_sha } : null, costUsd: costs.get(r.id) ?? null };
+  });
 }
 
 /** Block reason + decision per blocked task, from its latest move to blocked (see Task.block). */
@@ -442,11 +466,6 @@ export function blockByRows(db: DB, rows: TaskRow[]): Map<number, BlockSummary> 
   return out;
 }
 
-/** The current submission's identity for a list row (see Task.submission). */
-function submissionRef(db: DB, r: TaskRow): { id: number; headSha: string | null } | null {
-  const s = latestSubmissionFor(db, r.id, r.stage);
-  return s ? { id: s.id, headSha: s.head_sha } : null;
-}
 /** The in_progress task a worker label already holds (oldest first), if any — the claim
  *  reconciliation read: a retried claim (lost HTTP response) returns the held task instead of
  *  claiming a second one. */

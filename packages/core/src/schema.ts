@@ -566,3 +566,13 @@ CREATE INDEX IF NOT EXISTS idx_outbox_updated ON notification_outbox(updated_at)
 // migrate.ts so a branch that reorders slots on merge stays safe.
 export const MIGRATION_38_SUPERVISOR_HOST_SQL = `ALTER TABLE supervisor_heartbeat ADD COLUMN host TEXT;`;
 export const MIGRATION_38_SESSION_HOST_SQL = `ALTER TABLE agent_session ADD COLUMN host TEXT;`;
+
+// Migration #39 — indexes for batched/per-task lookups and getVersion()'s MAX(updated_at) on
+// task_visualization: agent_session(task_id, started_at, id) backs stage attribution in analytics
+// and tokenBreakdownFor; task_visualization(updated_at) backs getVersion()'s MAX shortcut;
+// task_submission(task_id, stage, id) backs latestSubmissionFor and batched submission lookups.
+export const MIGRATION_39_SQL = `
+CREATE INDEX IF NOT EXISTS idx_agent_session_task ON agent_session(task_id, started_at, id);
+CREATE INDEX IF NOT EXISTS idx_task_visualization_updated ON task_visualization(updated_at);
+CREATE INDEX IF NOT EXISTS idx_task_submission_task_stage ON task_submission(task_id, stage, id);
+`;

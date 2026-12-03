@@ -35,7 +35,7 @@ function sessionsFor(db: DB, taskId: number): Session[] {
 }
 
 /** Stage of the latest session started at or before `ts` (null before the first session). */
-function stageAt(sessions: Session[], ts: string): Stage | null {
+function stageAt(sessions: readonly Session[], ts: string): Stage | null {
   let stage: Stage | null = null;
   for (const s of sessions) {
     if (s.started_at > ts) break;
@@ -44,8 +44,7 @@ function stageAt(sessions: Session[], ts: string): Stage | null {
   return stage;
 }
 
-export function resultEventsFor(db: DB, taskId: number, workspace: string, steps: ActivityStep[]): ResultEvent[] {
-  const sessions = sessionsFor(db, taskId);
+export function resultEventsFromSessions(workspace: string, steps: readonly ActivityStep[], sessions: readonly Session[]): ResultEvent[] {
   const out: ResultEvent[] = [];
   const push = (kind: ResultKind, at: string, stage: Stage | null = stageAt(sessions, at)) => out.push({ kind, stage, workspace, at });
   for (const s of steps) {
@@ -70,14 +69,18 @@ export function resultEventsFor(db: DB, taskId: number, workspace: string, steps
   return out;
 }
 
-export function costBucketsFor(db: DB, taskId: number, workspace: string): CostBucket[] {
-  const metrics = db.prepare(
-    `SELECT role, cost_usd, created_at FROM task_metric WHERE task_id = ? AND cost_usd IS NOT NULL ORDER BY created_at, id`,
-  ).all(taskId) as Array<{ role: AgentRole | null; cost_usd: number; created_at: string }>;
-  if (!metrics.length) return [];
-  const sessions = sessionsFor(db, taskId);
+export function resultEventsFor(db: DB, taskId: number, workspace: string, steps: ActivityStep[]): ResultEvent[] {
+  return resultEventsFromSessions(workspace, steps, sessionsFor(db, taskId));
+}
+
+export function costBucketsFromRows(
+  workspace: string,
+  metrics: ReadonlyArray<{ role: AgentRole | null; cost_usd: number | null; created_at: string }>,
+  sessions: readonly Session[],
+): CostBucket[] {
   const out = new Map<string, CostBucket>();
   for (const m of metrics) {
+    if (m.cost_usd === null) continue;
     const day = m.created_at.slice(0, 10);
     const stage = stageAt(sessions, m.created_at);
     const key = JSON.stringify([day, stage, m.role]);
@@ -86,4 +89,12 @@ export function costBucketsFor(db: DB, taskId: number, workspace: string): CostB
     out.set(key, b);
   }
   return [...out.values()];
+}
+
+export function costBucketsFor(db: DB, taskId: number, workspace: string): CostBucket[] {
+  const metrics = db.prepare(
+    `SELECT role, cost_usd, created_at FROM task_metric WHERE task_id = ? AND cost_usd IS NOT NULL ORDER BY created_at, id`,
+  ).all(taskId) as Array<{ role: AgentRole | null; cost_usd: number; created_at: string }>;
+  if (!metrics.length) return [];
+  return costBucketsFromRows(workspace, metrics, sessionsFor(db, taskId));
 }

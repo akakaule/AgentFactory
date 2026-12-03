@@ -12,6 +12,75 @@ export interface TokenAggregate {
 
 const NONE: TokenAggregate = { model: null, tokensIn: null, tokensOut: null, costUsd: null, costEstimated: false };
 
+export interface TaskMetricRow {
+  id: number;
+  task_id: number;
+  model: string | null;
+  reported_by: string | null;
+  role: AgentRole | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_usd: number | null;
+  cost_estimated: number;
+  created_at: string;
+}
+
+export interface SessionStageRow {
+  stage: Stage;
+  started_at: string;
+}
+
+/** Bulk-load all task_metric rows grouped by task_id, ordered by (created_at, id). */
+export function allTaskMetricsByTaskId(db: DB): Map<number, TaskMetricRow[]> {
+  const out = new Map<number, TaskMetricRow[]>();
+  const rows = db.prepare(
+    `SELECT id, task_id, model, reported_by, role, tokens_in, tokens_out, cost_usd, cost_estimated, created_at
+     FROM task_metric ORDER BY created_at, id`,
+  ).all() as unknown as TaskMetricRow[];
+  for (const r of rows) {
+    let list = out.get(r.task_id);
+    if (!list) { list = []; out.set(r.task_id, list); }
+    list.push(r);
+  }
+  return out;
+}
+
+/** Bulk-load all agent_session (stage, started_at) rows grouped by task_id, ordered by (started_at, id). */
+export function allSessionStagesByTaskId(db: DB): Map<number, SessionStageRow[]> {
+  const out = new Map<number, SessionStageRow[]>();
+  const rows = db.prepare(
+    'SELECT task_id, stage, started_at FROM agent_session ORDER BY task_id, started_at, id',
+  ).all() as unknown as Array<SessionStageRow & { task_id: number }>;
+  for (const r of rows) {
+    let list = out.get(r.task_id);
+    if (!list) { list = []; out.set(r.task_id, list); }
+    list.push({ stage: r.stage, started_at: r.started_at });
+  }
+  return out;
+}
+
+/** Pure equivalent of tokenAggregateFor over preloaded task_metric rows for one task. */
+export function tokenAggregateFromRows(rows: readonly TaskMetricRow[]): TokenAggregate {
+  if (rows.length === 0) return NONE;
+  let tokensIn: number | null = null;
+  let tokensOut: number | null = null;
+  let costUsd: number | null = null;
+  let costEstimated = false;
+  let model: string | null = null;
+  let latestModelId = -Infinity;
+  for (const r of rows) {
+    if (r.tokens_in !== null) tokensIn = (tokensIn ?? 0) + r.tokens_in;
+    if (r.tokens_out !== null) tokensOut = (tokensOut ?? 0) + r.tokens_out;
+    if (r.cost_usd !== null) costUsd = (costUsd ?? 0) + r.cost_usd;
+    if (r.cost_estimated === 1) costEstimated = true;
+    if (r.model !== null && r.id > latestModelId) {
+      latestModelId = r.id;
+      model = r.model;
+    }
+  }
+  return { model, tokensIn, tokensOut, costUsd, costEstimated };
+}
+
 /** SUM tokens/cost across all reports for a task; latest non-null model wins. */
 export function tokenAggregateFor(db: DB, taskId: number): TokenAggregate {
   const r = db.prepare(
@@ -69,6 +138,18 @@ export type StageTokens = Record<string, number>;
  * just after `submitResult` ended the session, so both map to the right stage. Reports with
  * no preceding session fall into 'unknown'. Empty map when nothing is reported.
  */
+export function stageTokensFromRows(
+  metrics: ReadonlyArray<Omit<TaskMetricRow, 'id' | 'task_id'>>,
+  sessions: readonly SessionStageRow[],
+): StageTokens {
+  const out: StageTokens = {};
+  for (const row of tokenBreakdownFromRows(metrics, sessions)) {
+    const stage = row.stage ?? 'unknown';
+    out[stage] = (out[stage] ?? 0) + (row.tokensIn ?? 0) + (row.tokensOut ?? 0);
+  }
+  return out;
+}
+
 export function stageTokensFor(db: DB, taskId: number): StageTokens {
   const out: StageTokens = {};
   for (const row of tokenBreakdownFor(db, taskId)) {
@@ -78,24 +159,17 @@ export function stageTokensFor(db: DB, taskId: number): StageTokens {
   return out;
 }
 
-/** Preserve every reported token once, including reports without stage/engine/model metadata.
- * Stages use session timing, not the task's current stage (which changes after approval).
- * The reporter is the only engine evidence; model names alone do not identify a CLI. */
-export function tokenBreakdownFor(db: DB, taskId: number): TaskTokenUsage[] {
-  const metrics = db.prepare(
-    `SELECT model, reported_by, role, tokens_in, tokens_out, cost_usd, cost_estimated, created_at FROM task_metric
-     WHERE task_id = ? AND (tokens_in IS NOT NULL OR tokens_out IS NOT NULL)
-     ORDER BY created_at, id`,
-  ).all(taskId) as Array<{ model: string | null; reported_by: string | null; role: AgentRole | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; cost_estimated: number; created_at: string }>;
-  if (!metrics.length) return [];
-  const sessions = db.prepare(
-    'SELECT stage, started_at FROM agent_session WHERE task_id = ? ORDER BY started_at, id',
-  ).all(taskId) as Array<{ stage: Stage; started_at: string }>;
+/** Pure equivalent of tokenBreakdownFor over preloaded metric + session rows (ordered by created_at/started_at, id). */
+export function tokenBreakdownFromRows(
+  metrics: ReadonlyArray<Omit<TaskMetricRow, 'id' | 'task_id'>>,
+  sessions: readonly SessionStageRow[],
+): TaskTokenUsage[] {
   const out = new Map<string, TaskTokenUsage>();
   let nextSession = 0;
   let stage: Stage | null = null;
   const sum = (a: number | null, b: number | null) => a === null && b === null ? null : (a ?? 0) + (b ?? 0);
   for (const m of metrics) {
+    if (m.tokens_in === null && m.tokens_out === null) continue;
     while (nextSession < sessions.length && sessions[nextSession]!.started_at <= m.created_at) {
       stage = sessions[nextSession++]!.stage;
     }
@@ -117,6 +191,22 @@ export function tokenBreakdownFor(db: DB, taskId: number): TaskTokenUsage[] {
     || roleOrder(a.role) - roleOrder(b.role)
     || (a.agent ?? 'unknown').localeCompare(b.agent ?? 'unknown')
     || (a.model ?? 'unknown').localeCompare(b.model ?? 'unknown'));
+}
+
+/** Preserve every reported token once, including reports without stage/engine/model metadata.
+ * Stages use session timing, not the task's current stage (which changes after approval).
+ * The reporter is the only engine evidence; model names alone do not identify a CLI. */
+export function tokenBreakdownFor(db: DB, taskId: number): TaskTokenUsage[] {
+  const metrics = db.prepare(
+    `SELECT model, reported_by, role, tokens_in, tokens_out, cost_usd, cost_estimated, created_at FROM task_metric
+     WHERE task_id = ? AND (tokens_in IS NOT NULL OR tokens_out IS NOT NULL)
+     ORDER BY created_at, id`,
+  ).all(taskId) as Array<Omit<TaskMetricRow, 'id' | 'task_id'>>;
+  if (!metrics.length) return [];
+  const sessions = db.prepare(
+    'SELECT stage, started_at FROM agent_session WHERE task_id = ? ORDER BY started_at, id',
+  ).all(taskId) as unknown as SessionStageRow[];
+  return tokenBreakdownFromRows(metrics, sessions);
 }
 
 /** One OTel-reported usage row with its task key and workspace name. */
