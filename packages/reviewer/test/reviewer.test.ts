@@ -629,3 +629,52 @@ describe('workspace selection', () => {
     expect(reviewedKeys(calls)).toEqual(new Set([a]));
   });
 });
+
+describe('review child credential hygiene', () => {
+  it('strips board tokens, configured board.tokenEnv, host PATs, and GIT_CONFIG_* from review child env', async () => {
+    const core = makeCore('ws', '/repo/ws');
+    seedInReview(core, 'ws', 'Scrubbed review');
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(
+      makeConfig({
+        db: undefined,
+        board: { url: 'http://board:8787', tokenEnv: 'REVIEWER_BOARD_TOK' },
+      }),
+      makeDeps(core, spawn, {
+        console: makeFakeConsole(),
+        baseEnv: {
+          PATH: '/usr/bin',
+          AGENTFACTORY_TOKEN: 'af-tok',
+          AGENTFACTORY_SUPERVISOR_TOKEN: 'sup-tok',
+          REVIEWER_BOARD_TOK: 'rev-tok',
+          GH_TOKEN: 'gh-tok',
+          GITHUB_TOKEN: 'gh-pat',
+          GITHUB_TOKEN_WS: 'gh-ws-pat',
+          AZDO_PAT: 'ado-pat',
+          AZDO_PAT_WS: 'ado-ws-pat',
+          AGENTFACTORY_GIT_PAT_WS: 'git-pat',
+          GIT_CONFIG_COUNT: '1',
+          GIT_CONFIG_KEY_0: 'http.x.extraheader',
+          GIT_CONFIG_VALUE_0: 'Authorization: Basic abc',
+        },
+      }),
+    );
+
+    await r.tick();
+    expect(calls).toHaveLength(1);
+    const env = calls[0]!.req.env;
+    expect(env['PATH']).toBe('/usr/bin');
+    expect(env['AGENTFACTORY_TOKEN']).toBeUndefined();
+    expect(env['AGENTFACTORY_SUPERVISOR_TOKEN']).toBeUndefined();
+    expect(env['REVIEWER_BOARD_TOK']).toBeUndefined();
+    expect(env['GH_TOKEN']).toBeUndefined();
+    expect(env['GITHUB_TOKEN']).toBeUndefined();
+    expect(env['GITHUB_TOKEN_WS']).toBeUndefined();
+    expect(env['AZDO_PAT']).toBeUndefined();
+    expect(env['AZDO_PAT_WS']).toBeUndefined();
+    expect(env['AGENTFACTORY_GIT_PAT_WS']).toBeUndefined();
+    expect(env['GIT_CONFIG_COUNT']).toBeUndefined();
+    expect(env['GIT_CONFIG_KEY_0']).toBeUndefined();
+    expect(env['GIT_CONFIG_VALUE_0']).toBeUndefined();
+  });
+});

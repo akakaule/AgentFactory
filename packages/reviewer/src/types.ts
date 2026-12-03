@@ -1,4 +1,4 @@
-import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput } from '@agentfactory/core';
+import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 /**
@@ -80,7 +80,7 @@ export interface ReviewerDeps {
   host?: string | null | undefined;
   spawn: SpawnFn;
   /** Resolves a review engine CLI command (cached per engine after first call); for antigravity, the agy executable. */
-  resolveEngine: (engine: ReviewEngine) => string;
+  resolveEngine: (engine: ReviewEngine) => string | ResolvedCommand;
   /** How to launch core's Antigravity ACP runner (`node <core>/dist/bin/antigravityRunner.js`). */
   agyRunner?: { command: string; args: string[] } | undefined;
   /** Writes a per-session runner config file (Antigravity). */

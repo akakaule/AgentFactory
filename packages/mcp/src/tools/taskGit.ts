@@ -59,9 +59,14 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
       const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
       // Inherited Git routing must never redirect an operation away from the claimed repo.
       for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key];
-      // The verify command gets the worker's environment, not the broker's managed credential.
-      const verifyEnv: NodeJS.ProcessEnv = { ...env };
-      const auth = await core.resolveGitAuth(task.workspace);
+      // The verify command gets a scrubbed environment — never the broker's board token, git PATs,
+      // or managed GIT_CONFIG_* credentials.
+      const verifyEnv = sanitizeVerifyEnv(env);
+      const executionId = opts.executionContext?.get() ?? opts.executionId;
+      const auth = await core.resolveGitAuth(task.workspace, {
+        taskKey: task.key,
+        ...(executionId !== undefined ? { executionId } : {}),
+      });
       if (auth) {
         const n = Number(env['GIT_CONFIG_COUNT'] ?? '0') || 0;
         // The dispatcher may already supply this header. Reset Git's multi-valued
@@ -206,7 +211,6 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
         } else if (action === 'verify') {
           const command = task.verifyCommand?.trim();
           if (!command) throw new Error('The workspace has no verify command.');
-          const executionId = opts.executionContext?.get() ?? opts.executionId;
           if (!executionId) throw new Error('No execution is bound to this session; claim the task first.');
           const clean = async () => !await git(worktree, ['status', '--porcelain', '--untracked-files=all']);
           const headBefore = await git(worktree, ['rev-parse', 'HEAD']);
@@ -250,9 +254,21 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
   });
 }
 
-/** Values a verify log must never carry: the managed auth header, the PAT inside it, and any
- *  extraheader value an inherited `GIT_CONFIG_*` (e.g. the dispatcher's) supplies. */
-function verifySecrets(configValue: string | undefined, env: NodeJS.ProcessEnv): string[] {
+const VERIFY_SECRET_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*)$/i;
+const VERIFY_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
+
+/** Return a copy of `env` with board tokens, host PATs, and `GIT_CONFIG_*` credentials removed. */
+export function sanitizeVerifyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const key of Object.keys(out)) {
+    if (VERIFY_STRIP_ENV.test(key)) delete out[key];
+  }
+  return out;
+}
+
+/** Values a verify log must never carry: the managed auth header, the PAT inside it, any
+ *  extraheader value an inherited `GIT_CONFIG_*` supplies, and board/host token env vars. */
+export function verifySecrets(configValue: string | undefined, env: NodeJS.ProcessEnv): string[] {
   const headers = configValue ? [configValue] : [];
   const count = Number(env['GIT_CONFIG_COUNT'] ?? '0') || 0;
   for (let i = 0; i < count; i++) {
@@ -260,6 +276,9 @@ function verifySecrets(configValue: string | undefined, env: NodeJS.ProcessEnv):
     if (value && /^http\..*extraheader$/i.test(env[`GIT_CONFIG_KEY_${i}`] ?? '')) headers.push(value);
   }
   const secrets: string[] = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (value && VERIFY_SECRET_ENV.test(key)) secrets.push(value);
+  }
   for (const header of headers) {
     secrets.push(header);
     const token = header.match(/^\s*authorization:\s*(?:basic|bearer)\s+(\S+)/i)?.[1];

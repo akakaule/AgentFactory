@@ -19,3 +19,32 @@ export function resolveCredential(
   const envVar = perWorkspaceEnvVar(base, workspace);
   return { token: stored ?? env[envVar] ?? env[base] ?? null, envVar, base };
 }
+
+const TOKEN_CMD_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|AGENTFACTORY_SUPERVISOR_TOKEN|AZDO_PAT(?:_.*)?|GITHUB_TOKEN(?:_.*)?|GH_TOKEN|AGENTFACTORY_GIT_PAT.*|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
+
+/**
+ * Scrub board supervisor tokens and unrelated host PAT env vars from the environment passed to
+ * `github.tokenCommands` child processes while preserving PATH, HOME, and custom user env vars.
+ */
+export function sanitizeTokenCommandEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  config: { board?: { tokenEnv?: string | undefined } | undefined; github?: { tokenEnv?: string | undefined } | undefined; azdo?: { patEnv?: string | undefined } | undefined } = {},
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...baseEnv };
+  const exactStrip = new Set<string>();
+  const prefixStrip: string[] = [];
+  if (config.board?.tokenEnv) exactStrip.add(config.board.tokenEnv.toUpperCase());
+  if (config.github?.tokenEnv) prefixStrip.push(config.github.tokenEnv.toUpperCase());
+  if (config.azdo?.patEnv) prefixStrip.push(config.azdo.patEnv.toUpperCase());
+  for (const key of Object.keys(out)) {
+    const upper = key.toUpperCase();
+    if (
+      TOKEN_CMD_STRIP_ENV.test(key) ||
+      exactStrip.has(upper) ||
+      prefixStrip.some((p) => upper === p || upper.startsWith(`${p}_`))
+    ) {
+      delete out[key];
+    }
+  }
+  return out;
+}

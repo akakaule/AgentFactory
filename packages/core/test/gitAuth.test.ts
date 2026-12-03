@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { makeTestDb } from './helpers.js';
 import { createWorkspace } from '../src/ops/createWorkspace.js';
 import { updateWorkspace } from '../src/ops/updateWorkspace.js';
-import { resolveGitAuth, gitAuthConfigPairs, bareHttpUrl } from '../src/gitAuth.js';
+import { resolveGitAuth, gitAuthConfigPairs, gitAuthEnv, bareHttpUrl } from '../src/gitAuth.js';
 
 const ADO = 'https://dev.azure.com/Org/Proj/_git/Repo';
 const ADO_WITH_PAT = 'https://oldexpiredpat@dev.azure.com/Org/Proj/_git/Repo';
@@ -84,6 +84,33 @@ describe('gitAuthConfigPairs', () => {
       [`http.${ADO}.extraheader`, 'Authorization: Basic Zm9v=='],
       [`url.${ADO}.insteadOf`, ADO_WITH_PAT],
     ]);
+  });
+});
+
+describe('gitAuthEnv', () => {
+  const base = { provider: 'github' as const, remoteUrl: GH, originUrl: GH, configKey: `http.${GH}.extraheader`, configValue: 'Authorization: Basic Zm9v==' };
+
+  it('resets extraheader before setting the managed header in GIT_CONFIG_* env vars', () => {
+    expect(gitAuthEnv(base, {})).toEqual({
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: `http.${GH}.extraheader`,
+      GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: `http.${GH}.extraheader`,
+      GIT_CONFIG_VALUE_1: 'Authorization: Basic Zm9v==',
+    });
+  });
+
+  it('appends after existing GIT_CONFIG_COUNT entries and adds url.insteadOf when origin embeds credentials', () => {
+    const auth = { provider: 'azdo' as const, remoteUrl: ADO, originUrl: ADO_WITH_PAT, configKey: `http.${ADO}.extraheader`, configValue: 'Authorization: Basic Zm9v==' };
+    expect(gitAuthEnv(auth, { GIT_CONFIG_COUNT: '1' })).toEqual({
+      GIT_CONFIG_COUNT: '4',
+      GIT_CONFIG_KEY_1: `http.${ADO}.extraheader`,
+      GIT_CONFIG_VALUE_1: '',
+      GIT_CONFIG_KEY_2: `http.${ADO}.extraheader`,
+      GIT_CONFIG_VALUE_2: 'Authorization: Basic Zm9v==',
+      GIT_CONFIG_KEY_3: `url.${ADO}.insteadOf`,
+      GIT_CONFIG_VALUE_3: ADO_WITH_PAT,
+    });
   });
 });
 

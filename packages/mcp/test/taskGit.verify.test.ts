@@ -6,6 +6,7 @@ import { join, dirname, basename } from 'node:path';
 import type { Core, GitAuth, RecordVerificationInput } from '@agentfactory/core';
 import { makeClient, textOf } from './harness.js';
 import { StreamRedactor } from '../src/verify.js';
+import { sanitizeVerifyEnv, verifySecrets } from '../src/tools/taskGit.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -130,6 +131,42 @@ describe('task_git verify', { timeout: 180_000 }, () => {
     expect(log).toContain('[redacted]');
   });
 
+  it('strips board/git secret env vars from verify child process and redacts them if printed', async () => {
+    const saved = {
+      AGENTFACTORY_TOKEN: process.env['AGENTFACTORY_TOKEN'],
+      GH_TOKEN: process.env['GH_TOKEN'],
+      GITHUB_TOKEN: process.env['GITHUB_TOKEN'],
+      AZDO_PAT: process.env['AZDO_PAT'],
+      AGENTFACTORY_GIT_PAT_TEST: process.env['AGENTFACTORY_GIT_PAT_TEST'],
+      GIT_CONFIG_COUNT: process.env['GIT_CONFIG_COUNT'],
+      GIT_CONFIG_KEY_0: process.env['GIT_CONFIG_KEY_0'],
+      GIT_CONFIG_VALUE_0: process.env['GIT_CONFIG_VALUE_0'],
+    };
+    process.env['AGENTFACTORY_TOKEN'] = 'af-board-secret-999';
+    process.env['GH_TOKEN'] = 'gh-cli-secret-888';
+    process.env['GITHUB_TOKEN'] = 'gh-pat-secret-777';
+    process.env['AZDO_PAT'] = 'azdo-pat-secret-666';
+    process.env['AGENTFACTORY_GIT_PAT_TEST'] = 'git-pat-secret-555';
+    process.env['GIT_CONFIG_COUNT'] = '1';
+    process.env['GIT_CONFIG_KEY_0'] = 'http.https://example.com.extraheader';
+    process.env['GIT_CONFIG_VALUE_0'] = 'Authorization: Basic aW5oZXJpdGVkOnNlY3JldA==';
+    try {
+      await f.verify(`node -e "console.log(JSON.stringify({ af: process.env.AGENTFACTORY_TOKEN, gh: process.env.GH_TOKEN, github: process.env.GITHUB_TOKEN, azdo: process.env.AZDO_PAT, gitPat: process.env.AGENTFACTORY_GIT_PAT_TEST, gitCnt: process.env.GIT_CONFIG_COUNT, gitVal: process.env.GIT_CONFIG_VALUE_0 })); console.log('echoed af-board-secret-999 gh-cli-secret-888 gh-pat-secret-777 azdo-pat-secret-666 git-pat-secret-555');"`);
+      const { log } = recorded(f.record);
+      expect(log).toContain('{}'); // none of the stripped env vars exist in the child
+      expect(log).not.toContain('af-board-secret-999');
+      expect(log).not.toContain('gh-cli-secret-888');
+      expect(log).not.toContain('gh-pat-secret-777');
+      expect(log).not.toContain('azdo-pat-secret-666');
+      expect(log).not.toContain('git-pat-secret-555');
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
   it('redacts URL userinfo cut at the retention boundary when the rest of the output shrinks under redaction', async () => {
     // 300 KiB filler, a credential URL, then auth-header lines that redaction shrinks from 53 to 10 bytes:
     // a raw tail cut landing inside the URL must not leave its password in the stored log.
@@ -178,6 +215,40 @@ describe('task_git verify timeout', { timeout: 180_000 }, () => {
       expect(input.status).toBe('timed_out');
       expect(Date.parse(input.finishedAt!) - Date.parse(input.startedAt!)).toBeLessThan(4500);
     } finally { await f.dispose(); }
+  });
+});
+
+describe('sanitizeVerifyEnv / verifySecrets', () => {
+  it('strips all credential env vars and GIT_CONFIG_* while preserving unrelated env', () => {
+    const clean = sanitizeVerifyEnv({
+      PATH: '/usr/bin',
+      NODE_ENV: 'test',
+      AGENTFACTORY_TOKEN: 'tok',
+      GH_TOKEN: 'gh',
+      GITHUB_TOKEN: 'gh2',
+      GITHUB_TOKEN_SHOP: 'gh3',
+      AZDO_PAT: 'ado',
+      AZDO_PAT_SHOP: 'ado2',
+      AGENTFACTORY_GIT_PAT: 'gp1',
+      AGENTFACTORY_GIT_PAT_WS: 'gp2',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.x.extraheader',
+      GIT_CONFIG_VALUE_0: 'Authorization: Basic abc',
+    });
+    expect(clean).toEqual({ PATH: '/usr/bin', NODE_ENV: 'test' });
+  });
+
+  it('collects board and host token env vars in verifySecrets', () => {
+    const secrets = verifySecrets(undefined, {
+      AGENTFACTORY_TOKEN: 'af-tok',
+      GH_TOKEN: 'gh-tok',
+      GITHUB_TOKEN: 'github-tok',
+      AZDO_PAT: 'azdo-tok',
+      AGENTFACTORY_GIT_PAT_X: 'git-pat',
+      PATH: '/usr/bin',
+    });
+    expect(secrets).toEqual(expect.arrayContaining(['af-tok', 'gh-tok', 'github-tok', 'azdo-tok', 'git-pat']));
+    expect(secrets).not.toContain('/usr/bin');
   });
 });
 

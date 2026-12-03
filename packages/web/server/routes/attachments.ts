@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { rejectService } from '../auth.js';
 import type { Core } from '../types.js';
 
 export function attachmentRoutes(core: Core) {
@@ -14,12 +15,13 @@ export function attachmentRoutes(core: Core) {
     return c.body(a.bytes.buffer.slice(a.bytes.byteOffset, a.bytes.byteOffset + a.bytes.byteLength) as ArrayBuffer, 200, {
       'content-type': a.mime,
       'cache-control': 'private, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
       'x-attachment-task-id': String(a.taskId),
       'x-attachment-filename': encodeURIComponent(a.filename.slice(0, 200)),
     });
   });
 
-  r.delete('/:id', (c) => {
+  r.delete('/:id', rejectService, (c) => {
     core.deleteAttachment(Number(c.req.param('id')));
     return c.body(null, 204);
   });

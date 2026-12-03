@@ -20,19 +20,45 @@ describe('resolveEngineCommand', () => {
   it('prefers the per-engine override env var', () => {
     expect(
       resolveEngineCommand('codex', { platform: 'win32', env: { AGENTFACTORY_CODEX_BIN: 'C:\\codex.exe' }, lookup: () => null }),
-    ).toBe('C:\\codex.exe');
+    ).toEqual({ command: 'C:\\codex.exe', args: [] });
     expect(
       resolveEngineCommand('claude', { platform: 'linux', env: { AGENTFACTORY_CLAUDE_BIN: '/bin/claude' }, lookup: () => null }),
-    ).toBe('/bin/claude');
+    ).toEqual({ command: '/bin/claude', args: [] });
+  });
+
+  it('resolves Windows claude.cmd and codex.cmd npm shims directly to node + entry.js', () => {
+    expect(
+      resolveEngineCommand('codex', {
+        platform: 'win32',
+        env: {},
+        lookup: () => 'C:\\npm\\codex.cmd',
+        fileExists: (p) => p.replace(/\\/g, '/').endsWith('/node_modules/@openai/codex/bin/codex.js'),
+      }),
+    ).toEqual({
+      command: process.execPath,
+      args: [expect.stringMatching(/node_modules[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/)],
+    });
+
+    expect(
+      resolveEngineCommand('claude', {
+        platform: 'win32',
+        env: {},
+        lookup: () => 'C:\\npm\\claude.cmd',
+        fileExists: (p) => p.replace(/\\/g, '/').endsWith('/node_modules/@anthropic-ai/claude-code/cli.js'),
+      }),
+    ).toEqual({
+      command: process.execPath,
+      args: [expect.stringMatching(/node_modules[\\/]@anthropic-ai[\\/]claude-code[\\/]cli\.js$/)],
+    });
   });
 
   it('uses the PATH lookup when there is no override', () => {
-    expect(resolveEngineCommand('codex', { platform: 'linux', env: {}, lookup: (n) => `/usr/bin/${n}` })).toBe('/usr/bin/codex');
+    expect(resolveEngineCommand('codex', { platform: 'linux', env: {}, lookup: (n) => `/usr/bin/${n}` })).toEqual({ command: '/usr/bin/codex', args: [] });
   });
 
   it('falls back to the platform shim name', () => {
-    expect(resolveEngineCommand('codex', { platform: 'win32', env: {}, lookup: () => null })).toBe('codex.cmd');
-    expect(resolveEngineCommand('claude', { platform: 'linux', env: {}, lookup: () => null })).toBe('claude');
+    expect(resolveEngineCommand('codex', { platform: 'win32', env: {}, lookup: () => null, fileExists: () => false })).toEqual({ command: 'codex.cmd', args: [] });
+    expect(resolveEngineCommand('claude', { platform: 'linux', env: {}, lookup: () => null })).toEqual({ command: 'claude', args: [] });
   });
 });
 

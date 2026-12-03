@@ -30,20 +30,37 @@ describe('auth: token mode', () => {
     token = core.createApiToken({ label: 'test', userId }).token;
   });
 
-  it('401s on /api without a token', async () => {
-    expect((await app.request('/api/tasks')).status).toBe(401);
+  it('401s on /api without a token with a JSON error body', async () => {
+    const res = await app.request('/api/tasks');
+    expect(res.status).toBe(401);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    expect(await res.json()).toEqual({ message: 'authentication required' });
   });
 
   it('401s on /api with an unknown token', async () => {
-    expect((await app.request('/api/tasks', bearer('not-a-real-token'))).status).toBe(401);
+    const res = await app.request('/api/tasks', bearer('not-a-real-token'));
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ message: 'authentication required' });
   });
 
   it('200s on /api with a valid token', async () => {
     expect((await app.request('/api/tasks', bearer(token))).status).toBe(200);
   });
 
+  it('accepts ?access_token= ONLY on /events, rejecting it on /api/* routes', async () => {
+    expect((await app.request(`/api/tasks?access_token=${encodeURIComponent(token)}`)).status).toBe(401);
+    expect((await app.request(`/api/workspaces?access_token=${encodeURIComponent(token)}`)).status).toBe(401);
+
+    const sseRes = await app.request(`/events?access_token=${encodeURIComponent(token)}`);
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get('content-type') ?? '').toContain('text/event-stream');
+    await sseRes.body?.cancel();
+  });
+
   it('guards /events (EventSource) too', async () => {
-    expect((await app.request('/events')).status).toBe(401);
+    const res = await app.request('/events');
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ message: 'authentication required' });
   });
 
   it('whoami reports the user behind a valid token', async () => {

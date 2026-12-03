@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkSubmission, authConfigArgs } from '../src/git.js';
+import { checkSubmission, authConfigEnv } from '../src/git.js';
 import { makeClient, textOf } from './harness.js';
 
 const BRANCH = 'feature/AF-1-test';
@@ -135,15 +135,25 @@ describe('checkSubmission — origin variants', GIT_SUITE, () => {
     }
   });
 
-  it('resets an inherited extraheader before adding the resolved PAT (no duplicate Authorization)', () => {
+  it('resets an inherited extraheader before adding the resolved PAT via GIT_CONFIG_* env vars (no -c argv)', () => {
     // The dispatcher injects the workspace PAT into the worker env as GIT_CONFIG_* http.<url>.extraheader;
     // the MCP server inherits it. Adding a second value makes git send two Authorization headers and
     // GitHub answers 400 "Duplicate header" — which the guard used to report as "unreachable".
     const auth = { provider: 'github' as const, remoteUrl: 'https://github.com/o/r.git', originUrl: 'https://github.com/o/r.git', configKey: 'http.https://github.com/o/r.git.extraheader', configValue: 'Authorization: Basic Zm9v==' };
-    expect(authConfigArgs(auth)).toEqual([
-      '-c', 'http.https://github.com/o/r.git.extraheader=',
-      '-c', 'http.https://github.com/o/r.git.extraheader=Authorization: Basic Zm9v==',
-    ]);
+    expect(authConfigEnv(auth, {})).toEqual({
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_1: 'Authorization: Basic Zm9v==',
+    });
+    expect(authConfigEnv(auth, { GIT_CONFIG_COUNT: '1' })).toEqual({
+      GIT_CONFIG_COUNT: '3',
+      GIT_CONFIG_KEY_1: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_1: '',
+      GIT_CONFIG_KEY_2: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_2: 'Authorization: Basic Zm9v==',
+    });
   });
 
   it('with auth, verifies against auth.remoteUrl (not the literal origin) + carries the extraheader', async () => {
