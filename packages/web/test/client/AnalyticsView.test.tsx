@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AnalyticsView } from '../../client/src/views/AnalyticsView.js';
-import { monthLabel, recentMonths, type AnalyticsData, type AnalyticsTaskRow, type SpendMonth } from '../../client/src/metrics.js';
+import { monthLabel, recentMonths, type AnalyticsData, type AnalyticsTaskRow, type ResultKind, type SpendMonth } from '../../client/src/metrics.js';
 
 vi.mock('../../client/src/api.js', () => ({
   api: {
@@ -150,7 +150,7 @@ describe('AnalyticsView', () => {
     const mocked = await getApiMock();
     const now = new Date().toISOString();
     const day = now.slice(0, 10);
-    const ev = (kind: string, stage: string | null) => ({ kind, stage, workspace: 'alpha', at: now });
+    const ev = (kind: ResultKind, stage: string | null) => ({ kind, stage, workspace: 'alpha', at: now });
     mocked.getAnalytics.mockResolvedValue({
       tasks: [doneRow({ workspace: 'alpha' })], stranded: [], failures: [],
       resultCosts: {
