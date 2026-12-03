@@ -123,8 +123,8 @@ describe('useTasks stale response race guard', () => {
     let resolveFirst!: (v: unknown[]) => void;
     let resolveSecond!: (v: unknown[]) => void;
     vi.spyOn(api, 'listTasks')
-      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }) as ReturnType<typeof api.listTasks>)
-      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }) as ReturnType<typeof api.listTasks>);
+      .mockImplementationOnce(() => new Promise<unknown[]>((r) => { resolveFirst = r; }) as ReturnType<typeof api.listTasks>)
+      .mockImplementationOnce(() => new Promise<unknown[]>((r) => { resolveSecond = r; }) as ReturnType<typeof api.listTasks>);
 
     const { result } = renderHook(() => useTasks());
     result.current.refetch();
@@ -153,7 +153,7 @@ describe('App duplicate task prevention on attachment retry', () => {
     vi.spyOn(api, 'listWorkspaces').mockResolvedValue([
       { id: 1, name: 'default', repoPath: '.', createdAt: '2026-01-01T00:00:00Z', policy: null, verifyCommand: null, hasPat: false, promptOverrides: {} },
     ]);
-    vi.spyOn(api, 'getDisplayCurrency').mockResolvedValue({ code: 'USD', symbol: '$', rate: 1 });
+    vi.spyOn(api, 'getDisplayCurrency').mockResolvedValue({ currency: 'USD', usdToDkk: null });
     const createSpy = vi.spyOn(api, 'createTask').mockResolvedValue({ key: 'AF-99' } as never);
     const attachSpy = vi.spyOn(api, 'addAttachment')
       .mockRejectedValueOnce(new Error('Upload failed'))
