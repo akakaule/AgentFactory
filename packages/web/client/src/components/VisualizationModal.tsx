@@ -20,6 +20,8 @@ export function VisualizationFrame({ taskKey }: { taskKey: string }) {
 
   useEffect(() => {
     let alive = true;
+    setHtml(null);
+    setError(null);
     api.getVisualizationHtml(taskKey)
       .then((h) => { if (alive) setHtml(h); })
       .catch((e: Error) => { if (alive) setError(e.message); });

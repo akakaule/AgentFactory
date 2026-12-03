@@ -113,6 +113,7 @@ export const api = {
   },
   addAttachment: (key: string, b: { filename: string; mime: string; dataBase64: string }) =>
     req<Attachment>(`/api/tasks/${key}/attachments`, body(b)),
+  fetchAttachmentBlob: (id: number) => rawFetch(attachmentUrl(id)).then((r) => r.blob()),
   deleteAttachment: (id: number) => req<void>(`/api/attachments/${id}`, { method: 'DELETE' }),
   postMetrics: (key: string, b: MetricsReport) => req<TaskDetail>(`/api/tasks/${key}/metrics`, body(b)),
   createTask: (b: { title: string; spec: string; acceptanceCriteria?: string; stage?: Stage; workspace?: string }) => req<Task>('/api/tasks', body(b)),
