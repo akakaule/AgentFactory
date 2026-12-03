@@ -52,6 +52,16 @@ const LINK_ICON: Record<LinkKind, (p: object) => ReactElement> = {
   branch: I.branch, pr: I.link, worktree: I.folder, log: I.link, url: I.link,
 };
 
+/** Only http(s) URLs may render as clickable `<a href>` links; everything else renders as plain text. */
+export function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function uniqueDisplayLinks(links: TaskDetail['links']): TaskDetail['links'] {
   const seen = new Set<string>();
   return links.filter((link) => {
@@ -150,8 +160,9 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
 
   useEventStream(refetch);
 
-  // a diff/transcript/visualization/review modal layered on top handles its own Escape — don't double-close
-  useEscapeToClose(onClose, { skip: () => !!document.querySelector('.af-diffmodal, .af-txmodal, .af-vizmodal, .af-rv-overlay') });
+  // Modals layered over the drawer (DiffModal, TranscriptModal, VisualizationModal, ReviewDialog)
+  // register on the same `useEscapeToClose` stack, so only the top-most dialog closes on Escape.
+  useEscapeToClose(onClose);
 
   const afterMutation = () => {
     refetch();
@@ -542,11 +553,19 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
         <div className="af-sl">Links</div>
         <div className="af-links">
           {visibleLinks.map((link) => (
-            <a key={link.id} className="af-link" href={link.url} target="_blank" rel="noreferrer" aria-label={link.label}>
-              {LINK_ICON[link.kind]({})}
-              <span className="lk">{link.label}</span>
-              <span className="ty">{link.kind}</span>
-            </a>
+            isSafeHttpUrl(link.url) ? (
+              <a key={link.id} className="af-link" href={link.url} target="_blank" rel="noreferrer" aria-label={link.label}>
+                {LINK_ICON[link.kind]({})}
+                <span className="lk">{link.label}</span>
+                <span className="ty">{link.kind}</span>
+              </a>
+            ) : (
+              <span key={link.id} className="af-link" aria-label={link.label}>
+                {LINK_ICON[link.kind]({})}
+                <span className="lk">{link.label}</span>
+                <span className="ty">{link.kind}</span>
+              </span>
+            )
           ))}
         </div>
       </>)}

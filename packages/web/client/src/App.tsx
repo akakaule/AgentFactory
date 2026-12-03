@@ -14,6 +14,7 @@ import { TelemetryView } from './views/TelemetryView.js';
 import { NeedsYouView } from './views/NeedsYouView.js';
 import { needsYou } from './needsYou.js';
 import { DetailPanel } from './components/DetailPanel.js';
+import { Modal } from './components/Modal.js';
 import { TaskForm } from './components/TaskForm.js';
 import { WorkspacesModal } from './components/WorkspacesModal.js';
 import { AgentPromptsModal } from './components/AgentPromptsModal.js';
@@ -250,23 +251,21 @@ export function App() {
       )}
 
       {creating && (
-        <div className="af-overlay">
-          <div className="af-modal">
-            <TaskForm
-              mode="create"
-              workspaces={workspaces.map((w) => w.name)}
-              initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
-              onSubmit={async (b, images) => {
-                const task = await api.createTask(b);
-                for (const img of images) await api.addAttachment(task.key, img);
-                if (b.workspace) setLastWorkspace(b.workspace);
-                setCreating(false);
-                refetch();
-              }}
-              onCancel={() => setCreating(false)}
-            />
-          </div>
-        </div>
+        <Modal ariaLabel="New task" onClose={() => setCreating(false)}>
+          <TaskForm
+            mode="create"
+            workspaces={workspaces.map((w) => w.name)}
+            initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
+            onSubmit={async (b, images) => {
+              const task = await api.createTask(b);
+              for (const img of images) await api.addAttachment(task.key, img);
+              if (b.workspace) setLastWorkspace(b.workspace);
+              setCreating(false);
+              refetch();
+            }}
+            onCancel={() => setCreating(false)}
+          />
+        </Modal>
       )}
 
       {managingWorkspaces && (

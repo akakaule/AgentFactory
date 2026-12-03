@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ListView } from '../../client/src/views/ListView.js';
+import { Modal } from '../../client/src/components/Modal.js';
 import type { Task } from '../../client/src/types.js';
 
 vi.mock('../../client/src/api.js', () => ({ api: { setStatus: vi.fn() } }));
@@ -244,6 +245,32 @@ describe('ListView bulk actions', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(selectedKeys()).toEqual(['AF-1']);
+    await user.keyboard('{Escape}');
+    expect(selectedKeys()).toEqual([]);
+  });
+
+  it('does not clear the selection when Escape closes an open modal/drawer on top', async () => {
+    const closeDialog = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<ListView tasks={bulk} onOpen={vi.fn()} />);
+    await user.click(screen.getByRole('checkbox', { name: 'Select AF-1' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select AF-2' }));
+    expect(selectedKeys()).toEqual(['AF-1', 'AF-2']);
+
+    rerender(
+      <>
+        <ListView tasks={bulk} onOpen={vi.fn()} />
+        <Modal ariaLabel="Layered dialog" onClose={closeDialog}>
+          <p>Dialog body</p>
+        </Modal>
+      </>,
+    );
+
+    await user.keyboard('{Escape}');
+    expect(closeDialog).toHaveBeenCalledTimes(1);
+    expect(selectedKeys()).toEqual(['AF-1', 'AF-2']);
+
+    rerender(<ListView tasks={bulk} onOpen={vi.fn()} />);
     await user.keyboard('{Escape}');
     expect(selectedKeys()).toEqual([]);
   });

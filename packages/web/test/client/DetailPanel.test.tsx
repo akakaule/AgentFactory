@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { DetailPanel } from '../../client/src/components/DetailPanel.js';
+import { DetailPanel, isSafeHttpUrl } from '../../client/src/components/DetailPanel.js';
 import type { TaskDetail } from '../../client/src/types.js';
 import { v1Brief } from './fixtures/reviewBrief.js';
 import { nextAction } from '../../client/src/reviewConcerns.js';
@@ -1135,6 +1135,36 @@ describe('DetailPanel', () => {
       await user.keyboard('{ArrowLeft}');
       expect(screen.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByRole('tab', { name: /Activity/ })).toHaveFocus();
+    });
+  });
+
+  describe('safe link rendering', () => {
+    it('accepts only http and https URLs in isSafeHttpUrl', () => {
+      expect(isSafeHttpUrl('https://github.com/org/repo/pull/1')).toBe(true);
+      expect(isSafeHttpUrl('http://localhost:8787/task')).toBe(true);
+      expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+      expect(isSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+      expect(isSafeHttpUrl('file:///etc/passwd')).toBe(false);
+      expect(isSafeHttpUrl('feature/AF-10-branch')).toBe(false);
+    });
+
+    it('renders non-HTTP link values as plain text instead of clickable anchors', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue({
+        ...backlogTask,
+        links: [
+          { id: 1, taskId: 1, kind: 'pr', label: 'Safe PR', url: 'https://example.com/pr/1' },
+          { id: 2, taskId: 1, kind: 'url', label: 'Bad JS', url: 'javascript:alert(1)' },
+          { id: 3, taskId: 1, kind: 'worktree', label: 'Local path', url: 'C:\\repo\\.worktrees\\AF-10' },
+        ],
+      });
+      render(<DetailPanel taskKey="AF-10" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+      expect(await screen.findByRole('link', { name: 'Safe PR' })).toHaveAttribute('href', 'https://example.com/pr/1');
+      expect(screen.queryByRole('link', { name: 'Bad JS' })).not.toBeInTheDocument();
+      expect(screen.getByText('Bad JS')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Local path' })).not.toBeInTheDocument();
+      expect(screen.getByText('Local path')).toBeInTheDocument();
     });
   });
 });
