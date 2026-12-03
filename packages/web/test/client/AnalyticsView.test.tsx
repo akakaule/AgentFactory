@@ -207,10 +207,10 @@ describe('AnalyticsView', () => {
   it('fetches the selected month and workspace, passing literal all through', async () => {
     const mocked = await getApiMock();
     mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
-    mocked.listWorkspaces.mockResolvedValue([workspace(1, 'alpha'), workspace(2, 'all')]);
     const user = userEvent.setup();
 
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha'), workspace(2, 'all')]} />);
+    expect(mocked.listWorkspaces).not.toHaveBeenCalled();
     const select = await screen.findByRole('combobox', { name: 'Spend workspace' });
 
     expect(select).toHaveValue('');
@@ -253,13 +253,12 @@ describe('AnalyticsView', () => {
     const mocked = await getApiMock();
     const first = deferred<SpendMonth>();
     mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
-    mocked.listWorkspaces.mockResolvedValue([workspace(1, 'alpha')]);
     mocked.getSpend
       .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce(spend(2200));
     const user = userEvent.setup();
 
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha')]} />);
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Spend workspace' }), 'alpha');
     const panel = screen.getByRole('region', { name: 'Spend' });
     await waitFor(() => expect(headline(panel)).toBe('$2,200.00'));
@@ -283,14 +282,13 @@ describe('AnalyticsView', () => {
   it('surfaces the current rejection with its selection and retries it', async () => {
     const mocked = await getApiMock();
     mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
-    mocked.listWorkspaces.mockResolvedValue([workspace(1, 'alpha')]);
     mocked.getSpend
       .mockResolvedValueOnce(spend(700))
       .mockRejectedValueOnce(new Error('spend unavailable'))
       .mockResolvedValueOnce(spend(900));
     const user = userEvent.setup();
 
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha')]} />);
     const panel = screen.getByRole('region', { name: 'Spend' });
     await waitFor(() => expect(headline(panel)).toBe('$700.00'));
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Spend workspace' }), 'alpha');

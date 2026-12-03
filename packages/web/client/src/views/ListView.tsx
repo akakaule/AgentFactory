@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { Task } from '../types.js';
 import { STATUS_LABELS, STATUS_COLORS } from '../status.js';
 import { shortTime } from '../time.js';
@@ -24,8 +24,11 @@ interface Props {
 
 export function ListView({ tasks, multiWs, onOpen, onChanged }: Props) {
   const cur = useDisplayCurrency();
-  const rows = tasks.slice().sort(
-    (x, y) => (ORDER[x.status] - ORDER[y.status]) || (Date.parse(y.updatedAt) - Date.parse(x.updatedAt)),
+  const rows = useMemo(
+    () => tasks.slice().sort(
+      (x, y) => (ORDER[x.status] - ORDER[y.status]) || (Date.parse(y.updatedAt) - Date.parse(x.updatedAt)),
+    ),
+    [tasks],
   );
 
   // Selection: ctrl/cmd-click or a row's checkbox toggles, shift-click extends from the last

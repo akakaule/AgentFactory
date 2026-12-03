@@ -1124,6 +1124,29 @@ describe('DetailPanel', () => {
       expect(screen.queryByRole('dialog', { name: /Changes on/ })).not.toBeInTheDocument();
     });
 
+    it('fetches GET /api/tasks/:key/diff once across ReviewPanel, Overview Changes, and the Changes tab', async () => {
+      const mocked = await getApiMock();
+      mocked.getDiff.mockClear();
+      mocked.getTask.mockResolvedValue({ ...inReviewTask, links: [{ id: 9, taskId: 2, kind: 'branch', label: 'task/AF-11', url: 'https://example.com/b' }] });
+      mocked.getDiff.mockResolvedValue({
+        branch: 'task/AF-11', baseRef: 'main', commits: 2,
+        diff: ['diff --git a/foo.ts b/foo.ts', '--- a/foo.ts', '+++ b/foo.ts', '@@ -1 +1 @@', '-old line', '+new line', ''].join('\n'),
+      });
+      const user = userEvent.setup();
+      render(<DetailPanel taskKey="AF-11" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+      // Overview mounts both ReviewPanel ("Open changes · 1 file") and Changes summary ("1 file")
+      expect(await screen.findByRole('button', { name: /Open changes · 1 file/ })).toBeInTheDocument();
+      expect(screen.getByText('1 file')).toBeInTheDocument();
+      expect(mocked.getDiff).toHaveBeenCalledTimes(1);
+
+      // Switching to the Changes tab and back reuses the shared diff without refetching
+      await user.click(screen.getByRole('tab', { name: 'Changes' }));
+      expect(await screen.findByText('new line')).toBeInTheDocument();
+      await user.click(screen.getByRole('tab', { name: 'Overview' }));
+      expect(mocked.getDiff).toHaveBeenCalledTimes(1);
+    });
+
     it('moves between tabs with the arrow keys', async () => {
       const mocked = await getApiMock();
       mocked.getTask.mockResolvedValue(backlogTask);

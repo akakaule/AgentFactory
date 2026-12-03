@@ -105,10 +105,12 @@ export function App() {
     return c;
   }, [tasks, workspaces]);
 
-  const q = query.trim().toLowerCase();
-  const visible = tasks.filter((t) =>
-    (wsFilter === 'all' || t.workspace === wsFilter) &&
-    (!q || t.key.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.spec.toLowerCase().includes(q)));
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tasks.filter((t) =>
+      (wsFilter === 'all' || t.workspace === wsFilter) &&
+      (!q || t.key.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.spec.toLowerCase().includes(q)));
+  }, [tasks, wsFilter, query]);
 
   const moveTask = (key: string, to: Status) => {
     const task = tasks.find((candidate) => candidate.key === key);
@@ -223,7 +225,7 @@ export function App() {
       {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
       {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
       {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
-      {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} />}
+      {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
       {view === 'live' && <LiveView onOpen={openTask} />}
       {view === 'telemetry' && <TelemetryView onOpen={openTask} />}
 

@@ -31,6 +31,7 @@ import { IntakePanel } from './IntakePanel.js';
 import { TaskText } from './TaskText.js';
 import { I } from '../icons.js';
 import { useEscapeToClose } from '../useEscapeToClose.js';
+import { useTaskDiff } from '../useTaskDiff.js';
 
 interface Props {
   taskKey: string;
@@ -161,6 +162,13 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
   const hue = task ? STATUS_COLORS[task.status] : 'var(--ink-2)';
   const branchLink = task?.links.filter((l) => l.kind === 'branch').at(-1);
   const visibleLinks = task ? uniqueDisplayLinks(task.links) : [];
+  // Fetch & parse the task's diff once for ReviewPanel + Overview Changes + Changes tab.
+  const sharedDiff = useTaskDiff(
+    task?.key ?? null,
+    branchLink?.label ?? null,
+    task?.updatedAt ?? null,
+    task !== null && (branchLink !== undefined || (task.status === 'in_review' && task.kind === 'code')),
+  );
 
   // the `#task=KEY` deep link App follows; the key itself links there (open in a new tab, copy address)
   const { origin, pathname, search } = window.location;
@@ -389,6 +397,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           key={task.key}
           task={task}
           willDeliver={task.stage === 'implementation' && task.branch != null}
+          sharedDiff={sharedDiff}
           onApprove={(reason) => (task.submission
             // approve exactly the submission shown; the board refuses it if it was superseded or pushed over
             ? api.approve(task.key, reason, { submissionId: task.submission.id, headSha: task.submission.headSha })
@@ -659,7 +668,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
               <div className="af-dt-col">
                 {links}
                 {branchLink && (
-                  <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} onViewDiff={() => setTab('changes')} />
+                  <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} sharedDiff={sharedDiff} onViewDiff={() => setTab('changes')} />
                 )}
                 {dependencies}{danger}
               </div>
@@ -677,7 +686,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
               {task.hasVisualization && showViz
                 ? <div className="af-dt-viz"><VisualizationFrame taskKey={task.key} /></div>
                 : branchLink
-                  ? <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} inline
+                  ? <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} sharedDiff={sharedDiff} inline
                       submitted={task.submission ? { id: task.submission.id, headSha: task.submission.headSha } : null} />
                   : <div className="af-dt-empty">No branch linked yet — changes appear once the agent pushes one.</div>}
             </>
