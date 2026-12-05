@@ -32,7 +32,7 @@ const groupOfVotes = (opinions: ReviewOpinion[]): ReviewGroup => {
   return s ? SEVERITY_GROUP[s] : 'call';
 };
 
-/** How the reviewers stand on the issue (spec §6.5 "Agreement"). Read from the votes, not the
+/** How the reviewers stand on the issue ("Agreement"). Read from the votes, not the
  *  group: a merged duplicate can raise the group above what the issue's own votes say. */
 function Agreement({ issue, names, onEvidence }: Pick<Props, 'issue' | 'names' | 'onEvidence'>) {
   const name = (r: string | null) => (r ? names.get(r) ?? r : 'the reviewer');

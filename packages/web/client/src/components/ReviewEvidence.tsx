@@ -71,7 +71,7 @@ function Code({ issue, diff, diffError, onOpenChanges }: Pick<Props, 'issue' | '
   );
 }
 
-/** Everything behind one issue (spec §6.6): the criteria it cites, the worker's claim for them,
+/** Everything behind one issue: the criteria it cites, the worker's claim for them,
  *  the code at the cited line, each reviewer's opinion in full, and the merged duplicates. */
 export function ReviewEvidence({ issue, brief, claims, names, diff, diffError, onClose, onOpenChanges }: Props) {
   const rows = brief.criteria.filter((r) => issue.criteria?.includes(r.id));

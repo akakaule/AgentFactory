@@ -36,7 +36,7 @@ export function assertBoardCapabilities(id: BoardIdentity): void {
   if (missing.length > 0) throw new Error(`board is missing ${missing.join(', ')}; ${COORDINATED_RESTART}`);
 }
 
-/** Every op a remote MCP server or supervisor drives over HTTP (the §3.5 cut, verified per consumer).
+/** Every op a remote MCP server or supervisor drives over HTTP (verified per consumer).
  *  `whoami` is the one member with no sync-core counterpart — it reads the token's Principal, which
  *  only exists on the wire — hence the intersection rather than a wider Pick. */
 export type HttpCore = Pick<

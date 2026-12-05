@@ -76,7 +76,7 @@ export type FileDefault =
 
 type DefaultKey = ProfileRole | 'reviewers' | 'consensus';
 
-/** What the supervisors' config files set for a role (§6): one value, "varies", or no report yet. */
+/** What the supervisors' config files set for a role: one value, "varies", or no report yet. */
 export function fileDefault(defaults: AgentModelDefaults, key: DefaultKey): FileDefault {
   const kind = key === 'description' || key === 'implementation' ? 'dispatcher' : 'reviewer';
   const hits: Array<{ name: string; value: ReportedProfile | ReportedProfile[] | boolean }> = [];
@@ -98,7 +98,7 @@ export function sourceText(d: FileDefault): string {
   return `from ${d.file} · ${d.supervisors.join(', ')}`;
 }
 
-/** What actually runs when a step's engine is switched off (§5.3), or null when it is on. */
+/** What actually runs when a step's engine is switched off, or null when it is on. */
 export function engineOffNote(engine: AgentEngine, engines: EngineSettings | null): string | null {
   if (!engines || isOn(engines, engine)) return null;
   const other = AGENT_ENGINES.find((e) => e !== engine && isOn(engines, e));

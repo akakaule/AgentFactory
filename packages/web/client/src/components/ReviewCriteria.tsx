@@ -25,7 +25,7 @@ interface Props {
   onSelect: (id: string | null) => void;
 }
 
-/** The acceptance criteria next to the worker's claim and what the reviewers found (spec §6.4). */
+/** The acceptance criteria next to the worker's claim and what the reviewers found. */
 export function ReviewCriteria({ brief, claims, selected, onSelect }: Props) {
   const claimOf = (id: string) => claims?.find((c) => c.id === id)?.claim ?? null;
   const titleOf = new Map(brief.issues.map((i) => [i.id, i.title]));
