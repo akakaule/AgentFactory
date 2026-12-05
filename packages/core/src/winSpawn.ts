@@ -1,5 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { win32 } from 'node:path';
+
+// Everything here handles Windows paths (`.cmd` shims), so it uses Windows path rules on any host.
+const { basename, dirname, isAbsolute, join, relative, resolve } = win32;
 
 export interface ResolvedCommand {
   command: string;
