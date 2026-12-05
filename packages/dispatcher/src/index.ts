@@ -5,13 +5,11 @@ import { createWriteStream, mkdirSync, readFileSync, writeFileSync, statSync, ex
 import { resolve, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveAgyCommand } from '@agentfactory/core';
-import { installCrashGuard } from './crashGuard.js';
+import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveAgyCommand, installCrashGuard, killProcessTree } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { Dispatcher } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
 import { resolveCodexCommand } from './codex.js';
-import { terminateProcessTree } from './processTree.js';
 import { encodeProjectDir } from './transcript.js';
 import type { DispatcherDeps, LogWriter, McpServerSpec, SpawnFn } from './types.js';
 
@@ -212,7 +210,7 @@ const deps: DispatcherDeps = {
   logDir,
   now: () => Date.now(),
   baseEnv: process.env,
-  terminateProcessTree,
+  terminateProcessTree: killProcessTree,
   console,
   uuid: () => randomUUID(),
   findTranscript,

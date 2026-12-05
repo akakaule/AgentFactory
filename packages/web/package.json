@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "tsc -b && vite build",
-    "build:client": "vite build",
+    "build": "tsc -b && npm run build:client",
+    "build:client": "npm run typecheck:client && vite build",
     "build:server": "tsc -b",
     "typecheck:client": "tsc --noEmit -p client/tsconfig.json",
     "dev": "vite",

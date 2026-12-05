@@ -8,6 +8,11 @@ import { useEffect, useRef } from 'react';
  */
 const open: symbol[] = [];
 
+/** True when at least one Escape-dismissable dialog/drawer is currently mounted. */
+export function hasOpenDialog(): boolean {
+  return open.length > 0;
+}
+
 export function useEscapeToClose(onClose: () => void, opts: { skip?: () => boolean } = {}): void {
   const close = useRef(onClose);
   close.current = onClose;
