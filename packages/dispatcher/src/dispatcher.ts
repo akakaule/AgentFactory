@@ -1,5 +1,5 @@
 import { buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, type ResolvedCommand } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles, TaskCheckoutCleanup } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
@@ -75,6 +75,33 @@ const COMMENT_TAIL_LINES = 40;
 /** Attempts (incl. the first) to land a claim release before deferring to the stale reaper. */
 const RELEASE_RETRIES = 5;
 const RETRY_RESERVATION_GRACE_MS = 30_000;
+/** Cancelled tasks looked at per tick, so the sweep of a long history never holds up spawning. */
+const MAX_CANCEL_CLEANUPS_PER_TICK = 10;
+/** Tries (one per tick) before a cleanup git keeps refusing is reported and left. */
+const MAX_CANCEL_CLEANUP_TRIES = 3;
+
+/** What has been removed for one cancelled task across its tries. */
+interface CancelCleanupProgress { tries: number; worktreeRemoved: boolean; uncommittedFiles: number; }
+
+/** The note left on a cancelled task whose checkout was removed (or could not be); null when
+ *  there was nothing to remove and nothing went wrong. */
+function cancelCleanupNote(o: {
+  key: string; branch: string; host: string | null; worktreeRemoved: boolean; uncommittedFiles: number;
+  branchDeleted: boolean; headSha: string | null; error: string | null;
+}): string | null {
+  const done: string[] = [];
+  if (o.worktreeRemoved) {
+    const discarded = o.uncommittedFiles > 0 ? ` (${o.uncommittedFiles} uncommitted file${o.uncommittedFiles === 1 ? '' : 's'} discarded)` : '';
+    done.push(`removed the worktree \`.worktrees/${o.key}\`${discarded}`);
+  }
+  if (o.branchDeleted) done.push(`deleted the local branch \`${o.branch}\`${o.headSha ? ` (was ${o.headSha})` : ''}`);
+  if (done.length === 0 && !o.error) return null;
+  const where = o.host ? ` on ${o.host}` : '';
+  const lines: string[] = [];
+  if (done.length > 0) lines.push(`Cleanup after cancel${where}: ${done.join('; ')}. The branch on origin and any open PR were left alone.`);
+  if (o.error) lines.push(`${done.length > 0 ? 'Not finished' : `Cleanup after cancel${where} did not finish`}: ${o.error}`);
+  return lines.join('\n');
+}
 
 /** What a release posts to the board alongside the recovery edge. */
 interface ReleaseOpts { reason: FailureReason | string; detail: string; body: string; attempt?: number | undefined; maxAttempts?: number | undefined; reservationId?: string | undefined; executionId?: string | undefined; }
@@ -124,6 +151,11 @@ export class Dispatcher {
   private readonly prompt = buildWorkerPrompt();
   /** board-mode workspaces already warned about a missing repoPathOverride (once per run). */
   private readonly warnedNoOverride = new Set<string>();
+  /** Cancelled tasks whose checkout this run has dealt with: removed, nothing there, or given up
+   *  on. A key leaves once its task is no longer cancelled, so a second cancel is cleaned again. */
+  private readonly cancelCleanupDone = new Set<string>();
+  /** Cancelled tasks whose cleanup git refused so far (retried on later ticks). */
+  private readonly cancelCleanupPending = new Map<string, CancelCleanupProgress>();
   private claudeCommand: ResolvedCommand | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -207,6 +239,7 @@ export class Dispatcher {
     const served = await this.servedWorkspaces();
     await this.recordHeartbeat(served);
     await this.reapStaleClaims(served);
+    await this.cleanupCancelledTasks(served);
     for (const workspace of served) await this.pollWorkspace(workspace);
     await Promise.all([...this.settling]); // exits fired during this tick (fast sessions) too
   }
@@ -483,6 +516,94 @@ export class Dispatcher {
       } catch {
         /* best-effort — a missing live row (not yet claimed / already ended) is fine */
       }
+    }
+  }
+
+  /**
+   * Remove the worktree and local branch of each cancelled task in a served workspace — the work
+   * was abandoned, and a leftover worktree makes a reopened task's next claim fail. Runs on this
+   * machine's clone (path overrides apply), so each dispatcher cleans what its own workers left.
+   * A task whose worker is still running is left for a later tick: the cancel path above kills
+   * it first, and its directory cannot go while the process lives. Never throws.
+   */
+  private async cleanupCancelledTasks(served: readonly string[]): Promise<void> {
+    const cleanup = this.deps.cleanupCheckout;
+    if (!cleanup || !this.config.cleanupCancelled) return;
+    let cancelled: Task[];
+    try {
+      cancelled = await this.deps.core.listTasks({ status: 'cancelled' });
+    } catch (err) {
+      this.console.warn(`[dispatcher] could not list cancelled tasks for cleanup: ${(err as Error).message}`);
+      return;
+    }
+    const stillCancelled = new Set(cancelled.map((t) => t.key));
+    for (const key of this.cancelCleanupDone) if (!stillCancelled.has(key)) this.cancelCleanupDone.delete(key);
+    for (const key of this.cancelCleanupPending.keys()) if (!stillCancelled.has(key)) this.cancelCleanupPending.delete(key);
+
+    const servedSet = new Set(served);
+    const busy = new Set<string>();
+    for (const session of this.running.values()) {
+      busy.add(session.predictedKey);
+      if (session.claimedKey) busy.add(session.claimedKey);
+    }
+    let budget = MAX_CANCEL_CLEANUPS_PER_TICK;
+    for (const row of cancelled) {
+      if (budget === 0) break;
+      if (!servedSet.has(row.workspace) || this.cancelCleanupDone.has(row.key) || busy.has(row.key)) continue;
+      budget--;
+      try {
+        await this.cleanupCancelledTask(row.key, row.workspace, cleanup);
+      } catch (err) {
+        this.console.warn(`[dispatcher] cleanup of cancelled ${row.key} failed: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private async cleanupCancelledTask(key: string, workspace: string, cleanup: NonNullable<DispatcherDeps['cleanupCheckout']>): Promise<void> {
+    const task = await this.tryGetTask(key);
+    if (!task || task.status !== 'cancelled') return; // reopened or deleted since the list was read
+    const branch = task.branch;
+    // Only a task's own feature branch: a pr-review task's branch is a teammate's PR head.
+    if (task.kind === 'pr-review' || !branch || !branch.startsWith(`feature/${key}-`)) {
+      this.cancelCleanupDone.add(key);
+      return;
+    }
+    const repo = await this.repoPath(workspace);
+    if (!repo) {
+      this.cancelCleanupDone.add(key);
+      return;
+    }
+    let result: TaskCheckoutCleanup;
+    try {
+      result = await cleanup(repo, key, branch);
+    } catch (err) {
+      result = { worktree: 'failed', branch: 'failed', headSha: null, uncommittedFiles: 0, error: (err as Error).message };
+    }
+    const progress = this.cancelCleanupPending.get(key) ?? { tries: 0, worktreeRemoved: false, uncommittedFiles: 0 };
+    progress.tries++;
+    if (result.worktree === 'removed') {
+      progress.worktreeRemoved = true;
+      progress.uncommittedFiles = result.uncommittedFiles;
+    }
+    const refused = result.worktree === 'failed' || result.branch === 'failed';
+    if (refused && progress.tries < MAX_CANCEL_CLEANUP_TRIES) {
+      this.cancelCleanupPending.set(key, progress); // e.g. files still locked by a dying process
+      return;
+    }
+    this.cancelCleanupPending.delete(key);
+    this.cancelCleanupDone.add(key);
+    if (refused) this.console.warn(`[dispatcher] could not clean up cancelled ${key} after ${progress.tries} tries: ${result.error ?? 'git refused'}`);
+
+    const note = cancelCleanupNote({
+      key, branch, host: this.host, worktreeRemoved: progress.worktreeRemoved, uncommittedFiles: progress.uncommittedFiles,
+      branchDeleted: result.branch === 'deleted', headSha: result.headSha, error: result.error,
+    });
+    if (!note) return;
+    if (progress.worktreeRemoved || result.branch === 'deleted') this.console.log(`[dispatcher] cleaned up cancelled ${key} in ${repo}`);
+    try {
+      await this.deps.core.addComment(key, { actor: 'agent', body: note });
+    } catch (err) {
+      this.console.warn(`[dispatcher] could not note the cleanup on ${key}: ${(err as Error).message}`);
     }
   }
 
