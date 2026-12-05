@@ -166,4 +166,25 @@ describe('WorkspacesModal — Azure DevOps work-item import', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect((api.updateWorkspace as ReturnType<typeof vi.fn>).mock.calls[0]![1]).not.toHaveProperty('adoSync');
   });
+
+  it('updates adoInitial baseline after save so Save disables and toggling back sends a new patch', async () => {
+    const user = userEvent.setup();
+    render(<WorkspacesModal workspaces={[ws({ remote: ado })]} onCreated={noop} onClose={noop} />);
+
+    const checkbox = screen.getByLabelText('Import work items from Azure DevOps');
+    await user.click(checkbox);
+    const saveBtn = screen.getByRole('button', { name: 'Save' });
+    expect(saveBtn).not.toBeDisabled();
+
+    await user.click(saveBtn);
+    await vi.waitFor(() => expect(saveBtn).toBeDisabled());
+
+    // Toggling back off after save must make the form dirty again and send enabled: false
+    await user.click(checkbox);
+    expect(saveBtn).not.toBeDisabled();
+    await user.click(saveBtn);
+    expect(api.updateWorkspace).toHaveBeenLastCalledWith('repo-a', expect.objectContaining({
+      adoSync: expect.objectContaining({ enabled: false }),
+    }));
+  });
 });

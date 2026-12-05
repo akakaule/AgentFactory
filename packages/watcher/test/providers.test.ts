@@ -340,4 +340,41 @@ describe('azdo provider', () => {
     };
     expect(await p.describeFailures!(adoRemote, result, { postMergeChecks: false })).toEqual([]);
   });
+
+  it('ignores failed statuses from older PR iterations once a newer iteration passes', async () => {
+    const fetchJson = fakeFetch([
+      ['/pullrequests/7?api-version', { body: adoPr({ status: 'active' }) }],
+      ['/pullRequests/7/statuses', { body: { value: [
+        { id: 1, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: 'https://old' },
+        { id: 2, iterationId: 1, state: 'failed', context: { genre: 'lint', name: 'OldCheckOnlyOnIter1' } },
+        { id: 3, iterationId: 2, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: 'https://rerun-fail' },
+        { id: 4, iterationId: 2, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: 'https://pass' },
+        { id: 5, state: 'failed', context: { genre: 'pr', name: 'Security' }, creationDate: '2026-01-01T00:00:00Z' },
+        { id: 6, state: 'succeeded', context: { genre: 'pr', name: 'Security' }, creationDate: '2026-01-01T01:00:00Z' },
+      ] } }],
+      ['/_apis/policy/evaluations?', { body: { value: [] } }],
+    ]);
+    const p = makeAzdoProvider({ fetchJson, pat: 'pat', apiVersion: '7.1' });
+    const r = await p.check(adoRemote, 'feature/x', 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7', { postMergeChecks: false });
+    expect(r.checks).toEqual({ state: 'passing', failing: [] });
+    expect(r.observed).toEqual([
+      { name: 'Build', url: 'https://pass', state: 'passing' },
+      { name: 'Security', url: null, state: 'passing' },
+    ]);
+  });
+
+  it('keeps iteration-less PR statuses that are still failing alongside a passing latest iteration', async () => {
+    const fetchJson = fakeFetch([
+      ['/pullrequests/7?api-version', { body: adoPr({ status: 'active' }) }],
+      ['/pullRequests/7/statuses', { body: { value: [
+        { id: 1, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' } },
+        { id: 2, iterationId: 2, state: 'succeeded', context: { genre: 'ci', name: 'Build' } },
+        { id: 3, iterationId: null, state: 'failed', context: { genre: 'gate', name: 'Compliance' }, targetUrl: 'https://gate' },
+      ] } }],
+      ['/_apis/policy/evaluations?', { body: { value: [] } }],
+    ]);
+    const p = makeAzdoProvider({ fetchJson, pat: 'pat', apiVersion: '7.1' });
+    const r = await p.check(adoRemote, 'feature/x', 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7', { postMergeChecks: false });
+    expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'Compliance', url: 'https://gate' }] });
+  });
 });

@@ -84,4 +84,20 @@ describe('LiveView', () => {
     await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
     expect(mocked.setStatus).toHaveBeenCalledWith('AF-12', 'queued');
   });
+
+  it('preserves steering note text and shows an inline error when addComment rejects', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([agent()]);
+    mocked.addComment.mockRejectedValueOnce(new Error('Network down'));
+    const user = userEvent.setup();
+
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Note' }));
+    const box = screen.getByPlaceholderText(/Note for the next agent/) as HTMLTextAreaElement;
+    await user.type(box, 'keep this draft');
+    await user.click(screen.getByRole('button', { name: 'Send note' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network down');
+    expect(box.value).toBe('keep this draft');
+  });
 });

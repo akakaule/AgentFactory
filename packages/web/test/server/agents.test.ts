@@ -40,19 +40,26 @@ describe('GET /api/agents', () => {
 });
 
 describe('POST /api/agents heartbeat + end', () => {
-  it('a heartbeat with a message records a milestone; /:key/end clears the session', async () => {
+  it('requires a service token; heartbeat records a milestone and /:key/end clears the session', async () => {
     const core = openCore(':memory:');
-    const app = buildApp(core);
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const svc = core.createApiToken({ label: 'runner', isService: true }).token;
+    const u = core.createUser({ email: 'u@example.com', displayName: 'U' });
+    const human = core.createApiToken({ label: 'human', userId: u.id }).token;
     const t = liveTask(core);
 
-    const hb = await app.request('/api/agents/heartbeat', postJson({ key: t.key, message: 'cloning repo' }));
+    // Human user tokens are forbidden from writing agent heartbeats or ending sessions.
+    expect((await app.request('/api/agents/heartbeat', postJson({ key: t.key, message: 'spoof' }, human))).status).toBe(403);
+    expect((await app.request(`/api/agents/${t.key}/end`, { method: 'POST', ...bearer(human) })).status).toBe(403);
+
+    const hb = await app.request('/api/agents/heartbeat', postJson({ key: t.key, message: 'cloning repo' }, svc));
     expect(hb.status).toBe(204);
-    const after = (await (await app.request('/api/agents')).json()) as Array<{ phase: string }>;
+    const after = (await (await app.request('/api/agents', bearer(svc))).json()) as Array<{ phase: string }>;
     expect(after[0]!.phase).toBe('cloning repo');
 
-    const end = await app.request(`/api/agents/${t.key}/end`, { method: 'POST' });
+    const end = await app.request(`/api/agents/${t.key}/end`, { method: 'POST', ...bearer(svc) });
     expect(end.status).toBe(204);
-    expect(await (await app.request('/api/agents')).json()).toHaveLength(0);
+    expect(await (await app.request('/api/agents', bearer(svc))).json()).toHaveLength(0);
   });
 });
 

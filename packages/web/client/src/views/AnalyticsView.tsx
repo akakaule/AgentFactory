@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useEventStream } from '../useEventStream.js';
 import { useWorkspaces } from '../useWorkspaces.js';
@@ -51,12 +51,19 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
   // Surface a failed/timed-out load instead of swallowing it — otherwise `data` stays null
   // and the view sits on "Loading…" forever (indistinguishable from a real load). A stale
   // refetch failure keeps the data already on screen; the error UI only shows when empty.
+  const gen = useRef(0);
   const refetch = useCallback(() => {
+    const mine = ++gen.current;
     api.getAnalytics()
-      .then((d) => { setData(d); setError(null); })
-      .catch((e: unknown) => setError(e instanceof Error && e.message ? e.message : 'Could not load analytics.'));
+      .then((d) => { if (mine === gen.current) { setData(d); setError(null); } })
+      .catch((e: unknown) => {
+        if (mine === gen.current) setError(e instanceof Error && e.message ? e.message : 'Could not load analytics.');
+      });
   }, []);
-  useEffect(refetch, [refetch]);
+  useEffect(() => {
+    refetch();
+    return () => { gen.current += 1; };
+  }, [refetch]);
   useEventStream(refetch);
   const { workspaces } = useWorkspaces();
 

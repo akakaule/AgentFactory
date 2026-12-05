@@ -367,4 +367,42 @@ describe('visualization revision (AF-148 round 9)', () => {
     const d = core.getTask(key);
     expect(d.visualizationRevision).toEqual({ submissionId: d.submission!.id, headSha: d.submission!.headSha });
   });
+
+  it('bounds prepareDiff failures in startVisualization at maxAttempts and prunes vizAttempts after leaving in_review', async () => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Broken diff viz', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    const log = makeFakeConsole();
+    let diffAttempts = 0;
+    const r = new Reviewer(
+      vizConfig({ maxAttempts: 2 }),
+      makeDeps(core, spawn, {
+        console: log,
+        revisionDiff: async () => {
+          diffAttempts += 1;
+          throw new Error('git diff broken');
+        },
+        computeDiff: async () => {
+          diffAttempts += 1;
+          throw new Error('git diff broken');
+        },
+      }),
+    );
+
+    // Tick 1 & 2: viz prepareDiff fails (2 attempts) and review also tries/fails.
+    await r.tick();
+    await r.tick();
+    const diffAfter2 = diffAttempts;
+    // Tick 3 & 4: viz must stop retrying prepareDiff once maxAttempts is reached.
+    await r.tick();
+    await r.tick();
+    expect(diffAttempts).toBe(diffAfter2);
+    expect(calls).toHaveLength(0);
+    expect(log.warnings.filter((w) => w.includes('could not prepare visualization'))).toHaveLength(2);
+    expect(log.warnings.some((w) => w.includes('giving up on visualization'))).toBe(true);
+
+    // Move task out of in_review so vizAttempts prunes its entry cleanly.
+    core.reviewRequestChanges(key, { feedback: 'rework' });
+    await r.tick();
+  });
 });

@@ -184,6 +184,14 @@ describe('pr-review tasks', () => {
     const t = prReview(db); // still backlog
     expect(() => reviewPrReviewed(db, t.key, { review: 'x' })).toThrow();
   });
+
+  it('reviewPrReviewed rejects non-pr-review (code) tasks', () => {
+    const db = makeTestDb();
+    const t = createTask(db, { title: 'Code task', spec: 's', acceptanceCriteria: 'a' });
+    db.prepare("UPDATE task SET status = 'in_review' WHERE id = ?").run(t.id);
+    expect(() => reviewPrReviewed(db, t.key, { review: 'LGTM' })).toThrow(/pr-review/);
+    expect(getTask(db, t.key).status).toBe('in_review');
+  });
 });
 
 describe('pr-review tasks — the approve reason is a code-task rule', () => {

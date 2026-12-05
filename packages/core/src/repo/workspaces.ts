@@ -77,9 +77,9 @@ export function updateWorkspaceFields(
   const sets: string[] = [];
   const vals: (string | number | null)[] = [];
   if ('repoPath' in fields && fields.repoPath !== undefined) { sets.push('repo_path = ?'); vals.push(fields.repoPath); }
-  if ('policy' in fields) { sets.push('policy = ?'); vals.push(fields.policy ?? null); }
-  if ('verifyCommand' in fields) { sets.push('verify_command = ?'); vals.push(fields.verifyCommand ?? null); }
-  if ('pat' in fields) { sets.push('pat = ?'); vals.push(fields.pat ?? null); }
+  if ('policy' in fields && fields.policy !== undefined) { sets.push('policy = ?'); vals.push(fields.policy); }
+  if ('verifyCommand' in fields && fields.verifyCommand !== undefined) { sets.push('verify_command = ?'); vals.push(fields.verifyCommand); }
+  if ('pat' in fields && fields.pat !== undefined) { sets.push('pat = ?'); vals.push(fields.pat); }
   if ('promptOverrides' in fields && fields.promptOverrides !== undefined) {
     const o = fields.promptOverrides;
     sets.push('prompt_overrides = ?'); vals.push(Object.keys(o).length > 0 ? JSON.stringify(o) : null);
@@ -87,15 +87,15 @@ export function updateWorkspaceFields(
   if ('adoSync' in fields && fields.adoSync !== undefined) {
     sets.push('ado_sync = ?'); vals.push(fields.adoSync === null ? null : JSON.stringify(fields.adoSync));
   }
-  if ('baseBranch' in fields) { sets.push('base_branch = ?'); vals.push(fields.baseBranch ?? null); }
-  if ('requiredChecks' in fields) {
+  if ('baseBranch' in fields && fields.baseBranch !== undefined) { sets.push('base_branch = ?'); vals.push(fields.baseBranch); }
+  if ('requiredChecks' in fields && fields.requiredChecks !== undefined) {
     const c = fields.requiredChecks;
     sets.push('required_checks = ?'); vals.push(c && c.length > 0 ? JSON.stringify(c) : null);
   }
-  if ('ciMode' in fields) { sets.push('ci_mode = ?'); vals.push(fields.ciMode ?? null); }
-  if ('createPullRequests' in fields) {
+  if ('ciMode' in fields && fields.ciMode !== undefined) { sets.push('ci_mode = ?'); vals.push(fields.ciMode); }
+  if ('createPullRequests' in fields && fields.createPullRequests !== undefined) {
     const v = fields.createPullRequests;
-    sets.push('create_pull_requests = ?'); vals.push(v == null ? null : v ? 1 : 0);
+    sets.push('create_pull_requests = ?'); vals.push(v === null ? null : v ? 1 : 0);
   }
   if (sets.length === 0) return;
   sets.push('updated_at = ?'); vals.push(ts);

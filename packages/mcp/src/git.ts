@@ -179,7 +179,8 @@ export async function checkSubmission(opts: { repoPath: string; branch: string |
     // the verify. Without one, fall back to `origin` and whatever ambient credential git resolves.
     const target = auth ? auth.remoteUrl : 'origin';
     const authArgs = auth ? authConfigArgs(auth) : [];
-    const ls = await runGit(repoPath, [...authArgs, 'ls-remote', '--heads', '--end-of-options', target, branch], opts.remoteTimeoutMs ?? REMOTE_TIMEOUT_MS);
+    const expectedRef = `refs/heads/${branch}`;
+    const ls = await runGit(repoPath, [...authArgs, 'ls-remote', '--heads', '--end-of-options', target, expectedRef], opts.remoteTimeoutMs ?? REMOTE_TIMEOUT_MS);
     if (!ls.ok) {
       // configured but unreachable — fail closed; the push needed this same network moments ago.
       // Carry git's own reason so an auth failure (401/400) is distinguishable from an outage.
@@ -187,17 +188,28 @@ export async function checkSubmission(opts: { repoPath: string; branch: string |
       const diagnostic = lines.filter((l) => /^(fatal|error|remote):/i.test(l));
       const reason = (diagnostic.length > 0 ? diagnostic : lines).slice(-2).join(' ');
       failures.push(`origin is configured but unreachable, so the push could not be verified — retry submit once the remote responds.${reason ? `\n      git said: ${reason}` : ''}`);
-    } else if (ls.stdout.trim() === '') {
-      failures.push(`branch ${branch} is not on origin — push it:\n      git push -u origin ${branch}`);
     } else {
-      const remoteSha = ls.stdout.trim().split(/\s+/)[0] ?? '';
-      const local = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', branch]);
-      const localSha = local.stdout.trim();
-      if (local.ok && localSha && localSha !== remoteSha) {
-        failures.push(`origin/${branch} is behind your local branch — push the latest commits:\n      git push origin ${branch}`);
-      } else if (FULL_SHA.test(remoteSha)) {
-        // the handed-over revision is what origin holds; its base is computable when the commit is local
-        revision = { headSha: remoteSha, baseSha: local.ok ? await mergeBaseWithDefault(repoPath, remoteSha) : null, source: 'origin' };
+      const match = ls.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [sha, ref] = line.split(/\s+/);
+          return { sha: sha ?? '', ref: ref ?? '' };
+        })
+        .find((entry) => entry.ref === expectedRef);
+      if (!match) {
+        failures.push(`branch ${branch} is not on origin — push it:\n      git push -u origin ${branch}`);
+      } else {
+        const remoteSha = match.sha;
+        const local = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', branch]);
+        const localSha = local.stdout.trim();
+        if (local.ok && localSha && localSha !== remoteSha) {
+          failures.push(`origin/${branch} is behind your local branch — push the latest commits:\n      git push origin ${branch}`);
+        } else if (FULL_SHA.test(remoteSha)) {
+          // the handed-over revision is what origin holds; its base is computable when the commit is local
+          revision = { headSha: remoteSha, baseSha: local.ok ? await mergeBaseWithDefault(repoPath, remoteSha) : null, source: 'origin' };
+        }
       }
     }
   } else {

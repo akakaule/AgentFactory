@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useEventStream } from '../../client/src/useEventStream.js';
+import { useEventStream, setEventStreamPaused } from '../../client/src/useEventStream.js';
 
 // ── Fake EventSource ──────────────────────────────────────────────────────────
 
@@ -49,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setEventStreamPaused(false);
   vi.useRealTimers();
   vi.restoreAllMocks();
   // Reset visibility so a test that backgrounds the tab doesn't leak into the next.
@@ -162,5 +163,29 @@ describe('useEventStream', () => {
     act(() => setVisibility('visible'));
     expect(ESMock).toHaveBeenCalledTimes(2);
     expect(onBump).toHaveBeenCalled();
+  });
+
+  it('pauses SSE and stops fallback polling when unauthorized until resumed', () => {
+    const onBump = vi.fn();
+    renderHook(() => useEventStream(onBump));
+    const ESMock = globalThis.EventSource as unknown as ReturnType<typeof vi.fn>;
+    expect(ESMock).toHaveBeenCalledTimes(1);
+
+    // Simulate 401 triggering onerror → polling starts, then unauthorized pauses the stream
+    act(() => { lastES.onerror?.(); });
+    act(() => { setEventStreamPaused(true); });
+    expect(lastES.closeSpy).toHaveBeenCalledTimes(1);
+
+    act(() => { vi.advanceTimersByTime(15000); });
+    expect(onBump).not.toHaveBeenCalled();
+    // Tab visibility changes while paused must NOT reopen SSE
+    act(() => setVisibility('hidden'));
+    act(() => setVisibility('visible'));
+    expect(ESMock).toHaveBeenCalledTimes(1);
+
+    // Resuming after sign-in reopens SSE and bumps subscribers
+    act(() => { setEventStreamPaused(false); });
+    expect(ESMock).toHaveBeenCalledTimes(2);
+    expect(onBump).toHaveBeenCalledTimes(1);
   });
 });

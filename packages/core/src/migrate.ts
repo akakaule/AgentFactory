@@ -247,6 +247,8 @@ export function runMigrations(db: DB): void {
       db.exec('PRAGMA foreign_keys = OFF');
       try {
         transaction(db, () => {
+          const cur = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+          if (cur > v) return;
           m.run(db);
           const bad = db.prepare('PRAGMA foreign_key_check').all();
           if (bad.length > 0) throw new Error(`migration ${v + 1}: foreign_key_check failed (${bad.length} rows)`);
@@ -257,6 +259,8 @@ export function runMigrations(db: DB): void {
       }
     } else {
       transaction(db, () => {
+        const cur = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+        if (cur > v) return;
         m(db);
         db.exec(`PRAGMA user_version = ${v + 1}`);
       });

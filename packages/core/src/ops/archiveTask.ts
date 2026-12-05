@@ -19,13 +19,13 @@ function applyArchive(db: DB, taskId: number, archivedAt: string | null, ts: str
 
 /** Archive one done or cancelled task: hidden from default listings, status and data untouched. */
 export function archiveTask(db: DB, key: string, now: () => string = nowIso): TaskDetail {
-  const row = findRowByKey(db, key);
-  if (!row) throw new NotFoundError(`task not found: ${key}`);
-  if (row.status !== 'done' && row.status !== 'cancelled')
-    throw new InvalidTransitionError(`only a done or cancelled task can be archived: ${key} is ${row.status}`);
-  if (row.archived_at !== null)
-    throw new InvalidTransitionError(`task is already archived: ${key}`);
   return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    if (row.status !== 'done' && row.status !== 'cancelled')
+      throw new InvalidTransitionError(`only a done or cancelled task can be archived: ${key} is ${row.status}`);
+    if (row.archived_at !== null)
+      throw new InvalidTransitionError(`task is already archived: ${key}`);
     const ts = now();
     applyArchive(db, row.id, ts, ts);
     return toDetail(db, findRowByKey(db, key)!);
@@ -34,11 +34,11 @@ export function archiveTask(db: DB, key: string, now: () => string = nowIso): Ta
 
 /** Restore an archived task to the default listings (its done or cancelled status is unchanged). */
 export function unarchiveTask(db: DB, key: string, now: () => string = nowIso): TaskDetail {
-  const row = findRowByKey(db, key);
-  if (!row) throw new NotFoundError(`task not found: ${key}`);
-  if (row.archived_at === null)
-    throw new InvalidTransitionError(`task is not archived: ${key}`);
   return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    if (row.archived_at === null)
+      throw new InvalidTransitionError(`task is not archived: ${key}`);
     applyArchive(db, row.id, null, now());
     return toDetail(db, findRowByKey(db, key)!);
   });
@@ -46,8 +46,8 @@ export function unarchiveTask(db: DB, key: string, now: () => string = nowIso): 
 
 /** Bulk-archive every active done task, optionally scoped to one workspace. */
 export function archiveDoneTasks(db: DB, opts: { workspace?: string | undefined } = {}, now: () => string = nowIso): { archived: number } {
-  const workspaceId = opts.workspace === undefined ? undefined : requireWorkspaceByName(db, opts.workspace).id;
   return transaction(db, () => {
+    const workspaceId = opts.workspace === undefined ? undefined : requireWorkspaceByName(db, opts.workspace).id;
     const ts = now();
     const rows = (workspaceId === undefined
       ? db.prepare("SELECT id FROM task WHERE status = 'done' AND archived_at IS NULL").all()

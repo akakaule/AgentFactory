@@ -17,12 +17,13 @@ type Sub = { current: () => void };
 const subs = new Set<Sub>();
 let es: EventSource | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let paused = false;
 
-const bumpAll = () => { for (const s of subs) s.current(); };
-const startPolling = () => { if (!pollTimer) pollTimer = setInterval(bumpAll, 3000); };
+const bumpAll = () => { if (!paused) for (const s of subs) s.current(); };
+const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(bumpAll, 3000); };
 const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
 const open = () => {
-  if (es) return;
+  if (paused || es) return;
   es = new EventSource(eventsUrl());
   es.addEventListener('version', () => { stopPolling(); bumpAll(); });
   es.addEventListener('open', () => stopPolling());
@@ -31,13 +32,25 @@ const open = () => {
 const close = () => { es?.close(); es = null; stopPolling(); };
 const onVisibility = () => {
   if (document.visibilityState === 'hidden') close();
-  else { open(); bumpAll(); }
+  else if (!paused) { open(); bumpAll(); }
 };
+
+/** Pause SSE + fallback polling when unauthorized (token mode) so 401s never trigger a poll storm. */
+export function setEventStreamPaused(next: boolean): void {
+  if (paused === next) return;
+  paused = next;
+  if (paused) {
+    close();
+  } else if (subs.size > 0 && document.visibilityState !== 'hidden') {
+    open();
+    bumpAll();
+  }
+}
 
 function subscribe(sub: Sub): () => void {
   subs.add(sub);
   if (subs.size === 1) {
-    if (document.visibilityState !== 'hidden') open();
+    if (!paused && document.visibilityState !== 'hidden') open();
     document.addEventListener('visibilitychange', onVisibility);
   }
   return () => {

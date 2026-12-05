@@ -33,7 +33,7 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved }: {
     () => Object.fromEntries(AGENT_PROMPT_FIELDS.map((f) => [f.key, po[f.key] ?? ''])),
   );
   // Azure DevOps work-item import settings (ADO origins only); sent only when the section changed
-  const [adoInitial] = useState<AdoSyncDraft>(() => toDraft(workspace.adoSync));
+  const [adoInitial, setAdoInitial] = useState<AdoSyncDraft>(() => toDraft(workspace.adoSync));
   const [ado, setAdo] = useState<AdoSyncDraft>(adoInitial);
   // repository profile; only the fields the user changed are sent
   const [profileInitial, setProfileInitial] = useState<ProfileDraft>(() => toProfileDraft(workspace));
@@ -91,6 +91,11 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved }: {
         const saved = normalizeProfileDraft(profile);
         setProfileInitial(saved);
         setProfile(saved);
+        if (adoDirty) {
+          const savedAdo = toDraft(fromDraft(ado));
+          setAdoInitial(savedAdo);
+          setAdo(savedAdo);
+        }
         onSaved();
       })
       .catch((e: Error) => setErr(e.message))

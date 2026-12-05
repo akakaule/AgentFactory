@@ -104,7 +104,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
       } catch (err) {
         // the submitted commits may exist only on origin (pushed from another clone): fetch once
         if (!(err instanceof NotFoundError) || task.branch === null) throw err;
-        await fetchRemoteRef(task.repoPath, task.branch);
+        await fetchRemoteRef(task.repoPath, task.branch, { auth: core.resolveGitAuth(task.workspace) });
         snap = await at();
       }
       const { baseRef, diff, commits } = snap;
@@ -120,7 +120,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     // origin/<base>...origin/<head>. (Makes the Changes view + /visualize-task work for PR reviews.)
     let diffRef = ref;
     if (task.kind === 'pr-review') {
-      await fetchRemoteRef(task.repoPath, ref);
+      await fetchRemoteRef(task.repoPath, ref, { auth: core.resolveGitAuth(task.workspace) });
       diffRef = `origin/${ref}`;
     }
     let result: Awaited<ReturnType<typeof branchDiff>>;
@@ -131,7 +131,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
       // a pushed code task's branch often lives only on origin: refresh origin/<ref> (best-effort, an
       // offline origin keeps the remote-tracking ref it has) and diff that. Gone there too → the 404.
       if (!(err instanceof NotFoundError) || task.kind === 'pr-review') throw err;
-      try { await fetchRemoteRef(task.repoPath, ref); } catch { /* offline/unknown: use what is here */ }
+      try { await fetchRemoteRef(task.repoPath, ref, { auth: core.resolveGitAuth(task.workspace) }); } catch { /* offline/unknown: use what is here */ }
       try {
         result = await branchDiff(task.repoPath, `origin/${ref}`);
       } catch {
@@ -162,7 +162,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   r.post('/:key/visualization', async (c) => {
     const html = await c.req.text();
     if (!html.trim()) throw new ValidationError('visualization HTML body is empty');
-    if (html.length > MAX_VISUALIZATION_BYTES) {
+    if (Buffer.byteLength(html, 'utf8') > MAX_VISUALIZATION_BYTES) {
       throw new ValidationError(`visualization HTML exceeds ${MAX_VISUALIZATION_BYTES} bytes`);
     }
     const executionId = c.req.header('x-agentfactory-execution-id');

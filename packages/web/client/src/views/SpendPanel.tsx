@@ -73,7 +73,13 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
       .then((spend) => settle({ spend }))
       .catch((e: unknown) => settle({ message: e instanceof Error && e.message ? e.message : 'Could not load spend.' }));
   }, []);
-  useEffect(refetch, [refetch]);
+  useEffect(() => {
+    refetch();
+    return () => {
+      selGen.current += 1;
+      inflight.current = null;
+    };
+  }, [refetch]);
   useEventStream(refetch);
 
   const select = (next: { ws: string; month: string }) => {
