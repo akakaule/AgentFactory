@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReviewBrief, ReviewGroup, TaskDetailView } from '../types.js';
-import { api } from '../api.js';
-import { parseUnifiedDiff, type ParsedDiff } from '../diff.js';
+import { useTaskDiff, type TaskDiffState } from '../useTaskDiff.js';
 import { defaultDecisions, selectedIssues, type ReviewDecisions } from '../composeReviewFeedback.js';
 import { GROUP_LABEL, HEADLINE_TITLE, reviewSentence, shortNames } from '../reviewText.js';
 import { ReviewCriteria } from './ReviewCriteria.js';
@@ -24,6 +23,8 @@ interface Props {
   onRequestChanges: (body: string) => Promise<unknown>;
   /** Switch the drawer to its Changes tab. */
   onOpenChanges: () => void;
+  /** Preloaded diff state lifted into DetailPanel (when omitted, ReviewPanel fetches its own). */
+  sharedDiff?: TaskDiffState | undefined;
 }
 
 const GROUPS: ReviewGroup[] = ['must', 'call', 'should', 'fyi'];
@@ -46,17 +47,16 @@ const signatureOf = (brief: ReviewBrief | null) =>
   brief ? JSON.stringify([brief.headline, brief.headSha, brief.issues.map((i) => [i.id, i.group, i.title, i.source, i.problem])]) : 'none';
 
 /**
- * The human review gate for a code task (docs/spec/2026-10-21-review-decision-panel-design.md §6):
+ * The human review gate for a code task:
  * a verdict card, the criteria next to the worker's claims, each distinct issue with a decision, and
  * the dialogs that send the decided issues back or approve over them with a reason.
  */
-export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, onOpenChanges }: Props) {
+export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, onOpenChanges, sharedDiff }: Props) {
   const brief = task.reviewBrief ?? null;
   const signature = signatureOf(brief);
   const [decisions, setDecisions] = useState<ReviewDecisions>(() => defaultDecisions(brief));
   const [filter, setFilter] = useState<Filter>(null);
   const [overlay, setOverlay] = useState<Overlay>(null);
-  const [diff, setDiff] = useState<{ key: string; parsed: ParsedDiff | null; error: string | null } | null>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
 
@@ -71,17 +71,11 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
   }, [flashId]);
   const jumpTo = (id: string) => { setFilter(null); setFlashId(id); };
 
-  // The "What changed" row and the evidence panel read the task's existing diff — fetched once, again when the task changes.
-  const branchLink = task.links.some((l) => l.kind === 'branch');
-  useEffect(() => {
-    if (diff?.key === task.updatedAt) return;
-    if (!branchLink) { setDiff({ key: task.updatedAt, parsed: null, error: 'No branch to show the code from.' }); return; }
-    let alive = true;
-    api.getDiff(task.key)
-      .then((d) => { if (alive) setDiff({ key: task.updatedAt, parsed: parseUnifiedDiff(d.diff), error: null }); })
-      .catch((e: Error) => { if (alive) setDiff({ key: task.updatedAt, parsed: null, error: e.message }); });
-    return () => { alive = false; };
-  }, [task.key, task.updatedAt, branchLink, diff?.key]);
+  // Reuse the diff lifted into DetailPanel when provided; fall back to a local fetch for standalone use.
+  const branchLink = task.links.filter((l) => l.kind === 'branch').at(-1);
+  const localDiff = useTaskDiff(task.key, branchLink?.label ?? null, task.updatedAt, sharedDiff === undefined);
+  const diff = sharedDiff ?? localDiff;
+  const diffCurrent = diff.updatedAt === task.updatedAt;
 
   const names = useMemo(() => shortNames(brief?.reviewers ?? []), [brief?.reviewers]);
   const readOnly = brief?.headline === 'pending';
@@ -100,7 +94,7 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
     brief.counts.merged ? `${brief.counts.merged} duplicate${brief.counts.merged === 1 ? '' : 's'} merged` : null,
     brief.counts.rejected === 0 && brief.reviewers.length > 1 ? '0 rejected' : null,
   ].filter(Boolean).join(' · ') : revision.line;
-  const fileCount = diff?.key === task.updatedAt ? diff.parsed?.files.length ?? null : null;
+  const fileCount = diffCurrent ? diff.loaded?.parsed.files.length ?? null : null;
   const approveBlocked = task.stage === 'implementation' && task.submission?.freshness === 'stale';
 
   const approveNow = () => {
@@ -228,7 +222,7 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
 
       {evidenceIssue && brief && (
         <ReviewEvidence issue={evidenceIssue} brief={brief} claims={task.criteriaClaims ?? null} names={names}
-          diff={diff?.key === task.updatedAt ? diff.parsed : undefined} diffError={diff?.error ?? null}
+          diff={diffCurrent ? (diff.loaded?.parsed ?? null) : undefined} diffError={diffCurrent ? diff.error : null}
           onClose={() => setOverlay(null)} onOpenChanges={() => { setOverlay(null); onOpenChanges(); }} />
       )}
       {overlay?.kind === 'sendback' && (

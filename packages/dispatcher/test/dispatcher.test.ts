@@ -1644,3 +1644,62 @@ describe('Claude unclaimed exit settlement', () => {
     expect(core.getCurrentExecution(key)).toBeNull();
   });
 });
+
+describe('findClaimed performance', () => {
+  it('does not scan historical done tasks with getTask while a spawned session is booting/unclaimed', async () => {
+    const core = makeCore();
+    const historicalKeys: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const k = seedQueued(core, 'ws', `Historical ${i}`);
+      core.claimNextTask({ taskKey: k, claimedBy: `old-worker-${i}` });
+      core.submitResult(k, { summary: 'done' });
+      core.reviewApprove(k, null, null, { submissionId: core.getTask(k).submission!.id });
+      historicalKeys.push(k);
+    }
+
+    const activeKey = seedQueued(core, 'ws', 'Current task');
+    // Advance clock past the historical tasks so session.startedAtMs is strictly newer.
+    let nowMs = Date.now() + 60_000;
+    const getTaskCalls: string[] = [];
+    const listTasksWorkspaceCalls: number[] = [];
+    const trackedCore = new Proxy(core, {
+      get(target, prop, receiver) {
+        if (prop === 'getTask') {
+          return (key: string) => {
+            getTaskCalls.push(key);
+            return target.getTask(key);
+          };
+        }
+        if (prop === 'listTasks') {
+          return (opts?: Parameters<typeof target.listTasks>[0]) => {
+            if (opts && !opts.status && opts.workspace === 'ws') listTasksWorkspaceCalls.push(1);
+            return target.listTasks(opts);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const { spawn, calls } = makeFakeSpawn();
+    const d = new Dispatcher(
+      makeConfig(),
+      makeDeps(trackedCore, spawn, { now: () => nowMs, console: makeFakeConsole() }),
+    );
+
+    await d.tick(); // spawns worker for activeKey
+    expect(calls).toHaveLength(1);
+    getTaskCalls.length = 0;
+    listTasksWorkspaceCalls.length = 0;
+
+    // Session is still booting (has not claimed activeKey yet). Run another tick:
+    nowMs += 5_000;
+    await d.tick();
+
+    // Must not call getTask for any historical done task, and must cache findClaimed across
+    // cancelCompletedSessions + tailTranscripts within the tick.
+    const historicalSet = new Set(historicalKeys);
+    expect(getTaskCalls.filter((k) => historicalSet.has(k))).toEqual([]);
+    expect(getTaskCalls).toEqual([activeKey]);
+    expect(listTasksWorkspaceCalls).toHaveLength(1);
+  });
+});

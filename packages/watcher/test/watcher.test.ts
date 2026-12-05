@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { buildFailureComment, isFailureMarker, parseFailureComment } from '@agentfactory/core';
+import { buildFailureComment, isFailureMarker, openCore, parseFailureComment } from '@agentfactory/core';
 import { Watcher } from '../src/watcher.js';
+import type { FetchJson } from '../src/types.js';
 import { ADO_ORIGIN, GH_ORIGIN, deliverTask, fakeFetch, ghPr, makeConfig, makeCore, makeDeps } from './helpers.js';
 
 const green = { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success', html_url: null, details_url: null }] };
@@ -802,5 +803,117 @@ describe('per-workspace credentials', () => {
     expect(msg).toContain('auth failed (203)');
     expect(msg).toContain('AZDO_PAT_DEFAULT'); // the per-workspace var to set
     expect(core.getTask(key).status).toBe('delivering'); // a sign-in page is never treated as a merged PR
+  });
+
+  it('evicts a cached command token on 401/403 and applies a cooldown against repeated refresh loops', async () => {
+    const core = makeCore(GH_ORIGIN);
+    deliverTask(core, 'task one');
+    let clock = 1_000_000;
+    let tokenSeq = 0;
+    const runs: string[][] = [];
+    const auths: Array<string | undefined> = [];
+    let rejectWith401 = false;
+    const fetchJson = (async (url: string, init: { headers?: Record<string, string> }) => {
+      auths.push(init.headers?.['Authorization']);
+      if (rejectWith401) return { status: 401, headers: {}, body: { message: 'Bad credentials' } };
+      if (url.includes('/pulls?head=')) return { status: 200, headers: {}, body: [ghPr()] };
+      if (url.includes('/pulls/')) return { status: 200, headers: {}, body: ghPr() };
+      if (url.includes('/check-runs')) return { status: 200, headers: {}, body: { check_runs: [] } };
+      if (url.includes('/status')) return { status: 200, headers: {}, body: { state: 'pending', statuses: [] } };
+      throw new Error(`unexpected ${url}`);
+    }) as FetchJson;
+
+    const runCommand = async (argv: string[]) => {
+      runs.push(argv);
+      tokenSeq += 1;
+      return `app-token-${tokenSeq}\n`;
+    };
+    const w = new Watcher(
+      makeConfig({ pollSeconds: 5, github: { ...makeConfig().github, tokenCommands: { default: ['/bin/token.sh'] }, tokenCommandTtlSeconds: 3000 } }),
+      makeDeps(core, fetchJson, { env: { GITHUB_TOKEN: 'fallback-env' }, now: () => clock, runCommand }),
+    );
+
+    // First poll caches app-token-1
+    await w.tick();
+    expect(runs).toHaveLength(1);
+    expect(auths[0]).toBe('Bearer app-token-1');
+
+    // Token is revoked mid-TTL: 401 evicts app-token-1; after task backoff, next poll refreshes to app-token-2
+    rejectWith401 = true;
+    clock += 10_000;
+    await w.tick();
+    expect(runs).toHaveLength(1); // still used cached app-token-1, got 401 and evicted it
+
+    rejectWith401 = false;
+    clock += 15_000; // past first backoff (10s)
+    await w.tick();
+    expect(runs).toHaveLength(2); // refreshed immediately even though 3000s TTL hadn't elapsed
+    expect(auths.at(-1)).toBe('Bearer app-token-2');
+
+    // Now simulate two consecutive 401s inside the 30s cooldown window:
+    // First 401 evicts app-token-2; second 401 after refresh engages cooldown so a 3rd poll uses fallback instead of looping.
+    rejectWith401 = true;
+    clock += 1_000;
+    await w.tick(); // 401 on app-token-2 -> evicts (eviction #1 at T)
+    clock += 11_000; // past backoff (10s), within 30s cooldown window
+    await w.tick(); // spawns app-token-3 -> 401 -> evicts + engages 30s cooldown (eviction #2)
+    expect(runs).toHaveLength(3);
+
+    // Add a second task in the same workspace to attempt a poll immediately during cooldown
+    deliverTask(core, 'task two');
+    await w.tick();
+    // Command was NOT re-run during cooldown; fell back to GITHUB_TOKEN
+    expect(runs).toHaveLength(3);
+    expect(auths.at(-1)).toBe('Bearer fallback-env');
+  });
+
+  it('scopes rate-limit pauses by provider+org so unrelated providers/orgs keep polling', async () => {
+    const core = openCore(':memory:', {
+      resolveOrigin: (p) => p === '/repo/gh' ? GH_ORIGIN : 'https://github.com/other-org/widgets.git',
+    });
+    core.createWorkspace({ name: 'gh-acme', repoPath: '/repo/gh' });
+    core.createWorkspace({ name: 'gh-other', repoPath: '/repo/other' });
+
+    const seedDeliver = (ws: string, title: string) => {
+      const t = core.createTask({ title, spec: 's', acceptanceCriteria: 'a', workspace: ws });
+      core.updateStatus(t.key, 'queued', 'human');
+      const c = core.claimNextTask({ taskKey: t.key, claimedBy: 'w' });
+      core.submitResult(t.key, { summary: 'done', executionId: c!.executionId });
+      const sub = core.getTask(t.key).submission!;
+      core.reviewApprove(t.key, null, null, { submissionId: sub.id });
+      return t.key;
+    };
+    const acmeKey = seedDeliver('gh-acme', 'Acme task');
+    const otherKey = seedDeliver('gh-other', 'Other org task');
+
+    let clock = 1_000_000;
+    const reset = Math.ceil((clock + 60_000) / 1000);
+    const seenUrls: string[] = [];
+    const fetchJson = (async (url: string) => {
+      seenUrls.push(url);
+      if (url.includes('/repos/acme/')) {
+        return { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) }, body: { message: 'rate limit' } };
+      }
+      if (url.includes('/pulls?head=')) return { status: 200, headers: {}, body: [ghPr({ merged_at: '2026-01-01T00:00:00Z', state: 'closed' })] };
+      return { status: 200, headers: {}, body: {} };
+    }) as FetchJson;
+
+    const w = new Watcher(
+      makeConfig({ workspaces: ['gh-acme', 'gh-other'] }),
+      makeDeps(core, fetchJson, {
+        now: () => clock,
+        resolveOrigin: (p) => p === '/repo/gh' ? GH_ORIGIN : 'https://github.com/other-org/widgets.git',
+      }),
+    );
+
+    await w.tick();
+    // acme hit rate limit, while other-org was NOT blocked and completed its merged PR
+    expect(core.getTask(acmeKey).status).toBe('delivering');
+    expect(core.getTask(otherKey).status).toBe('done');
+
+    const acmeCallsAfterFirst = seenUrls.filter((u) => u.includes('/repos/acme/')).length;
+    await w.tick();
+    // acme stays paused during its rate-limit window
+    expect(seenUrls.filter((u) => u.includes('/repos/acme/')).length).toBe(acmeCallsAfterFirst);
   });
 });

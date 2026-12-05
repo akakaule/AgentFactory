@@ -67,7 +67,7 @@ export const MODEL_CATALOG: ReadonlyArray<ModelCatalogEntry> = [
   { engine: 'antigravity', id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
 ];
 
-/** Excludes spaces, quotes, `=`, `;`, `&`, `|`, `%`, `^`, newlines and a leading `-` (§8). */
+/** Excludes spaces, quotes, `=`, `;`, `&`, `|`, `%`, `^`, newlines and a leading `-`. */
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
 export const MAX_REVIEWERS = 4;
 
@@ -187,7 +187,7 @@ export function modelProfileArgs(profile: ModelProfile): string[] {
   return args;
 }
 
-// ── config-file defaults, reported by supervisors so the board can show them (§6) ──────────────
+// ── config-file defaults, reported by supervisors so the board can show them ──────────────────
 
 /** A profile as a config file describes it. Not held to the board's model-id rule (file values are
  *  the operator's own), and `extraArgs` keeps any stage args that are not model/effort visible. */

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useEventStream } from '../useEventStream.js';
-import { useWorkspaces } from '../useWorkspaces.js';
+import type { Workspace } from '../types.js';
 import { wsColor } from '../wsColor.js';
 import { computeAnalytics, fmtDur, fmtNum, shortBranch, type AnalyticsData } from '../metrics.js';
 import { I } from '../icons.js';
@@ -13,6 +13,7 @@ interface Props {
   rangeDays: number | null;
   onRange: (d: number | null) => void;
   onOpen?: (key: string) => void;
+  workspaces?: Workspace[];
 }
 
 function StageRow({ label, hue, mono, val, max, fmt }: {
@@ -41,7 +42,7 @@ function AnalyticsEmpty({ ws, rangeDays }: { ws: string; rangeDays: number | nul
 type TokGroup = 'model' | 'workspace' | 'branch' | 'stage';
 const TASK_ROWS = 20;
 
-export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
+export function AnalyticsView({ ws, rangeDays, onRange, onOpen, workspaces = [] }: Props) {
   const cur = useDisplayCurrency();
   const money = (usd: number) => formatMoney(usd, cur);
   const [data, setData] = useState<AnalyticsData | null>(null);
@@ -65,7 +66,6 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
     return () => { gen.current += 1; };
   }, [refetch]);
   useEventStream(refetch);
-  const { workspaces } = useWorkspaces();
 
   const a = useMemo(() => (data ? computeAnalytics(data, ws, rangeDays) : null), [data, ws, rangeDays]);
   const rangeLabel = rangeDays ? `last ${rangeDays} days` : 'all time';

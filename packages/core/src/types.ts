@@ -170,8 +170,8 @@ export interface SubmissionSummary {
 export interface ExpectedRevision { submissionId: number; headSha?: string | null | undefined; }
 
 /**
- * The AI review as the human decides on it (docs/spec/2026-10-21-review-decision-panel-design.md
- * §5): each distinct issue once, grouped by what it needs from the human, and each acceptance
+ * The AI review as the human decides on it:
+ * each distinct issue once, grouped by what it needs from the human, and each acceptance
  * criterion's status. Derived at read time from the AiReviewSummary — see src/reviewBrief.ts.
  */
 export type ReviewHeadline = 'changes_needed' | 'your_call' | 'minor' | 'clean' | 'pending';
@@ -235,7 +235,7 @@ export interface FailureSummary {
 }
 
 /**
- * Advisory failure triage (docs/spec/2026-09-25-failure-triage-design.md): a likely-cause label
+ * Advisory failure triage: a likely-cause label
  * for the current failure, derived at read time by local rules (src/failureTriageRules.ts).
  * Only human feedback is persisted (`failure-triage-feedback/v1` markers). Never changes lifecycle.
  */

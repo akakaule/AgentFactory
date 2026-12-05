@@ -15,6 +15,7 @@ import { TelemetryView } from './views/TelemetryView.js';
 import { NeedsYouView } from './views/NeedsYouView.js';
 import { needsYou } from './needsYou.js';
 import { DetailPanel } from './components/DetailPanel.js';
+import { Modal } from './components/Modal.js';
 import { TaskForm } from './components/TaskForm.js';
 import { WorkspacesModal } from './components/WorkspacesModal.js';
 import { AgentPromptsModal } from './components/AgentPromptsModal.js';
@@ -114,10 +115,12 @@ export function App() {
     return c;
   }, [tasks, workspaces]);
 
-  const q = query.trim().toLowerCase();
-  const visible = tasks.filter((t) =>
-    (wsFilter === 'all' || t.workspace === wsFilter) &&
-    (!q || t.key.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.spec.toLowerCase().includes(q)));
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tasks.filter((t) =>
+      (wsFilter === 'all' || t.workspace === wsFilter) &&
+      (!q || t.key.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.spec.toLowerCase().includes(q)));
+  }, [tasks, wsFilter, query]);
 
   const moveTask = (key: string, to: Status) => {
     setActionError(null);
@@ -248,7 +251,7 @@ export function App() {
       {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
       {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
       {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
-      {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} />}
+      {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
       {view === 'live' && <LiveView onOpen={openTask} />}
       {view === 'telemetry' && <TelemetryView onOpen={openTask} />}
 
@@ -275,33 +278,31 @@ export function App() {
       )}
 
       {creating && (
-        <div className="af-overlay">
-          <div className="af-modal">
-            <TaskForm
-              mode="create"
-              workspaces={workspaces.map((w) => w.name)}
-              initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
-              onSubmit={async (b, images) => {
-                let created = createdTaskRef.current;
-                if (!created) {
-                  const task = await api.createTask(b);
-                  created = { key: task.key, uploaded: 0 };
-                  createdTaskRef.current = created;
-                  if (b.workspace) setLastWorkspace(b.workspace);
-                  refetch();
-                }
-                for (let i = created.uploaded; i < images.length; i++) {
-                  await api.addAttachment(created.key, images[i]!);
-                  created.uploaded = i + 1;
-                }
-                createdTaskRef.current = null;
-                setCreating(false);
+        <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
+          <TaskForm
+            mode="create"
+            workspaces={workspaces.map((w) => w.name)}
+            initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
+            onSubmit={async (b, images) => {
+              let created = createdTaskRef.current;
+              if (!created) {
+                const task = await api.createTask(b);
+                created = { key: task.key, uploaded: 0 };
+                createdTaskRef.current = created;
+                if (b.workspace) setLastWorkspace(b.workspace);
                 refetch();
-              }}
-              onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
-            />
-          </div>
-        </div>
+              }
+              for (let i = created.uploaded; i < images.length; i++) {
+                await api.addAttachment(created.key, images[i]!);
+                created.uploaded = i + 1;
+              }
+              createdTaskRef.current = null;
+              setCreating(false);
+              refetch();
+            }}
+            onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
+          />
+        </Modal>
       )}
 
       {managingWorkspaces && (

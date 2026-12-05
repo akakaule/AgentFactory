@@ -264,6 +264,22 @@ export function activitySteps(db: DB, taskId: number): ActivityStep[] {
   return rows.map(r => ({ type: r.type, fromStatus: r.from_status, toStatus: r.to_status, body: r.body, createdAt: r.created_at }));
 }
 
+/** Bulk-load full status/activity history grouped by task_id, each task's entries in id ASC order. */
+export function allActivityStepsByTaskId(db: DB): Map<number, ActivityStep[]> {
+  const out = new Map<number, ActivityStep[]>();
+  const rows = db.prepare(
+    'SELECT task_id, type, from_status, to_status, body, created_at FROM activity ORDER BY id ASC',
+  ).all() as Array<{
+    task_id: number; type: ActivityType; from_status: Status | null; to_status: Status | null; body: string; created_at: string;
+  }>;
+  for (const r of rows) {
+    let list = out.get(r.task_id);
+    if (!list) { list = []; out.set(r.task_id, list); }
+    list.push({ type: r.type, fromStatus: r.from_status, toStatus: r.to_status, body: r.body, createdAt: r.created_at });
+  }
+  return out;
+}
+
 /** The latest activity id (the high-water mark a feed consumer initializes its cursor to). 0 = empty. */
 export function latestActivityId(db: DB): number {
   const r = db.prepare('SELECT MAX(id) AS m FROM activity').get() as { m: number | null };

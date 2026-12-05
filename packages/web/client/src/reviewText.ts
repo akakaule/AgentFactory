@@ -1,6 +1,6 @@
 import type { AiReviewSeverity, ReviewBrief, ReviewCriterionRow, ReviewGroup, ReviewHeadline, ReviewIssue, ReviewOpinion } from './types.js';
 
-/** The words the review panel, the card chip and the dialogs share (spec §6). */
+/** The words the review panel, the card chip and the dialogs share. */
 
 export const HEADLINE_TITLE: Record<ReviewHeadline, string> = {
   changes_needed: 'Changes needed', your_call: 'Your call', minor: 'Minor issues only', clean: 'No issues found', pending: 'Review pending',

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseRemoteUrl, resolveOriginUrl, pullRequestCreateUrl } from '../src/remote.js';
+import { parseRemoteUrl, resolveOriginUrl, resolveOriginUrlAsync, pullRequestCreateUrl } from '../src/remote.js';
 
 describe('parseRemoteUrl', () => {
   it.each([
@@ -57,5 +57,16 @@ describe('resolveOriginUrl', () => {
   it('returns null for an absolute path that is not a git repo (never throws)', () => {
     const root = process.platform === 'win32' ? 'C:\\Windows\\Temp\\definitely-not-a-repo-af18' : '/tmp/definitely-not-a-repo-af18';
     expect(resolveOriginUrl(root)).toBeNull();
+  });
+});
+
+describe('resolveOriginUrlAsync', () => {
+  it('returns null for a relative repoPath', async () => {
+    expect(await resolveOriginUrlAsync('.')).toBeNull();
+    expect(await resolveOriginUrlAsync('some/relative/dir')).toBeNull();
+  });
+  it('returns null for an absolute path that is not a git repo (never throws)', async () => {
+    const root = process.platform === 'win32' ? 'C:\\Windows\\Temp\\definitely-not-a-repo-af18' : '/tmp/definitely-not-a-repo-af18';
+    expect(await resolveOriginUrlAsync(root)).toBeNull();
   });
 });

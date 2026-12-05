@@ -75,7 +75,7 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved }: {
     if (adoDirty) body.adoSync = fromDraft(ado);
     Object.assign(body, profileChanges);
     // agent model overrides ride the board-wide document: re-read it and send it whole with only this
-    // workspace's entry replaced (§9.2), so another row's or the global tab's save made meanwhile is
+    // workspace's entry replaced, so another row's or the global tab's save made meanwhile is
     // kept — the server drops an empty entry
     const saveModels = modelsDirty && models
       ? api.getAgentModels()

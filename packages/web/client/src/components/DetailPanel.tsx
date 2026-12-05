@@ -32,6 +32,7 @@ import { IntakePanel } from './IntakePanel.js';
 import { TaskText } from './TaskText.js';
 import { I } from '../icons.js';
 import { useEscapeToClose } from '../useEscapeToClose.js';
+import { useTaskDiff } from '../useTaskDiff.js';
 
 interface Props {
   taskKey: string;
@@ -52,6 +53,16 @@ const DETAIL_TAB_LABELS: Record<DetailTab, string> = {
 const LINK_ICON: Record<LinkKind, (p: object) => ReactElement> = {
   branch: I.branch, pr: I.link, worktree: I.folder, log: I.link, url: I.link,
 };
+
+/** Only http(s) URLs may render as clickable `<a href>` links; everything else renders as plain text. */
+export function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 function uniqueDisplayLinks(links: TaskDetail['links']): TaskDetail['links'] {
   const seen = new Set<string>();
@@ -153,8 +164,9 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
 
   useEventStream(refetch);
 
-  // a diff/transcript/visualization/review modal layered on top handles its own Escape — don't double-close
-  useEscapeToClose(onClose, { skip: () => !!document.querySelector('.af-diffmodal, .af-txmodal, .af-vizmodal, .af-rv-overlay') });
+  // Modals layered over the drawer (DiffModal, TranscriptModal, VisualizationModal, ReviewDialog)
+  // register on the same `useEscapeToClose` stack, so only the top-most dialog closes on Escape.
+  useEscapeToClose(onClose);
 
   const afterMutation = () => {
     setActionError(null);
@@ -171,6 +183,13 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
   const hue = task ? STATUS_COLORS[task.status] : 'var(--ink-2)';
   const branchLink = task?.links.filter((l) => l.kind === 'branch').at(-1);
   const visibleLinks = task ? uniqueDisplayLinks(task.links) : [];
+  // Fetch & parse the task's diff once for ReviewPanel + Overview Changes + Changes tab.
+  const sharedDiff = useTaskDiff(
+    task?.key ?? null,
+    branchLink?.label ?? null,
+    task?.updatedAt ?? null,
+    task !== null && (branchLink !== undefined || (task.status === 'in_review' && task.kind === 'code')),
+  );
 
   // the `#task=KEY` deep link App follows; the key itself links there (open in a new tab, copy address)
   const { origin, pathname, search } = window.location;
@@ -383,7 +402,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
       {task.status === 'in_progress' && <LiveSection taskKey={task.key} />}
     </>);
 
-    // A code task in review gets the review panel (spec §6.2); a pr-review keeps its own actions,
+    // A code task in review gets the review panel; a pr-review keeps its own actions,
     // and every other status keeps the plain verdict chip.
     const reviewing = task.status === 'in_review' && task.kind === 'code';
     const aiReviewRow = (<>
@@ -404,6 +423,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           key={task.key}
           task={task}
           willDeliver={task.stage === 'implementation' && task.branch != null}
+          sharedDiff={sharedDiff}
           onApprove={(reason) => (task.submission
             // approve exactly the submission shown; the board refuses it if it was superseded or pushed over
             ? api.approve(task.key, reason, { submissionId: task.submission.id, headSha: task.submission.headSha })
@@ -555,11 +575,19 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
         <div className="af-sl">Links</div>
         <div className="af-links">
           {visibleLinks.map((link) => (
-            <a key={link.id} className="af-link" href={link.url} target="_blank" rel="noreferrer" aria-label={link.label}>
-              {LINK_ICON[link.kind]({})}
-              <span className="lk">{link.label}</span>
-              <span className="ty">{link.kind}</span>
-            </a>
+            isSafeHttpUrl(link.url) ? (
+              <a key={link.id} className="af-link" href={link.url} target="_blank" rel="noreferrer" aria-label={link.label}>
+                {LINK_ICON[link.kind]({})}
+                <span className="lk">{link.label}</span>
+                <span className="ty">{link.kind}</span>
+              </a>
+            ) : (
+              <span key={link.id} className="af-link" aria-label={link.label}>
+                {LINK_ICON[link.kind]({})}
+                <span className="lk">{link.label}</span>
+                <span className="ty">{link.kind}</span>
+              </span>
+            )
           ))}
         </div>
       </>)}
@@ -676,7 +704,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
               <div className="af-dt-col">
                 {links}
                 {branchLink && (
-                  <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} onViewDiff={() => setTab('changes')} />
+                  <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} sharedDiff={sharedDiff} onViewDiff={() => setTab('changes')} />
                 )}
                 {dependencies}{danger}
               </div>
@@ -694,7 +722,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
               {task.hasVisualization && showViz
                 ? <div className="af-dt-viz"><VisualizationFrame taskKey={task.key} /></div>
                 : branchLink
-                  ? <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} inline
+                  ? <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} sharedDiff={sharedDiff} inline
                       submitted={task.submission ? { id: task.submission.id, headSha: task.submission.headSha } : null} />
                   : <div className="af-dt-empty">No branch linked yet — changes appear once the agent pushes one.</div>}
             </>

@@ -1,5 +1,5 @@
 /**
- * End-to-end multi-workspace test (spec acceptance criterion #6).
+ * End-to-end multi-workspace test.
  *
  * Two workspaces, two scoped "workers" (separate Core connections on the same
  * temp FILE database, like e2e.loop.test.ts), one human driving the Hono HTTP

@@ -220,6 +220,41 @@ describe('watcher — Azure DevOps write-back (outbound)', () => {
     await tick(core, ado.fetchJson);
     expect(ado.patches()).toHaveLength(0);
   });
+
+  it('tracks settled done work items so subsequent ticks do not re-POST workitemsbatch for historical done tasks', async () => {
+    const core = enabledCore();
+    const done1 = imported(core, 21);
+    toReview(core, done1);
+    core.updateStatus(done1, 'done', 'human', null, undefined, undefined, { submissionId: core.getTask(done1).submission!.id });
+    const done2 = imported(core, 22);
+    toReview(core, done2);
+    core.updateStatus(done2, 'done', 'human', null, undefined, undefined, { submissionId: core.getTask(done2).submission!.id });
+
+    const ado = fakeAdo(
+      [story(21, { 'System.State': 'Resolved' }), story(22, { 'System.State': 'Closed' })],
+      { wiqlIds: [] },
+    );
+    const w = new Watcher(makeConfig(), adoDeps(core, ado.fetchJson));
+    await w.tick();
+    const batchCallsAfterFirst = ado.calls.filter((c) => c.url.includes('/workitemsbatch')).length;
+    expect(batchCallsAfterFirst).toBe(1);
+    expect(ado.store.get(21)!.fields['System.State']).toBe('Closed');
+
+    // Second and third ticks must NOT call workitemsbatch again for already-settled done tasks
+    await w.tick();
+    await w.tick();
+    expect(ado.calls.filter((c) => c.url.includes('/workitemsbatch'))).toHaveLength(1);
+
+    // If a task is reopened and completed again (updatedAt changes), syncOutbound checks it again
+    await new Promise((r) => setTimeout(r, 15));
+    ado.store.get(21)!.fields['System.State'] = 'Active';
+    core.updateStatus(done1, 'queued', 'human');
+    toReview(core, done1);
+    core.updateStatus(done1, 'done', 'human', null, undefined, undefined, { submissionId: core.getTask(done1).submission!.id });
+    await w.tick();
+    expect(ado.calls.filter((c) => c.url.includes('/workitemsbatch'))).toHaveLength(2);
+    expect(ado.store.get(21)!.fields['System.State']).toBe('Closed');
+  });
 });
 
 describe('watcher — Azure DevOps sync gating and errors', () => {

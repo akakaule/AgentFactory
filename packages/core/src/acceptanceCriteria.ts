@@ -1,7 +1,7 @@
 /**
  * Acceptance criteria as numbered items — the one parser the reviewer prompt, the worker protocol
- * and the board UI all take criterion ids from, so an id can never drift between them
- * (docs/spec/2026-10-21-review-decision-panel-design.md §4.1). Ids are positional (AC1…ACn in
+ * and the board UI all take criterion ids from, so an id can never drift between them.
+ * Ids are positional (AC1…ACn in
  * order of appearance), whatever numbers the author typed.
  */
 /** What a task created at the spec stage carries until that stage writes real criteria. A task whose

@@ -6,7 +6,7 @@
  * stdin. The runner speaks ACP to `agy acp` and prints NDJSON events — this module holds the shared
  * config type and the readers of that output (metrics, failure, permission denials).
  */
-import { join } from 'node:path';
+import { win32 } from 'node:path';
 import { z } from 'zod';
 
 /** `task_metric.reported_by` prefix for usage the supervisors read from the runner's ACP result
@@ -79,7 +79,7 @@ export function resolveAgyCommand(opts: {
   if (found) return found;
   const localAppData = opts.env['LOCALAPPDATA'];
   if (opts.platform === 'win32' && localAppData) {
-    const installed = join(localAppData, 'agy', 'bin', 'agy.exe');
+    const installed = win32.join(localAppData, 'agy', 'bin', 'agy.exe');
     if (opts.fileExists(installed)) return installed;
   }
   throw new Error('Antigravity CLI (agy) not found; install it or set AGENTFACTORY_AGY_BIN');

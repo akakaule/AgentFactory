@@ -23,6 +23,8 @@ interface Session {
   child: SpawnedChild;
   logWriter: LogWriter;
   startedAtMs: number;
+  /** Wall-clock ms when the session was spawned (fallback cutoff when deps.now() is 0-based in tests). */
+  spawnedAtWallMs: number;
   /** Accumulated stdout — the JSON result envelope is parsed from here for metrics. */
   stdout: string;
   /** Bounded tail of stdout+stderr quoted in the release comment on a crash. */
@@ -59,6 +61,20 @@ const RETRY_RESERVATION_GRACE_MS = 30_000;
 interface ReleaseOpts { reason: FailureReason | string; detail: string; body: string; attempt?: number | undefined; maxAttempts?: number | undefined; reservationId?: string | undefined; executionId?: string | undefined; }
 
 type LaunchReservation = RetryReservationLike & { executionId?: string | undefined };
+
+interface ClaimedTask {
+  key: string;
+  status: string;
+  stage: Stage;
+  mergedCompletion?: boolean;
+  cancelled?: boolean;
+}
+
+interface TickClaimCache {
+  workspaceTasks: Map<string, Task[]>;
+  claimed: Map<string, ClaimedTask | undefined>;
+  details: Map<string, TaskDetail | null>;
+}
 
 /**
  * The supervisor. Polls the queue read-only and spawns one fresh headless worker
@@ -155,7 +171,8 @@ export class Dispatcher {
     await Promise.all([...this.settling]); // exits since the last tick finish reaping first
     await this.touchLiveSessions();
     await this.reconcileExecutions();
-    await this.cancelCompletedSessions();
+    const tickClaims: TickClaimCache = { workspaceTasks: new Map(), claimed: new Map(), details: new Map() };
+    await this.cancelCompletedSessions(tickClaims);
     await Promise.all([...this.settling]);
     await this.refreshEngineSettings();
     await this.refreshAgentModels();
@@ -166,7 +183,7 @@ export class Dispatcher {
     // Timeout kills emit child exit synchronously on some platforms; finish that reap before
     // polling so a freed slot can be used in this cycle without competing with the old session.
     await Promise.all([...this.settling]);
-    await this.tailTranscripts();
+    await this.tailTranscripts(tickClaims);
     const served = await this.servedWorkspaces();
     await this.recordHeartbeat(served);
     await this.reapStaleClaims(served);
@@ -451,12 +468,14 @@ export class Dispatcher {
 
   /** Stop a worker whose approved delivery was completed by another supervisor while it ran, or
    *  whose task a human cancelled. */
-  private async cancelCompletedSessions(): Promise<void> {
+  private async cancelCompletedSessions(tickClaims?: TickClaimCache): Promise<void> {
     for (const session of this.running.values()) {
       if (session.settled || session.cancelled || session.humanCancelled) continue;
-      const claimed = await this.findClaimed(session);
+      const claimed = await this.findClaimed(session, tickClaims);
       const key = claimed?.key ?? session.claimedKey ?? session.predictedKey;
-      const task = await this.tryGetTask(key);
+      const cachedRow = tickClaims?.workspaceTasks.get(session.workspace)?.find((t) => t.key === key);
+      const task = cachedRow
+        ?? (tickClaims?.details.has(key) ? tickClaims.details.get(key) : await this.tryGetTask(key));
       if (task?.status === 'cancelled' || claimed?.cancelled) {
         session.humanCancelled = true;
         this.appendLog(session, `
@@ -490,12 +509,12 @@ export class Dispatcher {
    * we wait until the session has claimed; the small pre-claim portion is caught up from offset 0
    * once we resolve the file. Wholly best-effort — capture must never break the poll loop.
    */
-  private async tailTranscripts(): Promise<void> {
+  private async tailTranscripts(tickClaims?: TickClaimCache): Promise<void> {
     for (const s of this.running.values()) {
       if (s.settled) continue;
       try {
         if (s.engine === 'codex' || s.engine === 'antigravity') {
-          const claimed = await this.findClaimed(s);
+          const claimed = await this.findClaimed(s, tickClaims);
           if (claimed && s.stdout.length > s.transcriptOffset) {
             const end = s.stdout.lastIndexOf('\n') + 1;
             if (end > s.transcriptOffset) {
@@ -509,7 +528,7 @@ export class Dispatcher {
           continue;
         }
         if (s.transcriptKey === null) {
-          const claimed = await this.findClaimed(s);
+          const claimed = await this.findClaimed(s, tickClaims);
           if (!claimed) continue; // not claimed yet — attach once we know the task
           s.transcriptKey = claimed.key;
         }
@@ -822,6 +841,7 @@ export class Dispatcher {
       child,
       logWriter,
       startedAtMs: this.deps.now(),
+      spawnedAtWallMs: Date.now(),
       stdout: '',
       logTail: '',
       settled: false,
@@ -1036,19 +1056,31 @@ export class Dispatcher {
   }
 
   /** The task this session claimed — matched on the worker label persisted as claimed_by. */
-  private async findClaimed(session: Session): Promise<{ key: string; status: string; stage: Stage; mergedCompletion?: boolean; cancelled?: boolean } | undefined> {
-    const all = await this.deps.core.listTasks({ workspace: session.workspace });
-    const row = all.find((t) => t.claimedBy === session.label);
-    if (row) session.claimedKey = row.key;
-    if (row) return { key: row.key, status: row.status, stage: row.stage };
+  private async findClaimed(session: Session, tickClaims?: TickClaimCache): Promise<ClaimedTask | undefined> {
+    if (tickClaims?.claimed.has(session.label)) return tickClaims.claimed.get(session.label);
 
-    // A merged completion clears the live session, and an intentional reopen may replace the
-    // claim before this poll. Keep the old worker fenced by the durable activity episode rather
-    // than letting a later claim hide the completed repair. The recent activity window includes
-    // the old claim, completion, reopen, and replacement claim in this race.
-    for (const task of all) {
-      const detail = await this.tryGetTask(task.key);
-      if (!detail) continue;
+    const getWorkspaceTasks = async (): Promise<Task[]> => {
+      const cached = tickClaims?.workspaceTasks.get(session.workspace);
+      if (cached) return cached;
+      const list = await this.deps.core.listTasks({ workspace: session.workspace });
+      tickClaims?.workspaceTasks.set(session.workspace, list);
+      return list;
+    };
+
+    const getDetail = async (key: string): Promise<TaskDetail | null> => {
+      if (tickClaims?.details.has(key)) return tickClaims.details.get(key) ?? null;
+      const detail = await this.tryGetTask(key);
+      tickClaims?.details.set(key, detail);
+      return detail;
+    };
+
+    const inspectActivity = async (key: string): Promise<ClaimedTask | undefined> => {
+      const detail = await getDetail(key);
+      if (!detail) return undefined;
+      if (detail.claimedBy === session.label) {
+        session.claimedKey = detail.key;
+        return { key: detail.key, status: detail.status, stage: detail.stage };
+      }
       let claimed = false;
       let mergedCompletion = false;
       let cancelled = false;
@@ -1063,15 +1095,51 @@ export class Dispatcher {
           cancelled = true;
       }
       if (mergedCompletion) {
-        session.claimedKey = task.key;
-        return { key: task.key, status: task.status, stage: task.stage, mergedCompletion: true };
+        session.claimedKey = detail.key;
+        return { key: detail.key, status: detail.status, stage: detail.stage, mergedCompletion: true };
       }
       if (cancelled) {
-        session.claimedKey = task.key;
-        return { key: task.key, status: task.status, stage: task.stage, cancelled: true };
+        session.claimedKey = detail.key;
+        return { key: detail.key, status: detail.status, stage: detail.stage, cancelled: true };
       }
-    }
-    return undefined;
+      return undefined;
+    };
+
+    const resolve = async (): Promise<ClaimedTask | undefined> => {
+      const all = await getWorkspaceTasks();
+      const row = all.find((t) => t.claimedBy === session.label);
+      if (row) {
+        session.claimedKey = row.key;
+        return { key: row.key, status: row.status, stage: row.stage };
+      }
+
+      // A merged completion clears the live session, and an intentional reopen may replace the
+      // claim before this poll. Keep the old worker fenced by the durable activity episode rather
+      // than letting a later claim hide the completed repair. Once claimedKey is known, a session
+      // can only ever belong to that task; otherwise check predictedKey first before scanning only
+      // tasks mutated at or after session startup.
+      if (session.claimedKey !== null) {
+        return inspectActivity(session.claimedKey);
+      }
+
+      const predicted = await inspectActivity(session.predictedKey);
+      if (predicted) return predicted;
+
+      const cutoffMs = session.startedAtMs > 0 ? session.startedAtMs : session.spawnedAtWallMs;
+      for (const task of all) {
+        if (task.key === session.predictedKey) continue;
+        if (task.status === 'backlog') continue;
+        const updatedMs = Date.parse(task.updatedAt);
+        if (Number.isFinite(updatedMs) && updatedMs < cutoffMs) continue;
+        const hit = await inspectActivity(task.key);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+
+    const result = await resolve();
+    tickClaims?.claimed.set(session.label, result);
+    return result;
   }
 
   /** OTel carries Claude/Codex usage when configured; agy exports none, so its runner result always counts. */

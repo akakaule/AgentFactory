@@ -24,7 +24,7 @@ export function TelemetryView({ onOpen }: { onOpen: (key: string) => void }) {
   const events = useTelemetry();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    const id = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(id);
   }, []);
   const nowDate = new Date(now);

@@ -1,5 +1,5 @@
 /**
- * Opt-in Phase 1 failure-triage evaluation (plan step 5). Runs the frozen rules over a corpus split
+ * Opt-in Phase 1 failure-triage evaluation. Runs the frozen rules over a corpus split
  * and prints Markdown tables for the dated report: rules vs the reason-only baseline, the
  * confusion matrix, per-category and per-rule counts, and every disagreement.
  *

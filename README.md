@@ -4,13 +4,15 @@ AgentFactory: a single-user local task board that is the persistent state store 
 
 ## Stack
 
-TypeScript monorepo (npm workspaces) with five packages:
+TypeScript monorepo (npm workspaces) with seven packages:
 
-- **`core`** — node:sqlite + lifecycle rules (shared business logic and DB layer)
+- **`core`** — `node:sqlite` + lifecycle rules (shared business logic, archiving, supervisor runtime helpers, and DB layer)
 - **`mcp`** — stdio MCP server (exposes task board operations to agent loops)
 - **`web`** — Hono API + SSE + React/Vite UI (browser-based task board interface)
-- **`dispatcher`** — headless worker supervisor (spawns one fresh `claude -p` session per queued task)
-- **`reviewer`** — headless review supervisor (spawns a codex/claude session per `in_review` task to post an `ai-review/v1` verdict)
+- **`dispatcher`** — headless worker supervisor (spawns one fresh `claude -p`/`codex`/`agy` session per queued task)
+- **`reviewer`** — headless review supervisor (spawns a codex/claude/agy session per `in_review` task to post an `ai-review/v1` verdict)
+- **`watcher`** — headless delivery & Azure DevOps sync supervisor (opens/merges PRs, tracks CI and post-merge checks, and imports ADO work items over REST)
+- **`intake`** — headless Task Intelligence supervisor (scores task readiness, complexity, and risk before workers claim them)
 
 **Requires Node >= 26.**
 
@@ -71,6 +73,12 @@ npm run reviewer -- path/to/reviewer.config.json
 ```
 
 Run it alongside the dispatcher and web server, all on the same DB. See `packages/reviewer/README.md` for the config reference (engine, model, concurrency, diff cap, attempt limits).
+
+### Run the watcher, intake, or all supervisors together
+
+- **Watcher** (`npm run watcher -- path/to/watcher.config.json`): opens and merges PRs for approved deliveries, tracks CI/post-merge checks, and imports Azure DevOps work items.
+- **Intake** (`npm run intake -- path/to/intake.config.json`): scores active tasks with Task Intelligence (readiness, complexity, risk) for opted-in workspaces.
+- **All four supervisors** (`npm run supervisors`, or `npm run supervisors:dev` via `tsx`): launches `dispatcher`, `reviewer`, `watcher`, and `intake` together with colour-tagged output.
 
 ### Live agent status
 
@@ -162,7 +170,7 @@ When a worker submits a result with a `branch` link (the convention: `feature/<k
 
 ### AI first-pass review (advisory)
 
-A reviewer can examine each `in_review` task's diff (implementation) or deliverable (description/plan) and post its findings back as a comment using the **`ai-review/v1` marker convention** (marker line + summary + fenced JSON: `{ reviewer, verdict, findings }` — see `docs/superpowers/specs/2026-06-12-ai-review-tier.md`). The board surfaces the verdict as a chip on the card (**clean** / **N findings** / **pending** after a resubmission), renders the findings as a checklist in the drawer, and **Request changes** composes the checked findings plus your own note into one attributed feedback body. Uncurated findings never reach the implementing agent — MCP payloads strip ai-review comments; only your curated feedback rides the re-claim. Approving past open findings stays one confirm away and is logged as an override.
+A reviewer can examine each `in_review` task's diff (implementation) or deliverable (description/plan) and post its findings back as a comment using the **`ai-review/v1` marker convention** (marker line + summary + fenced JSON: `{ reviewer, verdict, findings }`). The board surfaces the verdict as a chip on the card (**clean** / **N findings** / **pending** after a resubmission), renders the findings as a checklist in the drawer, and **Request changes** composes the checked findings plus your own note into one attributed feedback body. Uncurated findings never reach the implementing agent — MCP payloads strip ai-review comments; only your curated feedback rides the re-claim. Approving past open findings stays one confirm away and is logged as an override.
 
 The board itself never runs the engine — a supervisor posts the verdict, and two are interchangeable: the in-repo **`reviewer`** supervisor (`npm run reviewer`, default engine **codex** — see [Run the reviewer](#run-the-reviewer-unattended-ai-review) above), or, outside this repo, `Run-ReviewerLoop.ps1` (`-Reviewer claude|codex`) in the **ado-bridge** repo (the third of its loops beside the `Run-AdoBridgeLoop.ps1` producer and the `Run-AgentFactoryLoop.ps1` worker). A clean verdict on a **doc stage** auto-advances the task to its next stage; **findings** and the **implementation** stage escalate to the human gate.
 
@@ -176,7 +184,7 @@ Paste screenshots straight into the task form (Ctrl+V) while writing or editing 
 
 ### Analytics
 
-The third view in the header toggle (**Board · List · Analytics**) answers "how is my agent loop performing?" — tasks done, median cycle/work time, first-pass approval rate, reopen rate, AI override rate (approvals past open review findings), where time goes per stage (in practice: the human review queue, not the agents), daily throughput, review round-trip distribution, tokens by model or by workspace (toggle), and a per-worker table with stranded-release counts. Everything timing/quality is derived from the activity log, so it works retroactively for every task ever; tokens and cost are **worker-reported** (optional `metrics` on `submit_result`, or `POST /api/tasks/<key>/metrics` from a loop wrapper with exact usage) and unreported tasks show *n/a* — never zero. Each task's drawer also gets a **Metrics** strip: stage timeline plus rounds/tokens/cost chips. Filter by workspace and 7d/30d/all.
+The **Analytics** view in the header toggle (**Needs you · Board · List · Archive · Analytics · Live · Telemetry**) answers "how is my agent loop performing?" — tasks done, median cycle/work time, first-pass approval rate, reopen rate, AI override rate (approvals past open review findings), where time goes per stage (in practice: the human review queue, not the agents), daily throughput, review round-trip distribution, tokens by model/workspace/branch/stage, cost per result, and monthly spend. Everything timing/quality is derived from the activity log, so it works retroactively for every task ever; tokens and cost are **worker-reported** (optional `metrics` on `submit_result`, or `POST /api/tasks/<key>/metrics` from a loop wrapper with exact usage) and unreported tasks show *n/a* — never zero. Each task's drawer also gets a **Metrics** strip: stage timeline plus rounds/tokens/cost chips. Filter by workspace and 7d/30d/all.
 
 ### Token telemetry (OpenTelemetry)
 
@@ -186,9 +194,11 @@ Token usage is captured per task even for **interactive/streamed** sessions and 
 
 Beyond the durable per-task rollup, the OTLP receiver pushes **every** event into a small in-memory ring that the **Telemetry** view (header toggle) renders live — a table of recent events (**time · task · workspace · worker · agent · model · tokens in/out · cost**) with rolling totals by agent and model. It's the real-time companion to Analytics: watch usage flow as Claude/Codex export it, see which worker/model is spending, and catch **unattributed** events (telemetry arriving without a task key — shown here even though they're excluded from the per-task rollup). The feed is ephemeral (last ~500 events, gone on restart); the durable Metrics/Analytics numbers are untouched.
 
-### Deleting tasks
+### Archiving & deleting tasks
 
-Open a task and use **Delete task** at the bottom of the drawer (it arms into a red *Confirm delete?* — second click deletes). The task and its whole activity/link history are gone for good; there is no archive. In-progress tasks are protected: release the claim first, then delete. Deletion is human-only — agents have no delete tool.
+Completed or cancelled tasks can be **archived** (individually from the task drawer or in bulk from the Done column) to keep the active board uncluttered while preserving their full history in the **Archive** view — archived tasks can be unarchived at any time.
+
+To remove a task permanently, open it and use **Delete task** at the bottom of the drawer (it arms into a red *Confirm delete?* — second click deletes). The task and its whole activity/link history are gone for good. In-progress tasks are protected: release the claim first, then delete. Deletion is human-only — agents have no delete tool.
 
 ### Run tests
 

@@ -4,7 +4,6 @@
  * reviewer; an external loop posts findings as a comment whose body begins with the
  * marker `ai-review/v1`, followed by a short human-readable summary and a fenced JSON
  * block: `{ reviewer, verdict, findings: [{ severity, file, line?, title, detail }] }`.
- * See docs/superpowers/specs/2026-06-12-ai-review-tier.md for the full contract.
  */
 import type { AiReviewSummary, AiReviewFinding, AiReviewVerdict, AiReviewSeverity, ReviewBinding, ReviewRevision } from './types.js';
 import type { ActivityStep } from './metrics.js';

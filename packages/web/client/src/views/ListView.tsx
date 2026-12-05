@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { Task } from '../types.js';
 import { STATUS_LABELS, STATUS_COLORS } from '../status.js';
 import { shortTime } from '../time.js';
 import { formatMoney, useDisplayCurrency } from '../currency.js';
 import { api } from '../api.js';
 import { cancelPlan, outcomeMessage, plural, queueAcknowledgment, queuePlan, runBulk, type Skipped } from '../bulkActions.js';
+import { hasOpenDialog } from '../useEscapeToClose.js';
 
 // active work first, archive last (per the design handoff)
 const ORDER: Record<Task['status'], number> = {
@@ -24,8 +25,11 @@ interface Props {
 
 export function ListView({ tasks, multiWs, onOpen, onChanged }: Props) {
   const cur = useDisplayCurrency();
-  const rows = tasks.slice().sort(
-    (x, y) => (ORDER[x.status] - ORDER[y.status]) || (Date.parse(y.updatedAt) - Date.parse(x.updatedAt)),
+  const rows = useMemo(
+    () => tasks.slice().sort(
+      (x, y) => (ORDER[x.status] - ORDER[y.status]) || (Date.parse(y.updatedAt) - Date.parse(x.updatedAt)),
+    ),
+    [tasks],
   );
 
   // Selection: ctrl/cmd-click or a row's checkbox toggles, shift-click extends from the last
@@ -86,10 +90,12 @@ export function ListView({ tasks, multiWs, onOpen, onChanged }: Props) {
     if (headerBox.current) headerBox.current.indeterminate = chosen.length > 0 && !allSelected;
   }, [chosen.length, allSelected]);
 
-  // Escape closes the menu first, then clears the selection.
+  // Escape closes the menu first, then clears the selection — unless a dialog/drawer is open
+  // on top (in which case Escape closes that dialog without discarding the user's selection).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (hasOpenDialog() || document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return;
       if (menu) closeMenu();
       else if (selected.size > 0) setSelected(new Set());
     };
