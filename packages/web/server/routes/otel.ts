@@ -23,38 +23,59 @@ interface LogRecord { eventName?: string; body?: AnyValue; attributes?: KeyValue
 interface ResourceLogs { resource?: { attributes?: KeyValue[] }; scopeLogs?: { logRecords?: LogRecord[] }[] }
 interface OtlpLogs { resourceLogs?: ResourceLogs[] }
 
-const attrOf = (attrs: KeyValue[] | undefined, key: string): AnyValue | undefined =>
-  attrs?.find((a) => a.key === key)?.value;
+const MAX_OTLP_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_OTLP_RECORDS = 1000;
 
-const asStr = (v?: AnyValue): string | undefined =>
-  v?.stringValue ?? (v?.intValue !== undefined ? String(v.intValue) : undefined);
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const attrOf = (attrs: unknown, key: string): AnyValue | undefined => {
+  if (!Array.isArray(attrs)) return undefined;
+  for (const a of attrs) {
+    if (isRecord(a) && a['key'] === key) {
+      return isRecord(a['value']) ? (a['value'] as AnyValue) : undefined;
+    }
+  }
+  return undefined;
+};
+
+const asStr = (v?: AnyValue): string | undefined => {
+  if (!isRecord(v)) return undefined;
+  if (typeof v.stringValue === 'string') return v.stringValue;
+  if (typeof v.intValue === 'string') return v.intValue;
+  if (typeof v.intValue === 'number' && Number.isFinite(v.intValue)) return String(v.intValue);
+  return undefined;
+};
 
 // OTLP/JSON encodes int64 as a STRING ({"intValue":"1234"}); also tolerate number/double.
 const asNum = (v?: AnyValue): number | undefined => {
-  if (!v) return undefined;
-  if (typeof v.intValue === 'number') return v.intValue;
-  if (typeof v.intValue === 'string' && v.intValue.trim() !== '') return Number(v.intValue);
-  if (v.doubleValue !== undefined) return v.doubleValue;
-  if (v.stringValue !== undefined && v.stringValue.trim() !== '' && !Number.isNaN(Number(v.stringValue))) return Number(v.stringValue);
-  return undefined;
+  if (!isRecord(v)) return undefined;
+  let n: number | undefined;
+  if (typeof v.intValue === 'number') n = v.intValue;
+  else if (typeof v.intValue === 'string' && v.intValue.trim() !== '') n = Number(v.intValue);
+  else if (typeof v.doubleValue === 'number') n = v.doubleValue;
+  else if (typeof v.stringValue === 'string' && v.stringValue.trim() !== '') n = Number(v.stringValue);
+  return n !== undefined && Number.isFinite(n) && n >= 0 ? n : undefined;
 };
 
 // The `event.name` ATTRIBUTE is checked first: it is the semantic-convention event identity,
 // whereas codex's Rust SDK fills the top-level `eventName` field with tracing metadata
 // ("event otel\\src\\events\\session_telemetry.rs:927") that would shadow the real name.
 const eventNameOf = (rec: LogRecord): string =>
-  asStr(attrOf(rec.attributes, 'event.name')) ?? rec.eventName ?? asStr(rec.body) ?? '';
+  asStr(attrOf(rec.attributes, 'event.name')) ?? (typeof rec.eventName === 'string' ? rec.eventName : undefined) ?? asStr(rec.body) ?? '';
 
 interface TokenHit { tokensIn: number; tokensCached: number; tokensOut: number; costUsd?: number; model?: string; source: 'claude-code' | 'codex' }
 
 /** Pull a token record from a single log event, or null if it carries no usage. */
-function extract(rec: LogRecord): TokenHit | null {
-  const a = rec.attributes;
-  const name = eventNameOf(rec);
+function extract(rec: unknown): TokenHit | null {
+  if (!isRecord(rec)) return null;
+  const r = rec as LogRecord;
+  const a = r.attributes;
+  const name = eventNameOf(r);
 
   // Claude Code 2.x sets `event.name` to the UNPREFIXED "api_request" and keeps the prefixed
   // name in `body` — so `eventNameOf` alone (attribute first, for codex) would miss it.
-  if (name === 'claude_code.api_request' || asStr(rec.body) === 'claude_code.api_request') {
+  if (name === 'claude_code.api_request' || asStr(r.body) === 'claude_code.api_request') {
     const input = asNum(attrOf(a, 'input_tokens')) ?? 0;
     const output = asNum(attrOf(a, 'output_tokens')) ?? 0;
     const cacheRead = asNum(attrOf(a, 'cache_read_tokens')) ?? 0;
@@ -86,27 +107,47 @@ export function otelRoutes(core: Core, telemetry?: TelemetryStore): Hono {
   const r = new Hono();
 
   r.post('/logs', async (c) => {
+    const contentLength = Number(c.req.header('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > MAX_OTLP_BODY_BYTES) {
+      return c.json({ message: `OTLP payload exceeds ${MAX_OTLP_BODY_BYTES} bytes` }, 413);
+    }
+    const raw = await c.req.text();
+    if (Buffer.byteLength(raw, 'utf8') > MAX_OTLP_BODY_BYTES) {
+      return c.json({ message: `OTLP payload exceeds ${MAX_OTLP_BODY_BYTES} bytes` }, 413);
+    }
     const headerKey = c.req.header('x-task-key')?.trim() || undefined;
-    let payload: OtlpLogs;
-    try { payload = (await c.req.json()) as OtlpLogs; } catch { return c.json({}, 200); }
-    // Codex reports token counts but no cost: price those from the board's table (Claude's own wins).
-    const prices = core.getModelPrices();
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { return c.json({}, 200); }
+    if (!isRecord(parsed)) return c.json({}, 200);
+    const payload = parsed as OtlpLogs;
+    const resourceLogs = Array.isArray(payload.resourceLogs) ? payload.resourceLogs : [];
+    // Lazily read the board's price table only when an unpriced token hit actually needs pricing.
+    let prices: ReturnType<Core['getModelPrices']> | undefined;
+    let processed = 0;
 
-    for (const rl of payload.resourceLogs ?? []) {
+    outer: for (const rl of resourceLogs) {
+      if (!isRecord(rl)) continue;
+      const resourceAttrs = isRecord(rl.resource) ? rl.resource.attributes : undefined;
       // Resource attributes the dispatcher stamps once per session (otel block in its config).
-      const resourceKey = asStr(attrOf(rl.resource?.attributes, 'task.key'));
-      const workspace = c.req.header('x-af-workspace')?.trim() || asStr(attrOf(rl.resource?.attributes, 'af.workspace')) || null;
-      const worker = c.req.header('x-af-worker')?.trim() || asStr(attrOf(rl.resource?.attributes, 'af.worker')) || null;
+      const resourceKey = asStr(attrOf(resourceAttrs, 'task.key'));
+      const workspace = c.req.header('x-af-workspace')?.trim() || asStr(attrOf(resourceAttrs, 'af.workspace')) || null;
+      const worker = c.req.header('x-af-worker')?.trim() || asStr(attrOf(resourceAttrs, 'af.worker')) || null;
       // The session's role (worker / review / visualization / feedback); anything else is left unattributed.
-      const rawRole = c.req.header('x-af-role')?.trim() || asStr(attrOf(rl.resource?.attributes, 'af.role'));
+      const rawRole = c.req.header('x-af-role')?.trim() || asStr(attrOf(resourceAttrs, 'af.role'));
       const role = (AGENT_ROLES as readonly string[]).includes(rawRole ?? '') ? rawRole as AgentRole : null;
-      for (const sl of rl.scopeLogs ?? []) {
-        for (const rec of sl.logRecords ?? []) {
+      const scopeLogs = Array.isArray(rl.scopeLogs) ? rl.scopeLogs : [];
+      for (const sl of scopeLogs) {
+        if (!isRecord(sl)) continue;
+        const logRecords = Array.isArray(sl.logRecords) ? sl.logRecords : [];
+        for (const rec of logRecords) {
+          if (processed >= MAX_OTLP_RECORDS) break outer;
+          processed += 1;
           const hit = extract(rec);
           if (!hit) continue;
-          const key = headerKey ?? resourceKey ?? asStr(attrOf(rec.attributes, 'task.key'));
+          const key = headerKey ?? resourceKey ?? asStr(attrOf((rec as LogRecord).attributes, 'task.key'));
           if (!key) continue; // unattributed — drop from both the live feed and the durable aggregate
           if (hit.costUsd === undefined && hit.model !== undefined) {
+            prices ??= core.getModelPrices();
             const cost = priceUsage(prices, hit.model, hit);
             if (cost !== undefined) hit.costUsd = cost;
           }

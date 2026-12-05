@@ -37,15 +37,13 @@ export function markRetryRunning(db: DB, reservation: RetryReservation): RetryRe
 
 function nextAttempt(db: DB, budgetId: number): number {
   const row = db.prepare(
-    `SELECT COALESCE(MAX(attempt), attempts_used) AS last
-       FROM retry_attempt JOIN retry_budget ON retry_budget.id = retry_attempt.budget_id
-      WHERE retry_budget.id = ?`,
-  ).get(budgetId) as unknown as { last: number } | undefined;
-  if (row === undefined) {
-    const budget = db.prepare('SELECT attempts_used FROM retry_budget WHERE id = ?').get(budgetId) as unknown as { attempts_used: number };
-    return budget.attempts_used;
-  }
-  return row.last + 1;
+    `SELECT MAX(a.attempt) AS max_attempt, b.attempts_used AS attempts_used
+       FROM retry_budget b
+       LEFT JOIN retry_attempt a ON a.budget_id = b.id
+      WHERE b.id = ?
+      GROUP BY b.id`,
+  ).get(budgetId) as unknown as { max_attempt: number | null; attempts_used: number };
+  return row.max_attempt === null ? row.attempts_used : Math.max(row.max_attempt + 1, row.attempts_used);
 }
 
 function currentBudgetRow(db: DB, taskId: number, operation: RetryOperation): BudgetRow | undefined {
@@ -186,7 +184,14 @@ export function reconcileRetry(
 
 /** Refund reservations that never reached `running` and outlived the startup grace period. */
 export function reconcileAbandonedRetryReservations(db: DB, cutoff: string): number {
-  const rows = db.prepare(`SELECT id FROM retry_attempt WHERE state = 'reserved' AND reserved_at <= ?`).all(cutoff) as Array<{ id: string }>;
+  const rows = db.prepare(
+    `SELECT a.id FROM retry_attempt a
+      WHERE a.state = 'reserved' AND a.reserved_at <= ?
+        AND NOT EXISTS (
+          SELECT 1 FROM task_execution e
+           WHERE e.retry_id = a.id AND e.state = 'running'
+        )`,
+  ).all(cutoff) as Array<{ id: string }>;
   let count = 0;
   for (const row of rows) {
     const changed = db.prepare(

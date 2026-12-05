@@ -166,4 +166,52 @@ describe('POST /v1/logs — OTLP token ingest', () => {
     expect((await postLogs(app, claudeBody('AF-1'))).status).toBe(401);
     expect((await postLogs(app, claudeBody('AF-1'), { authorization: `Bearer ${token}` })).status).toBe(200);
   });
+
+  it('handles malformed OTLP shapes, negative/non-finite numbers, and skips getModelPrices lazily', async () => {
+    const core = openCore(':memory:');
+    let priceReads = 0;
+    const origGetModelPrices = core.getModelPrices.bind(core);
+    core.getModelPrices = () => { priceReads += 1; return origGetModelPrices(); };
+    const app = buildApp(core);
+    const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+
+    // Malformed payloads must return 200 (never 500) and not touch model prices.
+    for (const bad of [null, 'str', 42, [], { resourceLogs: 'nope' }, { resourceLogs: [null, { resource: 'bad', scopeLogs: 'bad' }] }, { resourceLogs: [{ scopeLogs: [{ logRecords: [null, { attributes: 'bad' }, { attributes: [null, { key: 'input_tokens', value: null }] }] }] }] }]) {
+      expect((await postLogs(app, bad)).status).toBe(200);
+    }
+    expect(priceReads).toBe(0);
+
+    // Negative / non-finite token counts are rejected by asNum.
+    const negPayload = {
+      resourceLogs: [{
+        resource: { attributes: [{ key: 'task.key', value: { stringValue: t.key } }] },
+        scopeLogs: [{
+          logRecords: [{
+            body: { stringValue: 'claude_code.api_request' },
+            attributes: [
+              { key: 'input_tokens', value: { intValue: '-500' } },
+              { key: 'output_tokens', value: { doubleValue: Infinity } },
+              { key: 'cost_usd', value: { stringValue: '-1.5' } },
+            ],
+          }],
+        }],
+      }],
+    };
+    expect((await postLogs(app, negPayload)).status).toBe(200);
+    const detail = await (await app.request(`/api/tasks/${t.key}`)).json() as { metrics: { tokensIn: number | null } };
+    expect(detail.metrics.tokensIn).toBeNull();
+    expect(priceReads).toBe(0);
+
+    // Claude payload already carries cost_usd, so getModelPrices is still not read!
+    expect((await postLogs(app, claudeBody(t.key))).status).toBe(200);
+    expect(priceReads).toBe(0);
+  });
+
+  it('rejects oversized OTLP payloads with 413', async () => {
+    const core = openCore(':memory:');
+    const app = buildApp(core);
+    const huge = '{"resourceLogs":[' + ' '.repeat(2 * 1024 * 1024 + 10) + ']}';
+    const res = await app.request('/v1/logs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: huge });
+    expect(res.status).toBe(413);
+  });
 });

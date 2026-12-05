@@ -55,6 +55,9 @@ interface ReviewSession {
   /** visualize sessions only: the vizAttempts budget key, pinned at spawn so a result submitted
    *  mid-session cannot shift it. */
   vizKey?: string | undefined;
+  /** Resolves once the reservation's 'running' transition settles; reap awaits it so a fast exit
+   *  cannot race ahead and get overwritten by a late 'running' update. */
+  marked?: Promise<void> | undefined;
 }
 
 const LOG_TAIL_CHARS = 4000;
@@ -149,7 +152,12 @@ export class Reviewer {
     await this.enforceTimeouts();
     const served = await this.servedWorkspaces();
     await this.recordHeartbeat(served);
-    for (const workspace of served) await this.pollWorkspace(workspace);
+    const activeInReview = new Set<string>();
+    for (const workspace of served) {
+      const keys = await this.pollWorkspace(workspace);
+      for (const k of keys) activeInReview.add(k);
+    }
+    this.pruneVizAttempts(activeInReview);
     await Promise.all([...this.settling]); // exits fired during this tick too
   }
 
@@ -410,10 +418,11 @@ export class Reviewer {
     return `${detail.key}@${this.latestResultAt(detail)}`;
   }
 
-  private async pollWorkspace(workspace: string): Promise<void> {
-    let slots = this.config.maxConcurrent - this.runningCount(workspace);
-    if (slots <= 0) return;
+  private async pollWorkspace(workspace: string): Promise<string[]> {
     const inReview = await this.deps.core.listTasks({ status: 'in_review', workspace });
+    const inReviewKeys = inReview.map((t) => t.key);
+    let slots = this.config.maxConcurrent - this.runningCount(workspace);
+    if (slots <= 0) return inReviewKeys;
     this.clearRestarted(inReview);
 
     // Visualization pass FIRST, so the page exists by the time the verdict posts (hasRunningFor
@@ -440,7 +449,7 @@ export class Reviewer {
     // Delivering-feedback evaluation: a human forwarded a PR-review comment (pr-feedback/v1) onto a
     // delivering task — critically evaluate it and post a feedback-eval/v1 verdict.
     slots = this.config.maxConcurrent - this.runningCount(workspace);
-    if (slots <= 0) return;
+    if (slots <= 0) return inReviewKeys;
     const delivering = await this.deps.core.listTasks({ status: 'delivering', workspace });
     this.clearRestarted(delivering);
     for (const task of delivering) {
@@ -449,6 +458,15 @@ export class Reviewer {
       if (this.hasRunningFor(task.key)) continue;
       if (!this.needsEval(await this.deps.core.getTask(task.key))) continue;
       if (await this.startReview(workspace, task.key, 'feedback-eval')) slots -= 1;
+    }
+    return inReviewKeys;
+  }
+
+  /** Drop cached viz attempt counts for tasks that have left `in_review` so the map stays bounded. */
+  private pruneVizAttempts(activeInReviewKeys: Set<string>): void {
+    for (const vizKey of this.vizAttempts.keys()) {
+      const taskKey = vizKey.slice(0, vizKey.indexOf('@') === -1 ? vizKey.length : vizKey.indexOf('@'));
+      if (!activeInReviewKeys.has(taskKey)) this.vizAttempts.delete(vizKey);
     }
   }
 
@@ -521,14 +539,14 @@ export class Reviewer {
       const { headSha, baseSha } = sub;
       const diff = await this.deps.revisionDiff(repo, baseSha, headSha).catch(async (err: unknown) => {
         if (!(err instanceof NotFoundError)) throw err;
-        await this.deps.fetchRef(repo, branch);
+        await this.deps.fetchRef(repo, branch, detail.workspace);
         return this.deps.revisionDiff(repo, baseSha, headSha);
       });
       return { diffRef: `${branch} (submission #${sub.id}, ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)})`, diff };
     }
     let diffRef = branch;
     if (detail.kind === 'pr-review') {
-      await this.deps.fetchRef(this.repoFor(detail), branch);
+      await this.deps.fetchRef(this.repoFor(detail), branch, detail.workspace);
       diffRef = `origin/${branch}`;
     }
     const diff = await this.deps.computeDiff(this.repoFor(detail), diffRef);
@@ -678,11 +696,18 @@ export class Reviewer {
     }
     if (!this.needsVisualization(detail)) return false; // superseded between list and load
     const vizKey = this.vizKeyFor(detail);
+    if ((this.vizAttempts.get(vizKey) ?? 0) >= this.config.maxAttempts) return false;
     const role = this.roleProfile('visualization', workspace, this.config.visualization.engine ?? this.config.engine, this.config.visualization.model ?? this.config.model);
     const choice = this.engineChoice(role.engine, role.model, role.reasoningEffort);
     if (!choice) return false; // nothing may run; the review pass decides for itself
     if (choice.engine !== role.engine) this.console.log(`[reviewer] ${key}: ${role.engine} disabled on the board; visualizing via ${choice.engine}`);
     const { engine, model, reasoningEffort } = choice;
+
+    const reserved = await this.reserveSession(key, `visualization:${vizKey}`, workspace);
+    if (reserved === null || reserved === 'busy') return false;
+    const { reservation, executionId } = reserved;
+    const attempt = reservation.attempt;
+
     let prompt: string;
     let bound: ReviewRevision | undefined;
     try {
@@ -691,15 +716,11 @@ export class Reviewer {
       if (detail.submission) bound = { submissionId: detail.submission.id, headSha: diff.headSha ?? null };
       prompt = buildVisualizationPrompt({ task: detail, branch: diffRef, diff, maxDiffChars: this.config.maxDiffChars });
     } catch (err) {
-      const attempt = (this.vizAttempts.get(vizKey) ?? 0) + 1;
-      this.burnVizAttempt(key, vizKey, attempt, this.config.maxAttempts, `could not prepare visualization: ${(err as Error).message}`);
+      const reason = `could not prepare visualization: ${(err as Error).message}`;
+      this.burnVizAttempt(key, vizKey, attempt, reservation.maxAttempts, reason);
+      await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason });
       return false;
     }
-
-    const reserved = await this.reserveSession(key, `visualization:${vizKey}`, workspace);
-    if (reserved === null || reserved === 'busy') return false;
-    const { reservation, executionId } = reserved;
-    const attempt = reservation.attempt;
 
     const label = `${workspace}#${key}-viz${attempt}`;
     const fileBase = `${this.deps.logDir}/${key}-viz-${attempt}`;
@@ -819,7 +840,7 @@ export class Reviewer {
       vizKey,
     };
     this.running.set(label, session);
-    void Promise.resolve(this.deps.core.settleRetry(reservationId, { state: 'running' })).catch((err) => {
+    session.marked = Promise.resolve(this.deps.core.settleRetry(reservationId, { state: 'running' })).then(() => {}, (err: unknown) => {
       this.console.warn(`[reviewer] could not mark ${label} running: ${(err as Error).message}`);
     });
 
@@ -888,6 +909,7 @@ export class Reviewer {
     if (session.settled) return;
     session.settled = true;
     try {
+      await session.marked;
       await this.reapSettled(session, code);
     } finally {
       this.running.delete(session.label);
@@ -915,6 +937,12 @@ export class Reviewer {
       const detail = await this.deps.core.getTask(session.key);
       if (this.stopping || detail.status !== 'in_review' || !this.needsReview(detail)
         || reviewFingerprint(detail) !== session.round.fingerprint) {
+        if (session.reservationId) {
+          await this.deps.core.settleRetry(session.reservationId, {
+            state: 'cancelled',
+            reason: this.stopping ? 'reviewer stopping' : 'review round superseded',
+          });
+        }
         this.console.log(`[reviewer] discarded superseded/stopped review round for ${session.key}`);
         return;
       }

@@ -965,10 +965,14 @@ export class Dispatcher {
         const error = agyError(session.stdout);
         await this.recordUnclaimedFailure(session,
           `Antigravity exited before claiming its task${error ? `: ${error}` : ''}; inspect the worker log`, 'antigravity exited before claiming');
-      } else if (code !== 0) {
-        this.console.warn(`[dispatcher] ${session.label} exited (code ${code ?? 'null'}) without claiming a task`);
+      } else if (code !== 0 || session.timedOut) {
+        await this.recordUnclaimedFailure(session,
+          `Claude exited (code ${code ?? 'null'}) before claiming its task; inspect the worker log`,
+          `claude exited code ${code ?? 'null'} without claiming`);
       } else {
-        await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: `exited code ${code ?? 'null'} without claiming` });
+        if (session.reservationId) {
+          await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'exited clean without claiming' });
+        }
         this.console.log(`[dispatcher] ${session.label} claimed nothing (queue empty or lost race); exiting clean`);
       }
       return;

@@ -6,7 +6,7 @@ import { SCHEMA_SQL } from '../src/schema.js';
 import { createWorkspace } from '../src/ops/createWorkspace.js';
 import { updateWorkspace } from '../src/ops/updateWorkspace.js';
 import { listWorkspaces } from '../src/ops/listWorkspaces.js';
-import { getWorkspacePat } from '../src/repo/workspaces.js';
+import { getWorkspacePat, updateWorkspaceFields } from '../src/repo/workspaces.js';
 import { createTask } from '../src/ops/createTask.js';
 import { listTasks } from '../src/ops/listTasks.js';
 import { getTask } from '../src/ops/getTask.js';
@@ -305,5 +305,68 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
     createWorkspace(db, { name: 'repo-a', repoPath: '/a' });
     db.prepare("UPDATE workspace SET ado_sync = '{broken' WHERE name = 'repo-a'").run();
     expect(listWorkspaces(db).find((w) => w.name === 'repo-a')?.adoSync).toBeNull();
+  });
+
+  it('updateWorkspaceFields ignores explicit undefined values and only clears columns on explicit null', () => {
+    const db = makeTestDb();
+    const ws = createWorkspace(db, { name: 'repo-u', repoPath: '/u' });
+    updateWorkspace(db, 'repo-u', {
+      policy: 'strict',
+      verifyCommand: 'npm test',
+      pat: 'secret-pat',
+      baseBranch: 'develop',
+      requiredChecks: ['build', 'lint'],
+      ciMode: 'required',
+      createPullRequests: true,
+    });
+
+    // Passing explicit undefined must NOT wipe any existing column.
+    updateWorkspaceFields(db, ws.id, {
+      repoPath: undefined,
+      policy: undefined,
+      verifyCommand: undefined,
+      pat: undefined,
+      promptOverrides: undefined,
+      adoSync: undefined,
+      baseBranch: undefined,
+      requiredChecks: undefined,
+      ciMode: undefined,
+      createPullRequests: undefined,
+    }, '2026-06-01T00:00:00.000Z');
+
+    const after = listWorkspaces(db).find((w) => w.name === 'repo-u')!;
+    expect(after).toMatchObject({
+      repoPath: '/u',
+      policy: 'strict',
+      verifyCommand: 'npm test',
+      hasPat: true,
+      baseBranch: 'develop',
+      requiredChecks: ['build', 'lint'],
+      ciMode: 'required',
+      createPullRequests: true,
+    });
+    expect(getWorkspacePat(db, 'repo-u')).toBe('secret-pat');
+
+    // Passing explicit null DOES clear nullable columns.
+    updateWorkspaceFields(db, ws.id, {
+      policy: null,
+      verifyCommand: null,
+      pat: null,
+      baseBranch: null,
+      requiredChecks: null,
+      ciMode: null,
+      createPullRequests: null,
+    }, '2026-06-02T00:00:00.000Z');
+
+    const cleared = listWorkspaces(db).find((w) => w.name === 'repo-u')!;
+    expect(cleared).toMatchObject({
+      policy: null,
+      verifyCommand: null,
+      hasPat: false,
+      baseBranch: null,
+      requiredChecks: null,
+      ciMode: null,
+      createPullRequests: null,
+    });
   });
 });

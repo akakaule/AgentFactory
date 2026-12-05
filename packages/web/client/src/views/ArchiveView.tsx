@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Task } from '../types.js';
 import { api } from '../api.js';
 import { useEventStream } from '../useEventStream.js';
@@ -14,10 +14,17 @@ interface Props {
 
 export function ArchiveView({ wsFilter, query, multiWs, onOpen }: Props) {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const gen = useRef(0);
   const refetch = useCallback(() => {
-    api.listTasks({ archived: true }).then(setTasks).catch(() => {});
+    const mine = ++gen.current;
+    api.listTasks({ archived: true })
+      .then((next) => { if (mine === gen.current) setTasks(next); })
+      .catch(() => {});
   }, []);
-  useEffect(() => { refetch(); }, [refetch]);
+  useEffect(() => {
+    refetch();
+    return () => { gen.current += 1; };
+  }, [refetch]);
   useEventStream(refetch);
 
   const q = query.trim().toLowerCase();

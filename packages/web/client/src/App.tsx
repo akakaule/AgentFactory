@@ -3,6 +3,7 @@ import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
 import { useWorkspaces } from './useWorkspaces.js';
+import { setEventStreamPaused } from './useEventStream.js';
 import { api, getToken, setToken, setUnauthorizedHandler } from './api.js';
 import { setDisplayCurrencyState } from './currency.js';
 import { ListView } from './views/ListView.js';
@@ -75,7 +76,15 @@ export function App() {
   // token-mode (remote) deployments: a 401 surfaces the sign-in gate. Inert in none-mode.
   const [authNeeded, setAuthNeeded] = useState(false);
   const [authReason, setAuthReason] = useState<string | undefined>(undefined);
-  useEffect(() => { setUnauthorizedHandler(() => setAuthNeeded(true)); }, []);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const createdTaskRef = useRef<{ key: string; uploaded: number } | null>(null);
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setEventStreamPaused(true);
+      setAuthNeeded(true);
+    });
+  }, []);
+  useEffect(() => { setEventStreamPaused(authNeeded); }, [authNeeded]);
   // board-wide display currency for every cost (USD until loaded; reloaded after a sign-in)
   useEffect(() => {
     if (authNeeded) return;
@@ -114,6 +123,7 @@ export function App() {
   }, [tasks, wsFilter, query]);
 
   const moveTask = (key: string, to: Status) => {
+    setActionError(null);
     const task = tasks.find((candidate) => candidate.key === key);
     const queueing = task !== undefined && task.status === 'backlog' && to === 'queued';
     const blocked = queueing ? queueBlockMessage(task) : null;
@@ -121,11 +131,15 @@ export function App() {
     if (queueing && task.queueGate?.action === 'acknowledge' && task.intake) {
       const confirmed = window.confirm('Task Intelligence flagged this task. Queue it anyway?');
       if (!confirmed) return;
-      api.setStatus(key, to, undefined, { expectedRevision: task.intake.assessment.sourceRevision }).then(refetch).catch(() => {});
+      api.setStatus(key, to, undefined, { expectedRevision: task.intake.assessment.sourceRevision })
+        .then(refetch)
+        .catch((e: unknown) => setActionError(e instanceof Error && e.message ? e.message : 'Could not move task.'));
       return;
     }
     const revision = task ? reviewCloseRevision(task, to) : undefined;
-    api.setStatus(key, to, undefined, undefined, revision).then(refetch).catch(() => {});
+    api.setStatus(key, to, undefined, undefined, revision)
+      .then(refetch)
+      .catch((e: unknown) => setActionError(e instanceof Error && e.message ? e.message : 'Could not move task.'));
   };
 
   const openTask = (key: string) => { setSelectedKey(key); writeTaskHash(key); };
@@ -205,11 +219,18 @@ export function App() {
         )}
 
         {taskChrome && (
-          <button className="af-btn-primary af-hdr-new" aria-label="New task" onClick={() => setCreating(true)}>
+          <button className="af-btn-primary af-hdr-new" aria-label="New task" onClick={() => { createdTaskRef.current = null; setCreating(true); }}>
             {I.plus({ width: 15, height: 15 })}<span className="lbl">New task</span>
           </button>
         )}
       </header>
+
+      {actionError && (
+        <div className="af-err" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 16px', gap: 12 }}>
+          <span>{actionError}</span>
+          <button className="af-mini" onClick={() => setActionError(null)}>Dismiss</button>
+        </div>
+      )}
 
       {view === 'board' && (
         <BoardView
@@ -218,9 +239,13 @@ export function App() {
           showWorkspaceBadges={showBadges}
           workspaces={workspaces}
           onMove={moveTask}
-          onAddTask={() => setCreating(true)}
-          onArchiveAll={() =>
-            api.archiveDone(wsFilter !== 'all' ? { workspace: wsFilter } : {}).then(refetch).catch(() => {})}
+          onAddTask={() => { createdTaskRef.current = null; setCreating(true); }}
+          onArchiveAll={() => {
+            setActionError(null);
+            api.archiveDone(wsFilter !== 'all' ? { workspace: wsFilter } : {})
+              .then(refetch)
+              .catch((e: unknown) => setActionError(e instanceof Error && e.message ? e.message : 'Could not archive completed tasks.'));
+          }}
         />
       )}
       {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
@@ -253,19 +278,29 @@ export function App() {
       )}
 
       {creating && (
-        <Modal ariaLabel="New task" onClose={() => setCreating(false)}>
+        <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
           <TaskForm
             mode="create"
             workspaces={workspaces.map((w) => w.name)}
             initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
             onSubmit={async (b, images) => {
-              const task = await api.createTask(b);
-              for (const img of images) await api.addAttachment(task.key, img);
-              if (b.workspace) setLastWorkspace(b.workspace);
+              let created = createdTaskRef.current;
+              if (!created) {
+                const task = await api.createTask(b);
+                created = { key: task.key, uploaded: 0 };
+                createdTaskRef.current = created;
+                if (b.workspace) setLastWorkspace(b.workspace);
+                refetch();
+              }
+              for (let i = created.uploaded; i < images.length; i++) {
+                await api.addAttachment(created.key, images[i]!);
+                created.uploaded = i + 1;
+              }
+              createdTaskRef.current = null;
               setCreating(false);
               refetch();
             }}
-            onCancel={() => setCreating(false)}
+            onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
           />
         </Modal>
       )}

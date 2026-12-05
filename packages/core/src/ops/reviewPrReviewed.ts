@@ -26,14 +26,15 @@ export function reviewPrReviewed(
   input: { review?: string | undefined; actorUserId?: number | null } = {},
   now: () => string = nowIso,
 ): TaskDetail {
-  const row = findRowByKey(db, key);
-  if (!row) throw new NotFoundError(`task not found: ${key}`);
-  if (row.status !== 'in_review') throw new InvalidTransitionError(`mark reviewed requires in_review (got ${row.status})`);
   const review = input.review?.trim() ?? '';
   const actorUserId = input.actorUserId ?? null;
   return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    if (row.kind !== 'pr-review') throw new InvalidTransitionError(`mark reviewed requires a pr-review task (got ${row.kind})`);
+    if (row.status !== 'in_review') throw new InvalidTransitionError(`mark reviewed requires in_review (got ${row.status})`);
     const ts = now();
-    if (review && row.kind === 'pr-review') {
+    if (review) {
       appendActivity(db, { taskId: row.id, type: 'comment', actor: 'human', body: `${PR_REVIEW_FEEDBACK_MARKER}\n${review}`, createdAt: ts, actorUserId });
     }
     applyApproval(db, row, 'human', ts, undefined, actorUserId);
