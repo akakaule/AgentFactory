@@ -120,7 +120,7 @@ describe('board agent model settings → dispatcher', () => {
     dispatcher.stop();
   });
 
-  it('reports its config-file defaults once, parsed from global + stage args (§6)', async () => {
+  it('reports its config-file defaults once, parsed from global + stage args', async () => {
     const core = makeCore();
     const fake = makeFakeSpawn();
     const dispatcher = new Dispatcher(config({

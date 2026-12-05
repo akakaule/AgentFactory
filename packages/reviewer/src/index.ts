@@ -3,12 +3,10 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
-import { installCrashGuard } from './crashGuard.js';
+import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { Reviewer } from './reviewer.js';
 import { resolveEngineCommand, pickFromWhich } from './engine.js';
-import { terminateProcessTree } from './processTree.js';
 import type { ReviewerDeps, LogWriter, SpawnFn } from './types.js';
 
 // All diagnostics go to stderr/stdout via console; this is a long-running supervisor.
@@ -120,12 +118,18 @@ const deps: ReviewerDeps = {
     }
   },
   computeDiff: (repoPath, branch) => branchDiff(repoPath, branch),
-  fetchRef: (repoPath, ref) => fetchRemoteRef(repoPath, ref),
+  fetchRef: async (repoPath, ref, workspace) => {
+    let auth = null;
+    if (workspace && core.resolveGitAuth) {
+      try { auth = await core.resolveGitAuth(workspace); } catch { /* fall back to ambient git credentials */ }
+    }
+    await fetchRemoteRef(repoPath, ref, { auth });
+  },
   revisionDiff: (repoPath, baseSha, headSha) => revisionDiff(repoPath, baseSha, headSha),
   openLog,
   readOutput,
   clearOutput,
-  terminateProcessTree,
+  terminateProcessTree: killProcessTree,
   logDir,
   now: () => Date.now(),
   baseEnv: process.env,

@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { openCore, createHttpCore, resolveOriginUrl, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities } from '@agentfactory/core';
+import { openCore, createHttpCore, resolveOriginUrl, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, installCrashGuard } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { sanitizeTokenCommandEnv } from './credentials.js';
 import { Watcher } from './watcher.js';
@@ -101,3 +101,4 @@ const shutdown = (signal: string): void => {
 };
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+installCrashGuard('watcher', () => watcher.stop());

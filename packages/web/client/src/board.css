@@ -1091,7 +1091,7 @@ a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%,
 .af-attention-delivery { margin-top: 6px; opacity: .8; }
 .af-attention-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 
-/* ============================== REVIEW PANEL (spec 2026-10-21 §6) ============================== */
+/* ============================== REVIEW PANEL =================================================== */
 /* Group / status colours: must + not met = blocked red, your call = progress amber,
    should + concerns = accent blue, clean + nothing flagged = done green, pending + FYI = muted. */
 .af-rv { --rv-must: var(--st-blocked); --rv-call: var(--st-progress); --rv-should: var(--accent-2); --rv-fyi: var(--ink-2); --rv-clear: var(--st-done); display: flex; flex-direction: column; gap: 18px; margin-bottom: 8px; }

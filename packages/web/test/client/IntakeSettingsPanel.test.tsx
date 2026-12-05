@@ -188,4 +188,22 @@ describe('IntakeSettingsPanel', () => {
     expect(onClose).toHaveBeenCalled();
     expect(api.setIntakeSettings).not.toHaveBeenCalled();
   });
+
+  it('allows closing via button, backdrop click, or Escape during loading/error states', async () => {
+    const api = await getApi();
+    api.getIntakeSettings.mockRejectedValue(new Error('load failed'));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const { container } = render(<IntakeSettingsPanel workspaces={workspaces} onSaved={vi.fn()} onClose={onClose} />);
+
+    expect(await screen.findByText('load failed')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await user.click(container.querySelector('.af-overlay')!);
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
 });

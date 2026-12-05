@@ -271,4 +271,15 @@ describe('checkSubmission — resolves the handed-over revision (AF-148)', GIT_S
     const res = await checkSubmission({ repoPath: '', branch: null, key: KEY });
     expect(res).toEqual({ ok: true });
   });
+
+  it('does not falsely match a different remote branch that merely ends with the branch name', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', 'origin', 'main');
+    // Push under a nested prefix `nested/<BRANCH>`, NOT `refs/heads/<BRANCH>`.
+    git(repo, 'push', 'origin', `${BRANCH}:refs/heads/nested/${BRANCH}`);
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toContain(`branch ${BRANCH} is not on origin`);
+  });
 });

@@ -13,12 +13,13 @@ type Core = ReturnType<typeof openCore>;
 describe('createHttpCore ⇄ buildApp contract', () => {
   let core: Core;
   let http: HttpCore;
+  let token: string;
 
   beforeEach(() => {
     core = openCore(':memory:');
     const app = buildApp(core, { auth: { mode: 'token' } });
     // supervisor-scoped: the contract covers the full HttpCore surface incl. release/PAT ops
-    const token = core.createApiToken({ label: 'remote-supervisor', isService: true, isSupervisor: true }).token;
+    token = core.createApiToken({ label: 'remote-supervisor', isService: true, isSupervisor: true }).token;
     http = createHttpCore('http://board', token, {
       fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
     });
@@ -323,5 +324,75 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     // After submitting, the claim is no longer active → rejected (403)
     await asPlain.submitResult(claim.key, { summary: 'done', links: [] });
     await expect(asPlain.resolveGitAuth('shop', { taskKey: claim.key, executionId: claim.executionId })).rejects.toThrow(/403/);
+  });
+
+  it('evicts cached auto-fence executionId after submitResult and releaseClaim', async () => {
+    const t = core.createTask({ title: 'Fence evict', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+
+    const sentBodies: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const spyHttp = createHttpCore('http://board', token, {
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const u = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+        if (init?.body && typeof init.body === 'string') {
+          try { sentBodies.push({ path: new URL(u).pathname, body: JSON.parse(init.body) as Record<string, unknown> }); } catch { /* ignore */ }
+        }
+        return app.request(u, init);
+      }) as typeof fetch,
+    });
+
+    // Claim → releaseClaim evicts cached executionId
+    const first = await spyHttp.claimNextTask({ claimedBy: 'w1' });
+    expect(first?.key).toBe(t.key);
+    await spyHttp.releaseClaim(t.key);
+
+    // Comment via spyHttp without explicit executionId — must NOT inject the stale first executionId!
+    await spyHttp.addComment(t.key, { actor: 'agent', body: 'note after release' });
+    const commentAfterRelease = sentBodies.filter((b) => b.path.endsWith('/comments')).at(-1);
+    expect(commentAfterRelease?.body['executionId']).toBeUndefined();
+
+    // Claim → submitResult also evicts cached executionId
+    const second = await spyHttp.claimNextTask({ claimedBy: 'w2' });
+    expect(second?.key).toBe(t.key);
+    await spyHttp.submitResult(t.key, { summary: 'done' });
+    await spyHttp.addComment(t.key, { actor: 'agent', body: 'note after submit' });
+    const commentAfterSubmit = sentBodies.filter((b) => b.path.endsWith('/comments')).at(-1);
+    expect(commentAfterSubmit?.body['executionId']).toBeUndefined();
+  });
+
+  it('getAttachment surfaces the server JSON error message via throwHttpError', async () => {
+    await expect(http.getAttachment(999999)).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: expect.stringMatching(/attachment/i),
+    });
+  });
+
+  it('POST /api/agent/tasks/:key/execution/reserve validates JSON body and returns 400 on malformed input', async () => {
+    const t = core.createTask({ title: 'Reserve validation', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+    for (const body of ['{bad json', JSON.stringify({}), JSON.stringify({ operation: 123, maxAttempts: 2 }), JSON.stringify({ operation: 'dispatcher:implementation', maxAttempts: 0 })]) {
+      const res = await app.request(`/api/agent/tasks/${t.key}/execution/reserve`, { method: 'POST', headers, body });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it('POST /api/tasks/:key/visualization enforces byte length (UTF-8), not UTF-16 code units', async () => {
+    const t = core.createTask({ title: 'Multi-byte viz', spec: 'S', acceptanceCriteria: 'A' });
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    // Each 3-byte UTF-8 char '€' has .length === 1, so 2M chars = 6 MB (> 4 MB byte limit, < 4M chars).
+    const multiByteHtml = '<!doctype html>' + '€'.repeat(2 * 1024 * 1024);
+    expect(multiByteHtml.length).toBeLessThan(4 * 1024 * 1024);
+    expect(Buffer.byteLength(multiByteHtml, 'utf8')).toBeGreaterThan(4 * 1024 * 1024);
+
+    const res = await app.request(`/api/tasks/${t.key}/visualization`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'text/html' },
+      body: multiByteHtml,
+    });
+    expect(res.status).toBe(400);
   });
 });

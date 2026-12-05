@@ -25,7 +25,7 @@ export { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA, MAX_SPEC_CRIT
 export { buildReviewBrief } from './reviewBrief.js';
 export { CRITERIA_CLAIMS_MARKER, isCriteriaClaimsMarker, buildCriteriaClaimsComment, parseCriteriaClaims } from './criteriaClaims.js';
 export { isFailureMarker, parseFailureComment, summarizeFailure, buildFailureComment, isRestartMarker, buildRestartComment, FAILURE_REASONS, type FailureReason, type ParsedFailure, type FailureCommentInput } from './failure.js';
-export { parseRemoteUrl, resolveOriginUrl, pullRequestCreateUrl, type RemoteRef } from './remote.js';
+export { parseRemoteUrl, resolveOriginUrl, resolveOriginUrlAsync, pullRequestCreateUrl, type RemoteRef } from './remote.js';
 export { effectiveWorkspaceProfile, DEFAULT_CI_MODE, type EffectiveWorkspaceProfile, type ProfileSource } from './workspaceProfile.js';
 export { autoApproveDecision, autoApproveCandidate, type AutoApproveFacts, type AutoApproveDecision } from './autoApprove.js';
 export { diagnoseWorkspace, defaultDiagnoseProbes, type DiagnoseProbes, type DiagnosticCheck, type DiagnosticId, type DiagnosticStatus, type WorkspaceDiagnosis } from './diagnoseWorkspace.js';
@@ -86,6 +86,7 @@ export { appendTranscript, saveTranscript, getTranscript, type AppendTranscriptI
 export { attachVisualization, getVisualization, getVisualizationHtml, type AttachVisualizationInput } from './ops/visualization.js';
 export { type VisualizationMeta } from './repo/visualizations.js';
 export { recordSupervisorHeartbeat, listSupervisors } from './ops/supervisorHeartbeat.js';
+export { killProcessTree, installCrashGuard, type KillableChild, type ExecFileSyncFn, type ProcessKillFn, type ProcessTreeOptions, type CrashProcess } from './supervisorRuntime.js';
 export { type UpsertSupervisor } from './repo/supervisors.js';
 export { getIntakeSettings, setIntakeSettings } from './ops/intakeSettings.js';
 export { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideIntake, queueWithIntakeAcknowledgment, intakeRuntimeSettings, type BeginIntakeAssessmentResult } from './ops/intake.js';

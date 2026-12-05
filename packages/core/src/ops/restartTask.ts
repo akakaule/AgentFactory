@@ -18,28 +18,28 @@ import { resetRetryBudget as resetRetryBudgetRow, deliveryExhaustionReported, bu
  * feedback evaluation); a spent delivery repair budget remains `queued` or `delivering`. Restart is status-preserving and only accepts a current skip-listed state.
  */
 export function restartTask(db: DB, key: string, actorUserId: number | null = null, now: () => string = nowIso): TaskDetail {
-  const row = findRowByKey(db, key);
-  if (!row) throw new NotFoundError(`task not found: ${key}`);
-  const current = toDetail(db, row);
-  const failure = current.failure;
-  // Legacy failure/v1 comments may omit source; queued skip-listed work historically belonged to
-  // the dispatcher, so retain that compatibility while distinguishing durable watcher failures.
-  const dispatcherRetry = row.status === 'queued' && failure?.skipListed === true &&
-    (failure.source === 'dispatcher' || failure.source === null);
-  // A spent delivery repair budget skip-lists from Queued (the final bounce) or from Delivering
-  // (a later failure with no repair left: the `repair_exhausted` note). The Delivering case is
-  // the durable budget-generation outcome, so a newer supervisor note cannot hide it.
-  const exhaustedDelivery = row.status === 'delivering' && deliveryExhaustionReported(db, row.id);
-  const deliveryRetry = exhaustedDelivery ||
-    (failure?.source === 'watcher' && failure.skipListed && row.status === 'queued');
-  const reviewerRetry = failure?.source === 'reviewer' && failure.skipListed &&
-    (row.status === 'in_review' || row.status === 'delivering');
-  if (!dispatcherRetry && !reviewerRetry && !deliveryRetry) {
-    throw new InvalidTransitionError(
-      `restart requires a current skip-listed supervisor failure in queued, in_review, or delivering (got ${row.status})`,
-    );
-  }
   return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    const current = toDetail(db, row);
+    const failure = current.failure;
+    // Legacy failure/v1 comments may omit source; queued skip-listed work historically belonged to
+    // the dispatcher, so retain that compatibility while distinguishing durable watcher failures.
+    const dispatcherRetry = row.status === 'queued' && failure?.skipListed === true &&
+      (failure.source === 'dispatcher' || failure.source === null);
+    // A spent delivery repair budget skip-lists from Queued (the final bounce) or from Delivering
+    // (a later failure with no repair left: the `repair_exhausted` note). The Delivering case is
+    // the durable budget-generation outcome, so a newer supervisor note cannot hide it.
+    const exhaustedDelivery = row.status === 'delivering' && deliveryExhaustionReported(db, row.id);
+    const deliveryRetry = exhaustedDelivery ||
+      (failure?.source === 'watcher' && failure.skipListed && row.status === 'queued');
+    const reviewerRetry = failure?.source === 'reviewer' && failure.skipListed &&
+      (row.status === 'in_review' || row.status === 'delivering');
+    if (!dispatcherRetry && !reviewerRetry && !deliveryRetry) {
+      throw new InvalidTransitionError(
+        `restart requires a current skip-listed supervisor failure in queued, in_review, or delivering (got ${row.status})`,
+      );
+    }
     const ts = now();
     appendActivity(db, {
       taskId: row.id,

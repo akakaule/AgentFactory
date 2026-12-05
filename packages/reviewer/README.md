@@ -11,11 +11,6 @@ It is the in-repo sibling of the [dispatcher](../dispatcher/README.md): the same
 reap shape, Core-direct (opens the same SQLite DB), no web server required. It supersedes the
 ado-bridge `Run-ReviewerLoop.ps1` for in-repo use.
 
-Born of the AI review tier in
-[`docs/superpowers/specs/2026-06-12-ai-review-tier.md`](../../docs/superpowers/specs/2026-06-12-ai-review-tier.md)
-and the supervisor design in
-[`docs/superpowers/specs/2026-06-15-reviewer-supervisor-design.md`](../../docs/superpowers/specs/2026-06-15-reviewer-supervisor-design.md).
-
 ## Advisory only — the board does the rest
 
 The reviewer **only posts a verdict**; it never approves, requests changes, or moves a task.

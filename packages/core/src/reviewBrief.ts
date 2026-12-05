@@ -1,6 +1,6 @@
 /**
- * The review brief — the AI review shaped for the human decision at the review gate
- * (docs/spec/2026-10-21-review-decision-panel-design.md §5). Pure and derived at read time from
+ * The review brief — the AI review shaped for the human decision at the review gate.
+ * Pure and derived at read time from
  * the AiReviewSummary and the task's acceptance criteria, so it works on every stored review. It
  * lives in core because the approve rule (ops/approval.ts) needs the same headline the board
  * shows, and the web client can import core's types but not its runtime.
@@ -19,7 +19,7 @@ const TITLE_CRITERION = /\bAC\s?(\d+)\b/gi;
 
 interface Placement { group: ReviewGroup; dispute: ReviewDispute | null }
 
-/** Group and dispute kind of a non-rejected candidate, from its outcome and votes (§5.1 table). */
+/** Group and dispute kind of a non-rejected candidate, from its outcome and votes. */
 function placement(c: ConsensusCandidate): Placement {
   if (c.outcome === 'confirmed') return { group: SEVERITY_GROUP[c.votes[0]!.severity!], dispute: null };
   if (c.votes.every((v) => v.decision === 'confirm')) return { group: 'call', dispute: 'severity' };
@@ -55,7 +55,7 @@ function issueOf(id: string, finding: AiReviewFinding, at: Placement, source: st
   };
 }
 
-/** §5.1: walk the candidates in order — rejected apart, unanimous duplicates into their root. */
+/** Walk the candidates in order — rejected apart, unanimous duplicates into their root. */
 function consensusIssues(consensus: ReviewConsensus, known: Set<string>): { issues: ReviewIssue[]; rejected: ReviewCandidateRef[] } {
   const issues = new Map<string, { issue: ReviewIssue; findings: AiReviewFinding[] }>();
   const mergedInto = new Map<string, string>(); // merged candidate id → root issue id
@@ -83,7 +83,7 @@ function consensusIssues(consensus: ReviewConsensus, known: Set<string>): { issu
   return { issues: [...issues.values()].map((x) => x.issue), rejected };
 }
 
-/** §5.2: a single reviewer's findings, F1…Fn by position, grouped by severity (null → should). */
+/** A single reviewer's findings, F1…Fn by position, grouped by severity (null → should). */
 function singleReviewIssues(review: AiReviewSummary, known: Set<string>): ReviewIssue[] {
   return review.items.map((f, i) => {
     const issue = issueOf(`F${i + 1}`, f, { group: f.severity ? SEVERITY_GROUP[f.severity] : 'should', dispute: null }, review.reviewer, []);

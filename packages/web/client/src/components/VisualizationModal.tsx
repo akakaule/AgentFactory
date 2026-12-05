@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { shortTime } from '../time.js';
+import { Modal } from './Modal.js';
 
 interface Props {
   taskKey: string;
@@ -20,6 +21,8 @@ export function VisualizationFrame({ taskKey }: { taskKey: string }) {
 
   useEffect(() => {
     let alive = true;
+    setHtml(null);
+    setError(null);
     api.getVisualizationHtml(taskKey)
       .then((h) => { if (alive) setHtml(h); })
       .catch((e: Error) => { if (alive) setError(e.message); });
@@ -43,31 +46,17 @@ export function VisualizationFrame({ taskKey }: { taskKey: string }) {
 }
 
 export function VisualizationModal({ taskKey, generatedAt, onClose }: Props) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   return (
-    <div className="af-overlay" onClick={onClose}>
-      <div
-        className="af-modal af-vizmodal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Change visualization"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="af-vizmodal-head">
-          <span className="ico" aria-hidden="true">📊</span>
-          <span className="ref">Change visualization</span>
-          {generatedAt && <span className="af-viz-when">generated {shortTime(generatedAt)}</span>}
-          <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
-        </div>
-        <div className="af-vizmodal-body">
-          <VisualizationFrame taskKey={taskKey} />
-        </div>
+    <Modal className="af-vizmodal" ariaLabel="Change visualization" onClose={onClose}>
+      <div className="af-vizmodal-head">
+        <span className="ico" aria-hidden="true">📊</span>
+        <span className="ref">Change visualization</span>
+        {generatedAt && <span className="af-viz-when">generated {shortTime(generatedAt)}</span>}
+        <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
       </div>
-    </div>
+      <div className="af-vizmodal-body">
+        <VisualizationFrame taskKey={taskKey} />
+      </div>
+    </Modal>
   );
 }

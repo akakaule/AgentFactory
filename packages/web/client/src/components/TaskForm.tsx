@@ -1,6 +1,6 @@
 import { useState, type ClipboardEvent } from 'react';
 import type { Task, Attachment, Stage } from '../types.js';
-import { attachmentUrl } from '../api.js';
+import { AttachmentImg } from './AttachmentImg.js';
 import { downscalePastedImage } from '../image.js';
 
 interface FormFields {
@@ -136,7 +136,7 @@ export function TaskForm({ mode, initial, onSubmit, onCancel, workspaces, initia
           <div className="af-atts">
             {existing.map((a) => (
               <span className="af-att" key={`e${a.id}`}>
-                <img src={attachmentUrl(a.id)} alt={a.filename} />
+                <AttachmentImg id={a.id} alt={a.filename} />
                 <button className="rm" aria-label={`Remove ${a.filename}`} onClick={() => setRemovedIds((ids) => [...ids, a.id])}>✕</button>
               </span>
             ))}

@@ -62,6 +62,12 @@ const retrySettleBody = z.object({ state: z.enum(['running', 'succeeded', 'faile
 const intakeAssessmentBody = z.record(z.unknown());
 const intakeBeginBody = z.object({ revision: z.string().min(1), maxAttempts: z.number().int().positive() });
 const executionReconcileBody = z.object({ graceMs: z.number().finite().nonnegative() });
+const executionReserveBody = z.object({
+  operation: z.string().trim().min(1),
+  maxAttempts: z.number().int().positive(),
+  owner: z.string().nullable().optional(),
+  startImmediately: z.boolean().optional(),
+});
 
 type AgentOpsCore = Core & {
   reportProgress(key: string, input: { message: string; tokensIn?: number; tokensOut?: number; executionId?: string }): void;
@@ -125,9 +131,14 @@ export function agentOpsRoutes(core: Core): Hono {
     return c.json(claim); // null = queue empty (the caller's idle signal, not an error)
   });
 
-  r.post('/tasks/:key/execution/reserve', async (c) => {
-    const b = await body<{ operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean }>(c);
-    return c.json(agentCore.reserveExecution(c.req.param('key'), b));
+  r.post('/tasks/:key/execution/reserve', validated('json', executionReserveBody), (c) => {
+    const b = c.req.valid('json');
+    return c.json(agentCore.reserveExecution(c.req.param('key'), {
+      operation: b.operation,
+      maxAttempts: b.maxAttempts,
+      ...(b.owner !== undefined ? { owner: b.owner } : {}),
+      ...(b.startImmediately !== undefined ? { startImmediately: b.startImmediately } : {}),
+    }));
   });
 
   r.post('/tasks/:key/submit', async (c) =>

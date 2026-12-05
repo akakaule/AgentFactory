@@ -36,7 +36,7 @@ export function assertBoardCapabilities(id: BoardIdentity): void {
   if (missing.length > 0) throw new Error(`board is missing ${missing.join(', ')}; ${COORDINATED_RESTART}`);
 }
 
-/** Every op a remote MCP server or supervisor drives over HTTP (the §3.5 cut, verified per consumer).
+/** Every op a remote MCP server or supervisor drives over HTTP (verified per consumer).
  *  `whoami` is the one member with no sync-core counterpart — it reads the token's Principal, which
  *  only exists on the wire — hence the intersection rather than a wider Pick. */
 export type HttpCore = Pick<
@@ -125,17 +125,28 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     reconcileExecutions: async (graceMs) => ((await req('POST', '/api/agent/executions/reconcile', { graceMs })) as { count: number }).count,
     getCurrentExecution: async (key) => (await req('GET', `/api/agent/tasks/${enc(key)}/execution`)) as never,
     touchExecution: async (id) => ((await req('POST', `/api/agent/executions/${enc(id)}/touch`, {})) as { touched: boolean }).touched,
-    submitResult: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/submit`, fenced(key, input))) as never,
+    submitResult: async (key, input) => {
+      const res = await req('POST', `/api/agent/tasks/${enc(key)}/submit`, fenced(key, input));
+      executions.delete(key);
+      return res as never;
+    },
     createTask: async (input) => (await req('POST', '/api/agent/tasks', input)) as never,
     importTask: async (input) => (await req('POST', '/api/agent/import-task', input)) as never,
 
     // ── narration / lifecycle ────────────────────────────────────────────────
     reportProgress: async (key, input) => { await req('POST', `/api/agent/tasks/${enc(key)}/progress`, fenced(key, input)); },
     addComment: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/comments`, fenced(key, input))) as never,
-    updateStatus: async (key, status, _actor, _actorUserId, note, executionId) =>
+    updateStatus: async (key, status, _actor, _actorUserId, note, executionId) => {
       // the server derives the actor from the token — the local-signature actor is ignored on the wire
-      (await req('POST', `/api/agent/tasks/${enc(key)}/status`, fenced(key, { status, note, ...(executionId !== undefined ? { executionId } : {}) }))) as never,
-    releaseClaim: async (key, _now, executionId) => (await req('POST', `/api/agent/tasks/${enc(key)}/release-claim`, fenced(key, executionId === undefined ? {} : { executionId }))) as never,
+      const res = await req('POST', `/api/agent/tasks/${enc(key)}/status`, fenced(key, { status, note, ...(executionId !== undefined ? { executionId } : {}) }));
+      if (status === 'cancelled') executions.delete(key);
+      return res as never;
+    },
+    releaseClaim: async (key, _now, executionId) => {
+      const res = await req('POST', `/api/agent/tasks/${enc(key)}/release-claim`, fenced(key, executionId === undefined ? {} : { executionId }));
+      executions.delete(key);
+      return res as never;
+    },
     reserveRetry: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/retry/reserve`, input)) as never,
     reconcileRetry: async (id, input) => (await req('POST', `/api/agent/retry/${enc(id)}/reconcile`, input)) as never,
     reconcileAbandonedRetryReservations: async (graceMs) => ((await req('POST', '/api/agent/retry/reconcile-abandoned', { graceMs })) as { count: number }).count,
@@ -193,7 +204,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
         headers: { authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!res.ok) throw errorFrom(res.status, String(res.status));
+      if (!res.ok) await throwHttpError(res);
       return {
         id,
         taskId: Number(res.headers.get('x-attachment-task-id') ?? -1),

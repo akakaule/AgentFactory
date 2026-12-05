@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { createHttpCore, openCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities } from '@agentfactory/core';
+import { createHttpCore, openCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, installCrashGuard } from '@agentfactory/core';
 import { loadConfig } from './config.js';
-import { FixtureTaskIntakeDecisionProvider } from './provider.js';
-import { JevTaskIntakeDecisionProvider } from './providers/jev.js';
+import { createIntakeProvider } from './createProvider.js';
 import { IntakeSupervisor } from './supervisor.js';
 
 const configPath = resolve(process.argv[2] ?? 'intake.config.json');
@@ -34,14 +33,7 @@ if (config.board) {
   core = openCore(resolve(dirname(configPath), config.db!));
 }
 
-const provider = config.provider.name === 'fixture'
-  ? new FixtureTaskIntakeDecisionProvider((config.provider.fixtures ?? {}) as Record<string, never>)
-  : new JevTaskIntakeDecisionProvider({
-    endpoint: config.provider.endpoint ?? 'https://api.typesafe.ai/v1/systemone',
-    apiKey: process.env[config.provider.apiKeyEnv]?.trim() ?? '', model: config.provider.model,
-    // The supervisor removes policy text unless the live board setting permits it.
-    sendWorkspacePolicy: true,
-  });
+const provider = createIntakeProvider(config.provider, process.env);
 if (config.provider.name === 'jev' && !process.env[config.provider.apiKeyEnv]?.trim()) {
   console.error(`[intake] provider API key missing: export ${config.provider.apiKeyEnv}`);
   process.exit(1);
@@ -54,3 +46,4 @@ let stopping = false;
 const shutdown = (signal: string): void => { if (stopping) return; stopping = true; console.log(`[intake] ${signal} received; stopping`); supervisor.stop(); process.exit(0); };
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+installCrashGuard('intake', () => supervisor.stop());

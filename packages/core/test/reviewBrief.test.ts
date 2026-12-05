@@ -18,7 +18,7 @@ function summaryOf(review: Fixture['review'], superseded = false): AiReviewSumma
   return summarizeAiReview(parsed, superseded)!;
 }
 
-/** AF-146 as a reviewer on the new contract would have posted it (spec §5.5). */
+/** AF-146 as a reviewer on the new contract would have posted it. */
 const REPORTED: Record<string, string[]> = { F1: ['AC6'], F2: ['AC7'], F3: ['AC5'], F4: [], F5: ['AC3'], F6: ['AC4'], F7: ['AC6'], F8: ['AC2'], F9: ['AC5'] };
 function withReportedLinks(): Fixture['review'] {
   const review = structuredClone(FIXTURE.review);
@@ -30,7 +30,7 @@ function withReportedLinks(): Fixture['review'] {
 const shape = (brief: ReviewBrief) => brief.issues.map((i) => [i.id, i.group, i.dispute, i.merged.map((m) => m.id), i.criteria]);
 const rows = (brief: ReviewBrief) => brief.criteria.map((r) => [r.id, r.status, r.issueIds]);
 
-describe('buildReviewBrief — AF-146 round 3 (spec §5.5)', () => {
+describe('buildReviewBrief — AF-146 round 3', () => {
   it('the stored (legacy) comment: 7 distinct issues, duplicates merged, links from the titles only', () => {
     const brief = buildReviewBrief(summaryOf(FIXTURE.review), AC, 'implementation')!;
     expect(brief.headline).toBe('changes_needed');

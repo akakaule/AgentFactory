@@ -46,8 +46,36 @@ export function latestSubmissionFor(db: DB, taskId: number, stage: Stage): Submi
     .get(taskId, stage) as SubmissionRow | undefined;
 }
 
+/** Batched latest submission per `(task_id, stage)` across `taskIds`, keyed by `${taskId}:${stage}`. */
+export function latestSubmissionsByTaskIds(db: DB, taskIds: number[]): Map<string, SubmissionRow> {
+  const out = new Map<string, SubmissionRow>();
+  if (taskIds.length === 0) return out;
+  const unique = [...new Set(taskIds)];
+  const placeholders = unique.map(() => '?').join(',');
+  const rows = db.prepare(
+    `SELECT s.* FROM task_submission s
+     JOIN (SELECT task_id, stage, MAX(id) AS mid FROM task_submission
+           WHERE task_id IN (${placeholders})
+           GROUP BY task_id, stage) l ON l.mid = s.id`,
+  ).all(...unique) as unknown as SubmissionRow[];
+  for (const r of rows) out.set(`${r.task_id}:${r.stage}`, r);
+  return out;
+}
+
 export function submissionById(db: DB, id: number): SubmissionRow | undefined {
   return db.prepare('SELECT * FROM task_submission WHERE id = ?').get(id) as SubmissionRow | undefined;
+}
+
+/** Batched submission lookup by primary key. */
+export function submissionsByIds(db: DB, ids: number[]): Map<number, SubmissionRow> {
+  const out = new Map<number, SubmissionRow>();
+  if (ids.length === 0) return out;
+  const unique = [...new Set(ids)];
+  const placeholders = unique.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT * FROM task_submission WHERE id IN (${placeholders})`)
+    .all(...unique) as unknown as SubmissionRow[];
+  for (const r of rows) out.set(r.id, r);
+  return out;
 }
 
 /** Issue the next read ticket for a submission: a reader takes one before it reads the branch head. */
@@ -119,11 +147,24 @@ export function isCurrentSubmission(db: DB, task: { id: number; stage: Stage }, 
  * nothing ties the diff it saw to what was submitted; 'stale' when its head is not the submitted
  * head or the submission itself went stale; otherwise 'current'.
  */
+/** Pure equivalent of reviewBinding over preloaded submission rows. */
+export function reviewBindingFromRows(
+  task: DocContent & { id: number; stage: Stage },
+  revision: { submissionId: number; headSha: string | null } | null | undefined,
+  submission: SubmissionRow | undefined,
+  latestForStage: SubmissionRow | undefined,
+): ReviewBinding {
+  if (!revision) return 'legacy';
+  if (!submission || submission.task_id !== task.id || submission.stage !== task.stage || latestForStage?.id !== submission.id) return 'superseded';
+  if (submission.stage === 'implementation' && submission.head_sha === null) return 'unverified';
+  if (submission.head_sha !== null && revision.headSha !== null && revision.headSha !== submission.head_sha) return 'stale';
+  return freshnessOf(submission, task) === 'stale' ? 'stale' : 'current';
+}
+
 export function reviewBinding(db: DB, task: DocContent & { id: number; stage: Stage }, revision: { submissionId: number; headSha: string | null } | null | undefined): ReviewBinding {
   if (!revision) return 'legacy';
   const s = submissionById(db, revision.submissionId);
-  if (!s || !isCurrentSubmission(db, task, s)) return 'superseded';
-  if (s.stage === 'implementation' && s.head_sha === null) return 'unverified';
-  if (s.head_sha !== null && revision.headSha !== null && revision.headSha !== s.head_sha) return 'stale';
-  return freshnessOf(s, task) === 'stale' ? 'stale' : 'current';
+  if (!s) return 'superseded';
+  const latest = s.task_id === task.id && s.stage === task.stage ? latestSubmissionFor(db, task.id, s.stage) : undefined;
+  return reviewBindingFromRows(task, revision, s, latest);
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runAgy } from '../src/antigravityRunner.js';
+import { agySpawnOptions, runAgy } from '../src/antigravityRunner.js';
 import type { AgyRunnerConfig } from '../src/antigravity.js';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fakeAcpAgent.mjs');
@@ -171,5 +171,11 @@ describe('Antigravity ACP runner', () => {
     const crash = await run({}, 'crash');
     expect(crash.code).not.toBe(0);
     expect(crash.events.at(-1)).toMatchObject({ type: 'error' });
+  });
+
+  it('spawns detached on POSIX (own process group for descendant cleanup) and attached on Windows', () => {
+    expect(agySpawnOptions('/tmp/repo', {}, 'linux')).toMatchObject({ detached: true, windowsHide: true });
+    expect(agySpawnOptions('/tmp/repo', {}, 'darwin')).toMatchObject({ detached: true, windowsHide: true });
+    expect(agySpawnOptions('C:\\repo', {}, 'win32')).toMatchObject({ detached: false, windowsHide: true });
   });
 });

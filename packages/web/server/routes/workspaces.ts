@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
 import { isAbsolute } from 'node:path';
 import {
-  buildInboundWiql, parseRemoteUrl, resolveOriginUrl, resolveBaseRef, effectiveWorkspaceProfile, diagnoseWorkspace, defaultDiagnoseProbes,
+  buildInboundWiql, parseRemoteUrl, resolveBaseRef, effectiveWorkspaceProfile, diagnoseWorkspace, defaultDiagnoseProbes,
   NotFoundError, ValidationError, type Workspace, type EffectiveWorkspaceProfile, type DiagnoseProbes,
 } from '@agentfactory/core';
+import { BoundedTtlCache, createOriginCache, ORIGIN_CACHE_MAX_ENTRIES, ORIGIN_CACHE_TTL_MS, type OriginUrlResolver, type SharedOriginCache } from '../originCache.js';
 import { validated } from '../validate.js';
 import { rejectService } from '../auth.js';
 import type { Core } from '../types.js';
@@ -22,43 +23,40 @@ async function detectDefaultBranch(repoPath: string): Promise<string | null> {
   try { return (await resolveBaseRef(repoPath)).replace(/^origin\//, ''); } catch { return null; }
 }
 
-const ORIGIN_TTL_MS = 60_000;
-
 export function workspaceRoutes(core: Core, opts: {
-  resolveOrigin?: ((repoPath: string) => string | null) | undefined;
+  resolveOrigin?: OriginUrlResolver | undefined;
+  originCache?: SharedOriginCache | undefined;
   detectBaseBranch?: ((repoPath: string) => Promise<string | null>) | undefined;
   diagnoseProbes?: DiagnoseProbes | undefined;
 } = {}) {
   const r = new Hono();
-  const resolveOrigin = opts.resolveOrigin ?? resolveOriginUrl;
+  const originCache = opts.originCache ?? createOriginCache(opts.resolveOrigin);
   const detectBaseBranch = opts.detectBaseBranch ?? detectDefaultBranch;
-  // the default branch changes about as rarely as the origin — same per-repo-path cache
-  const baseCache = new Map<string, { branch: string | null; at: number }>();
+  // the default branch changes about as rarely as the origin — same bounded per-repo-path TTL cache
+  const baseCache = new BoundedTtlCache<string, string | null>(ORIGIN_CACHE_TTL_MS, ORIGIN_CACHE_MAX_ENTRIES);
   const detectedBaseOf = async (repoPath: string): Promise<string | null> => {
     const hit = baseCache.get(repoPath);
-    if (hit && Date.now() - hit.at < ORIGIN_TTL_MS) return hit.branch;
+    if (hit.hit) return hit.value;
     const branch = await detectBaseBranch(repoPath);
-    baseCache.set(repoPath, { branch, at: Date.now() });
+    baseCache.set(repoPath, branch);
     return branch;
   };
   // `git remote get-url` per workspace on every list would make the client's refetch shell out N
-  // times; an origin almost never changes, so cache it per repo path for a minute.
-  const originCache = new Map<string, { remote: WorkspaceRemote | null; at: number }>();
-  const remoteOf = (repoPath: string): WorkspaceRemote | null => {
-    const hit = originCache.get(repoPath);
-    if (hit && Date.now() - hit.at < ORIGIN_TTL_MS) return hit.remote;
-    const ref = parseRemoteUrl(resolveOrigin(repoPath) ?? '');
-    const remote: WorkspaceRemote | null = !ref ? null
+  // times; an origin almost never changes, so resolve asynchronously through the shared bounded TTL cache.
+  const remoteOf = async (repoPath: string): Promise<WorkspaceRemote | null> => {
+    const ref = parseRemoteUrl((await originCache.resolve(repoPath)) ?? '');
+    return !ref ? null
       : ref.provider === 'azdo' ? { provider: 'azdo', organization: ref.organization, project: ref.project }
       : { provider: 'github' };
-    originCache.set(repoPath, { remote, at: Date.now() });
-    return remote;
   };
   const view = async (w: Workspace): Promise<WorkspaceView> => {
-    const remote = remoteOf(w.repoPath);
+    const [remote, detectedBase] = await Promise.all([
+      remoteOf(w.repoPath),
+      // detection only matters (and only spawns git) when no base branch is configured
+      w.baseBranch === null ? detectedBaseOf(w.repoPath) : Promise.resolve(null),
+    ]);
     const adoSyncWiql = remote?.provider === 'azdo' && w.adoSync ? buildInboundWiql(w.adoSync, w.adoSync.assignTo || '@Me') : null;
-    // detection only matters (and only spawns git) when no base branch is configured
-    const profile = effectiveWorkspaceProfile(w, w.baseBranch === null ? await detectedBaseOf(w.repoPath) : null);
+    const profile = effectiveWorkspaceProfile(w, detectedBase);
     return { ...w, remote, adoSyncWiql, profile };
   };
 
@@ -70,16 +68,22 @@ export function workspaceRoutes(core: Core, opts: {
   r.patch('/:name', rejectService, validated('json', workspaceUpdateBody), async (c) => {
     const name = c.req.param('name');
     const body = c.req.valid('json');
+    const previous = core.listWorkspaces().find((w) => w.name === name);
     // the import reads work items from the origin's org/project — refuse to switch it on elsewhere
     if ((body.adoSync as { enabled?: unknown } | null | undefined)?.enabled === true) {
-      const current = core.listWorkspaces().find((w) => w.name === name);
-      const repoPath = body.repoPath ?? current?.repoPath;
-      if (current && repoPath !== undefined && remoteOf(repoPath)?.provider !== 'azdo') {
+      const repoPath = body.repoPath ?? previous?.repoPath;
+      if (previous && repoPath !== undefined && (await remoteOf(repoPath))?.provider !== 'azdo') {
         throw new ValidationError(`the work-item import needs an Azure DevOps origin; workspace '${name}' has none`);
       }
     }
     const updated = core.updateWorkspace(name, body as Parameters<Core['updateWorkspace']>[1]);
-    if (body.repoPath !== undefined) baseCache.delete(updated.repoPath); // re-pointed: detect afresh
+    // Invalidate both caches for old and new repo paths so re-pointed or updated remotes refresh immediately.
+    if (previous) {
+      baseCache.delete(previous.repoPath);
+      originCache.invalidate(previous.repoPath);
+    }
+    baseCache.delete(updated.repoPath);
+    originCache.invalidate(updated.repoPath);
     return c.json(await view(updated));
   });
 

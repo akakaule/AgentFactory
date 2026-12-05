@@ -22,6 +22,7 @@ reviewer.config.json
 intake.config.json
 intake.env
 start-intake.ps1
+start-watcher.ps1
 logs/
 
 # agent / codex CLI tooling (skills + config — tooling state, not project code)

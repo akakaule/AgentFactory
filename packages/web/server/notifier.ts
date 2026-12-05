@@ -24,6 +24,7 @@ export const DEFAULT_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'skip
 
 const CURSOR_KEY = 'notify_cursor';
 const ACTIVITY_PAGE = 200;
+const MAX_NOTIFICATION_TEXT = 16384;
 
 /** Task-state attention whose episodes begin when the task enters a status (see durableTick). */
 const STATUS_EPISODES: Partial<Record<Status, readonly NotifyEvent[]>> = {
@@ -46,7 +47,10 @@ export interface NotifierCore {
 }
 
 /** Minimal fetch surface (global `fetch` satisfies it); injectable so tests don't hit the network. */
-export type NotifyFetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number }>;
+export type NotifyFetch = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
+) => Promise<{ ok: boolean; status: number; body?: { cancel?: () => Promise<unknown> | unknown } | null }>;
 
 export interface NotifierConfig {
   webhooks: string[];
@@ -198,8 +202,7 @@ export class Notifier {
   }
 
   private classify(row: ActivityFeedRow): { type: NotifyEvent; text: string } | null {
-    const ev = this.classifyText(row);
-    return ev && this.cfg.boardUrl ? { ...ev, text: `${ev.text} ${this.cfg.boardUrl.replace(/\/+$/, '')}/#task=${row.taskKey}` } : ev;
+    return this.classifyText(row);
   }
 
   private classifyText(row: ActivityFeedRow): { type: NotifyEvent; text: string } | null {
@@ -332,7 +335,11 @@ export class Notifier {
       const now = new Date().toISOString();
       try {
         const res = await this.fetchWithTimeout(item.destination, item.text, item.occurrenceId);
-        if (!res.ok) throw new Error(`webhook returned ${res.status}`);
+        try {
+          if (!res.ok) throw new Error(`webhook returned ${res.status}`);
+        } finally {
+          void Promise.resolve(res.body?.cancel?.()).catch(() => {});
+        }
         await this.deps.core.settleNotificationOutbox!(item.id, { ok: true, now });
       } catch (err) {
         const delay = Math.min((this.cfg.retryBaseMs ?? 15000) * 2 ** item.attempts, this.cfg.retryMaxMs ?? 900000);
@@ -347,7 +354,7 @@ export class Notifier {
     }
   }
 
-  private async fetchWithTimeout(url: string, text: string, occurrenceId: number): Promise<{ ok: boolean; status: number }> {
+  private async fetchWithTimeout(url: string, text: string, occurrenceId: number): Promise<{ ok: boolean; status: number; body?: { cancel?: () => Promise<unknown> | unknown } | null }> {
     const timeoutMs = this.cfg.timeoutMs ?? 10000;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -415,9 +422,11 @@ export class Notifier {
   }
 
   private taskText(text: string, taskKey: string): string {
-    const url = this.taskUrl(taskKey);
-    const suffix = url ? ` — <${url}|open task>` : '';
-    return `${text.slice(0, Math.max(0, 16384 - suffix.length))}${suffix}`;
+    const board = this.cfg.boardUrl?.trim();
+    const suffix = board
+      ? ` ${board.replace(/\/+$/, '')}/#task=${taskKey}`
+      : (() => { const url = this.taskUrl(taskKey); return url ? ` — <${url}|open task>` : ''; })();
+    return `${text.slice(0, Math.max(0, MAX_NOTIFICATION_TEXT - suffix.length))}${suffix}`.slice(0, MAX_NOTIFICATION_TEXT);
   }
 
   private taskUrl(taskKey: string): string | null {
@@ -441,6 +450,7 @@ export class Notifier {
     for (const url of this.cfg.webhooks) {
       try {
         const res = await this.deps.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+        void Promise.resolve(res.body?.cancel?.()).catch(() => {});
         if (!res.ok) this.console.warn(`[notifier] webhook returned ${res.status}`);
       } catch (err) {
         this.console.warn(`[notifier] webhook failed: ${(err as Error).message}`);

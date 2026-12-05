@@ -7,7 +7,7 @@ import { HELDOUT } from './fixtures/failure-triage/corpus/heldout.js';
 import type { CorpusTag } from './fixtures/failure-triage/corpus/types.js';
 
 describe('failure-triage evaluation metrics', () => {
-  it('computes the spec §10 metrics on a hand-checked result set', () => {
+  it('computes the evaluation metrics on a hand-checked result set', () => {
     const p = (label: Prediction['label'], predicted: Prediction['predicted'], ruleId: string | null): Prediction =>
       ({ id: `${label}-${predicted}`, family: 'f', label, predicted, ruleId });
     const m = computeMetrics([
@@ -54,7 +54,7 @@ describe('failure-triage evaluation metrics', () => {
   });
 });
 
-describe('failure-triage corpus shape (spec §10)', () => {
+describe('failure-triage corpus shape', () => {
   const all = [...TUNING, ...HELDOUT];
 
   it('has at least 100 cases with unique ids', () => {

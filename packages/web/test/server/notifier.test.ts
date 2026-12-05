@@ -535,4 +535,38 @@ describe('Notifier — board deep links', () => {
     expect(notifierConfigFromEnv({ AF_NOTIFY_WEBHOOKS: 'http://a', AF_NOTIFY_BOARD_URL: ' http://board:8787 ' })!.boardUrl).toBe('http://board:8787');
     expect(notifierConfigFromEnv({ AF_NOTIFY_WEBHOOKS: 'http://a' })!.boardUrl).toBeUndefined();
   });
+
+  it('does not append conflicting double links or exceed 16384 chars when AF_NOTIFY_BOARD_URL is set', async () => {
+    const fc = makeFakeCore();
+    const ff = makeFakeFetch();
+    const envCfg = notifierConfigFromEnv({
+      AF_NOTIFY_WEBHOOKS: 'http://hook',
+      AF_NOTIFY_EVENTS: 'failed',
+      AF_NOTIFY_BOARD_URL: 'http://board:8787',
+    })!;
+    const n = new Notifier(envCfg, { core: fc.core, fetch: ff.fetch });
+    await n.tick();
+    fc.push({ type: 'comment', taskKey: 'AF-12', body: fail({ reason: 'timeout', detail: 'x'.repeat(20000), attempt: 1, maxAttempts: 3 }) });
+    await n.tick();
+    expect(ff.calls).toHaveLength(1);
+    const text = ff.calls[0]!.text;
+    expect(text.length).toBeLessThanOrEqual(16384);
+    expect(text.endsWith('http://board:8787/#task=AF-12')).toBe(true);
+    expect(text).not.toContain('?task=AF-12');
+  });
+
+  it('cancels/drains response body in deliverOutbox so connections are never leaked', async () => {
+    const fc = makeDurableFakeCore();
+    let cancelled = 0;
+    const fetch: NotifyFetch = async () => ({
+      ok: true,
+      status: 200,
+      body: { cancel: () => { cancelled += 1; return Promise.resolve(); } },
+    });
+    const n = new Notifier(cfg(['failed']), { core: fc.core, fetch });
+    await n.tick();
+    fc.push({ body: fail({ reason: 'timeout', attempt: 1, maxAttempts: 3 }) });
+    await n.tick();
+    expect(cancelled).toBe(1);
+  });
 });
