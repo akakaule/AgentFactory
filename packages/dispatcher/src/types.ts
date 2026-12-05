@@ -1,4 +1,4 @@
-import type { EngineSettings, AgentModels, AgentModelDefaultsReport } from '@agentfactory/core';
+import type { EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
 
 export interface ExecutionLike {
@@ -110,7 +110,7 @@ export interface DispatcherDeps {
   host?: string | null | undefined;
   spawn: SpawnFn;
   /** Resolves the `claude` CLI command (cached after first call). */
-  resolveClaude: () => string;
+  resolveClaude: () => string | ResolvedCommand;
   resolveCodex: () => { command: string; args: string[] };
   /** Resolves the `agy` executable for Antigravity workers (resolveAgyCommand). */
   resolveAgy?: () => string;
@@ -125,6 +125,8 @@ export interface DispatcherDeps {
   openLog: (path: string) => LogWriter;
   /** Writes a per-session MCP config file (passed to `claude --mcp-config <path>`). */
   writeMcp: (path: string, contents: string) => void;
+  /** Removes temporary per-session config files (`*.mcp.json`, `*.agy.json`) on reap/stop. */
+  removeFile?: ((path: string) => void) | undefined;
   /** Directory for per-session log + MCP config files. */
   logDir: string;
   /** Epoch milliseconds — injected so session timeouts are testable without real time. */

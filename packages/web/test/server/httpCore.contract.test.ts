@@ -298,4 +298,30 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     const res = await app.request('/api/agent/whoami', { headers: { authorization: `Bearer ${userToken}` } });
     expect(res.status).toBe(403);
   });
+
+  it('plain worker resolveGitAuth requires a live implementation claim in the requested workspace', async () => {
+    core.createWorkspace({ name: 'shop', repoPath: '/repo' });
+    core.createWorkspace({ name: 'other', repoPath: '/other' });
+    const plain = core.createApiToken({ label: 'plain-worker', isService: true }).token;
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const asPlain = createHttpCore('http://board', plain, {
+      fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+    });
+
+    // Unscoped read by a plain worker is rejected (403)
+    await expect(asPlain.resolveGitAuth('shop')).rejects.toThrow(/403/);
+
+    const t = core.createTask({ workspace: 'shop', title: 'Impl', spec: 'S', acceptanceCriteria: 'A', stage: 'implementation' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const claim = (await asPlain.claimNextTask({ workspace: 'shop', claimedBy: 'plain-w1' }))!;
+
+    // Scoped to the live claim in `shop` succeeds (auto-filling executionId from claim)
+    await expect(asPlain.resolveGitAuth('shop', { taskKey: claim.key })).resolves.toBeNull();
+    // Cross-workspace with the same claim is rejected (403)
+    await expect(asPlain.resolveGitAuth('other', { taskKey: claim.key, executionId: claim.executionId })).rejects.toThrow(/403/);
+
+    // After submitting, the claim is no longer active → rejected (403)
+    await asPlain.submitResult(claim.key, { summary: 'done', links: [] });
+    await expect(asPlain.resolveGitAuth('shop', { taskKey: claim.key, executionId: claim.executionId })).rejects.toThrow(/403/);
+  });
 });

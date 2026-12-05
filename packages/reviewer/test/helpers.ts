@@ -194,6 +194,7 @@ export interface DepsOverrides {
   readOutput?: (path: string) => string;
   clearOutput?: (path: string) => void;
   terminateProcessTree?: (child: SpawnedChild, signal: NodeJS.Signals) => void;
+  baseEnv?: NodeJS.ProcessEnv;
 }
 
 export function makeDeps(core: Core, spawn: SpawnFn, overrides: DepsOverrides = {}): ReviewerDeps {
@@ -211,7 +212,7 @@ export function makeDeps(core: Core, spawn: SpawnFn, overrides: DepsOverrides = 
     terminateProcessTree: overrides.terminateProcessTree ?? ((child, signal) => void child.kill(signal)),
     logDir: '/logs',
     now: overrides.now ?? (() => 0),
-    baseEnv: {},
+    baseEnv: overrides.baseEnv ?? {},
     console: overrides.console,
   };
 }

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { openCore, createHttpCore, resolveOriginUrl, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities } from '@agentfactory/core';
 import { loadConfig } from './config.js';
+import { sanitizeTokenCommandEnv } from './credentials.js';
 import { Watcher } from './watcher.js';
 import { makeFetchJson } from './http.js';
 import type { WatcherDeps, WatcherCore } from './types.js';
@@ -55,7 +56,12 @@ const deps: WatcherDeps = {
   env: process.env,
   // github.tokenCommands: argv run directly (no shell, so nothing in it is interpreted), 20 s cap
   runCommand: (argv) => new Promise((done, fail) => {
-    execFile(argv[0]!, argv.slice(1), { timeout: 20_000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stdout) => (err ? fail(err) : done(stdout)));
+    execFile(
+      argv[0]!,
+      argv.slice(1),
+      { timeout: 20_000, windowsHide: true, maxBuffer: 64 * 1024, env: sanitizeTokenCommandEnv(process.env, config) },
+      (err, stdout) => (err ? fail(err) : done(stdout)),
+    );
   }),
   now: () => Date.now(),
   console,

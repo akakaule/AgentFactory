@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { NotFoundError, ValidationError } from './errors.js';
+import { gitAuthEnv } from './gitAuth.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -145,11 +146,11 @@ export interface RemoteHead { headSha: string | null; error: string | null; }
 export async function remoteBranchHead(repoPath: string, branch: string, auth: { remoteUrl: string; configKey: string; configValue: string } | null = null, opts: { timeoutMs?: number } = {}): Promise<RemoteHead> {
   if (!SAFE_REF.test(branch)) return { headSha: null, error: `branch ref is not checkable: ${branch}` };
   if (!existsSync(repoPath)) return { headSha: null, error: `repository path does not exist: ${repoPath}` };
-  const authArgs = auth ? ['-c', `${auth.configKey}=`, '-c', `${auth.configKey}=${auth.configValue}`] : [];
+  const env = auth ? { ...NON_INTERACTIVE_ENV, ...gitAuthEnv(auth, process.env) } : NON_INTERACTIVE_ENV;
   let r: { ok: boolean; stdout: string; timedOut?: boolean };
   try {
-    r = await runGit(repoPath, [...authArgs, 'ls-remote', '--heads', '--end-of-options', auth ? auth.remoteUrl : 'origin', `refs/heads/${branch}`],
-      { timeoutMs: opts.timeoutMs ?? REMOTE_HEAD_TIMEOUT_MS, env: NON_INTERACTIVE_ENV });
+    r = await runGit(repoPath, ['ls-remote', '--heads', '--end-of-options', auth ? auth.remoteUrl : 'origin', `refs/heads/${branch}`],
+      { timeoutMs: opts.timeoutMs ?? REMOTE_HEAD_TIMEOUT_MS, env });
   } catch (err) {
     return { headSha: null, error: (err as Error).message };
   }

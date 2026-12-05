@@ -1,4 +1,4 @@
-import { buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost } from '@agentfactory/core';
+import { buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, type ResolvedCommand } from '@agentfactory/core';
 import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
@@ -45,8 +45,27 @@ interface Session {
   cancelled: boolean;
   /** Set when a human cancels this worker's task: core already settled the attempt and the fence. */
   humanCancelled: boolean;
+  /** Temporary per-session config files (`*.mcp.json`, `*.agy.json`) deleted on reap/stop. */
+  tempConfigPaths: string[];
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
   marked?: Promise<void>;
+}
+
+const WORKER_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|AGENTFACTORY_SUPERVISOR_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*)$/i;
+
+/** Strip supervisor-only board tokens and host PAT env vars before merging a worker's scoped env. */
+export function sanitizeWorkerBaseEnv(
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  board?: { tokenEnv?: string | undefined; workerTokenEnv?: string | undefined } | undefined,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...(baseEnv ?? {}) };
+  const extraStrip = new Set<string>();
+  if (board?.tokenEnv) extraStrip.add(board.tokenEnv.toUpperCase());
+  if (board?.workerTokenEnv) extraStrip.add(board.workerTokenEnv.toUpperCase());
+  for (const key of Object.keys(out)) {
+    if (WORKER_STRIP_ENV.test(key) || extraStrip.has(key.toUpperCase())) delete out[key];
+  }
+  return out;
 }
 
 const LOG_TAIL_CHARS = 4000;
@@ -89,7 +108,7 @@ export class Dispatcher {
   private readonly prompt = buildWorkerPrompt();
   /** board-mode workspaces already warned about a missing repoPathOverride (once per run). */
   private readonly warnedNoOverride = new Set<string>();
-  private claudeCommand: string | null = null;
+  private claudeCommand: ResolvedCommand | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -131,6 +150,7 @@ export class Dispatcher {
       } catch {
         /* best-effort */
       }
+      this.removeTempFiles(session.tempConfigPaths);
     }
   }
 
@@ -666,9 +686,23 @@ export class Dispatcher {
     return (await this.deps.core.listWorkspaces()).find((w) => w.name === workspace)?.repoPath;
   }
 
-  private resolveCommand(): string {
-    if (this.claudeCommand === null) this.claudeCommand = this.deps.resolveClaude();
+  private resolveCommand(): ResolvedCommand {
+    if (this.claudeCommand === null) {
+      const resolved = this.deps.resolveClaude();
+      this.claudeCommand = typeof resolved === 'string' ? { command: resolved, args: [] } : resolved;
+    }
     return this.claudeCommand;
+  }
+
+  private removeTempFiles(paths: string[]): void {
+    if (!this.deps.removeFile) return;
+    for (const p of paths.splice(0)) {
+      try {
+        this.deps.removeFile(p);
+      } catch {
+        /* best-effort cleanup */
+      }
+    }
   }
 
   /** Global claudeArgs plus any per-stage args (stage args last, so a stage `--model` wins). */
@@ -744,72 +778,84 @@ export class Dispatcher {
     // The MCP config is written to a file rather than inlined: cmd.exe (the Windows .cmd
     // spawn path) strips the JSON's embedded quotes from argv. Only Claude reads it, and it holds
     // the worker token, so no other engine gets one on disk.
-    if (engine === 'claude') this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
+    const tempConfigPaths: string[] = [];
+    let child: SpawnedChild;
     const sessionId = this.deps.uuid();
-    const systemPrompt = await this.deps.core.resolveAgentPrompt(`worker.${stage}` as AgentPromptKey, workspace);
-    const env: NodeJS.ProcessEnv = {
-      ...(this.deps.baseEnv ?? {}),
-      ...mcpEnv,
-    };
-    // Export token usage over OTLP (captured even for streamed/interactive turns), tagged with the
-    // task/workspace/worker so the receiver attributes it — same wiring as the reviewer's spawns.
-    const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const };
-    if (this.config.otel && engine === 'claude') Object.assign(env, claudeOtelEnv(this.config.otel, otelSession));
-    // Git auth for the worker's push/fetch: the board resolves this workspace's PAT (stored, else
-    // env) and hands git an http.extraheader (+ a url.insteadOf rewrite that strips any stale
-    // credential embedded in the on-disk origin URL) via GIT_CONFIG_* — so the worker authenticates
-    // with the managed credential without the secret ever touching the claim payload or `.git/config`.
-    // Null (no PAT anywhere) injects nothing — the worker uses ambient git credentials.
-    const auth = await this.deps.core.resolveGitAuth(workspace);
-    const shellEnvKeys: string[] = [];
-    if (auth) {
-      const pairs = gitAuthConfigPairs(auth);
-      const n = Number(env['GIT_CONFIG_COUNT'] ?? '0') || 0;
-      env['GIT_CONFIG_COUNT'] = String(n + pairs.length);
-      pairs.forEach(([k, v], i) => {
-        env[`GIT_CONFIG_KEY_${n + i}`] = k;
-        env[`GIT_CONFIG_VALUE_${n + i}`] = v;
+    try {
+      if (engine === 'claude') {
+        this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
+        tempConfigPaths.push(mcpConfigPath);
+      }
+      const systemPrompt = await this.deps.core.resolveAgentPrompt(`worker.${stage}` as AgentPromptKey, workspace);
+      const env: NodeJS.ProcessEnv = {
+        ...sanitizeWorkerBaseEnv(this.deps.baseEnv, board),
+        ...mcpEnv,
+      };
+      // Export token usage over OTLP (captured even for streamed/interactive turns), tagged with the
+      // task/workspace/worker so the receiver attributes it — same wiring as the reviewer's spawns.
+      const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const };
+      if (this.config.otel && engine === 'claude') Object.assign(env, claudeOtelEnv(this.config.otel, otelSession));
+      // Git auth for the worker's push/fetch: the board resolves this workspace's PAT (stored, else
+      // env) and hands git an http.extraheader (+ a url.insteadOf rewrite that strips any stale
+      // credential embedded in the on-disk origin URL) via GIT_CONFIG_* — so the worker authenticates
+      // with the managed credential without the secret ever touching the claim payload or `.git/config`.
+      // Null (no PAT anywhere) injects nothing — the worker uses ambient git credentials.
+      const auth = await this.deps.core.resolveGitAuth(workspace);
+      const shellEnvKeys: string[] = [];
+      if (auth) {
+        const pairs = gitAuthConfigPairs(auth);
+        const n = Number(env['GIT_CONFIG_COUNT'] ?? '0') || 0;
+        env['GIT_CONFIG_COUNT'] = String(n + pairs.length);
+        pairs.forEach(([k, v], i) => {
+          env[`GIT_CONFIG_KEY_${n + i}`] = k;
+          env[`GIT_CONFIG_VALUE_${n + i}`] = v;
+        });
+        shellEnvKeys.push(...Object.keys(mcpEnv), 'GIT_CONFIG_COUNT');
+        for (let i = 0; i < n + pairs.length; i++) {
+          shellEnvKeys.push(`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`);
+        }
+        if (auth.provider === 'github') {
+          // Reuse the resolved PAT (including env fallback) for gh, whose API calls
+          // do not use Git's extraheader. Secrets stay in env, never worker argv.
+          const basic = Buffer.from(auth.configValue.slice('Authorization: Basic '.length), 'base64').toString('utf8');
+          env['GH_TOKEN'] = basic.slice(basic.indexOf(':') + 1);
+          shellEnvKeys.push('GH_TOKEN');
+        }
+      }
+
+      if (agy !== null) {
+        // the runner reads every MCP env value from its own (spawn) env by key, so the file holds no secret
+        this.deps.writeMcp(agyConfigPath, JSON.stringify(buildAgyRunnerConfig({
+          agy, cwd, mcp: this.deps.mcp, mcpEnvKeys: Object.keys(mcpEnv),
+          permissionMode: this.config.antigravityPermissionMode ?? this.config.permissionMode,
+          profileArgs: [...(this.config.antigravityArgs ?? []), ...stageArgs],
+        }), null, 2));
+        tempConfigPaths.push(agyConfigPath);
+      }
+      const args = agy !== null ? [...this.deps.agyRunner!.args, '--config', agyConfigPath] : engine === 'codex' ? buildCodexArgs({
+        mcp: this.deps.mcp, mcpEnv, permissionMode: this.config.codexPermissionMode ?? this.config.permissionMode,
+        codexArgs: [...(this.config.codexArgs ?? []), ...stageArgs],
+        otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
+        shellEnvKeys,
+      }) : buildSpawnArgs({
+        prompt: this.prompt,
+        permissionMode: this.config.permissionMode,
+        mcpConfigPath,
+        claudeArgs: this.stageClaudeArgs(stageArgs),
+        sessionId,
+        appendSystemPrompt: systemPrompt,
       });
-      shellEnvKeys.push(...Object.keys(mcpEnv), 'GIT_CONFIG_COUNT');
-      for (let i = 0; i < n + pairs.length; i++) {
-        shellEnvKeys.push(`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`);
-      }
-      if (auth.provider === 'github') {
-        // Reuse the resolved PAT (including env fallback) for gh, whose API calls
-        // do not use Git's extraheader. Secrets stay in env, never worker argv.
-        const basic = Buffer.from(auth.configValue.slice('Authorization: Basic '.length), 'base64').toString('utf8');
-        env['GH_TOKEN'] = basic.slice(basic.indexOf(':') + 1);
-        shellEnvKeys.push('GH_TOKEN');
-      }
-    }
 
-    if (agy !== null) {
-      // the runner reads every MCP env value from its own (spawn) env by key, so the file holds no secret
-      this.deps.writeMcp(agyConfigPath, JSON.stringify(buildAgyRunnerConfig({
-        agy, cwd, mcp: this.deps.mcp, mcpEnvKeys: Object.keys(mcpEnv),
-        permissionMode: this.config.antigravityPermissionMode ?? this.config.permissionMode,
-        profileArgs: [...(this.config.antigravityArgs ?? []), ...stageArgs],
-      }), null, 2));
+      const claudeCommand = agy === null && codexCommand === null ? this.resolveCommand() : null;
+      child = this.deps.spawn({
+        command: agy !== null ? this.deps.agyRunner!.command : codexCommand?.command ?? claudeCommand!.command,
+        args: [...(codexCommand?.args ?? claudeCommand?.args ?? []), ...args], cwd, env,
+        ...(engine !== 'claude' ? { stdin: [systemPrompt, this.prompt].filter(Boolean).join('\n\n') } : {}),
+      });
+    } catch (err) {
+      this.removeTempFiles(tempConfigPaths);
+      throw err;
     }
-    const args = agy !== null ? [...this.deps.agyRunner!.args, '--config', agyConfigPath] : engine === 'codex' ? buildCodexArgs({
-      mcp: this.deps.mcp, mcpEnv, permissionMode: this.config.codexPermissionMode ?? this.config.permissionMode,
-      codexArgs: [...(this.config.codexArgs ?? []), ...stageArgs],
-      otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
-      shellEnvKeys,
-    }) : buildSpawnArgs({
-      prompt: this.prompt,
-      permissionMode: this.config.permissionMode,
-      mcpConfigPath,
-      claudeArgs: this.stageClaudeArgs(stageArgs),
-      sessionId,
-      appendSystemPrompt: systemPrompt,
-    });
-
-    const child = this.deps.spawn({
-      command: agy !== null ? this.deps.agyRunner!.command : codexCommand?.command ?? this.resolveCommand(),
-      args: [...(codexCommand?.args ?? []), ...args], cwd, env,
-      ...(engine !== 'claude' ? { stdin: [systemPrompt, this.prompt].filter(Boolean).join('\n\n') } : {}),
-    });
     const session: Session = {
       engine,
       label,
@@ -834,6 +880,7 @@ export class Dispatcher {
       claimedKey: null,
       cancelled: false,
       humanCancelled: false,
+      tempConfigPaths,
     };
     this.running.set(label, session);
     // Listen before awaiting the board: a worker that exits during that call must still be reaped.
@@ -888,6 +935,7 @@ export class Dispatcher {
       await session.marked;
       await this.reapSettled(session, code);
     } finally {
+      this.removeTempFiles(session.tempConfigPaths);
       this.running.delete(session.label);
     }
   }

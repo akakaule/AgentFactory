@@ -1,4 +1,4 @@
-import { MAX_SPEC_CRITERIA } from '@agentfactory/core';
+import { MAX_SPEC_CRITERIA, resolveNpmCmdShim, type ResolvedCommand } from '@agentfactory/core';
 import type { McpServerSpec } from './types.js';
 import type { PermissionMode } from './config.js';
 
@@ -31,18 +31,26 @@ export interface ResolveClaudeOpts {
   env: NodeJS.ProcessEnv;
   /** Returns the first resolved path for a command, or null if unresolved. */
   lookup: (name: string) => string | null;
+  fileExists?: ((path: string) => boolean) | undefined;
+  readFile?: ((path: string) => string) | undefined;
 }
 
 /**
  * Resolve the `claude` command. `AGENTFACTORY_CLAUDE_BIN` overrides everything; else use
- * the PATH lookup; else fall back to the platform's default shim name.
+ * the PATH lookup; else fall back to the platform's default shim name. On Windows, a `.cmd`
+ * npm shim is resolved directly to `node <cli.js>` so `cmd.exe` is avoided whenever possible.
  */
-export function resolveClaudeCommand({ platform, env, lookup }: ResolveClaudeOpts): string {
-  const override = env['AGENTFACTORY_CLAUDE_BIN'];
-  if (override && override.trim().length > 0) return override;
-  const found = lookup('claude');
-  if (found) return found;
-  return platform === 'win32' ? 'claude.cmd' : 'claude';
+export function resolveClaudeCommand({ platform, env, lookup, fileExists, readFile }: ResolveClaudeOpts): ResolvedCommand {
+  const override = env['AGENTFACTORY_CLAUDE_BIN']?.trim();
+  const found = override || lookup('claude') || (platform === 'win32' ? 'claude.cmd' : 'claude');
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
+    const direct = resolveNpmCmdShim(found, {
+      ...(fileExists ? { fileExists } : {}),
+      ...(readFile ? { readFile } : {}),
+    });
+    if (direct) return direct;
+  }
+  return { command: found, args: [] };
 }
 
 /**

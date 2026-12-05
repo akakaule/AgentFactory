@@ -32,6 +32,8 @@ describe('visualization REST API', () => {
     const get = await app.request(`/api/tasks/${key}/visualization`);
     expect(get.status).toBe(200);
     expect(get.headers.get('content-type')).toContain('text/html');
+    expect(get.headers.get('content-security-policy')).toBe('sandbox allow-scripts');
+    expect(get.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await get.text()).toBe(html);
   });
 

@@ -1595,3 +1595,91 @@ describe('transcript capture', () => {
     expect(tr.blocks[0]).toMatchObject({ kind: 'text', text: 'thinking hard' });
   });
 });
+
+// ---------------------------------------------------------------------------
+// credential hygiene (env scrubbing + temp MCP/agy config cleanup)
+// ---------------------------------------------------------------------------
+describe('worker credential hygiene', () => {
+  it('strips supervisor board.tokenEnv and unrelated host PAT env vars from spawned worker env', async () => {
+    const core = makeCore();
+    seedQueued(core, 'ws', 'Scrubbed worker');
+    const { spawn, calls } = makeFakeSpawn();
+    const deps = makeDeps(core, spawn, {
+      console: makeFakeConsole(),
+      baseEnv: {
+        PATH: '/usr/bin',
+        MY_SUPERVISOR_TOKEN: 'sup-secret',
+        MY_WORKER_TOKEN: 'worker-plain',
+        AGENTFACTORY_TOKEN: 'ambient-sup-token',
+        AGENTFACTORY_SUPERVISOR_TOKEN: 'sup-secret-2',
+        GITHUB_TOKEN: 'gh-shared',
+        GITHUB_TOKEN_OTHER: 'gh-other',
+        GH_TOKEN: 'gh-ambient',
+        AZDO_PAT: 'ado-shared',
+        AZDO_PAT_OTHER: 'ado-other',
+        AGENTFACTORY_GIT_PAT_X: 'git-pat',
+      },
+    });
+    const d = new Dispatcher(
+      makeConfig({
+        db: undefined,
+        board: {
+          url: 'http://board:8787',
+          token: 'sup-secret',
+          tokenEnv: 'MY_SUPERVISOR_TOKEN',
+          workerToken: 'worker-plain',
+          workerTokenEnv: 'MY_WORKER_TOKEN',
+        },
+      }),
+      deps,
+    );
+
+    await d.tick();
+    const env = calls[0]!.req.env;
+    expect(env['PATH']).toBe('/usr/bin');
+    expect(env['AGENTFACTORY_TOKEN']).toBe('worker-plain');
+    expect(env['MY_SUPERVISOR_TOKEN']).toBeUndefined();
+    expect(env['MY_WORKER_TOKEN']).toBeUndefined();
+    expect(env['AGENTFACTORY_SUPERVISOR_TOKEN']).toBeUndefined();
+    expect(env['GITHUB_TOKEN']).toBeUndefined();
+    expect(env['GITHUB_TOKEN_OTHER']).toBeUndefined();
+    expect(env['GH_TOKEN']).toBeUndefined();
+    expect(env['AZDO_PAT']).toBeUndefined();
+    expect(env['AZDO_PAT_OTHER']).toBeUndefined();
+    expect(env['AGENTFACTORY_GIT_PAT_X']).toBeUndefined();
+  });
+
+  it('deletes temporary *.mcp.json files on reap and on dispatcher.stop()', async () => {
+    const core = makeCore();
+    seedQueued(core, 'ws', 'Reaped');
+    seedQueued(core, 'ws', 'Stopped');
+    const written: string[] = [];
+    const removed: string[] = [];
+    const { spawn, calls } = makeFakeSpawn();
+    const d = new Dispatcher(
+      makeConfig({ maxConcurrent: 2 }),
+      makeDeps(core, spawn, {
+        console: makeFakeConsole(),
+        writeMcp: (p) => void written.push(p),
+        removeFile: (p) => void removed.push(p),
+      }),
+    );
+
+    await d.tick();
+    expect(written).toHaveLength(2);
+    expect(written[0]).toMatch(/\.mcp\.json$/);
+    expect(removed).toEqual([]);
+
+    // Reap first session after claiming & submitting -> its temp mcp config is deleted
+    const firstLabel = workerLabel(calls[0]!.req.env);
+    const claimed = core.claimNextTask({ workspace: 'ws', claimedBy: firstLabel })!;
+    core.submitResult(claimed.key, { summary: 'done' });
+    await calls[0]!.child.exit(0);
+    await d.tick();
+    expect(removed).toEqual([written[0]]);
+
+    // Stop dispatcher -> second live session's temp mcp config is deleted too
+    d.stop();
+    expect(removed).toEqual([written[0], written[1]]);
+  });
+});

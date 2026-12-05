@@ -77,13 +77,13 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     }));
   });
 
-  r.put('/:dependentKey/dependencies/:dependencyKey', (c) =>
+  r.put('/:dependentKey/dependencies/:dependencyKey', rejectService, (c) =>
     c.json(core.addTaskDependency(
       c.req.param('dependentKey'),
       c.req.param('dependencyKey'),
     )));
 
-  r.delete('/:dependentKey/dependencies/:dependencyKey', (c) =>
+  r.delete('/:dependentKey/dependencies/:dependencyKey', rejectService, (c) =>
     c.json(core.removeTaskDependency(
       c.req.param('dependentKey'),
       c.req.param('dependencyKey'),
@@ -151,7 +151,10 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   r.get('/:key/visualization', (c) => {
     const html = core.getVisualizationHtml(c.req.param('key'));
     if (html == null) throw new NotFoundError(`no visualization for ${c.req.param('key')}`);
-    return c.html(html);
+    return c.html(html, 200, {
+      'content-security-policy': 'sandbox allow-scripts',
+      'x-content-type-options': 'nosniff',
+    });
   });
 
   // POST attaches/replaces it. The body is the raw HTML (text/html, not JSON) — the producer uploads
@@ -181,7 +184,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     return c.json(core.createTask({ ...body, ...(stage ? { stage } : {}), actor: actorOf(c) }), 201);
   });
 
-  r.patch('/:key', validated('json', updateBody), (c) => {
+  r.patch('/:key', rejectService, validated('json', updateBody), (c) => {
     const b = c.req.valid('json');
     const fields: UpdateTaskInput = {};            // build explicitly to satisfy exactOptionalPropertyTypes
     if (b.title !== undefined) fields.title = b.title;
@@ -228,7 +231,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     return c.json(core.addTaskMetrics(c.req.param('key'), input), 201);
   });
 
-  r.post('/:key/attachments', validated('json', attachmentBody), (c) =>
+  r.post('/:key/attachments', rejectService, validated('json', attachmentBody), (c) =>
     c.json(core.addAttachment(c.req.param('key'), c.req.valid('json')), 201));
 
   r.post('/:key/archive', rejectService, (c) => c.json(core.archiveTask(c.req.param('key'))));
