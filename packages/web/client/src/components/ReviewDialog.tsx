@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEscapeToClose } from '../useEscapeToClose.js';
 
 interface Props {
   title: string;
@@ -14,24 +15,20 @@ interface Props {
 }
 
 /**
- * The review panel's overlays: a modal dialog over the task drawer. Esc or the close button closes
- * it and focus returns to whatever opened it. The drawer skips its own Esc while one is open (it
- * checks for `.af-rv-overlay`).
+ * The review panel's overlays: a modal dialog over the task drawer. Esc (stacked via
+ * `useEscapeToClose`) or the close button closes it and focus returns to whatever opened it.
  */
 export function ReviewDialog({ title, eyebrow, subtitle, variant, onClose, footer, children }: Props) {
+  useEscapeToClose(onClose);
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // focus the first field when there is one, else the dialog itself
     const field = ref.current?.querySelector<HTMLElement>('textarea, input');
     (field ?? ref.current)?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close.current(); } };
-    window.addEventListener('keydown', onKey);
-    return () => { window.removeEventListener('keydown', onKey); opener?.focus(); };
+    return () => { if (opener && opener.isConnected) opener.focus(); };
   }, []);
 
   return (

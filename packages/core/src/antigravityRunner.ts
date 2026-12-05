@@ -13,9 +13,10 @@
  * Exit code 0 only for a turn that ended `end_turn`. A hand-rolled JSON-RPC subset keeps core free
  * of an ACP dependency. `src/bin/antigravityRunner.ts` is the process entry.
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { agyRunnerConfigSchema, AGY_EFFORT_ORDER, type AgyRunnerConfig } from './antigravity.js';
+import { killProcessTree } from './supervisorRuntime.js';
 
 export interface AgyRunIo {
   env: NodeJS.ProcessEnv;
@@ -69,6 +70,18 @@ export function pickEffort(offered: readonly string[], requested: string): strin
   return lower[0] ?? offered[0];
 }
 
+/** Spawn options for `agy acp`: POSIX uses its own process group (`detached: true`) so stopping
+ *  the runner can terminate descendant MCP servers cleanly without orphaning them. */
+export function agySpawnOptions(cwd: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform) {
+  return {
+    cwd,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    detached: platform !== 'win32',
+  };
+}
+
 export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: AgyRunIo): Promise<number> {
   const emit = (event: Record<string, unknown>): void => io.write(JSON.stringify(event));
   let config: ReturnType<typeof agyRunnerConfigSchema.parse>;
@@ -79,9 +92,11 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     return 2;
   }
 
-  const child = spawn(config.command, [...config.args, 'acp', ...(config.skipPermissions ? ['--dangerously-skip-permissions'] : [])], {
-    cwd: config.cwd, env: io.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-  });
+  const child = spawn(
+    config.command,
+    [...config.args, 'acp', ...(config.skipPermissions ? ['--dangerously-skip-permissions'] : [])],
+    agySpawnOptions(config.cwd, io.env),
+  );
   child.stderr.on('data', (d: Buffer) => io.stderr(d.toString()));
 
   let nextId = 1;
@@ -189,9 +204,7 @@ export async function runAgy(rawConfig: AgyRunnerConfig, prompt: string, io: Agy
     closed ??= new Error('runner finished');
     child.stdin.end();
     if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
-    if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
-    } else child.kill();
+    killProcessTree(child, 'SIGTERM');
   };
   io.onStop?.(stop);
 

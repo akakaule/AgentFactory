@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { IntakeSettings, Workspace } from '../types.js';
 import { api } from '../api.js';
-import { useEscapeToClose } from '../useEscapeToClose.js';
+import { Modal } from './Modal.js';
 
 // every field counts as an edit; workspace order doesn't
 const comparable = (s: IntakeSettings) => JSON.stringify({ ...s, workspaces: [...s.workspaces].sort(), autoApproveWorkspaces: [...s.autoApproveWorkspaces].sort() });
@@ -13,7 +13,6 @@ const QUEUE_GATE_HELP: Record<IntakeSettings['queueGate'], string> = {
 };
 
 export function IntakeSettingsPanel({ workspaces, onSaved, onClose }: { workspaces: Workspace[]; onSaved: () => void; onClose: () => void }) {
-  useEscapeToClose(onClose);
   const [saved, setSaved] = useState<IntakeSettings | null>(null);
   const [settings, setSettings] = useState<IntakeSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +30,21 @@ export function IntakeSettingsPanel({ workspaces, onSaved, onClose }: { workspac
   }, [workspaces, saved]);
 
   if (!settings || !saved) {
-    return <div className="af-overlay"><div className="af-modal af-intake-modal"><div className="af-intake-body">{error ?? 'Loading intake settings…'}</div></div></div>;
+    return (
+      <Modal
+        className="af-intake-modal"
+        ariaLabel={error ? 'Task Intelligence settings error' : 'Loading Task Intelligence settings'}
+        onClose={onClose}
+      >
+        <div className="af-intake-mhead">
+          <div>
+            <h3>Task Intelligence</h3>
+          </div>
+          <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <div className="af-intake-body">{error ?? 'Loading intake settings…'}</div>
+      </Modal>
+    );
   }
 
   const off = settings.mode === 'off';
@@ -50,9 +63,8 @@ export function IntakeSettingsPanel({ workspaces, onSaved, onClose }: { workspac
   const assessed = ordered.filter((name) => settings.workspaces.includes(name));
 
   return (
-    <div className="af-overlay">
-      <div className="af-modal af-intake-modal" role="dialog" aria-modal="true" aria-label="Task Intelligence settings">
-        <div className="af-intake-mhead">
+    <Modal className="af-intake-modal" ariaLabel="Task Intelligence settings" onClose={onClose}>
+      <div className="af-intake-mhead">
           <div>
             <h3>Task Intelligence</h3>
             <p>Scores each task's readiness, complexity and risk before an agent claims it. Optionally it keeps flagged tasks out of the queue and skips the spec for simple tasks.</p>
@@ -293,7 +305,6 @@ export function IntakeSettingsPanel({ workspaces, onSaved, onClose }: { workspac
             Save
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
