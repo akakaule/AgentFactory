@@ -9,7 +9,7 @@ import { getTask } from '../src/ops/getTask.js';
 import { restartTask } from '../src/ops/restartTask.js';
 import { createCore } from '../src/index.js';
 import { buildFailureComment } from '../src/failure.js';
-import { NotFoundError, InvalidTransitionError } from '../src/errors.js';
+import { NotFoundError, InvalidTransitionError, ValidationError } from '../src/errors.js';
 
 const BASE = Date.parse('2026-06-01T00:00:00.000Z');
 const at = (min: number) => () => new Date(BASE + min * 60000).toISOString();
@@ -97,5 +97,74 @@ describe('restartTask', () => {
   it('throws NotFoundError for an unknown key', () => {
     const db = makeTestDb();
     expect(() => restartTask(db, 'AF-999', null, at(30))).toThrow(NotFoundError);
+  });
+});
+
+describe('restartTask by an agent', () => {
+  const byAgent = (reason: string) => ({ actor: 'agent' as const, reason });
+  /** The dispatcher burns the fresh budget and skip-lists the task again. */
+  const skipListAgain = (db: ReturnType<typeof makeTestDb>, key: string, min: number) =>
+    addComment(db, key, {
+      actor: 'agent',
+      body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+    }, at(min));
+  const restartMarkers = (db: ReturnType<typeof makeTestDb>, key: string) =>
+    getTask(db, key).activity.filter((a) => a.type === 'comment' && a.body.startsWith('restart/v1'));
+
+  it('clears the skip-list with an agent-authored marker that carries the reason, and resets the budget', () => {
+    const db = makeTestDb();
+    const task = seedSkipListed(db);
+    const core = createCore(db);
+    // the failure note says both attempts are spent, so the dispatcher gets no further reservation
+    expect(core.reserveRetry(task.key, { operation: 'dispatcher:implementation', maxAttempts: 2 })).toBeNull();
+
+    const detail = restartTask(db, task.key, null, at(30), byAgent('npm registry was down during both attempts'));
+
+    expect(detail.status).toBe('queued');
+    expect(detail.failure).toBeNull();
+    const [marker] = restartMarkers(db, task.key);
+    expect(marker).toMatchObject({ actor: 'agent', actorUserId: null });
+    expect(marker!.body).toContain('npm registry was down during both attempts');
+    expect(core.getRetryBudget(task.key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0, exhausted: false });
+    expect(core.reserveRetry(task.key, { operation: 'dispatcher:implementation', maxAttempts: 2 })).not.toBeNull();
+  });
+
+  it('needs a reason', () => {
+    const db = makeTestDb();
+    const task = seedSkipListed(db);
+    expect(() => restartTask(db, task.key, null, at(30), byAgent('   '))).toThrow(ValidationError);
+    expect(restartMarkers(db, task.key)).toHaveLength(0);
+    expect(getTask(db, task.key).failure).toMatchObject({ skipListed: true });
+  });
+
+  it('is refused once the task skip-lists again, until a human restart re-arms it', () => {
+    const db = makeTestDb();
+    const task = seedSkipListed(db);
+    restartTask(db, task.key, null, at(30), byAgent('first try'));
+    skipListAgain(db, task.key, 40);
+
+    expect(() => restartTask(db, task.key, null, at(50), byAgent('second try'))).toThrow(/only a human can restart/);
+    expect(getTask(db, task.key).failure).toMatchObject({ skipListed: true });
+    expect(restartMarkers(db, task.key)).toHaveLength(1);
+
+    restartTask(db, task.key, null, at(60)); // the human restart
+    skipListAgain(db, task.key, 70);
+    const detail = restartTask(db, task.key, null, at(80), byAgent('after the human restart'));
+    expect(detail.failure).toBeNull();
+  });
+
+  it('is refused for a task that is not skip-listed, like a human restart', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'Backlog', spec: 'S', acceptanceCriteria: 'A' }, at(0));
+    expect(() => restartTask(db, task.key, null, at(30), byAgent('retry'))).toThrow(InvalidTransitionError);
+  });
+
+  it('cannot be sidestepped by posting the restart marker as a plain comment', () => {
+    const db = makeTestDb();
+    const task = seedSkipListed(db);
+    for (const actor of ['agent', 'human'] as const) {
+      expect(() => addComment(db, task.key, { actor, body: 'restart/v1 — just retry it' }, at(30))).toThrow(InvalidTransitionError);
+    }
+    expect(getTask(db, task.key).failure).toMatchObject({ skipListed: true });
   });
 });

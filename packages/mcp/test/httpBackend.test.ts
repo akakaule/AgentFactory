@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { openCore, createHttpCore } from '@agentfactory/core';
+import { openCore, createHttpCore, buildFailureComment } from '@agentfactory/core';
 import { buildApp } from '../../web/server/app.js';
 import { buildServer, type ServerOptions } from '../src/server.js';
 import { textOf } from './harness.js';
@@ -67,6 +67,27 @@ describe('MCP over createHttpCore (remote-worker wiring)', () => {
     const task = core.getTask(t.key);
     expect(task.status).toBe('cancelled');
     expect(task.activity.find((a) => a.toStatus === 'cancelled')).toMatchObject({ actor: 'agent', body: 'duplicate' });
+  });
+
+  it('restart_task restarts a skip-listed task through the board API, as the agent, once', async () => {
+    const { client, core } = await makeHttpBackedClient();
+    const t = core.createTask({ title: 'Stuck', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const failureNote = buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 });
+    core.addComment(t.key, { actor: 'agent', body: failureNote });
+
+    const res = await client.callTool({ name: 'restart_task', arguments: { key: t.key, reason: 'outage resolved' } });
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.failure).toBeNull();
+    const marker = task.activity.find((a) => a.body.startsWith('restart/v1'))!;
+    expect(marker.actor).toBe('agent');
+    expect(marker.body).toContain('outage resolved');
+
+    core.addComment(t.key, { actor: 'agent', body: failureNote });
+    const again = await client.callTool({ name: 'restart_task', arguments: { key: t.key, reason: 'once more' } });
+    expect((again as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(again).toLowerCase()).toContain('human');
   });
 
   it('update_status runs as agent and blocked-flow works end to end', async () => {

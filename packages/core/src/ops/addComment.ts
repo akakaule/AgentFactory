@@ -12,6 +12,7 @@ import { nowIso } from '../time.js';
 import { assertExecutionOwnership } from '../repo/execution.js';
 import { isIntakeMarker } from '../intake.js';
 import { isFailureTriageMarker } from '../failureTriage.js';
+import { isRestartMarker } from '../failure.js';
 import { isCurrentSubmission, latestSubmissionFor, reviewBinding, submissionById } from '../repo/submissions.js';
 import { aiReviewFor, intakeForTask } from '../repo/tasks.js';
 import { buildReviewBrief } from '../reviewBrief.js';
@@ -30,6 +31,8 @@ export function addComment(
   const { body } = parse(commentSchema, { body: input.body });
   if (isIntakeMarker(body)) throw new InvalidTransitionError('intake markers can only be written by dedicated core operations');
   if (isFailureTriageMarker(body)) throw new InvalidTransitionError('failure-triage markers can only be written by dedicated core operations');
+  // A restart marker clears a failure, so it comes only from the restart op, which checks who may.
+  if (isRestartMarker(body)) throw new InvalidTransitionError('restart markers can only be written by restarting the task');
   // Implementation auto-approve needs the workspace's git host, which takes a git call: resolve it
   // here, outside the transaction, and only for an AI review of a task the policy could apply to.
   let autoApproveRemote: RemoteRef | null = null;

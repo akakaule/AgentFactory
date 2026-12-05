@@ -212,6 +212,17 @@ export function latestRestartMarkerIds(db: DB, taskIds: number[]): Map<number, n
 }
 
 /**
+ * Who wrote the latest `restart/v1` marker of one task (null when it was never restarted). An
+ * agent may restart a task once: a latest marker of its own means the next restart is a human's.
+ */
+export function latestRestartMarkerActor(db: DB, taskId: number): Actor | null {
+  const row = db.prepare(
+    `SELECT actor FROM activity WHERE task_id = ? AND type = 'comment' AND lower(body) LIKE 'restart/v1%' ORDER BY id DESC LIMIT 1`
+  ).get(taskId) as { actor: Actor } | undefined;
+  return row?.actor ?? null;
+}
+
+/**
  * Latest `result` activity id per task id (one query for the whole list). A result newer
  * than the latest ai-review comment means a resubmission is awaiting re-review ⇒ pending.
  */

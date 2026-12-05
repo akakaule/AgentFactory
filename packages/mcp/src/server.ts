@@ -8,6 +8,7 @@ import { registerAddComment } from './tools/addComment.js';
 import { registerSubmitResult } from './tools/submitResult.js';
 import { registerUpdateStatus } from './tools/updateStatus.js';
 import { registerCancelTask } from './tools/cancelTask.js';
+import { registerRestartTask } from './tools/restartTask.js';
 import { registerReportProgress } from './tools/reportProgress.js';
 import { registerTaskGit } from './tools/taskGit.js';
 
@@ -52,6 +53,7 @@ export function buildServer(core: McpCore, opts: ServerOptions = {}): McpServer 
   registerSubmitResult(server, core, scoped);
   registerUpdateStatus(server, core, scoped);
   registerCancelTask(server, core);
+  registerRestartTask(server, core);
   registerReportProgress(server, core, scoped);
   registerTaskGit(server, core, scoped);
   return server;

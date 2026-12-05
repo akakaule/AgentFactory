@@ -22,7 +22,8 @@ const progressBody = z.object({
 });
 const agentCommentBody = z.object({ body: z.string().min(1), executionId: z.string().min(1).optional() });
 const agentStatusBody = z.object({ status: z.string().min(1), note: z.string().optional(), executionId: z.string().min(1).optional() });
-const releaseClaimBody = z.object({ executionId: z.string().min(1).optional() });
+const agentRestartBody = z.object({ reason: z.string().trim().min(1).max(500) });
+const releaseClaimBody =z.object({ executionId: z.string().min(1).optional() });
 const transcriptAppendBody = z.object({ chunk: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const transcriptSaveBody = z.object({ raw: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const heartbeatBody = z.object({
@@ -175,6 +176,10 @@ export function agentOpsRoutes(core: Core): Hono {
     const b = c.req.valid('json');
     return c.json(core.updateStatus(c.req.param('key'), b.status as Parameters<Core['updateStatus']>[1], 'agent', null, b.note, b.executionId));
   });
+  // Restart a skip-listed task as the agent: any service token, a reason, and once per task until a
+  // human restarts it (core enforces both). The human restart stays on /api/tasks/:key/restart.
+  r.post('/tasks/:key/restart', validated('json', agentRestartBody), (c) =>
+    c.json(core.restartTaskAsAgent(c.req.param('key'), c.req.valid('json').reason)));
   // The execution id IS the ownership fence — supervisor-gated so a plain worker token can never
   // read the current fence and replay it from a superseded session.
   r.get('/tasks/:key/execution', requireSupervisor, (c) =>

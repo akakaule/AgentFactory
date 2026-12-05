@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { openCore, AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER } from '@agentfactory/core';
+import { openCore, AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, buildFailureComment } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { expectedRevisionOf } from '@agentfactory/core';
 
@@ -175,6 +175,32 @@ describe('agent ops — authorization boundary', () => {
     const res = await post(app, `/api/tasks/${t.key}/status`, { status: 'cancelled', note: 'dropped' }, user);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ status: 'cancelled', claimedBy: null });
+  });
+
+  it('an agent restarts a skip-listed task once, with a reason; the human restart route stays human-only', async () => {
+    const t = queuedTask(core, 'Stuck');
+    const skipList = () => core.addComment(t.key, {
+      actor: 'agent',
+      body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+    });
+    skipList();
+
+    expect((await post(app, `/api/tasks/${t.key}/restart`, {}, service)).status).toBe(403);
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, {}, service)).status).toBe(400);
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'retry' }, user)).status).toBe(403);
+
+    const ok = await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'registry outage resolved' }, service);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'queued', failure: null });
+    const marker = core.getTask(t.key).activity.find((a) => a.body.startsWith('restart/v1'))!;
+    expect(marker).toMatchObject({ actor: 'agent', actorUserId: null });
+
+    skipList();
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'again' }, service)).status).toBe(409);
+    // a human restart still works, and re-arms the agent's single restart
+    expect((await post(app, `/api/tasks/${t.key}/restart`, {}, user)).status).toBe(200);
+    skipList();
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'after the human restart' }, service)).status).toBe(200);
   });
 });
 
