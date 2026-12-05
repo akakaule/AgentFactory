@@ -4,9 +4,6 @@ A small Node supervisor that turns the AgentFactory queue into throughput with *
 in the loop**. It polls the DB for queued tasks and spawns **one fresh headless Claude or Codex
 session per task** — the session claims the task, works it to `submit_result`, and exits.
 
-Born of the design in
-[`docs/superpowers/specs/2026-06-12-dispatcher-one-session-per-task-design.md`](../../docs/superpowers/specs/2026-06-12-dispatcher-one-session-per-task-design.md).
-
 ## Why a session per task
 
 - **Staleness immunity.** A long-lived interactive worker freezes its MCP tool
