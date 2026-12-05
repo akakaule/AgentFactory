@@ -103,6 +103,13 @@ export const baseConfigSchema = z.object({
    */
   staleClaimMinutes: z.number().nonnegative().default(120),
   /**
+   * Remove a cancelled task's worktree (`<repoPath>/.worktrees/<key>`) and local `feature/<key>-…`
+   * branch from this machine's clone, uncommitted and unpushed work included; the branch on origin
+   * and its PR are left alone. Covers tasks cancelled before the dispatcher started. `false` leaves
+   * cancelled tasks' checkouts in place.
+   */
+  cleanupCancelled: z.boolean().default(true),
+  /**
    * Optional OpenTelemetry export. When set, spawned sessions export token usage as OTLP
    * logs to `endpoint` (e.g. the AgentFactory web server's `/v1/logs`), tagged with the task
    * key — so usage is captured for interactive/streamed runs too. Its presence also disables

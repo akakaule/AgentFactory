@@ -1,4 +1,4 @@
-import type { EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
+import type { EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand, TaskCheckoutCleanup } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
 
 export interface ExecutionLike {
@@ -20,7 +20,7 @@ type Awaitable<T> = T | Promise<T>;
  * OR a fake — and documents exactly which ops the supervisor touches.
  */
 export interface DispatcherCore {
-  listTasks(opts: { status?: Status | undefined; workspace?: string | undefined }): Awaitable<Task[]>;
+  listTasks(opts: { status?: Status | undefined; workspace?: string | undefined; archived?: boolean | undefined }): Awaitable<Task[]>;
   getTask(key: string): Awaitable<TaskDetail>;
   listWorkspaces(): Awaitable<Workspace[]>;
   // git auth for the worker's push/fetch: the workspace's stored PAT (or env fallback) shaped as
@@ -127,6 +127,9 @@ export interface DispatcherDeps {
   writeMcp: (path: string, contents: string) => void;
   /** Removes temporary per-session config files (`*.mcp.json`, `*.agy.json`) on reap/stop. */
   removeFile?: ((path: string) => void) | undefined;
+  /** Removes a cancelled task's worktree and local branch from this machine's clone
+   *  (core's `removeTaskCheckout`). Absent: cancelled tasks are left as they are. */
+  cleanupCheckout?: ((repoPath: string, key: string, branch: string) => Promise<TaskCheckoutCleanup>) | undefined;
   /** Directory for per-session log + MCP config files. */
   logDir: string;
   /** Epoch milliseconds — injected so session timeouts are testable without real time. */

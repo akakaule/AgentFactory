@@ -114,20 +114,24 @@ export function buildProtocol(input: ProtocolInput): Protocol {
   const worktree = `${fwd(repoPath)}/.worktrees/${key}`;
   const wt = `"${worktree}"`; // quoted in commands so paths with spaces survive
   const setup: string[] = [];
+  // The default branch a new task branch starts from, when one was resolved (fetch first so
+  // origin/<default> is current); without it the branch starts from current HEAD — never block.
+  const base = input.base && SAFE_REF.test(input.base.ref) ? input.base : undefined;
+  if (base?.fetch) setup.push('git fetch origin');
   if (branchCreated) {
-    // First claim: branch from the latest default branch when one was resolved (fetch first so
-    // origin/<default> is current), else from current HEAD (legacy fallback — never block).
-    const base = input.base && SAFE_REF.test(input.base.ref) ? input.base : undefined;
-    if (base?.fetch) setup.push('git fetch origin');
     setup.push(base ? `git worktree add ${wt} -b ${branch} ${base.ref}` : `git worktree add ${wt} -b ${branch}`);
   } else {
     // Reuse the branch a prior claim named — normally it already exists (its PR is open), so
-    // adding a worktree on it updates the same PR. But the branch name is persisted at claim
-    // time, BEFORE the agent runs `git worktree add -b`; if that first claim died in between,
-    // the ref was never created. Fall back to creating it so a reclaim recovers instead of
-    // stranding on `fatal: invalid reference`. The reuse attempt comes first so a real reclaim
-    // keeps its existing commits untouched (re-creating would discard the open PR's work).
-    setup.push(`git worktree add ${wt} ${branch} || git worktree add ${wt} -b ${branch}`);
+    // adding a worktree on it updates the same PR. The reuse attempt comes first so a real reclaim
+    // keeps its existing commits untouched (re-creating would discard the open PR's work). Its
+    // local copy may be gone while origin still has it (a cancelled task's checkout is removed):
+    // after the fetch above, git restores it from origin/<branch> in that same first command.
+    // And it may exist nowhere: the name is persisted at claim time, BEFORE the agent runs
+    // `git worktree add -b`, so a first claim that died in between never created it, and a
+    // cancelled task's unpushed branch was deleted. Fall back to creating it — from the default
+    // branch like a first claim, not from whatever the main checkout has checked out — so a
+    // reclaim recovers instead of stranding on `fatal: invalid reference`.
+    setup.push(`git worktree add ${wt} ${branch} || git worktree add ${wt} -b ${branch}${base ? ` ${base.ref}` : ''}`);
   }
   // Verify-before-handoff runs inside the worktree, so it must come BEFORE the worktree is removed.
   // Without a workspace command, discover the CI checks instead of omitting gates such as Prettier.

@@ -53,13 +53,12 @@ export function registerGetNextTask(server: McpServer, core: McpCore, opts: Serv
                 existingCriteria: task.acceptanceCriteria.trim() !== '' && task.acceptanceCriteria !== PLACEHOLDER_ACCEPTANCE_CRITERIA })
             : buildProtocol({ stage: task.stage, repoPath: task.repoPath, key: task.key });
         } else if (task.branch) {
-          // A first claim CREATES the branch — base it on the latest default branch; a reclaim
-          // reuses the existing pushed branch untouched, so only resolve a base when creating.
+          // A first claim CREATES the branch — base it on the latest default branch. A reclaim
+          // reuses the existing branch untouched and needs the base only when that branch is
+          // gone everywhere (its local copy is removed when a task is cancelled).
           // Resolution problems must never block a claim → fall back to branching from HEAD.
           let base: { ref: string; fetch: boolean } | undefined;
-          if (branchCreated) {
-            try { base = (await resolveWorktreeBase(task.repoPath)) ?? undefined; } catch { base = undefined; }
-          }
+          try { base = (await resolveWorktreeBase(task.repoPath)) ?? undefined; } catch { base = undefined; }
           protocol = buildProtocol({
             stage: task.stage, repoPath: task.repoPath, key: task.key, branch: task.branch, branchCreated,
             managedGit: taskGitEnabled(opts),
