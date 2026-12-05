@@ -1,6 +1,6 @@
 /**
- * Phase 1 failure-triage evaluation (plan step 5): run corpus cases through the exact read-model
- * path (buildFailureComment → parseFailureComment → classifyFailureNote) and compute the spec §10
+ * Phase 1 failure-triage evaluation: run corpus cases through the exact read-model
+ * path (buildFailureComment → parseFailureComment → classifyFailureNote) and compute the evaluation
  * metrics. Pure — the opt-in CLI (packages/core/scripts/failure-triage-eval.ts) only formats.
  */
 import type { FailureTriageCategory } from '../../../src/types.js';
@@ -31,7 +31,7 @@ export function classifyCase(c: CorpusCase): Prediction {
   return { id: c.id, family: c.family, label: c.label, predicted: rules.category, ruleId: rules.ruleId };
 }
 
-/** The reference baseline from spec §10: only the writer's explicit reason, nothing from the log. */
+/** The reference baseline: only the writer's explicit reason, nothing from the log. */
 export function classifyReasonOnly(c: CorpusCase): Prediction {
   const reason = c.notes.at(-1)?.reason;
   const predicted: FailureTriageCategory =

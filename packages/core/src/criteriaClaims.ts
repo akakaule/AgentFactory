@@ -2,8 +2,8 @@
  * The `criteria-claims/v1` marker: the implementing agent's claim per acceptance criterion — how
  * the change meets it and which test proves it — submitted with the implementation result and
  * stored as one comment right after the `result` row (like the `verify:` attestation). The board
- * shows each claim next to what the reviewers found (docs/spec/2026-10-21-review-decision-panel-
- * design.md §4.3). The body is the marker line and a fenced JSON block: `{ "claims": [{ id, claim }] }`.
+ * shows each claim next to what the reviewers found.
+ * The body is the marker line and a fenced JSON block: `{ "claims": [{ id, claim }] }`.
  */
 import { z } from 'zod';
 import type { CriterionClaim } from './types.js';

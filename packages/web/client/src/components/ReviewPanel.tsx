@@ -46,7 +46,7 @@ const signatureOf = (brief: ReviewBrief | null) =>
   brief ? JSON.stringify([brief.headline, brief.headSha, brief.issues.map((i) => [i.id, i.group, i.title, i.source, i.problem])]) : 'none';
 
 /**
- * The human review gate for a code task (docs/spec/2026-10-21-review-decision-panel-design.md §6):
+ * The human review gate for a code task:
  * a verdict card, the criteria next to the worker's claims, each distinct issue with a decision, and
  * the dialogs that send the decided issues back or approve over them with a reason.
  */

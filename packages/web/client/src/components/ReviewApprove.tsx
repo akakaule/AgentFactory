@@ -12,7 +12,7 @@ interface Props {
 }
 
 /** Approving over must-fix issues or open decisions: which criteria stay unmet, what is still open,
- *  and the human's reason — core refuses the approve without one (spec §6.8). */
+ *  and the human's reason — core refuses the approve without one. */
 export function ReviewApprove({ brief, confirmLabel, onApprove, onClose }: Props) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);

@@ -114,8 +114,8 @@ function latestQueuedByTaskIds(db: DB, ids: number[]): Map<number, { at: string;
 }
 
 /**
- * Intake pending hold — the pending branch of the intake spec's Stage 4 (§9), without the verdict
- * gate: queued implementation work in an intake-enabled workspace waits for an assessment of its
+ * Intake pending hold, without the verdict gate: queued implementation work in an
+ * intake-enabled workspace waits for an assessment of its
  * CURRENT revision (so a spec written by the description stage is assessed before anyone builds
  * it), for at most `maxHoldMinutes` after it was queued, then fails open. A current or unavailable
  * assessment releases it; the verdict itself stays advisory. A send-back or bounce re-queue keeps
@@ -212,7 +212,7 @@ export function feedbackFromActivity(a: Activity): FailureTriageFeedback | null 
 }
 
 /**
- * Failure triage per task (spec §7): only for tasks with a current failure that are neither
+ * Failure triage per task: only for tasks with a current failure that are neither
  * archived nor finished (done or cancelled). Two batched reads beyond the failure selection — the feedback markers — and
  * the rules run in-process.
  */

@@ -12,7 +12,7 @@ export const FAILURE_TRIAGE_RULES_VERSION = 'failure-triage-rules/v2';
 type Cause = Exclude<FailureTriageCategory, 'unknown'>;
 interface Rule {
   id: string; category: Cause; pattern: RegExp;
-  /** Further scope on the note's reason/detail. The detail qualifies a signal, never is one (§6.1). */
+  /** Further scope on the note's reason/detail. The detail qualifies a signal, never is one. */
   when?: (reason: string, detail: string | null) => boolean;
 }
 
@@ -33,7 +33,7 @@ const STALL_REASONS = new Set(['timeout', 'stale']);
 const PASSED_TEST = /^\s*(?:[✓✔√]|PASS\s|Passed\s)/;
 const STALL_CAUSES = new Set<Cause>(['access', 'infrastructure', 'agent_execution']);
 
-/** Reasons whose writer already knows the cause (spec §6.1 explicit-reason fast path). */
+/** Reasons whose writer already knows the cause (the explicit-reason fast path). */
 const EXPLICIT_REASONS: Record<string, { id: string; category: Cause }> = {
   permission_denied: { id: 'access/reason-permission-denied', category: 'access' },
   merge_conflict: { id: 'delivery/reason-merge-conflict', category: 'delivery' },

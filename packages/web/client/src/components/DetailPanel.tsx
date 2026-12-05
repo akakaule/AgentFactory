@@ -368,7 +368,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
       {task.status === 'in_progress' && <LiveSection taskKey={task.key} />}
     </>);
 
-    // A code task in review gets the review panel (spec §6.2); a pr-review keeps its own actions,
+    // A code task in review gets the review panel; a pr-review keeps its own actions,
     // and every other status keeps the plain verdict chip.
     const reviewing = task.status === 'in_review' && task.kind === 'code';
     const aiReviewRow = (<>
