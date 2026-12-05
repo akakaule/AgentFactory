@@ -2,12 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { makeClient } from './harness.js';
 
 describe('tool registry', () => {
-  it('exposes exactly the eight agent-facing tools', async () => {
+  it('exposes exactly the agent-facing tools', async () => {
     const { client } = await makeClient();
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ['add_comment', 'cancel_task', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'submit_result', 'update_status'].sort(),
+      ['add_comment', 'cancel_task', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'restart_task', 'submit_result', 'update_status'].sort(),
     );
   });
 

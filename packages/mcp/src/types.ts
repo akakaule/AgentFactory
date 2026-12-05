@@ -16,6 +16,6 @@ type AwaitableSlice<T, K extends keyof T> = {
 export type McpCore = AwaitableSlice<
   Core,
   | 'claimNextTask' | 'submitResult' | 'createTask'
-  | 'getTask' | 'listTasks' | 'addComment' | 'updateStatus' | 'reportProgress'
+  | 'getTask' | 'listTasks' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'reportProgress'
   | 'addTaskMetrics' | 'recordVerification' | 'resolveGitAuth' | 'getAttachment'
 >;

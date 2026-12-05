@@ -42,7 +42,7 @@ export function assertBoardCapabilities(id: BoardIdentity): void {
 export type HttpCore = Pick<
   Asyncified<SyncCore>,
   | 'claimNextTask' | 'submitResult' | 'createTask' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution'
-  | 'reportProgress' | 'addComment' | 'updateStatus' | 'releaseClaim' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
+  | 'reportProgress' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'releaseClaim' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
   | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
@@ -142,6 +142,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
       if (status === 'cancelled') executions.delete(key);
       return res as never;
     },
+    restartTaskAsAgent: async (key, reason) => (await req('POST', `/api/agent/tasks/${enc(key)}/restart`, { reason })) as never,
     releaseClaim: async (key, _now, executionId) => {
       const res = await req('POST', `/api/agent/tasks/${enc(key)}/release-claim`, fenced(key, executionId === undefined ? {} : { executionId }));
       executions.delete(key);

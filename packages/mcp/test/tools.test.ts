@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { featureBranch, intakeRevision } from '@agentfactory/core';
+import { featureBranch, intakeRevision, buildFailureComment } from '@agentfactory/core';
 import { readFileSync } from 'node:fs';
 import { makeClient, textOf } from './harness.js';
 
@@ -1012,5 +1012,72 @@ describe('cancel_task', () => {
     if (caught !== undefined) expect(caught).toBeTruthy();
     else expect(res.isError).toBe(true);
     expect(core.getTask(t.key).status).toBe('backlog');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// restart_task
+// ---------------------------------------------------------------------------
+describe('restart_task', () => {
+  const failureNote = () =>
+    buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 });
+  const restartMarkers = (task: { activity: Array<{ type: string; body: string; actor: string }> }) =>
+    task.activity.filter((a) => a.type === 'comment' && a.body.startsWith('restart/v1'));
+
+  async function skipListed() {
+    const made = await makeClient();
+    const t = made.core.createTask(makeTaskInput('Stuck'));
+    made.core.updateStatus(t.key, 'queued', 'human');
+    made.core.addComment(t.key, { actor: 'agent', body: failureNote() });
+    return { ...made, key: t.key };
+  }
+
+  it('restarts a skip-listed task with the reason, attributed to the agent', async () => {
+    const { client, core, key } = await skipListed();
+    const res = await client.callTool({ name: 'restart_task', arguments: { key, reason: 'registry outage, since resolved' } });
+    expect(res.isError).toBeFalsy();
+    expect(JSON.parse(textOf(res)).failure).toBeNull();
+    const task = core.getTask(key);
+    expect(task.status).toBe('queued');
+    expect(task.failure).toBeNull();
+    const [marker] = restartMarkers(task);
+    expect(marker).toMatchObject({ actor: 'agent' });
+    expect(marker!.body).toContain('registry outage, since resolved');
+  });
+
+  it('refuses a second agent restart and points at a human', async () => {
+    const { client, core, key } = await skipListed();
+    await client.callTool({ name: 'restart_task', arguments: { key, reason: 'first' } });
+    core.addComment(key, { actor: 'agent', body: failureNote() });
+
+    const res = await client.callTool({ name: 'restart_task', arguments: { key, reason: 'second' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res).toLowerCase()).toContain('human');
+    const task = core.getTask(key);
+    expect(task.failure).toMatchObject({ skipListed: true });
+    expect(restartMarkers(task)).toHaveLength(1);
+  });
+
+  it('refuses a task that is not skip-listed', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Fine'));
+    core.updateStatus(t.key, 'queued', 'human');
+    const res = await client.callTool({ name: 'restart_task', arguments: { key: t.key, reason: 'retry' } });
+    expect(res.isError).toBe(true);
+    expect(restartMarkers(core.getTask(t.key))).toHaveLength(0);
+  });
+
+  it('requires a reason', async () => {
+    const { client, core, key } = await skipListed();
+    let caught: unknown;
+    let res: any;
+    try {
+      res = await client.callTool({ name: 'restart_task', arguments: { key, reason: '' } });
+    } catch (err) {
+      caught = err;
+    }
+    if (caught !== undefined) expect(caught).toBeTruthy();
+    else expect(res.isError).toBe(true);
+    expect(core.getTask(key).failure).toMatchObject({ skipListed: true });
   });
 });
