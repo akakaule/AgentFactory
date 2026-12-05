@@ -19,6 +19,8 @@ function isOtherHead(observed: string | null | undefined, approved: string | nul
 
 /** HTTP statuses that mean "the credential is wrong", not "back off and retry" (see provider guards). */
 const AUTH_STATUSES = new Set([203, 401, 403]);
+/** Cooldown after consecutive 401/403 command-token evictions to prevent tight subprocess spawn loops. */
+const TOKEN_REFRESH_COOLDOWN_MS = 30_000;
 
 /**
  * The watcher supervisor: polls every `delivering` task in its workspaces, opens the PR when the
@@ -39,14 +41,16 @@ export class Watcher {
   /** Per-task error backoff (epoch ms gate + consecutive-failure level). */
   private backoffUntil = new Map<string, number>();
   private backoffLevel = new Map<string, number>();
-  /** Provider-wide pause (rate limit) — epoch ms. */
-  private pausedUntil = 0;
+  /** Per-scope rate-limit pause (`provider:host/org` → epoch ms) so one rate-limited org never blocks others. */
+  private pausedUntil = new Map<string, number>();
   /** Tasks warned about exactly once (no branch / unrecognizable origin) until their state changes. */
   private warned = new Set<string>();
   /** repoPath → parsed origin (or null); refreshed lazily, cached for the process lifetime. */
   private remoteCache = new Map<string, RemoteRef | null>();
   /** `<org>\0<token>` → the PAT owner's account, looked up once for the ADO work-item claim. */
   private adoIdentity = new Map<string, string>();
+  /** workspace → (`taskKey -> "${updatedAt}\0${closeState}"`) of closed ADO work items already synced. */
+  private adoSyncedDone = new Map<string, Map<string, string>>();
   /** This tick's workspaces by name: each delivery's checks are judged under its workspace's ciMode. */
   private workspaceProfiles = new Map<string, Workspace>();
 
@@ -57,12 +61,45 @@ export class Watcher {
 
   /** Tokens from github.tokenCommands, per workspace, reused until `expiresAt` (epoch ms). */
   private commandTokens = new Map<string, { token: string; expiresAt: number }>();
+  /** Last 401/403 eviction time per workspace, plus cooldown gate against tight refresh loops. */
+  private commandTokenEvictedAt = new Map<string, number>();
+  private commandTokenCooldownUntil = new Map<string, number>();
+
+  /** Rate-limit scope key for a remote: isolates providers and orgs/hosts from each other. */
+  private pauseScopeFor(remote: RemoteRef): string {
+    if (remote.provider === 'github') {
+      let host = 'api.github.com';
+      try { host = new URL(this.config.github.apiBase).host.toLowerCase(); } catch { /* keep default */ }
+      return `github:${host}:${remote.owner.toLowerCase()}`;
+    }
+    return `azdo:${remote.organization.toLowerCase()}`;
+  }
+
+  private isScopePaused(scope: string): boolean {
+    const until = this.pausedUntil.get(scope);
+    if (until === undefined) return false;
+    if (this.deps.now() < until) return true;
+    this.pausedUntil.delete(scope);
+    return false;
+  }
+
+  /** Evict a workspace's cached token-command result on 401/403; engage a brief cooldown if a
+   *  freshly refreshed token immediately fails again so we never spin in a subprocess loop. */
+  private evictCommandToken(workspace: string): void {
+    const now = this.deps.now();
+    this.commandTokens.delete(workspace);
+    const prevEviction = this.commandTokenEvictedAt.get(workspace);
+    this.commandTokenEvictedAt.set(workspace, now);
+    if (prevEviction !== undefined && now - prevEviction < TOKEN_REFRESH_COOLDOWN_MS) {
+      this.commandTokenCooldownUntil.set(workspace, now + TOKEN_REFRESH_COOLDOWN_MS);
+    }
+  }
 
   /**
    * A workspace's GitHub token from its configured token command (e.g. a GitHub App
-   * installation-token script), cached for tokenCommandTtlSeconds. Null when none is configured or
-   * the command fails — the caller then falls back to the env vars, and a failure is warned once.
-   * The token itself is never logged.
+   * installation-token script), cached for tokenCommandTtlSeconds. Null when none is configured,
+   * in refresh cooldown, or the command fails — the caller then falls back to the env vars, and a
+   * failure is warned once. The token itself is never logged.
    */
   private async commandToken(workspace: string): Promise<string | null> {
     const argv = this.config.github.tokenCommands[workspace];
@@ -70,6 +107,9 @@ export class Watcher {
     const now = this.deps.now();
     const cached = this.commandTokens.get(workspace);
     if (cached && cached.expiresAt > now) return cached.token;
+    const cooldownUntil = this.commandTokenCooldownUntil.get(workspace);
+    if (cooldownUntil !== undefined && now < cooldownUntil) return null;
+    if (cooldownUntil !== undefined) this.commandTokenCooldownUntil.delete(workspace);
     try {
       const token = (await this.deps.runCommand(argv)).trim();
       if (!token || /\s/.test(token)) throw new Error('the command printed no single token');
@@ -142,12 +182,10 @@ export class Watcher {
     } catch (err) {
       console.warn('[watcher] heartbeat failed:', err);
     }
-    if (this.deps.now() < this.pausedUntil) return; // provider rate limit — sit out this tick
     for (const t of tasks) {
-      if (this.deps.now() < this.pausedUntil) return;
-      // Per-task isolation: checkTask handles provider/transition errors itself, but a core
-      // throw (e.g. the task was deleted between listTasks and here) must not abort the
-      // remaining delivering tasks' checks for this tick.
+      // Per-task isolation: checkTask handles provider/transition errors and per-scope rate-limit
+      // pauses itself, and a core throw (e.g. the task was deleted between listTasks and here)
+      // must not abort the remaining delivering tasks' checks for this tick.
       try {
         await this.checkTask(t.key);
       } catch (err) {
@@ -157,7 +195,6 @@ export class Watcher {
     if (!this.config.syncWorkItems) return;
     for (const ws of workspaces) {
       if (!servedSet.has(ws.name) || !ws.adoSync?.enabled) continue;
-      if (this.deps.now() < this.pausedUntil) return;
       await this.syncWorkItems(ws.name, ws.repoPath, ws.adoSync);
     }
   }
@@ -172,6 +209,8 @@ export class Watcher {
       this.warnOnce(key, `[watcher] ${workspace}: the work-item import is enabled but the origin is not on Azure DevOps — skipping it`);
       return;
     }
+    const scope = this.pauseScopeFor(remote);
+    if (this.isScopePaused(scope)) return;
     const cred = resolveCredential(this.deps.env, this.config.azdo.patEnv, workspace, await core.getWorkspacePat(workspace));
     const api = makeAzdoWorkItems({ fetchJson: this.deps.fetchJson, pat: cred.token, apiVersion: this.config.azdo.apiVersion });
     const project = { organization: remote.organization, project: remote.project };
@@ -183,12 +222,14 @@ export class Watcher {
         if (!assignee) throw new Error('could not tell who owns the PAT — set "Assign to" in the workspace settings');
         this.adoIdentity.set(idKey, assignee);
       }
-      const ctx = { core, api, workspace, project, settings, assignee, log: (m: string) => this.deps.console.log(`[watcher] ${workspace}: ${m}`) };
+      let syncedDone = this.adoSyncedDone.get(workspace);
+      if (!syncedDone) { syncedDone = new Map(); this.adoSyncedDone.set(workspace, syncedDone); }
+      const ctx = { core, api, workspace, project, settings, assignee, syncedDone, log: (m: string) => this.deps.console.log(`[watcher] ${workspace}: ${m}`) };
       await syncInbound(ctx);
       await syncOutbound(ctx);
       this.backoffLevel.delete(key);
     } catch (err) {
-      this.noteFailure(key, err, cred, 'work-item sync');
+      this.noteFailure(key, err, cred, 'work-item sync', { scope, workspace });
     }
   }
 
@@ -249,6 +290,8 @@ export class Watcher {
       this.warnOnce(key, `[watcher] ${key}: workspace origin no longer matches its delivery provider (${delivery.provider}) — a human must Mark done or Re-queue`);
       return;
     }
+    const scope = this.pauseScopeFor(remote);
+    if (this.isScopePaused(scope)) return;
 
     const prUrl = delivery.prUrl ?? [...detail.links].reverse().find((l) => l.kind === 'pr')?.url ?? null;
     // Resolve this workspace's credential (its stored PAT set in the board UI, else — on GitHub — its
@@ -274,13 +317,14 @@ export class Watcher {
         postMergeChecks: this.config.postMergeChecks,
       });
     } catch (err) {
-      this.noteFailure(key, err, cred);
+      this.noteFailure(key, err, cred, 'provider check', { scope, workspace: detail.workspace });
       await this.recordCheckFailure(key, err, detail.status, delivery, fence);
       return;
     }
     this.backoffUntil.delete(key);
     this.backoffLevel.delete(key);
     this.warned.delete(key);
+    this.commandTokenEvictedAt.delete(detail.workspace);
 
     let { pr, checks } = result;
     // A closed PR this episode never attributed (no prUrl yet) belongs to an EARLIER delivery
@@ -331,7 +375,7 @@ export class Watcher {
     if (pr?.state === 'open') await this.syncPrBody(key, detail, provider, remote, pr);
     // Approved on the board and green on the approved head: merge it; the next poll sees the merge.
     if (pr?.state === 'open' && !pr.mergeConflict && checks.state === 'passing' && detail.status === 'delivering') {
-      await this.mergePr(key, provider, remote, pr, delivery.approvedHeadSha ?? null, cred);
+      await this.mergePr(key, detail.workspace, provider, remote, pr, delivery.approvedHeadSha ?? null, cred);
     }
 
     // Recording a merge already reconciles completion atomically in core. Never bounce a merged
@@ -438,7 +482,7 @@ export class Watcher {
         : `[watcher] ${key}: a PR for ${branch} already exists — picking it up on the next poll`);
       return opened;
     } catch (err) {
-      this.noteFailure(key, err, cred, 'opening the PR');
+      this.noteFailure(key, err, cred, 'opening the PR', { scope: this.pauseScopeFor(remote), workspace });
       return null;
     }
   }
@@ -478,6 +522,7 @@ export class Watcher {
    */
   private async mergePr(
     key: string,
+    workspace: string,
     provider: DeliveryProviderApi,
     remote: RemoteRef,
     pr: PrObservation,
@@ -498,7 +543,7 @@ export class Watcher {
       if (outcome.merged) this.deps.console.log(`[watcher] ${key}: merged PR ${pr.id} at the approved head ${approvedHeadSha.slice(0, 7)}`);
       else this.warnOnce(`merge:${key}:${outcome.reason}`, `[watcher] ${key}: could not merge PR ${pr.id} (${outcome.reason}) — left for a human`);
     } catch (err) {
-      this.noteFailure(key, err, cred, 'merging the PR');
+      this.noteFailure(key, err, cred, 'merging the PR', { scope: this.pauseScopeFor(remote), workspace });
     }
   }
 
@@ -535,12 +580,23 @@ export class Watcher {
     }
   }
 
-  private noteFailure(key: string, err: unknown, cred?: { envVar: string; base: string }, what = 'provider check'): void {
+  private noteFailure(
+    key: string,
+    err: unknown,
+    cred?: { envVar: string; base: string },
+    what = 'provider check',
+    ctx?: { scope?: string | undefined; workspace?: string | undefined },
+  ): void {
     const { console, now } = this.deps;
     if (err instanceof ProviderHttpError && err.pauseUntilMs !== null) {
-      this.pausedUntil = Math.max(this.pausedUntil, err.pauseUntilMs);
-      console.warn(`[watcher] rate limited — pausing all polling until ${new Date(this.pausedUntil).toISOString()}`);
+      const scope = ctx?.scope ?? 'global';
+      const next = Math.max(this.pausedUntil.get(scope) ?? 0, err.pauseUntilMs);
+      this.pausedUntil.set(scope, next);
+      console.warn(`[watcher] rate limited (${scope}) — pausing polling for this scope until ${new Date(next).toISOString()}`);
       return;
+    }
+    if (ctx?.workspace && err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
+      this.evictCommandToken(ctx.workspace);
     }
     const level = (this.backoffLevel.get(key) ?? 0) + 1;
     this.backoffLevel.set(key, level);

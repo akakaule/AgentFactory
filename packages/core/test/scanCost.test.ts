@@ -3,6 +3,15 @@ import { readFileSync } from 'node:fs';
 import { makeTestDb } from './helpers.js';
 import { createTask } from '../src/ops/createTask.js';
 import { listTasks } from '../src/ops/listTasks.js';
+import { analyticsRows } from '../src/ops/analyticsRows.js';
+import { updateStatus } from '../src/ops/updateStatus.js';
+import { claimNextTask } from '../src/ops/claimNextTask.js';
+import { submitResult } from '../src/ops/submitResult.js';
+import { addComment } from '../src/ops/addComment.js';
+import { addTaskMetrics } from '../src/ops/addTaskMetrics.js';
+import { beginDelivery } from '../src/ops/delivery.js';
+import { getTask } from '../src/ops/getTask.js';
+import { formatReviewRevision } from '../src/aiReview.js';
 import { POST_MERGE_CHECK_PUBLICATION_MS } from '../src/ops/delivery.js';
 import type { DB } from '../src/db.js';
 import { latestAiReviewComments, latestFailureComments, latestFailureNotePairs } from '../src/repo/activity.js';
@@ -16,7 +25,7 @@ describe('getVersion query plan', () => {
     const src = readFileSync(new URL('../src/version.ts', import.meta.url), 'utf8');
     const sql = (/db\.prepare\(\s*`([\s\S]*?)`/.exec(src) ?? [])[1]!;
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join('\n');
-    for (const index of ['idx_task_updated', 'idx_activity_created', 'idx_metric_created', 'idx_attention_first_seen', 'idx_attention_resolved', 'idx_outbox_updated'])
+    for (const index of ['idx_task_updated', 'idx_activity_created', 'idx_metric_created', 'idx_task_visualization_updated', 'idx_attention_first_seen', 'idx_attention_resolved', 'idx_outbox_updated'])
       expect(plan).toContain(index);
   });
 });
@@ -90,5 +99,69 @@ describe('per-task activity lookups', () => {
     expect(seen).toHaveLength(1);
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${seen[0]}`).all(1, 2) as Array<{ detail: string }>).map((r) => r.detail);
     expect(plan.filter((d) => /^SCAN activity\b/.test(d))).toEqual([]);
+  });
+});
+
+describe('batched query counts (no N+1)', () => {
+  function countPrepares<T>(db: DB, fn: (wrapped: DB) => T): { count: number; result: T } {
+    let count = 0;
+    const spy = new Proxy(db, {
+      get: (t, p) => p === 'prepare' ? (sql: string) => { count += 1; return t.prepare(sql); } : Reflect.get(t, p),
+    });
+    return { count, result: fn(spy as DB) };
+  }
+
+  const reviewBody = (submissionId: number) =>
+    `ai-review/v1 — 0 findings (codex)\n\n\`\`\`json\n${JSON.stringify({ reviewer: 'codex', verdict: 'clean', findings: [] })}\n\`\`\`\n\n${formatReviewRevision({ submissionId, headSha: null })}`;
+
+  function seedRichPair(db: DB, i: number) {
+    // 1) An in_review task with metrics, submission, and revision-bound AI review
+    const rev = createTask(db, { title: `Review ${i}`, spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, rev.key, 'queued', 'human');
+    const c1 = claimNextTask(db, { taskKey: rev.key, claimedBy: `worker-r-${i}` });
+    addTaskMetrics(db, rev.key, { model: 'claude-sonnet-4-6', tokensIn: 1000, tokensOut: 200, costUsd: 0.1, role: 'worker', executionId: c1!.executionId });
+    submitResult(db, rev.key, { summary: 'done', executionId: c1!.executionId, revision: { headSha: 'a'.repeat(40), source: 'origin' } });
+    const sub1 = getTask(db, rev.key).submission!;
+    addComment(db, rev.key, { actor: 'agent', body: reviewBody(sub1.id) });
+
+    // 2) A delivering task with metrics, submission, AI review, and delivery row
+    const del = createTask(db, { title: `Deliver ${i}`, spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, del.key, 'queued', 'human');
+    const c2 = claimNextTask(db, { taskKey: del.key, claimedBy: `worker-d-${i}` });
+    addTaskMetrics(db, del.key, { model: 'claude-sonnet-4-6', tokensIn: 1500, tokensOut: 300, costUsd: 0.2, role: 'worker', executionId: c2!.executionId });
+    submitResult(db, del.key, { summary: 'done', executionId: c2!.executionId, revision: { headSha: 'b'.repeat(40), source: 'origin' } });
+    const sub2 = getTask(db, del.key).submission!;
+    addComment(db, del.key, { actor: 'agent', body: reviewBody(sub2.id) });
+    updateStatus(db, del.key, 'delivering', 'human', undefined, null, undefined, undefined, { submissionId: sub2.id });
+    beginDelivery(db, del.key, { provider: 'github', branch: `feature/${del.key}` });
+  }
+
+  it('analyticsRows uses a constant number of SQL queries regardless of task count', () => {
+    const db1 = makeTestDb();
+    seedRichPair(db1, 1);
+    const single = countPrepares(db1, (d) => analyticsRows(d));
+
+    const dbMany = makeTestDb();
+    for (let i = 0; i < 6; i++) seedRichPair(dbMany, i);
+    const many = countPrepares(dbMany, (d) => analyticsRows(d));
+
+    expect(many.result.tasks).toHaveLength(12);
+    expect(many.count).toBe(single.count);
+    expect(many.count).toBeLessThanOrEqual(6);
+  });
+
+  it('listTasks uses a constant number of SQL queries regardless of task count', () => {
+    const db1 = makeTestDb();
+    seedRichPair(db1, 1);
+    const single = countPrepares(db1, (d) => listTasks(d));
+
+    const dbMany = makeTestDb();
+    for (let i = 0; i < 6; i++) seedRichPair(dbMany, i);
+    const many = countPrepares(dbMany, (d) => listTasks(d));
+
+    expect(many.result).toHaveLength(12);
+    expect(many.result.filter((t) => t.status === 'in_review').every((t) => t.aiReview !== null && t.submission !== null)).toBe(true);
+    expect(many.result.filter((t) => t.status === 'delivering').every((t) => t.delivery !== null && t.aiReview !== null)).toBe(true);
+    expect(many.count).toBe(single.count);
   });
 });
