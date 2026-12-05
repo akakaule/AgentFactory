@@ -114,8 +114,8 @@ function latestQueuedByTaskIds(db: DB, ids: number[]): Map<number, { at: string;
 }
 
 /**
- * Intake pending hold — the pending branch of intake's queue gate, without the verdict
- * gate: queued implementation work in an intake-enabled workspace waits for an assessment of its
+ * Intake pending hold, without the verdict gate: queued implementation work in an
+ * intake-enabled workspace waits for an assessment of its
  * CURRENT revision (so a spec written by the description stage is assessed before anyone builds
  * it), for at most `maxHoldMinutes` after it was queued, then fails open. A current or unavailable
  * assessment releases it; the verdict itself stays advisory. A send-back or bounce re-queue keeps
