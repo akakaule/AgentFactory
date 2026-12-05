@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, CI_MODES, COORDINATED_RESTART, ValidationError } from '@agentfactory/core';
 import type { Core } from '../types.js';
@@ -287,6 +288,34 @@ export function agentOpsRoutes(core: Core): Hono {
 
   r.get('/workspaces/:name/git-auth', (c) => {
     const name = c.req.param('name');
+    const p = principalOf(c);
+    if (p.kind !== 'service') {
+      throw new HTTPException(403, { res: Response.json({ message: 'agent ops require a service token' }, { status: 403 }) });
+    }
+    if (!p.supervisor) {
+      // Plain service tokens (workers) may only read git-auth for a workspace in which they
+      // prove ownership of a live, running implementation claim via its unguessable executionId
+      // capability (GET /tasks/:key/execution is supervisor-gated, so workers cannot forge it).
+      const taskKey = (c.req.header('x-agentfactory-task-key') ?? c.req.query('taskKey'))?.trim();
+      const executionId = (c.req.header('x-agentfactory-execution-id') ?? c.req.query('executionId'))?.trim();
+      const deny = () => new HTTPException(403, {
+        res: Response.json({ message: 'git-auth requires a supervisor token or an active implementation claim (taskKey + executionId) in this workspace' }, { status: 403 }),
+      });
+      if (!taskKey || !executionId) throw deny();
+      let task: ReturnType<Core['getTask']>;
+      try {
+        task = core.getTask(taskKey);
+      } catch {
+        throw deny();
+      }
+      if (task.workspace !== name || task.status !== 'in_progress' || task.stage !== 'implementation') {
+        throw deny();
+      }
+      const current = agentCore.getCurrentExecution(taskKey) as { id?: string; state?: string } | null;
+      if (!current || current.id !== executionId || current.state !== 'running') {
+        throw deny();
+      }
+    }
     audit(c, 'git-auth', name);
     return c.json(core.resolveGitAuth(name)); // GitAuth | null
   });

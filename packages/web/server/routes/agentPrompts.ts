@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { validated } from '../validate.js';
+import { rejectService } from '../auth.js';
 import type { Core } from '../types.js';
 import { agentPromptsBody } from '../schemas.js';
 
@@ -12,7 +13,7 @@ export function agentPromptRoutes(core: Core) {
 
   // PUT merges the posted keys into the global set (a blank value clears that key); unknown keys are
   // ignored by core. Returns the resulting set.
-  r.put('/', validated('json', agentPromptsBody), (c) => c.json(core.setGlobalPrompts(c.req.valid('json'))));
+  r.put('/', rejectService, validated('json', agentPromptsBody), (c) => c.json(core.setGlobalPrompts(c.req.valid('json'))));
 
   return r;
 }

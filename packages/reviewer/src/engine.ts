@@ -1,4 +1,4 @@
-import { codexOtelOverride, resolveAgyCommand, type AgyRunnerConfig, type OtelConfig, type OtelSession } from '@agentfactory/core';
+import { codexOtelOverride, resolveAgyCommand, resolveNpmCmdShim, type AgyRunnerConfig, type OtelConfig, type OtelSession, type ResolvedCommand } from '@agentfactory/core';
 import type { ReviewEngine, ReasoningEffort } from './config.js';
 
 /**
@@ -34,22 +34,30 @@ export interface ResolveEngineOpts {
   env: NodeJS.ProcessEnv;
   /** Returns the first resolved path for a command, or null if unresolved. */
   lookup: (name: string) => string | null;
-  /** Antigravity's default Windows install is not on PATH; checked when the lookup misses. */
+  /** Checked when resolving Antigravity's default Windows install or Windows `.cmd` npm shims. */
   fileExists?: ((path: string) => boolean) | undefined;
+  readFile?: ((path: string) => string) | undefined;
 }
 
 /**
  * Resolve a review engine's command. `AGENTFACTORY_{CODEX,CLAUDE}_BIN` overrides everything;
- * else use the PATH lookup; else fall back to the platform's default shim name.
+ * else use the PATH lookup; else fall back to the platform's default shim name. On Windows,
+ * `.cmd` npm shims (`claude.cmd`, `codex.cmd`) are resolved directly to `node <entry.js>` so
+ * `cmd.exe` is avoided whenever possible.
  */
-export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup, fileExists }: ResolveEngineOpts): string {
+export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup, fileExists, readFile }: ResolveEngineOpts): ResolvedCommand {
   // agy: AGENTFACTORY_AGY_BIN, else PATH `agy`, else %LOCALAPPDATA%/agy/bin/agy.exe (throws when absent)
-  if (engine === 'antigravity') return resolveAgyCommand({ platform, env, lookup, fileExists: fileExists ?? (() => false) });
-  const override = env[OVERRIDE_ENV[engine]];
-  if (override && override.trim().length > 0) return override;
-  const found = lookup(engine);
-  if (found) return found;
-  return platform === 'win32' ? `${engine}.cmd` : engine;
+  if (engine === 'antigravity') return { command: resolveAgyCommand({ platform, env, lookup, fileExists: fileExists ?? (() => false) }), args: [] };
+  const override = env[OVERRIDE_ENV[engine]]?.trim();
+  const found = override || lookup(engine) || (platform === 'win32' ? `${engine}.cmd` : engine);
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
+    const direct = resolveNpmCmdShim(found, {
+      ...(fileExists ? { fileExists } : {}),
+      ...(readFile ? { readFile } : {}),
+    });
+    if (direct) return direct;
+  }
+  return { command: found, args: [] };
 }
 
 export interface EngineArgsOpts {

@@ -38,7 +38,8 @@ export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } fr
 export { isPrFeedbackMarker, parsePrFeedbackComment, buildPrFeedbackComment, isFeedbackEvalMarker, parseFeedbackEvalComment, buildFeedbackEvalComment, FEEDBACK_DISPOSITIONS, type FeedbackDisposition, type ParsedPrFeedback, type ParsedFeedbackEval } from './prFeedback.js';
 export { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 export { applyFeedbackFix } from './ops/applyFeedbackFix.js';
-export { resolveGitAuth, gitAuthConfigPairs, bareHttpUrl, type GitAuth } from './gitAuth.js';
+export { resolveGitAuth, gitAuthConfigPairs, gitAuthEnv, bareHttpUrl, type GitAuth, type GitAuthScope } from './gitAuth.js';
+export { resolveNpmCmdShim, winQuote, winQuoteCommand, buildCmdExeArgs, type ResolvedCommand } from './winSpawn.js';
 export { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
 export { AGENT_PROMPT_KEYS, getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt, getWorkspacePromptOverrides, isAgentPromptKey, type AgentPromptKey, type AgentPrompts } from './agentPrompts.js';
 export { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, awaitingPostMergeChecks, POST_MERGE_CHECK_PUBLICATION_MS, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
@@ -168,7 +169,7 @@ import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
 import { nowIso } from './time.js';
 import type { ExpectedRevision, SubmissionSummary } from './types.js';
-import type { GitAuth } from './gitAuth.js';
+import type { GitAuth, GitAuthScope } from './gitAuth.js';
 import type { Status, Actor, CreateTaskInput, UpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
 
 export interface CoreOptions {
@@ -231,7 +232,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     getWorkspace: (name: string) => getWorkspace(db, name),
     /** The git auth (http.extraheader against a bare origin) for a workspace, or null — used by
      *  the dispatcher (worker git env) and the MCP submit-verify. Resolves DB PAT → env → null. */
-    resolveGitAuth: (workspace: string) => resolveGitAuth(db, workspace, { env: process.env, resolveOrigin }),
+    resolveGitAuth: (workspace: string, _scope?: GitAuthScope) => resolveGitAuth(db, workspace, { env: process.env, resolveOrigin }),
     /** The raw stored PAT for a workspace, or null (watcher REST credential). Secret — never serialize. */
     getWorkspacePat: (workspace: string) => getWorkspacePat(db, workspace),
     /** Global default agent system prompts (app_kv) and the effective (override → global) resolver. */

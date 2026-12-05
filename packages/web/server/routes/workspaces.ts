@@ -62,10 +62,10 @@ export function workspaceRoutes(core: Core, opts: {
 
   r.get('/', async (c) => c.json(await Promise.all(core.listWorkspaces().map(view))));
 
-  r.post('/', validated('json', workspaceBody), async (c) => c.json(await view(core.createWorkspace(c.req.valid('json'))), 201));
+  r.post('/', rejectService, validated('json', workspaceBody), async (c) => c.json(await view(core.createWorkspace(c.req.valid('json'))), 201));
 
   // PATCH the editable fields of an existing workspace (discipline, PAT, prompts, ADO import).
-  r.patch('/:name', validated('json', workspaceUpdateBody), async (c) => {
+  r.patch('/:name', rejectService, validated('json', workspaceUpdateBody), async (c) => {
     const name = c.req.param('name');
     const body = c.req.valid('json');
     const previous = core.listWorkspaces().find((w) => w.name === name);

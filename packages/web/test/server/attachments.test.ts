@@ -29,6 +29,7 @@ describe('attachments over HTTP', () => {
     expect(bin.status).toBe(200);
     expect(bin.headers.get('content-type')).toBe('image/png');
     expect(bin.headers.get('cache-control')).toContain('immutable');
+    expect(bin.headers.get('x-content-type-options')).toBe('nosniff');
     const body = new Uint8Array(await bin.arrayBuffer());
     expect(Buffer.from(body).equals(Buffer.from(PNG_BYTES))).toBe(true);
   });

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { NotFoundError, ValidationError } from './errors.js';
-import { gitAuthConfigPairs, type GitAuth } from './gitAuth.js';
+import { gitAuthEnv, type GitAuth } from './gitAuth.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -98,18 +98,6 @@ export async function resolveBaseRef(repoPath: string): Promise<string> {
  * against itself and report a clean review. Qualifying makes such a ref a (non-existent) branch
  * name, so the fetch fails loudly rather than reviewing the wrong thing.
  */
-function gitAuthEnv(auth: GitAuth | null | undefined): Record<string, string> {
-  if (!auth) return {};
-  const pairs: Array<[string, string]> = [[auth.configKey, ''], ...gitAuthConfigPairs(auth)];
-  const base = Number(process.env['GIT_CONFIG_COUNT'] ?? '0') || 0;
-  const out: Record<string, string> = { GIT_CONFIG_COUNT: String(base + pairs.length) };
-  pairs.forEach(([k, v], i) => {
-    out[`GIT_CONFIG_KEY_${base + i}`] = k;
-    out[`GIT_CONFIG_VALUE_${base + i}`] = v;
-  });
-  return out;
-}
-
 export async function fetchRemoteRef(repoPath: string, ref: string, opts: { timeoutMs?: number; auth?: GitAuth | null } = {}): Promise<void> {
   if (!SAFE_REF.test(ref)) throw new ValidationError(`invalid branch ref: ${ref}`);
   if (!existsSync(repoPath)) throw new GitError(`repository path does not exist: ${repoPath}`);
@@ -117,7 +105,7 @@ export async function fetchRemoteRef(repoPath: string, ref: string, opts: { time
   // A network call on the reviewer's tick and the board's diff route: it never waits on a credential
   // prompt and gives up on a hung origin, so one stalled remote can't freeze reviewing or a request.
   const r = await runGit(repoPath, ['fetch', '--quiet', 'origin', `+${src}:refs/remotes/origin/${ref}`],
-    { timeoutMs: opts.timeoutMs ?? FETCH_TIMEOUT_MS, env: { ...NON_INTERACTIVE_ENV, ...gitAuthEnv(opts.auth) } });
+    { timeoutMs: opts.timeoutMs ?? FETCH_TIMEOUT_MS, env: { ...NON_INTERACTIVE_ENV, ...(opts.auth ? gitAuthEnv(opts.auth, process.env) : {}) } });
   if (r.timedOut) throw new GitError(`git fetch timed out for origin ${ref}`);
   if (!r.ok) throw new GitError(`git fetch failed for origin ${ref}`);
 }
@@ -158,11 +146,11 @@ export interface RemoteHead { headSha: string | null; error: string | null; }
 export async function remoteBranchHead(repoPath: string, branch: string, auth: { remoteUrl: string; configKey: string; configValue: string } | null = null, opts: { timeoutMs?: number } = {}): Promise<RemoteHead> {
   if (!SAFE_REF.test(branch)) return { headSha: null, error: `branch ref is not checkable: ${branch}` };
   if (!existsSync(repoPath)) return { headSha: null, error: `repository path does not exist: ${repoPath}` };
-  const authArgs = auth ? ['-c', `${auth.configKey}=`, '-c', `${auth.configKey}=${auth.configValue}`] : [];
+  const env = auth ? { ...NON_INTERACTIVE_ENV, ...gitAuthEnv(auth, process.env) } : NON_INTERACTIVE_ENV;
   let r: { ok: boolean; stdout: string; timedOut?: boolean };
   try {
-    r = await runGit(repoPath, [...authArgs, 'ls-remote', '--heads', '--end-of-options', auth ? auth.remoteUrl : 'origin', `refs/heads/${branch}`],
-      { timeoutMs: opts.timeoutMs ?? REMOTE_HEAD_TIMEOUT_MS, env: NON_INTERACTIVE_ENV });
+    r = await runGit(repoPath, ['ls-remote', '--heads', '--end-of-options', auth ? auth.remoteUrl : 'origin', `refs/heads/${branch}`],
+      { timeoutMs: opts.timeoutMs ?? REMOTE_HEAD_TIMEOUT_MS, env });
   } catch (err) {
     return { headSha: null, error: (err as Error).message };
   }

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Socket, type AddressInfo } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 import { remoteBranchHead, revisionDiff } from '../src/git.js';
 
 // A throwaway clone with a local bare origin — no network, no user repository.
@@ -50,6 +51,27 @@ describe('remoteBranchHead', () => {
     git(root, 'init', lonely);
     expect(await remoteBranchHead(lonely, 'feature/x')).toMatchObject({ headSha: null, error: 'origin unreachable' });
     expect(await remoteBranchHead(clone, '--upload-pack=evil')).toMatchObject({ headSha: null });
+  });
+  it('passes auth extraheader via GIT_CONFIG_* env vars (actually sent on HTTP request, without -c argv)', async () => {
+    let seenAuth: string | undefined;
+    const server = createHttpServer((req, res) => {
+      seenAuth = req.headers['authorization'];
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/r.git`;
+    try {
+      await remoteBranchHead(clone, 'feature/x', {
+        remoteUrl: url,
+        configKey: `http.${url}.extraheader`,
+        configValue: 'Authorization: Basic dGVzdDpzZWNyZXQ=',
+      }, { timeoutMs: 5000 });
+      expect(seenAuth).toBe('Basic dGVzdDpzZWNyZXQ=');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });
 

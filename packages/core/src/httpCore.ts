@@ -174,7 +174,14 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     recordSupervisorHeartbeat: async (input) => { await req('POST', '/api/agent/supervisors/heartbeat', input); },
     resolveAgentPrompt: async (key, workspace) =>
       ((await req('GET', `/api/agent/prompts/${enc(key)}?workspace=${enc(workspace)}`)) as { prompt: string }).prompt,
-    resolveGitAuth: async (workspace) => (await req('GET', `/api/agent/workspaces/${enc(workspace)}/git-auth`)) as never,
+    resolveGitAuth: async (workspace, scope) => {
+      const headers: Record<string, string> = {};
+      const taskKey = scope?.taskKey;
+      const executionId = scope?.executionId ?? (taskKey ? executions.get(taskKey) : undefined);
+      if (taskKey) headers['x-agentfactory-task-key'] = taskKey;
+      if (executionId) headers['x-agentfactory-execution-id'] = executionId;
+      return (await req('GET', `/api/agent/workspaces/${enc(workspace)}/git-auth`, undefined, headers)) as never;
+    },
     getEngineSettings: async () => (await req('GET', '/api/agent/engines')) as never,
     getAgentModels: async () => (await req('GET', '/api/agent/agent-models')) as never,
     reportAgentModelDefaults: async (report) => { await req('POST', '/api/agent/agent-models/defaults', report); },

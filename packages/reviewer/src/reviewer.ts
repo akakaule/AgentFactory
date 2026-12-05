@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
-import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ReviewRevision, AgentModels, ModelProfile } from '@agentfactory/core';
+import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ReviewRevision, AgentModels, ModelProfile, ResolvedCommand } from '@agentfactory/core';
 import { formatReviewRevision, claudeOtelEnv, resolveHost, type AgentRole, type OtelSession } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
@@ -55,9 +55,28 @@ interface ReviewSession {
   /** visualize sessions only: the vizAttempts budget key, pinned at spawn so a result submitted
    *  mid-session cannot shift it. */
   vizKey?: string | undefined;
+  /** Temporary Antigravity runner config file deleted on reap/stop. */
+  agyConfigPath?: string | undefined;
   /** Resolves once the reservation's 'running' transition settles; reap awaits it so a fast exit
    *  cannot race ahead and get overwritten by a late 'running' update. */
   marked?: Promise<void> | undefined;
+}
+
+const REVIEW_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|AGENTFACTORY_SUPERVISOR_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
+
+/** Strip board tokens, host PATs, and managed git credentials from spawned review child env. */
+export function sanitizeReviewEnv(
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  board?: { tokenEnv?: string | undefined } | undefined,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...(baseEnv ?? {}) };
+  const tokenEnv = board?.tokenEnv?.toUpperCase();
+  for (const key of Object.keys(out)) {
+    if (REVIEW_STRIP_ENV.test(key) || (tokenEnv !== undefined && key.toUpperCase() === tokenEnv)) {
+      delete out[key];
+    }
+  }
+  return out;
 }
 
 const LOG_TAIL_CHARS = 4000;
@@ -85,7 +104,7 @@ export class Reviewer {
    *  budget, and there is no skip-set for clearRestarted's failure-null forgiveness to resurrect. */
   /** Visualization retries are durable; this cache only supports the local diagnostic log. */
   private readonly vizAttempts = new Map<string, number>();
-  private readonly engineCommands = new Map<ReviewEngine, string>(); // cached resolutions
+  private readonly engineCommands = new Map<ReviewEngine, ResolvedCommand>(); // cached resolutions
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false; // re-entrancy guard (same shape as the watcher's)
   private stopping = false;
@@ -118,6 +137,9 @@ export class Reviewer {
     }
     for (const session of this.running.values()) {
       this.deps.terminateProcessTree(session.child, 'SIGTERM');
+      if (session.agyConfigPath) {
+        try { this.deps.clearOutput(session.agyConfigPath); } catch { /* best-effort */ }
+      }
     }
   }
 
@@ -479,10 +501,11 @@ export class Reviewer {
     }
   }
 
-  private resolveCommand(engine: ReviewEngine): string {
+  private resolveCommand(engine: ReviewEngine): ResolvedCommand {
     let cmd = this.engineCommands.get(engine);
     if (cmd === undefined) {
-      cmd = this.deps.resolveEngine(engine);
+      const resolved = this.deps.resolveEngine(engine);
+      cmd = typeof resolved === 'string' ? { command: resolved, args: [] } : resolved;
       this.engineCommands.set(engine, cmd);
     }
     return cmd;
@@ -792,30 +815,39 @@ export class Reviewer {
     const { workspace, key, stage, mode, attempt, maxAttempts, reservationId, executionId, engine, model, prompt, label, fileBase, vizKey } = opts;
     const outputFile = engine === 'codex' || engine === 'antigravity' ? `${fileBase}.out` : null;
     if (outputFile) this.deps.clearOutput(outputFile);
-    const command = this.resolveCommand(engine);
+    const resolved = this.resolveCommand(engine);
     const logWriter = this.deps.openLog(`${fileBase}.log`);
     const otelSession: OtelSession = { taskKey: key, workspace, worker: label, role: OTEL_ROLE[mode] };
-    let spawnCommand = command;
+    let spawnCommand = resolved.command;
     let args: string[];
+    let agyConfigPath: string | undefined;
     if (engine === 'antigravity') {
       if (!this.deps.agyRunner || !this.deps.writeFile) throw new Error('Antigravity is not wired into this reviewer (agyRunner/writeFile)');
-      const configPath = `${fileBase}.agy.json`;
-      this.deps.writeFile(configPath, JSON.stringify(buildAgyReviewConfig({
-        agy: command, cwd: this.deps.logDir, outputFile: outputFile!, model, reasoningEffort: opts.reasoningEffort,
+      agyConfigPath = `${fileBase}.agy.json`;
+      this.deps.writeFile(agyConfigPath, JSON.stringify(buildAgyReviewConfig({
+        agy: resolved.command, cwd: this.deps.logDir, outputFile: outputFile!, model, reasoningEffort: opts.reasoningEffort,
       }), null, 2));
       spawnCommand = this.deps.agyRunner.command;
-      args = [...this.deps.agyRunner.args, '--config', configPath];
-    } else args = buildEngineArgs({
+      args = [...this.deps.agyRunner.args, '--config', agyConfigPath];
+    } else args = [...resolved.args, ...buildEngineArgs({
       engine,
       model,
       reasoningEffort: opts.reasoningEffort,
       outputFile: outputFile ?? '',
       otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
-    });
-    const env: NodeJS.ProcessEnv = { ...(this.deps.baseEnv ?? {}) };
+    })];
+    const env: NodeJS.ProcessEnv = sanitizeReviewEnv(this.deps.baseEnv, this.config.board);
     if (this.config.otel) this.applyOtel(env, engine, otelSession);
 
-    const child = this.deps.spawn({ command: spawnCommand, args, cwd: this.deps.logDir, env, stdin: prompt });
+    let child: SpawnedChild;
+    try {
+      child = this.deps.spawn({ command: spawnCommand, args, cwd: this.deps.logDir, env, stdin: prompt });
+    } catch (err) {
+      if (agyConfigPath) {
+        try { this.deps.clearOutput(agyConfigPath); } catch { /* best-effort */ }
+      }
+      throw err;
+    }
     const session: ReviewSession = {
       bound: opts.round?.bound ?? opts.bound,
       label,
@@ -838,6 +870,7 @@ export class Reviewer {
       timedOut: false,
       round: opts.round,
       vizKey,
+      ...(agyConfigPath ? { agyConfigPath } : {}),
     };
     this.running.set(label, session);
     session.marked = Promise.resolve(this.deps.core.settleRetry(reservationId, { state: 'running' })).then(() => {}, (err: unknown) => {
@@ -912,6 +945,9 @@ export class Reviewer {
       await session.marked;
       await this.reapSettled(session, code);
     } finally {
+      if (session.agyConfigPath) {
+        try { this.deps.clearOutput(session.agyConfigPath); } catch { /* best-effort */ }
+      }
       this.running.delete(session.label);
     }
   }

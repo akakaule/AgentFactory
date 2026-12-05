@@ -140,6 +140,8 @@ export interface DepsOverrides {
   console?: FakeConsole;
   spawn?: SpawnFn;
   writeMcp?: (path: string, contents: string) => void;
+  removeFile?: (path: string) => void;
+  baseEnv?: NodeJS.ProcessEnv;
   uuid?: () => string;
   findTranscript?: (cwd: string, sessionId: string) => string | null;
   tailFile?: (path: string, offset: number) => { chunk: string; offset: number } | null;
@@ -156,9 +158,10 @@ export function makeDeps(core: Core, spawn: SpawnFn, overrides: DepsOverrides = 
     mcp: { command: 'node', args: ['/abs/mcp/dist/index.js'] },
     openLog: () => noopLog(),
     writeMcp: overrides.writeMcp ?? (() => {}),
+    removeFile: overrides.removeFile,
     logDir: '/logs',
     now: overrides.now ?? (() => 0),
-    baseEnv: {},
+    baseEnv: overrides.baseEnv ?? {},
     console: overrides.console,
     // transcript capture: off by default (no file) so existing tests are unaffected
     // default mirrors the pre-tree behavior so kill assertions on the fake child keep working

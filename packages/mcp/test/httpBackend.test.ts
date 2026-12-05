@@ -122,6 +122,20 @@ describe('MCP over createHttpCore (remote-worker wiring)', () => {
     expect(core.getTask(t.key).status).toBe('in_review');
   });
 
+  it('implementation submit_result over HTTP uses the live claim fence to resolve git-auth with a plain worker token', async () => {
+    const { client, core } = await makeHttpBackedClient({ workerLabel: 'remote-impl' });
+    const t = core.createTask({ title: 'Impl over HTTP', spec: 'S', acceptanceCriteria: 'A', stage: 'implementation' });
+    core.updateStatus(t.key, 'queued', 'human');
+    await client.callTool({ name: 'get_next_task', arguments: {} });
+
+    const res = (await client.callTool({
+      name: 'submit_result',
+      arguments: { key: t.key, summary: 'implemented', links: [] },
+    })) as { isError?: boolean };
+    expect(res.isError).toBeFalsy();
+    expect(core.getTask(t.key).status).toBe('in_review');
+  });
+
   it('typed core errors survive the HTTP hop into tool errors', async () => {
     const { client } = await makeHttpBackedClient();
     const res = await client.callTool({ name: 'get_task', arguments: { key: 'AF-9999' } });
