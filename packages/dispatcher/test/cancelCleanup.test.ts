@@ -66,6 +66,19 @@ describe('cancelled task checkout cleanup', () => {
     expect(cleanupNotes(core, key)).toEqual([]);
   });
 
+  it('cleans a cancelled task that was archived before the dispatcher got to it', async () => {
+    const core = makeCore();
+    const { key, branch } = seedCancelled(core, 'ws', 'Cancelled then archived');
+    core.archiveTask(key);
+    const cleanup = fakeCleanup(REMOVED);
+    const d = new Dispatcher(makeConfig(), makeDeps(core, makeFakeSpawn().spawn, { console: makeFakeConsole(), cleanupCheckout: cleanup.fn }));
+
+    await d.tick();
+    await d.tick();
+    expect(cleanup.calls).toEqual([{ repoPath: '/repo/ws', key, branch }]);
+    expect(cleanupNotes(core, key)).toHaveLength(1);
+  });
+
   it('cleans this machine\'s clone when the workspace has a path override', async () => {
     const core = makeCore();
     const { key, branch } = seedCancelled(core, 'ws', 'Remote clone');

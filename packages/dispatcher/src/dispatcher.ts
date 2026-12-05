@@ -531,7 +531,12 @@ export class Dispatcher {
     if (!cleanup || !this.config.cleanupCancelled) return;
     let cancelled: Task[];
     try {
-      cancelled = await this.deps.core.listTasks({ status: 'cancelled' });
+      // A listing hides archived tasks unless asked, and archiving is the usual next step after
+      // a cancel — it can come before this tick does.
+      cancelled = [
+        ...(await this.deps.core.listTasks({ status: 'cancelled' })),
+        ...(await this.deps.core.listTasks({ status: 'cancelled', archived: true })),
+      ];
     } catch (err) {
       this.console.warn(`[dispatcher] could not list cancelled tasks for cleanup: ${(err as Error).message}`);
       return;

@@ -188,7 +188,7 @@ prompt it cannot answer.
   interactive `/work-task` claims — the in-memory reap above only covers a child still running.
   A dispatcher-labelled orphan keeps its attempt budget; a foreign claim just returns to the queue.
 - **Cleans up cancelled tasks**: each tick it removes the worktree and local branch of every
-  cancelled task in the workspaces it serves, on this machine's clone (`repoPathOverrides` apply).
+  cancelled task (archived ones too) in the workspaces it serves, on this machine's clone (`repoPathOverrides` apply).
   A task whose worker is still running is cleaned once that worker is gone. The work is discarded
   whether or not it was committed or pushed; what was removed, with the deleted branch's last
   commit id, is noted on the task. Origin is never contacted, so a pushed branch and its PR stay,

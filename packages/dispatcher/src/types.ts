@@ -20,7 +20,7 @@ type Awaitable<T> = T | Promise<T>;
  * OR a fake — and documents exactly which ops the supervisor touches.
  */
 export interface DispatcherCore {
-  listTasks(opts: { status?: Status | undefined; workspace?: string | undefined }): Awaitable<Task[]>;
+  listTasks(opts: { status?: Status | undefined; workspace?: string | undefined; archived?: boolean | undefined }): Awaitable<Task[]>;
   getTask(key: string): Awaitable<TaskDetail>;
   listWorkspaces(): Awaitable<Workspace[]>;
   // git auth for the worker's push/fetch: the workspace's stored PAT (or env fallback) shaped as
