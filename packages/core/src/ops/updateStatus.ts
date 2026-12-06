@@ -2,7 +2,9 @@ import type { DB } from '../db.js';
 import type { TaskDetail, Status, Actor, ExpectedRevision } from '../types.js';
 import { transaction } from '../transaction.js';
 import { assertTransition } from '../transitions.js';
-import { findRowByKey, toDetail, setStatus, type TaskRow } from '../repo/tasks.js';
+import { findRowByKey, intakeForTask, toDetail, setStatus, type TaskRow } from '../repo/tasks.js';
+import { intakeQueueGate } from '../intake.js';
+import { getIntakeSettings } from './intakeSettings.js';
 import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { NotFoundError, InvalidTransitionError, ValidationError } from '../errors.js';
@@ -33,6 +35,9 @@ export function updateStatusWithinTransaction(db: DB, key: string, status: Statu
     // An agent cancelling work that has not begun acts on a task it does not own, so no execution
     // fence applies (a worker's own fence names its claimed task); the task must be untouched instead.
     if (actor === 'agent' && status === 'cancelled') assertAgentCancellable(db, row, note);
+    // Queueing a backlog task is the same kind of move: nobody has claimed it, so there is no
+    // execution to prove. The queue gate and a stated reason stand in for the fence.
+    else if (actor === 'agent' && status === 'queued' && row.status === 'backlog') assertAgentQueueable(db, row, note);
     else if (actor === 'agent') assertExecutionOwnership(db, row.id, key, executionId, { requireRunning: true });
     // archived tasks are immutable for state — without this, done → queued would reopen
     // a task the board no longer shows
@@ -130,4 +135,21 @@ function assertAgentCancellable(db: DB, row: TaskRow, note: string | undefined):
     || db.prepare("SELECT 1 FROM activity WHERE task_id = ? AND type = 'status_change' AND to_status = 'in_progress' LIMIT 1").get(row.id) !== undefined;
   if (begun) throw new InvalidTransitionError(`${row.key} has already begun (${row.status}) — only a human can cancel it`);
   if (!note?.trim()) throw new ValidationError('an agent cancelling a task must give a reason');
+}
+
+/**
+ * An agent may queue a backlog task when Task Intelligence allows it outright. A flagged task is
+ * refused in both gate modes: 'block' refuses everyone, and the 'acknowledge' override is a
+ * human's call, so an agent cannot give it. The agent must say why it queues the task (typically
+ * who asked), since that note is the only trace of the decision on the board.
+ */
+function assertAgentQueueable(db: DB, row: TaskRow, note: string | undefined): void {
+  if (!note?.trim()) throw new ValidationError('an agent queueing a task must give a reason');
+  if (row.kind !== 'code') return; // a pr-review task is refused below, like any attempt to queue one
+  const gate = intakeQueueGate(intakeForTask(db, row), getIntakeSettings(db), row.workspace_name);
+  if (gate.action === 'allow') return;
+  const reasons = gate.reasons.map((r) => r.message).join('; ');
+  throw new InvalidTransitionError(gate.action === 'block'
+    ? `Task Intelligence blocks queueing: ${reasons}`
+    : `queueing ${row.key} needs a human's acknowledgment: ${reasons}`);
 }

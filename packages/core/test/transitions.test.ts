@@ -3,6 +3,7 @@ import { isValidTransition } from '../src/transitions.js';
 
 const VALID: [string, string, string][] = [
   ['backlog','queued','human'], ['queued','in_progress','agent'],
+  ['backlog','queued','agent'], // an agent starts a backlog task (gated and reasoned in updateStatus)
   ['in_progress','in_review','agent'], ['in_progress','blocked','agent'],
   ['in_progress','queued','human'], // release a stranded claim
   ['blocked','in_progress','agent'], ['blocked','queued','human'],
