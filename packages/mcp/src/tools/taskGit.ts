@@ -75,24 +75,36 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
         env['GIT_CONFIG_COUNT'] = String(n + pairs.length);
         pairs.forEach(([key, value], i) => { env[`GIT_CONFIG_KEY_${n + i}`] = key; env[`GIT_CONFIG_VALUE_${n + i}`] = value; });
       }
+      const redact = (detail: string) => detail.replace(/https?:\/\/[^\s/@]+@/g, 'https://[redacted]@')
+        .replaceAll(auth?.configValue ?? '\0', '[redacted]').slice(-4000);
+      // Fetch/merge may take time. Recheck ownership before every following operation.
+      const recheckClaim = async () => {
+        const current = await core.getTask(task.key);
+        if (current.status !== 'in_progress' || current.stage !== 'implementation' || current.claimedBy !== task.claimedBy ||
+            current.claimedAt !== task.claimedAt || current.branch !== branch || current.workspace !== task.workspace)
+          throw new Error('Task claim changed during Git operation.');
+      };
+      // The broker performs Git bookkeeping only; repository hook scripts belong in
+      // the worker's verification command, where the worker's sandbox still applies.
+      const run = (cwd: string, args: string[]) => exec('git', ['-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`, ...args],
+        { cwd, env, windowsHide: true, encoding: 'utf8', timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
       const git = async (cwd: string, args: string[]): Promise<string> => {
         try {
-          // Fetch/merge may take time. Recheck ownership before every following operation.
-          const current = await core.getTask(task.key);
-          if (current.status !== 'in_progress' || current.stage !== 'implementation' || current.claimedBy !== task.claimedBy ||
-              current.claimedAt !== task.claimedAt || current.branch !== branch || current.workspace !== task.workspace)
-            throw new Error('Task claim changed during Git operation.');
-          // The broker performs Git bookkeeping only; repository hook scripts belong in
-          // the worker's verification command, where the worker's sandbox still applies.
-          const { stdout } = await exec('git', ['-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`, ...args],
-            { cwd, env, windowsHide: true, encoding: 'utf8', timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
-          return stdout.trimEnd();
+          await recheckClaim();
+          return (await run(cwd, args)).stdout.trimEnd();
         } catch (err) {
-          const detail = (err as { stderr?: string }).stderr || (err instanceof Error ? err.message : 'Git could not run.');
           // Never return credential-bearing URLs or managed headers to the worker transcript.
-          throw new Error(detail.replace(/https?:\/\/[^\s/@]+@/g, 'https://[redacted]@')
-            .replaceAll(auth?.configValue ?? '\0', '[redacted]').slice(-4000));
+          throw new Error(redact(failureDetail(err)));
         }
+      };
+      /** A `diff --check` run: only leftover conflict markers fail it; whitespace findings never do. */
+      const gitCheck = async (cwd: string, args: string[]): Promise<void> => {
+        try { await recheckClaim(); } catch (err) { throw new Error(redact(failureDetail(err))); }
+        let ending: CheckEnding | null = null;
+        try { await run(cwd, args); } catch (err) { ending = err as CheckEnding; }
+        const verdict = classifyDiffCheck(ending);
+        if (verdict.status === 'failed') throw new Error(redact(verdict.detail));
+        if (verdict.status === 'markers') throw new Error(redact(formatLeftoverMarkers(verdict.locations)));
       };
       const hasRef = async (ref: string) => {
         try { await git(repo, ['show-ref', '--verify', '--quiet', ref]); return true; } catch { return false; }
@@ -196,10 +208,10 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
           if (!merging) throw new Error('No merge is in progress; inspect status before continuing.');
           if (!message) throw new Error('A merge commit message is required.');
           // diff --check rejects leftover conflict markers before staging resolutions.
-          await git(worktree, ['diff', '--check']);
+          await gitCheck(worktree, ['diff', '--check']);
           await git(worktree, ['add', '--all', '--', '.']);
           if ((await conflicts()).length) throw new Error('Unresolved merge entries remain.');
-          await git(worktree, ['diff', '--cached', '--check']);
+          await gitCheck(worktree, ['diff', '--cached', '--check']);
           await git(worktree, ['commit', '-m', message]);
           result = { mergeState: 'merged', targetSha: merging };
         } else if (action === 'abort_merge') {
@@ -256,6 +268,38 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
     }
     finally { busy = false; }
   });
+}
+
+const failureDetail = (err: unknown): string =>
+  (err as { stderr?: string }).stderr || (err instanceof Error ? err.message : 'Git could not run.');
+
+/** How a `git diff --check` process ended when it did not exit 0 (Node's execFile error). */
+export type CheckEnding = Error & { code?: number | string | null; signal?: string | null; killed?: boolean; stdout?: string; stderr?: string };
+export type CheckVerdict = { status: 'pass' } | { status: 'markers'; locations: string[] } | { status: 'failed'; detail: string };
+
+const FINDING = /^(.*):(\d+): (.*)$/;
+const MARKER_LIST_CAP = 20;
+
+/**
+ * Read a `diff --check` ending. Git reports findings with exit code 2 and one `<path>:<line>: <message>`
+ * line each (content echoes start with `+`). Output counts as findings only when the command ran to
+ * completion with exit 2 and printed at least one finding line; any other ending (another exit code, a
+ * signal or timeout, the output cap, a spawn error) is a command failure, since its output may be incomplete.
+ */
+export function classifyDiffCheck(ending: CheckEnding | null): CheckVerdict {
+  if (!ending) return { status: 'pass' };
+  const findings = ending.code === 2 && !ending.signal && !ending.killed
+    ? (ending.stdout ?? '').split(/\r?\n/).filter(line => !line.startsWith('+')).map(line => line.match(FINDING)).filter(m => m !== null)
+    : [];
+  if (!findings.length) return { status: 'failed', detail: failureDetail(ending) };
+  const locations = findings.filter(m => m[3] === 'leftover conflict marker').map(m => `${m[1]}:${m[2]}`);
+  return locations.length ? { status: 'markers', locations } : { status: 'pass' };
+}
+
+export function formatLeftoverMarkers(locations: string[]): string {
+  const rest = locations.length - MARKER_LIST_CAP;
+  return ['Merge not committed: leftover conflict markers remain at these locations (fix them and call continue_merge again):',
+    ...locations.slice(0, MARKER_LIST_CAP), ...(rest > 0 ? [`and ${rest} more`] : [])].join('\n');
 }
 
 const VERIFY_SECRET_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*)$/i;
