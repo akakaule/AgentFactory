@@ -7,7 +7,8 @@ const OTHER = '__other';
 /**
  * Answer a blocked task. With an agent `decision/v1` question the options render as radios (the
  * recommended one preselected) plus "Something else"; without one it is a free-text answer. The
- * answer becomes binding feedback for the next session and the task goes back to the queue.
+ * answer becomes binding feedback for the next session and the task goes back to the queue — or,
+ * for an option marked `closes`, the task is closed instead.
  */
 export function AnswerForm({ taskKey, block, onDone }: { taskKey: string; block: BlockSummary | null | undefined; onDone: () => void }) {
   const decision = block?.decision ?? null;
@@ -37,7 +38,7 @@ export function AnswerForm({ taskKey, block, onDone }: { taskKey: string; block:
             <label key={o.id} className={'af-ny-option' + (pick === o.id ? ' on' : '')}>
               <input type="radio" name={`answer-${taskKey}`} checked={pick === o.id} onChange={() => setPick(o.id)} />
               <span>
-                <span className="af-ny-option-label">{o.label}{decision.recommended === o.id && <span className="af-ny-rec">Agent recommends</span>}</span>
+                <span className="af-ny-option-label">{o.label}{decision.recommended === o.id && <span className="af-ny-rec">Agent recommends</span>}{o.closes && <span className="af-ny-rec">closes the task</span>}</span>
                 {o.detail && <span className="af-ny-option-detail">{o.detail}</span>}
               </span>
             </label>

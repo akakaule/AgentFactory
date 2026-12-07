@@ -620,6 +620,21 @@ describe('update_status', () => {
     expect(task.block?.decision).toEqual(decision);
   });
 
+  it('a closing decision option is described and stored', async () => {
+    const { client, core } = await makeClient();
+    const tool = (await client.listTools()).tools.find((t) => t.name === 'update_status')!;
+    const desc = (tool.inputSchema.properties as Record<string, { description?: string }>).decision!.description!;
+    expect(desc).toContain('closes?');
+    expect(desc).toContain('closes: true');
+    const t = core.createTask(makeTaskInput('Task'));
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask(); // in_progress
+    const decision = { question: 'Close it?', options: [{ id: 'close', label: 'Close', closes: true }, { id: 'b', label: 'B' }], recommended: 'close' };
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'blocked', note: 'already delivered', decision } });
+    expect(res.isError).toBeFalsy();
+    expect(core.getTask(t.key).block?.decision).toEqual(decision);
+  });
+
   it('v11: refuses a decision on any move but blocked, and an invalid decision', async () => {
     const { client, core } = await makeClient();
     const t = core.createTask(makeTaskInput('Task'));

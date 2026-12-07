@@ -13,6 +13,8 @@ export const decisionOptionSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,19}$/, 'option id must be a short lowercase slug'),
   label: z.string().trim().min(1).max(120),
   detail: z.string().trim().max(300).optional(),
+  /** Picking this option ends the task: the answer is recorded and the task is cancelled, not re-queued. */
+  closes: z.boolean().optional(),
 });
 
 export const decisionRequestSchema = z.object({
