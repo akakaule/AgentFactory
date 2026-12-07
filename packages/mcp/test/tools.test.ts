@@ -576,6 +576,27 @@ describe('submit_result', () => {
 // update_status
 // ---------------------------------------------------------------------------
 describe('update_status', () => {
+  it('queues a backlog task when given a reason, attributed to the agent', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Follow-up'));
+
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'queued', note: 'the operator asked to start it' } });
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.status).toBe('queued');
+    expect(task.activity.find((a) => a.toStatus === 'queued')).toMatchObject({ actor: 'agent', body: 'the operator asked to start it' });
+  });
+
+  it('refuses to queue a backlog task without a reason', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Follow-up'));
+
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'queued' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toContain('must give a reason');
+    expect(core.getTask(t.key).status).toBe('backlog');
+  });
+
   it('moves in_progress task to blocked', async () => {
     const { client, core } = await makeClient();
     const t = core.createTask(makeTaskInput('Task'));
