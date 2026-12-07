@@ -87,6 +87,10 @@ export function workspaceRoutes(core: Core, opts: {
     return c.json(await view(updated));
   });
 
+  // Probe the workspace's managed git credential now (the board's Check now / after a PAT save).
+  // Human-only like diagnose; the response carries the derived health, never the credential.
+  r.post('/:name/credential-check', rejectService, async (c) => c.json({ credential: await core.checkCredential(c.req.param('name')) }));
+
   // Read-only setup diagnosis (repo path + case, origin, base ref, git/node, verify executable, PAT
   // presence, host check access). Human-only: it exercises the stored credential against the host.
   // The PAT is passed to core only as a request header — the response never carries it.
