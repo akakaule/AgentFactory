@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCore, formatReviewRevision, openDb, runMigrations } from '@agentfactory/core';
 import { parseConfig } from '../src/config.js';
+import { createIntakeProvider } from '../src/createProvider.js';
 import { FixtureTaskIntakeDecisionProvider, IntakeProviderError } from '../src/provider.js';
 import { JevTaskIntakeDecisionProvider } from '../src/providers/jev.js';
 import { IntakeSupervisor } from '../src/supervisor.js';
@@ -116,6 +117,17 @@ describe('intake supervisor', () => {
     expect(attempts.every((a) => a.state === 'succeeded')).toBe(true);
   });
 
+  it('reports the host it runs on with its heartbeat', async () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    const supervisor = new IntakeSupervisor(parseConfig({ db: ':memory:', provider: { name: 'fixture' } }), {
+      core, provider: new FixtureTaskIntakeDecisionProvider(), console: { log() {}, warn() {}, error() {} }, host: 'agentvm01',
+    });
+    await supervisor.tick();
+    expect(core.listSupervisors()[0]?.host).toBe('agentvm01');
+  });
+
   it('assesses a held task (spec written, waiting to be built) without waiting out settleSeconds, and releases it', async () => {
     const { core, config } = setup();
     core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], settleSeconds: 3600 });
@@ -135,5 +147,90 @@ describe('intake supervisor', () => {
 
   it('accepts default-off configuration without a provider for safe startup checks', () => {
     expect(parseConfig({ db: ':memory:' }).provider).toBeUndefined();
+  });
+
+  it('keeps running a tick when heartbeat recording fails', async () => {
+    const { core, task, config } = setup();
+    const warn = vi.fn();
+    const supervisor = new IntakeSupervisor(config, {
+      core: {
+        ...core,
+        recordSupervisorHeartbeat: () => { throw new Error('heartbeat db locked'); },
+      },
+      provider: new FixtureTaskIntakeDecisionProvider(),
+      console: { log() {}, warn, error() {} },
+    });
+    await supervisor.tick();
+    expect(warn).toHaveBeenCalledWith('[intake] heartbeat failed:', expect.any(Error));
+    expect(core.getTask(task.key).intake?.state).toBe('current');
+  });
+
+  it('isolates per-task errors (e.g. deleted task) so remaining candidates still get assessed', async () => {
+    const { core, task, config } = setup();
+    const second = core.createTask({ title: 'two', spec: 's', acceptanceCriteria: 'a' });
+    const error = vi.fn();
+    const supervisor = new IntakeSupervisor(config, {
+      core: {
+        ...core,
+        getTask: (key) => {
+          if (key === task.key) throw new Error('task deleted mid-tick');
+          return core.getTask(key);
+        },
+      },
+      provider: new FixtureTaskIntakeDecisionProvider(),
+      console: { log() {}, warn() {}, error },
+    });
+    await supervisor.tick();
+    expect(error).toHaveBeenCalledWith(`[intake] failed to assess ${task.key}:`, expect.any(Error));
+    expect(core.getTask(second.key).intake?.state).toBe('current');
+  });
+
+  it('queries only active eligible non-archived task statuses and skips listing when off', async () => {
+    const { core, config } = setup();
+    const listTasks = vi.spyOn(core, 'listTasks');
+    const supervisor = new IntakeSupervisor(config, { core, provider: new FixtureTaskIntakeDecisionProvider() });
+    await supervisor.tick();
+    expect(listTasks.mock.calls).toEqual([
+      [{ status: 'queued', archived: false }],
+      [{ status: 'backlog', archived: false }],
+      [{ status: 'in_progress', archived: false }],
+    ]);
+
+    listTasks.mockClear();
+    core.setIntakeSettings({ mode: 'off', workspaces: ['default'] });
+    await supervisor.tick();
+    expect(listTasks).not.toHaveBeenCalled();
+  });
+
+  it('wires config.provider.sendWorkspacePolicy through to JevTaskIntakeDecisionProvider', async () => {
+    const state = {
+      key: 'AF-1', title: 'T', spec: 'S', acceptanceCriteria: 'A', stage: 'implementation' as const,
+      plan: null, links: [], attachmentCount: 0, workspacePolicy: 'SECRET_POLICY',
+    };
+    const fetchDefault = vi.fn().mockResolvedValue(new Response('{}', { status: 400 }));
+    const cfgOff = parseConfig({ db: ':memory:', provider: { name: 'jev', endpoint: 'https://example.test' } });
+    const pOff = createIntakeProvider(cfgOff.provider!, { TYPESAFE_API_KEY: 'k' }, fetchDefault);
+    await expect(pOff.assess(state, new AbortController().signal)).rejects.toThrow();
+    expect(fetchDefault.mock.calls[0]?.[1]?.body).not.toContain('SECRET_POLICY');
+
+    const fetchOn = vi.fn().mockResolvedValue(new Response('{}', { status: 400 }));
+    const cfgOn = parseConfig({ db: ':memory:', provider: { name: 'jev', endpoint: 'https://example.test', sendWorkspacePolicy: true } });
+    const pOn = createIntakeProvider(cfgOn.provider!, { TYPESAFE_API_KEY: 'k' }, fetchOn);
+    await expect(pOn.assess(state, new AbortController().signal)).rejects.toThrow();
+    expect(fetchOn.mock.calls[0]?.[1]?.body).toContain('SECRET_POLICY');
+  });
+
+  it('honors config.settleSeconds as a local floor over live board settleSeconds', async () => {
+    const { core, task } = setup();
+    const now = Date.parse(task.updatedAt) + 10_000; // 10s after creation
+    const config = parseConfig({ db: ':memory:', settleSeconds: 30, provider: { name: 'fixture' } });
+    const provider = new FixtureTaskIntakeDecisionProvider();
+    const assess = vi.spyOn(provider, 'assess');
+    // Board settleSeconds is 0, but local floor is 30s -> waits at +10s
+    await new IntakeSupervisor(config, { core, provider, now: () => now }).tick();
+    expect(assess).not.toHaveBeenCalled();
+    // At +35s -> eligible
+    await new IntakeSupervisor(config, { core, provider, now: () => now + 25_000 }).tick();
+    expect(assess).toHaveBeenCalledTimes(1);
   });
 });

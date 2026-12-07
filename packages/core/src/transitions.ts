@@ -5,6 +5,11 @@ export interface TransitionRule { from: Status; to: Status; by: Actor; }
 
 export const TRANSITIONS: readonly TransitionRule[] = [
   { from: 'backlog',     to: 'queued',      by: 'human' },
+  // An agent may queue a backlog task too, e.g. one it was asked to file and start. It does not own
+  // the task, so ops/updateStatus.ts applies no execution fence; it requires a reason and refuses
+  // whatever the Task Intelligence queue gate does not allow outright (an agent cannot acknowledge).
+  // Reopening a cancelled task stays human-only.
+  { from: 'backlog',     to: 'queued',      by: 'agent' },
   // a 'pr-review' task is parked straight into review (kind-gated in ops/updateStatus.ts so a
   // 'code' task can never use it to skip implementation)
   { from: 'backlog',     to: 'in_review',   by: 'human' },
@@ -30,6 +35,10 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   // git-host origin routes to 'delivering' instead of 'done'; the watcher supervisor closes or
   // bounces it, and the human edges keep the board operable when there is no CI / no watcher.
   { from: 'in_review',   to: 'delivering',  by: 'human' }, // approve (ops/reviewApprove.ts routes here)
+  // Task Intelligence auto-approve (core/src/autoApprove.ts, opt-in per workspace): a clean, current
+  // review of a low-risk implementation approves itself from ops/addComment.ts. Policy-only — gated
+  // out of ops/updateStatus.ts, so an agent can never use it as a raw status move.
+  { from: 'in_review',   to: 'delivering',  by: 'agent' },
   { from: 'delivering',  to: 'done',        by: 'agent' }, // watcher: confirmed PR merge
   // Recovery after a delivery bounce. Only delivery reconciliation may use these edges;
   // updateStatus blocks raw agent completion, and core requires a current merged delivery.
@@ -46,6 +55,11 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   // fenced off — and reopenable by a human: to the queue, or (kind-gated) back to review.
   ...(['backlog', 'queued', 'in_progress', 'in_review', 'blocked', 'delivering', 'done'] as const)
     .map((from): TransitionRule => ({ from, to: 'cancelled', by: 'human' })),
+  // An agent may drop work that has not begun — a duplicate or obsolete task in backlog, or queued
+  // and never claimed. ops/updateStatus.ts also refuses a queued task that was ever claimed or has a
+  // live reservation, and requires a reason. Reopening stays human-only.
+  { from: 'backlog',     to: 'cancelled',   by: 'agent' },
+  { from: 'queued',      to: 'cancelled',   by: 'agent' },
   { from: 'cancelled',   to: 'queued',      by: 'human' },
   { from: 'cancelled',   to: 'in_review',   by: 'human' }, // pr-review reopen (kind-gated in updateStatus)
 ];

@@ -1,11 +1,13 @@
-import { buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
+import { buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, type ResolvedCommand } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles, TaskCheckoutCleanup } from '@agentfactory/core';
+import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
+import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
 import type { DispatcherDeps, SpawnedChild, LogWriter, RetryReservationLike, ExecutionLike } from './types.js';
 import { buildWorkerPrompt, buildMcpConfig, buildSpawnArgs } from './claude.js';
 import { parseCliMetrics, hasMetrics, parsePermissionDenials, type ParsedMetrics } from './metrics.js';
 import { buildCodexArgs, parseCodexMetrics, codexFailed } from './codex.js';
+import { buildAgyRunnerConfig } from './antigravity.js';
 
 /** Live state for one spawned worker session. */
 interface Session {
@@ -21,6 +23,8 @@ interface Session {
   child: SpawnedChild;
   logWriter: LogWriter;
   startedAtMs: number;
+  /** Wall-clock ms when the session was spawned (fallback cutoff when deps.now() is 0-based in tests). */
+  spawnedAtWallMs: number;
   /** Accumulated stdout — the JSON result envelope is parsed from here for metrics. */
   stdout: string;
   /** Bounded tail of stdout+stderr quoted in the release comment on a crash. */
@@ -43,6 +47,27 @@ interface Session {
   cancelled: boolean;
   /** Set when a human cancels this worker's task: core already settled the attempt and the fence. */
   humanCancelled: boolean;
+  /** Temporary per-session config files (`*.mcp.json`, `*.agy.json`) deleted on reap/stop. */
+  tempConfigPaths: string[];
+  /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
+  marked?: Promise<void>;
+}
+
+const WORKER_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|AGENTFACTORY_SUPERVISOR_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*)$/i;
+
+/** Strip supervisor-only board tokens and host PAT env vars before merging a worker's scoped env. */
+export function sanitizeWorkerBaseEnv(
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  board?: { tokenEnv?: string | undefined; workerTokenEnv?: string | undefined } | undefined,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...(baseEnv ?? {}) };
+  const extraStrip = new Set<string>();
+  if (board?.tokenEnv) extraStrip.add(board.tokenEnv.toUpperCase());
+  if (board?.workerTokenEnv) extraStrip.add(board.workerTokenEnv.toUpperCase());
+  for (const key of Object.keys(out)) {
+    if (WORKER_STRIP_ENV.test(key) || extraStrip.has(key.toUpperCase())) delete out[key];
+  }
+  return out;
 }
 
 const LOG_TAIL_CHARS = 4000;
@@ -50,11 +75,52 @@ const COMMENT_TAIL_LINES = 40;
 /** Attempts (incl. the first) to land a claim release before deferring to the stale reaper. */
 const RELEASE_RETRIES = 5;
 const RETRY_RESERVATION_GRACE_MS = 30_000;
+/** Cancelled tasks looked at per tick, so the sweep of a long history never holds up spawning. */
+const MAX_CANCEL_CLEANUPS_PER_TICK = 10;
+/** Tries (one per tick) before a cleanup git keeps refusing is reported and left. */
+const MAX_CANCEL_CLEANUP_TRIES = 3;
+
+/** What has been removed for one cancelled task across its tries. */
+interface CancelCleanupProgress { tries: number; worktreeRemoved: boolean; uncommittedFiles: number; }
+
+/** The note left on a cancelled task whose checkout was removed (or could not be); null when
+ *  there was nothing to remove and nothing went wrong. */
+function cancelCleanupNote(o: {
+  key: string; branch: string; host: string | null; worktreeRemoved: boolean; uncommittedFiles: number;
+  branchDeleted: boolean; headSha: string | null; error: string | null;
+}): string | null {
+  const done: string[] = [];
+  if (o.worktreeRemoved) {
+    const discarded = o.uncommittedFiles > 0 ? ` (${o.uncommittedFiles} uncommitted file${o.uncommittedFiles === 1 ? '' : 's'} discarded)` : '';
+    done.push(`removed the worktree \`.worktrees/${o.key}\`${discarded}`);
+  }
+  if (o.branchDeleted) done.push(`deleted the local branch \`${o.branch}\`${o.headSha ? ` (was ${o.headSha})` : ''}`);
+  if (done.length === 0 && !o.error) return null;
+  const where = o.host ? ` on ${o.host}` : '';
+  const lines: string[] = [];
+  if (done.length > 0) lines.push(`Cleanup after cancel${where}: ${done.join('; ')}. The branch on origin and any open PR were left alone.`);
+  if (o.error) lines.push(`${done.length > 0 ? 'Not finished' : `Cleanup after cancel${where} did not finish`}: ${o.error}`);
+  return lines.join('\n');
+}
 
 /** What a release posts to the board alongside the recovery edge. */
 interface ReleaseOpts { reason: FailureReason | string; detail: string; body: string; attempt?: number | undefined; maxAttempts?: number | undefined; reservationId?: string | undefined; executionId?: string | undefined; }
 
 type LaunchReservation = RetryReservationLike & { executionId?: string | undefined };
+
+interface ClaimedTask {
+  key: string;
+  status: string;
+  stage: Stage;
+  mergedCompletion?: boolean;
+  cancelled?: boolean;
+}
+
+interface TickClaimCache {
+  workspaceTasks: Map<string, Task[]>;
+  claimed: Map<string, ClaimedTask | undefined>;
+  details: Map<string, TaskDetail | null>;
+}
 
 /**
  * The supervisor. Polls the queue read-only and spawns one fresh headless worker
@@ -85,13 +151,23 @@ export class Dispatcher {
   private readonly prompt = buildWorkerPrompt();
   /** board-mode workspaces already warned about a missing repoPathOverride (once per run). */
   private readonly warnedNoOverride = new Set<string>();
-  private claudeCommand: string | null = null;
+  /** Cancelled tasks whose checkout this run has dealt with: removed, nothing there, or given up
+   *  on. A key leaves once its task is no longer cancelled, so a second cancel is cleaned again. */
+  private readonly cancelCleanupDone = new Set<string>();
+  /** Cancelled tasks whose cleanup git refused so far (retried on later ticks). */
+  private readonly cancelCleanupPending = new Map<string, CancelCleanupProgress>();
+  private claudeCommand: ResolvedCommand | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly config: DispatcherConfig,
     private readonly deps: DispatcherDeps,
   ) {}
+
+  /** Where this dispatcher runs: on its heartbeat, and handed to its workers so their sessions match. */
+  private get host(): string | null {
+    return this.deps.host === undefined ? resolveHost() : this.deps.host;
+  }
 
   private get console(): Pick<Console, 'log' | 'warn' | 'error'> {
     return this.deps.console ?? console;
@@ -122,6 +198,7 @@ export class Dispatcher {
       } catch {
         /* best-effort */
       }
+      this.removeTempFiles(session.tempConfigPaths);
     }
   }
 
@@ -146,7 +223,8 @@ export class Dispatcher {
     await Promise.all([...this.settling]); // exits since the last tick finish reaping first
     await this.touchLiveSessions();
     await this.reconcileExecutions();
-    await this.cancelCompletedSessions();
+    const tickClaims: TickClaimCache = { workspaceTasks: new Map(), claimed: new Map(), details: new Map() };
+    await this.cancelCompletedSessions(tickClaims);
     await Promise.all([...this.settling]);
     await this.refreshEngineSettings();
     await this.refreshAgentModels();
@@ -157,10 +235,11 @@ export class Dispatcher {
     // Timeout kills emit child exit synchronously on some platforms; finish that reap before
     // polling so a freed slot can be used in this cycle without competing with the old session.
     await Promise.all([...this.settling]);
-    await this.tailTranscripts();
+    await this.tailTranscripts(tickClaims);
     const served = await this.servedWorkspaces();
     await this.recordHeartbeat(served);
     await this.reapStaleClaims(served);
+    await this.cleanupCancelledTasks(served);
     for (const workspace of served) await this.pollWorkspace(workspace);
     await Promise.all([...this.settling]); // exits fired during this tick (fast sessions) too
   }
@@ -168,7 +247,8 @@ export class Dispatcher {
   /** Board engine toggles, read once per tick. A failed read keeps the previous tick's answer. */
   private async refreshEngineSettings(): Promise<void> {
     try {
-      this.engineSettings = await this.deps.core.getEngineSettings();
+      // normalized: a board older than an engine omits its key (a missing engine reads as its default)
+      this.engineSettings = normalizeEngineSettings(await this.deps.core.getEngineSettings());
     } catch (err) {
       this.console.warn(`[dispatcher] could not read engine settings; keeping previous: ${(err as Error).message}`);
     }
@@ -191,7 +271,7 @@ export class Dispatcher {
     const stages: NonNullable<ReportedRoles['stages']> = {};
     for (const stage of ['description', 'plan', 'implementation'] as const) {
       const engine = this.config.stageEngines?.[stage] ?? 'claude';
-      const globalArgs = engine === 'codex' ? (this.config.codexArgs ?? []) : this.config.claudeArgs;
+      const globalArgs = this.engineGlobalArgs(engine);
       stages[stage] = profileFromArgs(engine, globalArgs, this.config.stageArgs?.[stage] ?? []);
     }
     try {
@@ -270,6 +350,7 @@ export class Dispatcher {
         inFlight: this.running.size,
         capacity: this.config.maxConcurrent * served.length,
         pollSeconds: this.config.pollSeconds,
+        host: this.host,
       });
     } catch {
       /* health is advisory — never let a heartbeat write break the poll loop */
@@ -438,14 +519,109 @@ export class Dispatcher {
     }
   }
 
+  /**
+   * Remove the worktree and local branch of each cancelled task in a served workspace — the work
+   * was abandoned, and a leftover worktree makes a reopened task's next claim fail. Runs on this
+   * machine's clone (path overrides apply), so each dispatcher cleans what its own workers left.
+   * A task whose worker is still running is left for a later tick: the cancel path above kills
+   * it first, and its directory cannot go while the process lives. Never throws.
+   */
+  private async cleanupCancelledTasks(served: readonly string[]): Promise<void> {
+    const cleanup = this.deps.cleanupCheckout;
+    if (!cleanup || !this.config.cleanupCancelled) return;
+    let cancelled: Task[];
+    try {
+      // A listing hides archived tasks unless asked, and archiving is the usual next step after
+      // a cancel — it can come before this tick does.
+      cancelled = [
+        ...(await this.deps.core.listTasks({ status: 'cancelled' })),
+        ...(await this.deps.core.listTasks({ status: 'cancelled', archived: true })),
+      ];
+    } catch (err) {
+      this.console.warn(`[dispatcher] could not list cancelled tasks for cleanup: ${(err as Error).message}`);
+      return;
+    }
+    const stillCancelled = new Set(cancelled.map((t) => t.key));
+    for (const key of this.cancelCleanupDone) if (!stillCancelled.has(key)) this.cancelCleanupDone.delete(key);
+    for (const key of this.cancelCleanupPending.keys()) if (!stillCancelled.has(key)) this.cancelCleanupPending.delete(key);
+
+    const servedSet = new Set(served);
+    const busy = new Set<string>();
+    for (const session of this.running.values()) {
+      busy.add(session.predictedKey);
+      if (session.claimedKey) busy.add(session.claimedKey);
+    }
+    let budget = MAX_CANCEL_CLEANUPS_PER_TICK;
+    for (const row of cancelled) {
+      if (budget === 0) break;
+      if (!servedSet.has(row.workspace) || this.cancelCleanupDone.has(row.key) || busy.has(row.key)) continue;
+      budget--;
+      try {
+        await this.cleanupCancelledTask(row.key, row.workspace, cleanup);
+      } catch (err) {
+        this.console.warn(`[dispatcher] cleanup of cancelled ${row.key} failed: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private async cleanupCancelledTask(key: string, workspace: string, cleanup: NonNullable<DispatcherDeps['cleanupCheckout']>): Promise<void> {
+    const task = await this.tryGetTask(key);
+    if (!task || task.status !== 'cancelled') return; // reopened or deleted since the list was read
+    const branch = task.branch;
+    // Only a task's own feature branch: a pr-review task's branch is a teammate's PR head.
+    if (task.kind === 'pr-review' || !branch || !branch.startsWith(`feature/${key}-`)) {
+      this.cancelCleanupDone.add(key);
+      return;
+    }
+    const repo = await this.repoPath(workspace);
+    if (!repo) {
+      this.cancelCleanupDone.add(key);
+      return;
+    }
+    let result: TaskCheckoutCleanup;
+    try {
+      result = await cleanup(repo, key, branch);
+    } catch (err) {
+      result = { worktree: 'failed', branch: 'failed', headSha: null, uncommittedFiles: 0, error: (err as Error).message };
+    }
+    const progress = this.cancelCleanupPending.get(key) ?? { tries: 0, worktreeRemoved: false, uncommittedFiles: 0 };
+    progress.tries++;
+    if (result.worktree === 'removed') {
+      progress.worktreeRemoved = true;
+      progress.uncommittedFiles = result.uncommittedFiles;
+    }
+    const refused = result.worktree === 'failed' || result.branch === 'failed';
+    if (refused && progress.tries < MAX_CANCEL_CLEANUP_TRIES) {
+      this.cancelCleanupPending.set(key, progress); // e.g. files still locked by a dying process
+      return;
+    }
+    this.cancelCleanupPending.delete(key);
+    this.cancelCleanupDone.add(key);
+    if (refused) this.console.warn(`[dispatcher] could not clean up cancelled ${key} after ${progress.tries} tries: ${result.error ?? 'git refused'}`);
+
+    const note = cancelCleanupNote({
+      key, branch, host: this.host, worktreeRemoved: progress.worktreeRemoved, uncommittedFiles: progress.uncommittedFiles,
+      branchDeleted: result.branch === 'deleted', headSha: result.headSha, error: result.error,
+    });
+    if (!note) return;
+    if (progress.worktreeRemoved || result.branch === 'deleted') this.console.log(`[dispatcher] cleaned up cancelled ${key} in ${repo}`);
+    try {
+      await this.deps.core.addComment(key, { actor: 'agent', body: note });
+    } catch (err) {
+      this.console.warn(`[dispatcher] could not note the cleanup on ${key}: ${(err as Error).message}`);
+    }
+  }
+
   /** Stop a worker whose approved delivery was completed by another supervisor while it ran, or
    *  whose task a human cancelled. */
-  private async cancelCompletedSessions(): Promise<void> {
+  private async cancelCompletedSessions(tickClaims?: TickClaimCache): Promise<void> {
     for (const session of this.running.values()) {
       if (session.settled || session.cancelled || session.humanCancelled) continue;
-      const claimed = await this.findClaimed(session);
+      const claimed = await this.findClaimed(session, tickClaims);
       const key = claimed?.key ?? session.claimedKey ?? session.predictedKey;
-      const task = await this.tryGetTask(key);
+      const cachedRow = tickClaims?.workspaceTasks.get(session.workspace)?.find((t) => t.key === key);
+      const task = cachedRow
+        ?? (tickClaims?.details.has(key) ? tickClaims.details.get(key) : await this.tryGetTask(key));
       if (task?.status === 'cancelled' || claimed?.cancelled) {
         session.humanCancelled = true;
         this.appendLog(session, `
@@ -479,17 +655,17 @@ export class Dispatcher {
    * we wait until the session has claimed; the small pre-claim portion is caught up from offset 0
    * once we resolve the file. Wholly best-effort — capture must never break the poll loop.
    */
-  private async tailTranscripts(): Promise<void> {
+  private async tailTranscripts(tickClaims?: TickClaimCache): Promise<void> {
     for (const s of this.running.values()) {
       if (s.settled) continue;
       try {
-        if (s.engine === 'codex') {
-          const claimed = await this.findClaimed(s);
+        if (s.engine === 'codex' || s.engine === 'antigravity') {
+          const claimed = await this.findClaimed(s, tickClaims);
           if (claimed && s.stdout.length > s.transcriptOffset) {
             const end = s.stdout.lastIndexOf('\n') + 1;
             if (end > s.transcriptOffset) {
               await this.deps.core.appendTranscript(claimed.key, {
-                chunk: s.stdout.slice(s.transcriptOffset, end), attempt: s.attempt, sessionId: s.sessionId, engine: 'codex',
+                chunk: s.stdout.slice(s.transcriptOffset, end), attempt: s.attempt, sessionId: s.sessionId, engine: s.engine,
                 ...(s.executionId ? { executionId: s.executionId } : {}),
               });
               s.transcriptOffset = end;
@@ -498,7 +674,7 @@ export class Dispatcher {
           continue;
         }
         if (s.transcriptKey === null) {
-          const claimed = await this.findClaimed(s);
+          const claimed = await this.findClaimed(s, tickClaims);
           if (!claimed) continue; // not claimed yet — attach once we know the task
           s.transcriptKey = claimed.key;
         }
@@ -520,9 +696,9 @@ export class Dispatcher {
   /** Persist a session's full transcript at exit so it survives worktree prune + ~/.claude GC. */
   private async persistTranscript(session: Session, key: string): Promise<void> {
     try {
-      if (session.engine === 'codex') {
+      if (session.engine === 'codex' || session.engine === 'antigravity') {
         if (session.stdout.trim()) await this.deps.core.saveTranscript(key, {
-          raw: session.stdout, attempt: session.attempt, sessionId: session.sessionId, engine: 'codex',
+          raw: session.stdout, attempt: session.attempt, sessionId: session.sessionId, engine: session.engine,
           ...(session.executionId ? { executionId: session.executionId } : {}),
         });
         return;
@@ -598,8 +774,9 @@ export class Dispatcher {
         continue;
       }
       try {
-        if (await this.spawnSession(workspace, task.key, task.stage, reservation)) spawned += 1;
-        else await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
+        const launched = await this.spawnSession(workspace, task.key, task.stage, reservation);
+        if (launched === true) spawned += 1;
+        else if (launched === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
       } catch (err) {
         await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: `spawn failed: ${(err as Error).message}` });
         throw err;
@@ -654,9 +831,23 @@ export class Dispatcher {
     return (await this.deps.core.listWorkspaces()).find((w) => w.name === workspace)?.repoPath;
   }
 
-  private resolveCommand(): string {
-    if (this.claudeCommand === null) this.claudeCommand = this.deps.resolveClaude();
+  private resolveCommand(): ResolvedCommand {
+    if (this.claudeCommand === null) {
+      const resolved = this.deps.resolveClaude();
+      this.claudeCommand = typeof resolved === 'string' ? { command: resolved, args: [] } : resolved;
+    }
     return this.claudeCommand;
+  }
+
+  private removeTempFiles(paths: string[]): void {
+    if (!this.deps.removeFile) return;
+    for (const p of paths.splice(0)) {
+      try {
+        this.deps.removeFile(p);
+      } catch {
+        /* best-effort cleanup */
+      }
+    }
   }
 
   /** Global claudeArgs plus any per-stage args (stage args last, so a stage `--model` wins). */
@@ -664,8 +855,15 @@ export class Dispatcher {
     return [...this.config.claudeArgs, ...stageArgs];
   }
 
-  /** Spawn one session; returns false (no slot consumed) if the workspace can't be launched. */
-  private async spawnSession(workspace: string, key: string, stage: Stage, reservation: LaunchReservation): Promise<boolean> {
+  /** An engine's global args from the config file (each engine only ever sees its own). */
+  private engineGlobalArgs(engine: WorkerEngine): string[] {
+    return engine === 'codex' ? (this.config.codexArgs ?? [])
+      : engine === 'antigravity' ? (this.config.antigravityArgs ?? [])
+      : this.config.claudeArgs;
+  }
+
+  /** Spawn one session; false = the workspace can't be launched (no slot consumed, reservation refunded); 'failed' = a launch failure that spent the attempt. */
+  private async spawnSession(workspace: string, key: string, stage: Stage, reservation: LaunchReservation): Promise<boolean | 'failed'> {
     const attempt = reservation.attempt;
     const cwd = await this.repoPath(workspace);
     if (!cwd) {
@@ -686,9 +884,22 @@ export class Dispatcher {
     const stageArgs = engine !== configured ? [] : profile ? modelProfileArgs(profile) : (this.config.stageArgs?.[stage] ?? []);
     if (engine !== configured) this.console.log(`[dispatcher] ${key}: ${configured} is disabled on the board; falling back to ${engine} for ${stage}`);
     const codexCommand = engine === 'codex' ? this.deps.resolveCodex() : null;
+    let agy: string | null = null;
+    if (engine === 'antigravity') {
+      // A host that cannot run agy is a launch failure, not a free retry: it spends the attempt
+      // (and skip-lists at the cap) like a worker that crashed before claiming.
+      try {
+        if (!this.deps.resolveAgy || !this.deps.agyRunner) throw new Error('Antigravity is not wired into this dispatcher');
+        agy = this.deps.resolveAgy();
+      } catch (err) {
+        await this.recordLaunchFailure(key, reservation, `could not launch Antigravity: ${(err as Error).message}`);
+        return 'failed';
+      }
+    }
     const label = `${workspace}#${key}-a${attempt}`;
     const logPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.log`;
     const mcpConfigPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.mcp.json`;
+    const agyConfigPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.agy.json`;
     const logWriter = this.deps.openLog(logPath);
 
     // ALL backend keys are written every time, the unused ones as '' (the MCP entry treats
@@ -703,69 +914,93 @@ export class Dispatcher {
       AGENTFACTORY_WORKER: label,
       AGENTFACTORY_TASK_KEY: key,
       AGENTFACTORY_STAGE: stage,
+      // blank = the worker's MCP falls back to its own hostname
+      AGENTFACTORY_HOST: this.host ?? '',
     };
     if (reservation.executionId) mcpEnv['AGENTFACTORY_EXECUTION_ID'] = reservation.executionId;
     const localRepo = this.config.repoPathOverrides?.[workspace];
     if (localRepo) mcpEnv['AGENTFACTORY_REPO_PATH'] = localRepo;
     // The MCP config is written to a file rather than inlined: cmd.exe (the Windows .cmd
-    // spawn path) strips the JSON's embedded quotes from argv.
-    this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
+    // spawn path) strips the JSON's embedded quotes from argv. Only Claude reads it, and it holds
+    // the worker token, so no other engine gets one on disk.
+    const tempConfigPaths: string[] = [];
+    let child: SpawnedChild;
     const sessionId = this.deps.uuid();
-    const systemPrompt = await this.deps.core.resolveAgentPrompt(`worker.${stage}` as AgentPromptKey, workspace);
-    const env: NodeJS.ProcessEnv = {
-      ...(this.deps.baseEnv ?? {}),
-      ...mcpEnv,
-    };
-    // Export token usage over OTLP (captured even for streamed/interactive turns), tagged with the
-    // task/workspace/worker so the receiver attributes it — same wiring as the reviewer's spawns.
-    const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const };
-    if (this.config.otel && engine === 'claude') Object.assign(env, claudeOtelEnv(this.config.otel, otelSession));
-    // Git auth for the worker's push/fetch: the board resolves this workspace's PAT (stored, else
-    // env) and hands git an http.extraheader (+ a url.insteadOf rewrite that strips any stale
-    // credential embedded in the on-disk origin URL) via GIT_CONFIG_* — so the worker authenticates
-    // with the managed credential without the secret ever touching the claim payload or `.git/config`.
-    // Null (no PAT anywhere) injects nothing — the worker uses ambient git credentials.
-    const auth = await this.deps.core.resolveGitAuth(workspace);
-    const shellEnvKeys: string[] = [];
-    if (auth) {
-      const pairs = gitAuthConfigPairs(auth);
-      const n = Number(env['GIT_CONFIG_COUNT'] ?? '0') || 0;
-      env['GIT_CONFIG_COUNT'] = String(n + pairs.length);
-      pairs.forEach(([k, v], i) => {
-        env[`GIT_CONFIG_KEY_${n + i}`] = k;
-        env[`GIT_CONFIG_VALUE_${n + i}`] = v;
+    try {
+      if (engine === 'claude') {
+        this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
+        tempConfigPaths.push(mcpConfigPath);
+      }
+      const systemPrompt = await this.deps.core.resolveAgentPrompt(`worker.${stage}` as AgentPromptKey, workspace);
+      const env: NodeJS.ProcessEnv = {
+        ...sanitizeWorkerBaseEnv(this.deps.baseEnv, board),
+        ...mcpEnv,
+      };
+      // Export token usage over OTLP (captured even for streamed/interactive turns), tagged with the
+      // task/workspace/worker so the receiver attributes it — same wiring as the reviewer's spawns.
+      const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const };
+      if (this.config.otel && engine === 'claude') Object.assign(env, claudeOtelEnv(this.config.otel, otelSession));
+      // Git auth for the worker's push/fetch: the board resolves this workspace's PAT (stored, else
+      // env) and hands git an http.extraheader (+ a url.insteadOf rewrite that strips any stale
+      // credential embedded in the on-disk origin URL) via GIT_CONFIG_* — so the worker authenticates
+      // with the managed credential without the secret ever touching the claim payload or `.git/config`.
+      // Null (no PAT anywhere) injects nothing — the worker uses ambient git credentials.
+      const auth = await this.deps.core.resolveGitAuth(workspace);
+      const shellEnvKeys: string[] = [];
+      if (auth) {
+        const pairs = gitAuthConfigPairs(auth);
+        const n = Number(env['GIT_CONFIG_COUNT'] ?? '0') || 0;
+        env['GIT_CONFIG_COUNT'] = String(n + pairs.length);
+        pairs.forEach(([k, v], i) => {
+          env[`GIT_CONFIG_KEY_${n + i}`] = k;
+          env[`GIT_CONFIG_VALUE_${n + i}`] = v;
+        });
+        shellEnvKeys.push(...Object.keys(mcpEnv), 'GIT_CONFIG_COUNT');
+        for (let i = 0; i < n + pairs.length; i++) {
+          shellEnvKeys.push(`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`);
+        }
+        if (auth.provider === 'github') {
+          // Reuse the resolved PAT (including env fallback) for gh, whose API calls
+          // do not use Git's extraheader. Secrets stay in env, never worker argv.
+          const basic = Buffer.from(auth.configValue.slice('Authorization: Basic '.length), 'base64').toString('utf8');
+          env['GH_TOKEN'] = basic.slice(basic.indexOf(':') + 1);
+          shellEnvKeys.push('GH_TOKEN');
+        }
+      }
+
+      if (agy !== null) {
+        // the runner reads every MCP env value from its own (spawn) env by key, so the file holds no secret
+        this.deps.writeMcp(agyConfigPath, JSON.stringify(buildAgyRunnerConfig({
+          agy, cwd, mcp: this.deps.mcp, mcpEnvKeys: Object.keys(mcpEnv),
+          permissionMode: this.config.antigravityPermissionMode ?? this.config.permissionMode,
+          profileArgs: [...(this.config.antigravityArgs ?? []), ...stageArgs],
+        }), null, 2));
+        tempConfigPaths.push(agyConfigPath);
+      }
+      const args = agy !== null ? [...this.deps.agyRunner!.args, '--config', agyConfigPath] : engine === 'codex' ? buildCodexArgs({
+        mcp: this.deps.mcp, mcpEnv, permissionMode: this.config.codexPermissionMode ?? this.config.permissionMode,
+        codexArgs: [...(this.config.codexArgs ?? []), ...stageArgs],
+        otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
+        shellEnvKeys,
+      }) : buildSpawnArgs({
+        prompt: this.prompt,
+        permissionMode: this.config.permissionMode,
+        mcpConfigPath,
+        claudeArgs: this.stageClaudeArgs(stageArgs),
+        sessionId,
+        appendSystemPrompt: systemPrompt,
       });
-      shellEnvKeys.push(...Object.keys(mcpEnv), 'GIT_CONFIG_COUNT');
-      for (let i = 0; i < n + pairs.length; i++) {
-        shellEnvKeys.push(`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`);
-      }
-      if (auth.provider === 'github') {
-        // Reuse the resolved PAT (including env fallback) for gh, whose API calls
-        // do not use Git's extraheader. Secrets stay in env, never worker argv.
-        const basic = Buffer.from(auth.configValue.slice('Authorization: Basic '.length), 'base64').toString('utf8');
-        env['GH_TOKEN'] = basic.slice(basic.indexOf(':') + 1);
-        shellEnvKeys.push('GH_TOKEN');
-      }
+
+      const claudeCommand = agy === null && codexCommand === null ? this.resolveCommand() : null;
+      child = this.deps.spawn({
+        command: agy !== null ? this.deps.agyRunner!.command : codexCommand?.command ?? claudeCommand!.command,
+        args: [...(codexCommand?.args ?? claudeCommand?.args ?? []), ...args], cwd, env,
+        ...(engine !== 'claude' ? { stdin: [systemPrompt, this.prompt].filter(Boolean).join('\n\n') } : {}),
+      });
+    } catch (err) {
+      this.removeTempFiles(tempConfigPaths);
+      throw err;
     }
-
-    const args = engine === 'codex' ? buildCodexArgs({
-      mcp: this.deps.mcp, mcpEnv, permissionMode: this.config.codexPermissionMode ?? this.config.permissionMode,
-      codexArgs: [...(this.config.codexArgs ?? []), ...stageArgs],
-      otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
-      shellEnvKeys,
-    }) : buildSpawnArgs({
-      prompt: this.prompt,
-      permissionMode: this.config.permissionMode,
-      mcpConfigPath,
-      claudeArgs: this.stageClaudeArgs(stageArgs),
-      sessionId,
-      appendSystemPrompt: systemPrompt,
-    });
-
-    const child = this.deps.spawn({
-      command: codexCommand?.command ?? this.resolveCommand(), args: [...(codexCommand?.args ?? []), ...args], cwd, env,
-      ...(engine === 'codex' ? { stdin: [systemPrompt, this.prompt].filter(Boolean).join('\n\n') } : {}),
-    });
     const session: Session = {
       engine,
       label,
@@ -778,6 +1013,7 @@ export class Dispatcher {
       child,
       logWriter,
       startedAtMs: this.deps.now(),
+      spawnedAtWallMs: Date.now(),
       stdout: '',
       logTail: '',
       settled: false,
@@ -790,13 +1026,13 @@ export class Dispatcher {
       claimedKey: null,
       cancelled: false,
       humanCancelled: false,
+      tempConfigPaths,
     };
     this.running.set(label, session);
-    try {
-      await this.deps.core.settleRetry(reservation.id, { state: 'running' });
-    } catch (err) {
+    // Listen before awaiting the board: a worker that exits during that call must still be reaped.
+    session.marked = Promise.resolve(this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
       this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
-    }
+    });
 
     child.stdout?.on('data', (chunk) => {
       const text = chunk.toString();
@@ -808,7 +1044,20 @@ export class Dispatcher {
       this.appendLog(session, `\n[dispatcher] spawn error: ${err.message}\n`);
       this.trackReap(session, null);
     });
-    child.on('exit', (code) => this.trackReap(session, code));
+    // Reap on 'close' — every output line read, so a final result line printed just before exit
+    // still counts — falling back shortly after 'exit' if a descendant keeps the pipes open.
+    let exitCode: number | null = null;
+    let closeTimer: NodeJS.Timeout | null = null;
+    child.on('exit', (code) => {
+      exitCode = code;
+      closeTimer = setTimeout(() => this.trackReap(session, exitCode), this.deps.stdioCloseGraceMs ?? 2000);
+      closeTimer.unref?.();
+    });
+    child.on('close', (code) => {
+      if (closeTimer) clearTimeout(closeTimer);
+      this.trackReap(session, closeTimer ? exitCode : code);
+    });
+    await session.marked;
 
     this.console.log(`[dispatcher] spawned ${label} via ${engine} (${stage}, cwd ${cwd}, log ${logPath})`);
     return true;
@@ -829,8 +1078,10 @@ export class Dispatcher {
     if (session.settled) return;
     session.settled = true;
     try {
+      await session.marked;
       await this.reapSettled(session, code);
     } finally {
+      this.removeTempFiles(session.tempConfigPaths);
       this.running.delete(session.label);
     }
   }
@@ -839,7 +1090,9 @@ export class Dispatcher {
     session.logWriter.end();
 
     const claimed = await this.findClaimed(session);
-    const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout) : parseCliMetrics(session.stdout);
+    const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout)
+      : session.engine === 'antigravity' ? parseAgyMetrics(session.stdout)
+      : parseCliMetrics(session.stdout);
 
     // Persist the whole transcript before anything else — covers success, crash, timeout, and the
     // unclaimed-denial path equally, so a stranded/failed task stays reviewable post-mortem.
@@ -853,7 +1106,7 @@ export class Dispatcher {
       : !claimed && (session.humanCancelled || (await this.tryGetTask(session.predictedKey))?.status === 'cancelled') ? session.claimedKey ?? session.predictedKey
       : null;
     if (cancelledKey) {
-      if (!this.config.otel && hasMetrics(metrics)) await this.recordMetrics(cancelledKey, session.label, metrics, session.executionId);
+      if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(cancelledKey, session, metrics);
       if (session.reservationId) {
         try {
           await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'task cancelled by a human' });
@@ -874,17 +1127,26 @@ export class Dispatcher {
       // The session never claimed: empty queue, a lost race, a permission denial,
       // or a crash before claim. A denial is a misconfiguration — respawning would
       // burn a session per poll forever, so it consumes an attempt like a crash.
-      const denials = parsePermissionDenials(session.stdout);
+      const denials = session.engine === 'antigravity' ? agyPermissionDenials(session.stdout) : parsePermissionDenials(session.stdout);
       if (denials.length > 0) {
         await this.recordDenial(session, denials);
       } else if (session.engine === 'codex' && (code !== 0 || codexFailed(session.stdout) || session.timedOut)) {
         // A Codex startup/model/MCP failure must not spawn forever without a claim.
         // Reuse the existing bounded pre-claim failure path.
-        await this.recordUnclaimedCodexFailure(session);
-      } else if (code !== 0) {
-        this.console.warn(`[dispatcher] ${session.label} exited (code ${code ?? 'null'}) without claiming a task`);
+        await this.recordUnclaimedFailure(session, 'Codex exited before claiming its task; inspect the worker log', 'codex exited before claiming');
+      } else if (session.engine === 'antigravity' && (code !== 0 || agyFailed(session.stdout) || session.timedOut)) {
+        // Same bound for an agy/runner failure (not logged in, unknown model, ACP error).
+        const error = agyError(session.stdout);
+        await this.recordUnclaimedFailure(session,
+          `Antigravity exited before claiming its task${error ? `: ${error}` : ''}; inspect the worker log`, 'antigravity exited before claiming');
+      } else if (code !== 0 || session.timedOut) {
+        await this.recordUnclaimedFailure(session,
+          `Claude exited (code ${code ?? 'null'}) before claiming its task; inspect the worker log`,
+          `claude exited code ${code ?? 'null'} without claiming`);
       } else {
-        await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: `exited code ${code ?? 'null'} without claiming` });
+        if (session.reservationId) {
+          await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'exited clean without claiming' });
+        }
         this.console.log(`[dispatcher] ${session.label} claimed nothing (queue empty or lost race); exiting clean`);
       }
       return;
@@ -919,7 +1181,7 @@ export class Dispatcher {
     }
 
     // OTel (when configured) owns token capture — skip the stdout parse to avoid double-counting.
-    if (!this.config.otel && hasMetrics(metrics)) await this.recordMetrics(claimed.key, session.label, metrics, session.executionId);
+    if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(claimed.key, session, metrics);
 
     // the process exited: end its live session. submit_result already ended it on success;
     // this also clears a crashed in_progress session the agent never got to end before dying.
@@ -940,7 +1202,18 @@ export class Dispatcher {
     }
   }
 
-  private async recordUnclaimedCodexFailure(session: Session): Promise<void> {
+  /** A session that could not even be launched: note it on the task, spend the attempt, skip-list at the cap. */
+  private async recordLaunchFailure(key: string, reservation: LaunchReservation, detail: string): Promise<void> {
+    this.console.warn(`[dispatcher] ${key}: ${detail}`);
+    await this.deps.core.addComment(key, { actor: 'agent', body: buildFailureComment({
+      source: 'dispatcher', reason: 'crashed', detail,
+      attempt: reservation.attempt, maxAttempts: reservation.maxAttempts,
+    }), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) });
+    await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason: detail.slice(0, 200) });
+    if (reservation.attempt >= reservation.maxAttempts) this.skipList(key);
+  }
+
+  private async recordUnclaimedFailure(session: Session, detail: string, reason: string): Promise<void> {
     const task = await this.deps.core.getTask(session.predictedKey);
     if (task.status !== 'queued') { // another worker already took/settled it
       await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'task already advanced' });
@@ -948,28 +1221,40 @@ export class Dispatcher {
     }
     await this.deps.core.addComment(task.key, { actor: 'agent', body: buildFailureComment({
       source: 'dispatcher', reason: session.timedOut ? 'timeout' : 'crashed',
-      detail: 'Codex exited before claiming its task; inspect the worker log',
+      detail,
       attempt: session.attempt, maxAttempts: session.maxAttempts,
       body: session.logTail,
     }), ...(session.executionId ? { executionId: session.executionId } : {}) });
-    await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: 'codex exited before claiming' });
+    await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason });
     if (session.attempt >= session.maxAttempts) this.skipList(task.key);
   }
 
   /** The task this session claimed — matched on the worker label persisted as claimed_by. */
-  private async findClaimed(session: Session): Promise<{ key: string; status: string; stage: Stage; mergedCompletion?: boolean; cancelled?: boolean } | undefined> {
-    const all = await this.deps.core.listTasks({ workspace: session.workspace });
-    const row = all.find((t) => t.claimedBy === session.label);
-    if (row) session.claimedKey = row.key;
-    if (row) return { key: row.key, status: row.status, stage: row.stage };
+  private async findClaimed(session: Session, tickClaims?: TickClaimCache): Promise<ClaimedTask | undefined> {
+    if (tickClaims?.claimed.has(session.label)) return tickClaims.claimed.get(session.label);
 
-    // A merged completion clears the live session, and an intentional reopen may replace the
-    // claim before this poll. Keep the old worker fenced by the durable activity episode rather
-    // than letting a later claim hide the completed repair. The recent activity window includes
-    // the old claim, completion, reopen, and replacement claim in this race.
-    for (const task of all) {
-      const detail = await this.tryGetTask(task.key);
-      if (!detail) continue;
+    const getWorkspaceTasks = async (): Promise<Task[]> => {
+      const cached = tickClaims?.workspaceTasks.get(session.workspace);
+      if (cached) return cached;
+      const list = await this.deps.core.listTasks({ workspace: session.workspace });
+      tickClaims?.workspaceTasks.set(session.workspace, list);
+      return list;
+    };
+
+    const getDetail = async (key: string): Promise<TaskDetail | null> => {
+      if (tickClaims?.details.has(key)) return tickClaims.details.get(key) ?? null;
+      const detail = await this.tryGetTask(key);
+      tickClaims?.details.set(key, detail);
+      return detail;
+    };
+
+    const inspectActivity = async (key: string): Promise<ClaimedTask | undefined> => {
+      const detail = await getDetail(key);
+      if (!detail) return undefined;
+      if (detail.claimedBy === session.label) {
+        session.claimedKey = detail.key;
+        return { key: detail.key, status: detail.status, stage: detail.stage };
+      }
       let claimed = false;
       let mergedCompletion = false;
       let cancelled = false;
@@ -984,23 +1269,67 @@ export class Dispatcher {
           cancelled = true;
       }
       if (mergedCompletion) {
-        session.claimedKey = task.key;
-        return { key: task.key, status: task.status, stage: task.stage, mergedCompletion: true };
+        session.claimedKey = detail.key;
+        return { key: detail.key, status: detail.status, stage: detail.stage, mergedCompletion: true };
       }
       if (cancelled) {
-        session.claimedKey = task.key;
-        return { key: task.key, status: task.status, stage: task.stage, cancelled: true };
+        session.claimedKey = detail.key;
+        return { key: detail.key, status: detail.status, stage: detail.stage, cancelled: true };
       }
-    }
-    return undefined;
+      return undefined;
+    };
+
+    const resolve = async (): Promise<ClaimedTask | undefined> => {
+      const all = await getWorkspaceTasks();
+      const row = all.find((t) => t.claimedBy === session.label);
+      if (row) {
+        session.claimedKey = row.key;
+        return { key: row.key, status: row.status, stage: row.stage };
+      }
+
+      // A merged completion clears the live session, and an intentional reopen may replace the
+      // claim before this poll. Keep the old worker fenced by the durable activity episode rather
+      // than letting a later claim hide the completed repair. Once claimedKey is known, a session
+      // can only ever belong to that task; otherwise check predictedKey first before scanning only
+      // tasks mutated at or after session startup.
+      if (session.claimedKey !== null) {
+        return inspectActivity(session.claimedKey);
+      }
+
+      const predicted = await inspectActivity(session.predictedKey);
+      if (predicted) return predicted;
+
+      const cutoffMs = session.startedAtMs > 0 ? session.startedAtMs : session.spawnedAtWallMs;
+      for (const task of all) {
+        if (task.key === session.predictedKey) continue;
+        if (task.status === 'backlog') continue;
+        const updatedMs = Date.parse(task.updatedAt);
+        if (Number.isFinite(updatedMs) && updatedMs < cutoffMs) continue;
+        const hit = await inspectActivity(task.key);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+
+    const result = await resolve();
+    tickClaims?.claimed.set(session.label, result);
+    return result;
   }
 
-  private async recordMetrics(key: string, label: string, m: ParsedMetrics, executionId: string | null): Promise<void> {
-    const input: AddTaskMetricsInput & { executionId?: string } = { reportedBy: label, role: 'worker' };
+  /** OTel carries Claude/Codex usage when configured; agy exports none, so its runner result always counts. */
+  private recordsOwnMetrics(session: Session): boolean {
+    return !this.config.otel || session.engine === 'antigravity';
+  }
+
+  private async recordMetrics(key: string, session: Session, m: ParsedMetrics): Promise<void> {
+    const executionId = session.executionId;
+    const reportedBy = session.engine === 'antigravity' ? `${ANTIGRAVITY_REPORTER_PREFIX}${session.label}` : session.label;
+    const input: AddTaskMetricsInput & { executionId?: string } = { reportedBy, role: 'worker' };
     if (executionId) input.executionId = executionId;
     if (m.model !== undefined) input.model = m.model;
     if (m.tokensIn !== undefined) input.tokensIn = m.tokensIn;
     if (m.tokensOut !== undefined) input.tokensOut = m.tokensOut;
+    if (m.tokensCached !== undefined) input.tokensCached = m.tokensCached;
     if (m.costUsd !== undefined) input.costUsd = m.costUsd;
     try {
       await this.deps.core.addTaskMetrics(key, input);

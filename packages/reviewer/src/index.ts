@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process';
-import { createWriteStream, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities } from '@agentfactory/core';
-import { installCrashGuard } from './crashGuard.js';
+import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { Reviewer } from './reviewer.js';
 import { resolveEngineCommand, pickFromWhich } from './engine.js';
-import { terminateProcessTree } from './processTree.js';
 import type { ReviewerDeps, LogWriter, SpawnFn } from './types.js';
 
 // All diagnostics go to stderr/stdout via console; this is a long-running supervisor.
@@ -50,31 +49,23 @@ if (config.board) {
 const logDir = resolve(dirname(configPath), 'logs');
 mkdirSync(logDir, { recursive: true });
 
-/**
- * Quote one argv token for a `cmd.exe /c "<line>"` invocation (cross-spawn style). Only
- * tokens with whitespace or a quote need wrapping; backslashes preceding a quote (and at
- * the end) are doubled per the Windows CommandLineToArgvW rules.
- */
-function winQuote(s: string): string {
-  if (s === '') return '""';
-  if (!/[ \t"]/.test(s)) return s;
-  const escaped = s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1');
-  return `"${escaped}"`;
-}
-
 const realSpawn: SpawnFn = ({ command, args, cwd, env, stdin }) => {
-  const child =
-    process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
-      ? // Modern Node refuses to spawn a .cmd/.bat without a shell (CVE-2024-27980), and
-        // shell:true does not quote args. Drive cmd.exe ourselves with a hand-quoted line.
-        // The argv here is only flags + file paths (the prompt rides stdin), so it survives.
-        spawn(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', [command, ...args].map(winQuote).join(' ')], {
+  let child;
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) {
+    const direct = resolveNpmCmdShim(command);
+    child = direct
+      ? spawn(direct.command, [...direct.args, ...args], { cwd, env })
+      : // Any remaining non-npm `.cmd`/`.bat` fallback runs through cmd.exe /d /s /c with outer
+        // quotes and double-escaped metacharacters (CVE-2024-27980 / BatBadBut).
+        spawn(process.env['ComSpec'] ?? 'cmd.exe', buildCmdExeArgs(command, args), {
           cwd,
           env,
           windowsVerbatimArguments: true,
-        })
-      : // POSIX, or a Windows .exe — spawn directly; Node applies correct argument quoting.
-        spawn(command, args, { cwd, env });
+        });
+  } else {
+    // POSIX, or a Windows .exe — spawn directly; Node applies correct argument quoting.
+    child = spawn(command, args, { cwd, env });
+  }
   // The review prompt is fed on STDIN (diffs exceed command-line limits); end() sends EOF
   // so codex's `-` / claude's `-p` know the prompt is complete.
   if (stdin !== undefined) {
@@ -117,14 +108,28 @@ function lookupEngine(name: string): string | null {
 const deps: ReviewerDeps = {
   core,
   spawn: realSpawn,
-  resolveEngine: (engine) => resolveEngineCommand(engine, { platform: process.platform, env: process.env, lookup: lookupEngine }),
+  resolveEngine: (engine) => resolveEngineCommand(engine, { platform: process.platform, env: process.env, lookup: lookupEngine, fileExists: existsSync, readFile: (p) => readFileSync(p, 'utf8') }),
+  // core's Antigravity ACP runner (exported subpath); agy reviews run under it
+  agyRunner: { command: process.execPath, args: [createRequire(import.meta.url).resolve('@agentfactory/core/antigravity-runner')] },
+  writeFile: (path, contents) => {
+    writeFileSync(path, contents, { mode: 0o600 });
+    if (process.platform !== 'win32') {
+      try { chmodSync(path, 0o600); } catch { /* best-effort */ }
+    }
+  },
   computeDiff: (repoPath, branch) => branchDiff(repoPath, branch),
-  fetchRef: (repoPath, ref) => fetchRemoteRef(repoPath, ref),
+  fetchRef: async (repoPath, ref, workspace) => {
+    let auth = null;
+    if (workspace && core.resolveGitAuth) {
+      try { auth = await core.resolveGitAuth(workspace); } catch { /* fall back to ambient git credentials */ }
+    }
+    await fetchRemoteRef(repoPath, ref, { auth });
+  },
   revisionDiff: (repoPath, baseSha, headSha) => revisionDiff(repoPath, baseSha, headSha),
   openLog,
   readOutput,
   clearOutput,
-  terminateProcessTree,
+  terminateProcessTree: killProcessTree,
   logDir,
   now: () => Date.now(),
   baseEnv: process.env,

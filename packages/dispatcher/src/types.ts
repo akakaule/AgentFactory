@@ -1,4 +1,4 @@
-import type { EngineSettings, AgentModels, AgentModelDefaultsReport } from '@agentfactory/core';
+import type { EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand, TaskCheckoutCleanup } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
 
 export interface ExecutionLike {
@@ -20,7 +20,7 @@ type Awaitable<T> = T | Promise<T>;
  * OR a fake — and documents exactly which ops the supervisor touches.
  */
 export interface DispatcherCore {
-  listTasks(opts: { status?: Status | undefined; workspace?: string | undefined }): Awaitable<Task[]>;
+  listTasks(opts: { status?: Status | undefined; workspace?: string | undefined; archived?: boolean | undefined }): Awaitable<Task[]>;
   getTask(key: string): Awaitable<TaskDetail>;
   listWorkspaces(): Awaitable<Workspace[]>;
   // git auth for the worker's push/fetch: the workspace's stored PAT (or env fallback) shaped as
@@ -75,6 +75,8 @@ export interface SpawnedChild {
   stdout: StreamLike | null;
   stderr: StreamLike | null;
   on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  /** After 'exit', once stdout/stderr are fully read. */
+  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   on(event: 'error', listener: (err: Error) => void): unknown;
   kill(signal?: NodeJS.Signals | number): boolean;
 }
@@ -104,16 +106,30 @@ export interface McpServerSpec {
 /** Everything the supervisor needs from the outside world — all injectable for tests. */
 export interface DispatcherDeps {
   core: DispatcherCore;
+  /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
+  host?: string | null | undefined;
   spawn: SpawnFn;
   /** Resolves the `claude` CLI command (cached after first call). */
-  resolveClaude: () => string;
+  resolveClaude: () => string | ResolvedCommand;
   resolveCodex: () => { command: string; args: string[] };
+  /** Resolves the `agy` executable for Antigravity workers (resolveAgyCommand). */
+  resolveAgy?: () => string;
+  /** How long after a session's 'exit' to wait for its output pipes to close (a lingering
+   *  descendant can hold them open) before reaping anyway. Default 2000 ms. */
+  stdioCloseGraceMs?: number | undefined;
+  /** How to launch the Antigravity ACP runner (`node <core>/dist/bin/antigravityRunner.js`). */
+  agyRunner?: McpServerSpec;
   /** The agentfactory MCP server launch spec, inlined into each session's --mcp-config. */
   mcp: McpServerSpec;
   /** Opens a per-session log file. */
   openLog: (path: string) => LogWriter;
   /** Writes a per-session MCP config file (passed to `claude --mcp-config <path>`). */
   writeMcp: (path: string, contents: string) => void;
+  /** Removes temporary per-session config files (`*.mcp.json`, `*.agy.json`) on reap/stop. */
+  removeFile?: ((path: string) => void) | undefined;
+  /** Removes a cancelled task's worktree and local branch from this machine's clone
+   *  (core's `removeTaskCheckout`). Absent: cancelled tasks are left as they are. */
+  cleanupCheckout?: ((repoPath: string, key: string, branch: string) => Promise<TaskCheckoutCleanup>) | undefined;
   /** Directory for per-session log + MCP config files. */
   logDir: string;
   /** Epoch milliseconds — injected so session timeouts are testable without real time. */

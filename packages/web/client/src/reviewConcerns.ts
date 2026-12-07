@@ -1,4 +1,4 @@
-import type { Stage, TaskDetailView } from './types.js';
+import type { EvidenceItem, Stage, TaskDetailView } from './types.js';
 import { defaultDecisions, type ReviewDecisions } from './composeReviewFeedback.js';
 import { criterionLabel } from './reviewText.js';
 
@@ -25,15 +25,26 @@ export function revisionLines(task: TaskDetailView): { line: string | null; stal
   };
 }
 
-/** What the verification evidence (AF-171) leaves open: a runner run for an older commit, or no
- *  runner run at all on an implementation task whose workspace names a verify command. Older servers
- *  that serve no evidence raise nothing. */
-export function evidenceConcerns(task: TaskDetailView): { stale: string | null; missing: string | null } {
+const FAILED_STATES = new Set(['failed', 'errored', 'timed_out']);
+
+/** The newest runner run bound to the reviewed submission (core marks every other run `stale`), or null. */
+export function currentRunnerRun(evidence: readonly EvidenceItem[]): EvidenceItem | null {
+  return evidence.filter((e) => e.source === 'runner' && e.state !== 'stale')
+    .sort((a, b) => b.at.localeCompare(a.at))[0] ?? null;
+}
+
+/** What the verification evidence (AF-171) leaves open: runner runs only for older commits, a failed
+ *  run on the reviewed commit, or no runner run at all on an implementation task whose workspace names
+ *  a verify command. Older runs next to a current one are history, not a concern. Older servers that
+ *  serve no evidence raise nothing. */
+export function evidenceConcerns(task: TaskDetailView): { stale: string | null; failed: string | null; missing: string | null } {
   const evidence = task.evidence;
-  if (!evidence) return { stale: null, missing: null };
+  if (!evidence) return { stale: null, failed: null, missing: null };
   const runner = evidence.filter((e) => e.source === 'runner');
+  const current = currentRunnerRun(evidence);
   return {
-    stale: runner.some((e) => e.state === 'stale') ? 'Verification is for an older commit' : null,
+    stale: runner.length > 0 && current === null ? 'Verification is for an older commit' : null,
+    failed: current && FAILED_STATES.has(current.state) ? 'Verification failed on the reviewed commit' : null,
     missing: runner.length === 0 && task.stage === 'implementation' && task.verifyCommand ? 'No runner verification' : null,
   };
 }
@@ -58,10 +69,29 @@ export function remainingConcerns(task: TaskDetailView, decisions?: ReviewDecisi
     revision.unknown,
     revision.review,
     evidence.stale,
+    evidence.failed,
     evidence.missing,
     must > 0 ? `${must} must-fix ${must === 1 ? 'issue' : 'issues'}` : null,
     undecided > 0 ? `${undecided} ${undecided === 1 ? 'issue needs' : 'issues need'} your decision` : null,
     notMet.length > 0 ? `Criteria not met: ${notMet.join(', ')}` : null,
+    task.failure ? `Failed: ${task.failure.reason}` : null,
+    task.status === 'blocked' ? 'Blocked' : null,
+    task.status === 'delivering' && delivery?.prState !== 'merged' ? 'PR not merged yet' : null,
+  ].filter((c): c is string => c !== null);
+}
+
+/**
+ * The concerns the review card shows as callouts: only what its verdict sentence, blocking-issue list
+ * and verification line do not already say (revision state, review binding, failure, blocked, an
+ * unmerged PR). `remainingConcerns` stays the complete list.
+ */
+export function cardConcerns(task: TaskDetailView): string[] {
+  const revision = revisionLines(task);
+  const delivery = task.delivery ?? null;
+  return [
+    revision.stale,
+    revision.unknown,
+    revision.review,
     task.failure ? `Failed: ${task.failure.reason}` : null,
     task.status === 'blocked' ? 'Blocked' : null,
     task.status === 'delivering' && delivery?.prState !== 'merged' ? 'PR not merged yet' : null,
@@ -91,4 +121,10 @@ export function nextAction(task: TaskDetailView, willDeliver = task.stage === 'i
   if ((brief?.counts.must ?? 0) > 0) return 'Request changes';
   if (brief?.headline === 'your_call') return 'Decide each your-call issue, then request changes or approve anyway';
   return approveLabel(task.stage, willDeliver);
+}
+
+/** `nextAction` for the review card, or null when it only repeats the primary button's label. */
+export function nextActionHint(task: TaskDetailView, willDeliver: boolean): string | null {
+  const sentence = nextAction(task, willDeliver);
+  return sentence === null || sentence === 'Request changes' || sentence === approveLabel(task.stage, willDeliver) ? null : sentence;
 }

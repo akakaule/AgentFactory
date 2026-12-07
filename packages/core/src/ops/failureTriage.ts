@@ -1,5 +1,5 @@
 /**
- * Failure-triage human operations (spec §7): exact source reads, cursor-paginated history, and
+ * Failure-triage human operations: exact source reads, cursor-paginated history, and
  * append-only confirm/correct feedback. Advisory only — nothing here touches status, claims,
  * retry budgets, or task `updated_at`; the feedback activity row alone moves getVersion().
  */

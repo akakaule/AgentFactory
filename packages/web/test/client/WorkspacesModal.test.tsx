@@ -23,6 +23,13 @@ const noop = () => {};
 describe('WorkspacesModal — git PAT is settable in the web UI', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it('closes on Escape, like the ✕', async () => {
+    const onClose = vi.fn();
+    render(<WorkspacesModal workspaces={[ws()]} onCreated={() => {}} onClose={onClose} />);
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('renders a masked PAT field showing "not set" and Saves { pat } when a token is entered', async () => {
     const user = userEvent.setup();
     render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
@@ -158,5 +165,26 @@ describe('WorkspacesModal — Azure DevOps work-item import', () => {
     await user.type(screen.getByPlaceholderText('Paste a personal access token'), 'tok');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect((api.updateWorkspace as ReturnType<typeof vi.fn>).mock.calls[0]![1]).not.toHaveProperty('adoSync');
+  });
+
+  it('updates adoInitial baseline after save so Save disables and toggling back sends a new patch', async () => {
+    const user = userEvent.setup();
+    render(<WorkspacesModal workspaces={[ws({ remote: ado })]} onCreated={noop} onClose={noop} />);
+
+    const checkbox = screen.getByLabelText('Import work items from Azure DevOps');
+    await user.click(checkbox);
+    const saveBtn = screen.getByRole('button', { name: 'Save' });
+    expect(saveBtn).not.toBeDisabled();
+
+    await user.click(saveBtn);
+    await vi.waitFor(() => expect(saveBtn).toBeDisabled());
+
+    // Toggling back off after save must make the form dirty again and send enabled: false
+    await user.click(checkbox);
+    expect(saveBtn).not.toBeDisabled();
+    await user.click(saveBtn);
+    expect(api.updateWorkspace).toHaveBeenLastCalledWith('repo-a', expect.objectContaining({
+      adoSync: expect.objectContaining({ enabled: false }),
+    }));
   });
 });

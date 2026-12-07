@@ -1,7 +1,8 @@
 import { useState, useCallback, useEffect, useRef, type ReactElement } from 'react';
 import type { Task, TaskDetail, TaskDetailView, Activity, LinkKind } from '../types.js';
 import { STATUS_LABELS, STATUS_COLORS, STAGE_LABELS, STAGE_COLORS } from '../status.js';
-import { api, attachmentUrl } from '../api.js';
+import { api } from '../api.js';
+import { AttachmentLink } from './AttachmentImg.js';
 import { timeAgo, shortTime } from '../time.js';
 import { useEventStream } from '../useEventStream.js';
 import { CommentBox } from './CommentBox.js';
@@ -29,7 +30,10 @@ import { Changes } from './Changes.js';
 import { TaskMetrics } from './TaskMetrics.js';
 import { TaskDependencies } from './TaskDependencies.js';
 import { IntakePanel } from './IntakePanel.js';
+import { TaskText } from './TaskText.js';
 import { I } from '../icons.js';
+import { useEscapeToClose } from '../useEscapeToClose.js';
+import { useTaskDiff } from '../useTaskDiff.js';
 
 interface Props {
   taskKey: string;
@@ -50,6 +54,16 @@ const DETAIL_TAB_LABELS: Record<DetailTab, string> = {
 const LINK_ICON: Record<LinkKind, (p: object) => ReactElement> = {
   branch: I.branch, pr: I.link, worktree: I.folder, log: I.link, url: I.link,
 };
+
+/** Only http(s) URLs may render as clickable `<a href>` links; everything else renders as plain text. */
+export function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 function uniqueDisplayLinks(links: TaskDetail['links']): TaskDetail['links'] {
   const seen = new Set<string>();
@@ -117,6 +131,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
   const [tab, setTab] = useState<DetailTab>('overview');
   const [showViz, setShowViz] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const currentTaskKey = useRef(taskKey);
   const requestGeneration = useRef(0);
   currentTaskKey.current = taskKey;
@@ -144,30 +159,38 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
     setTab('overview');
     setShowViz(false);
     setQueueError(null);
+    setActionError(null);
     refetch();
   }, [refetch]);
 
   useEventStream(refetch);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      // a diff/transcript/visualization modal layered on top handles its own Escape — don't double-close
-      if (document.querySelector('.af-diffmodal, .af-txmodal, .af-vizmodal, .af-rv-overlay')) return;
-      onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  // Modals layered over the drawer (DiffModal, TranscriptModal, VisualizationModal, ReviewDialog)
+  // register on the same `useEscapeToClose` stack, so only the top-most dialog closes on Escape.
+  useEscapeToClose(onClose);
 
   const afterMutation = () => {
+    setActionError(null);
     refetch();
     onChanged();
+  };
+  const runAction = (p: Promise<unknown>, fallback = 'Action failed.'): void => {
+    setActionError(null);
+    void p.then(afterMutation).catch((e: unknown) => {
+      setActionError(e instanceof Error && e.message ? e.message : fallback);
+    });
   };
 
   const hue = task ? STATUS_COLORS[task.status] : 'var(--ink-2)';
   const branchLink = task?.links.filter((l) => l.kind === 'branch').at(-1);
   const visibleLinks = task ? uniqueDisplayLinks(task.links) : [];
+  // Fetch & parse the task's diff once for ReviewPanel + Overview Changes + Changes tab.
+  const sharedDiff = useTaskDiff(
+    task?.key ?? null,
+    branchLink?.label ?? null,
+    task?.updatedAt ?? null,
+    task !== null && (branchLink !== undefined || (task.status === 'in_review' && task.kind === 'code')),
+  );
 
   // the `#task=KEY` deep link App follows; the key itself links there (open in a new tab, copy address)
   const { origin, pathname, search } = window.location;
@@ -237,7 +260,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           </span>
           <button
             className="af-mini"
-            onClick={() => api.setStatus(task.key, 'queued').then(afterMutation).catch(() => {})}
+            onClick={() => runAction(api.setStatus(task.key, 'queued'), 'Could not release claim.')}
             title="Worker gone? Re-queue the task; history is preserved for the next claimant."
           >
             Release claim
@@ -247,7 +270,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
         {task.status === 'queued' && task.kind === 'pr-review' && (
           <button
             className="af-mini go"
-            onClick={() => api.setStatus(task.key, 'in_review').then(afterMutation).catch(() => {})}
+            onClick={() => runAction(api.setStatus(task.key, 'in_review'), 'Could not move to review.')}
             title="A pr-review task belongs in review, not the worker queue — move it back to in_review."
           >
             Move to review
@@ -261,7 +284,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           )}
           <button
             className="af-mini"
-            onClick={() => api.setStatus(task.key, task.kind === 'pr-review' ? 'in_review' : 'queued').then(afterMutation).catch(() => {})}
+            onClick={() => runAction(api.setStatus(task.key, task.kind === 'pr-review' ? 'in_review' : 'queued'), 'Could not reopen task.')}
             title={task.kind === 'pr-review'
               ? 'Reopen the review (e.g. the PR was updated) — moves it back to in_review to review again.'
               : 'PR build failed? Comment the failure first, then reopen — the next claimant gets the full history and pushes to the same branch/PR.'}
@@ -270,7 +293,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           </button>
           <button
             className="af-mini"
-            onClick={() => api.archive(task.key).then(afterMutation).catch(() => {})}
+            onClick={() => runAction(api.archive(task.key), 'Could not archive task.')}
             title="Hide this task from the active board. Everything is kept; find it in the Archive view."
           >
             Archive
@@ -290,7 +313,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           </button>
           <button
             className="af-mini"
-            onClick={() => api.archive(task.key).then(afterMutation).catch(() => {})}
+            onClick={() => runAction(api.archive(task.key), 'Could not archive task.')}
             title="Hide this task from the active board. Everything is kept; find it in the Archive view."
           >
             Archive
@@ -303,7 +326,11 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
             className={'af-mini danger' + (confirmingCancel ? ' armed' : '')}
             onClick={() => {
               if (!confirmingCancel) { setConfirmingCancel(true); return; }
-              api.setStatus(task.key, 'cancelled').then(afterMutation).catch(() => {}).finally(() => setConfirmingCancel(false));
+              setActionError(null);
+              void api.setStatus(task.key, 'cancelled')
+                .then(afterMutation)
+                .catch((e: unknown) => setActionError(e instanceof Error && e.message ? e.message : 'Could not cancel task.'))
+                .finally(() => setConfirmingCancel(false));
             }}
             title="Stop all work on this task and set it aside. Running agents are killed; history is kept and you can reopen it."
           >
@@ -313,7 +340,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
         {task.archivedAt && (
           <button
             className="af-mini"
-            onClick={() => api.unarchive(task.key).then(afterMutation).catch(() => {})}
+            onClick={() => runAction(api.unarchive(task.key), 'Could not unarchive task.')}
             title="Restore this task to the active board."
           >
             Unarchive
@@ -322,6 +349,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
       </div>
       {queueBlocked && <p className="af-d-queuegate">{queueBlocked}. Edit the task; it is re-assessed automatically.</p>}
       {queueError && <p className="af-err" role="alert">{queueError}</p>}
+      {actionError && <p className="af-err" role="alert">{actionError}</p>}
     </>);
 
     const dependencies = (<>
@@ -344,7 +372,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           block={task.block}
           onAnswered={afterMutation}
           next={nextAction(task)}
-          onUnblock={() => api.setStatus(task.key, 'queued').then(afterMutation).catch(() => {})}
+          onUnblock={() => runAction(api.setStatus(task.key, 'queued'), 'Could not unblock task.')}
         />
       )}
 
@@ -375,7 +403,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
       {task.status === 'in_progress' && <LiveSection taskKey={task.key} />}
     </>);
 
-    // A code task in review gets the review panel (spec §6.2); a pr-review keeps its own actions,
+    // A code task in review gets the review panel; a pr-review keeps its own actions,
     // and every other status keeps the plain verdict chip.
     const reviewing = task.status === 'in_review' && task.kind === 'code';
     const aiReviewRow = (<>
@@ -388,7 +416,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
       {task.status === 'in_review' && task.kind === 'pr-review' && (
         <ReviewActions
           aiReview={task.aiReview ?? undefined}
-          onMarkReviewed={(review) => api.markPrReviewed(task.key, review).then(afterMutation).catch(() => {})}
+          onMarkReviewed={(review) => runAction(api.markPrReviewed(task.key, review), 'Could not mark PR reviewed.')}
         />
       )}
       {reviewing && (
@@ -396,6 +424,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
           key={task.key}
           task={task}
           willDeliver={task.stage === 'implementation' && task.branch != null}
+          sharedDiff={sharedDiff}
           onApprove={(reason) => (task.submission
             // approve exactly the submission shown; the board refuses it if it was superseded or pushed over
             ? api.approve(task.key, reason, { submissionId: task.submission.id, headSha: task.submission.headSha })
@@ -443,14 +472,14 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
                 )}
                 <button
                   className="af-mini go"
-                  onClick={() => api.setStatus(task.key, 'done').then(afterMutation).catch(() => {})}
+                  onClick={() => runAction(api.setStatus(task.key, 'done'), 'Could not mark task done.')}
                   title="Force-complete — use when there is no CI or the watcher is down."
                 >
                   Mark done
                 </button>
                 <button
                   className="af-mini"
-                  onClick={() => api.setStatus(task.key, 'queued').then(afterMutation).catch(() => {})}
+                  onClick={() => runAction(api.setStatus(task.key, 'queued'), 'Could not re-queue task.')}
                   title="Pull the task back to the queue for rework."
                 >
                   Re-queue
@@ -503,13 +532,11 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
 
     const spec = (<>
       <div className="af-sl">Spec</div>
-      <div className="af-d-body">{task.spec}</div>
+      <TaskText className="af-d-body" text={task.spec} />
       {task.attachments.length > 0 && (
         <div className="af-atts">
           {task.attachments.map((a) => (
-            <a key={a.id} className="af-att" href={attachmentUrl(a.id)} target="_blank" rel="noreferrer" title={a.filename}>
-              <img src={attachmentUrl(a.id)} alt={a.filename} />
-            </a>
+            <AttachmentLink key={a.id} id={a.id} filename={a.filename} className="af-att" />
           ))}
         </div>
       )}
@@ -519,23 +546,23 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
     const criteria = (<>
       {!(reviewing && (task.reviewBrief?.criteria.length ?? 0) > 0) && (<>
         <div className="af-sl">Acceptance criteria</div>
-        <div className="af-d-body">{task.acceptanceCriteria}</div>
+        <TaskText className="af-d-body" text={task.acceptanceCriteria} />
       </>)}
     </>);
 
     const original = (<>
       {task.originalSpec && (<>
         <div className="af-sl">Original description</div>
-        <div className="af-d-body">{task.originalSpec}</div>
+        <TaskText className="af-d-body" text={task.originalSpec ?? ''} />
         <div className="af-sl">Original acceptance criteria</div>
-        <div className="af-d-body">{task.originalAcceptanceCriteria}</div>
+        <TaskText className="af-d-body" text={task.originalAcceptanceCriteria ?? ''} />
       </>)}
     </>);
 
     const plan = (<>
       {task.plan && (<>
         <div className="af-sl">Plan</div>
-        <div className="af-d-body">{task.plan}</div>
+        <TaskText className="af-d-body" text={task.plan} />
       </>)}
     </>);
 
@@ -549,11 +576,19 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
         <div className="af-sl">Links</div>
         <div className="af-links">
           {visibleLinks.map((link) => (
-            <a key={link.id} className="af-link" href={link.url} target="_blank" rel="noreferrer" aria-label={link.label}>
-              {LINK_ICON[link.kind]({})}
-              <span className="lk">{link.label}</span>
-              <span className="ty">{link.kind}</span>
-            </a>
+            isSafeHttpUrl(link.url) ? (
+              <a key={link.id} className="af-link" href={link.url} target="_blank" rel="noreferrer" aria-label={link.label}>
+                {LINK_ICON[link.kind]({})}
+                <span className="lk">{link.label}</span>
+                <span className="ty">{link.kind}</span>
+              </a>
+            ) : (
+              <span key={link.id} className="af-link" aria-label={link.label}>
+                {LINK_ICON[link.kind]({})}
+                <span className="lk">{link.label}</span>
+                <span className="ty">{link.kind}</span>
+              </span>
+            )
           ))}
         </div>
       </>)}
@@ -580,7 +615,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
     </>);
 
     const comment = (<>
-      <CommentBox onSubmit={(b) => api.addComment(task.key, b).then(afterMutation).catch(() => {})} />
+      <CommentBox onSubmit={(b) => api.addComment(task.key, b).then(afterMutation)} />
     </>);
 
     const danger = (<>
@@ -590,9 +625,13 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
             className={'af-danger' + (confirmingDelete ? ' armed' : '')}
             onClick={() => {
               if (!confirmingDelete) { setConfirmingDelete(true); return; }
-              api.deleteTask(task.key)
+              setActionError(null);
+              void api.deleteTask(task.key)
                 .then(() => { onChanged(); onClose(); })
-                .catch(() => setConfirmingDelete(false));
+                .catch((e: unknown) => {
+                  setConfirmingDelete(false);
+                  setActionError(e instanceof Error && e.message ? e.message : 'Could not delete task.');
+                });
             }}
             title="Permanently deletes this task with its activity and links."
           >
@@ -666,7 +705,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
               <div className="af-dt-col">
                 {links}
                 {branchLink && (
-                  <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} onViewDiff={() => setTab('changes')} />
+                  <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} sharedDiff={sharedDiff} onViewDiff={() => setTab('changes')} />
                 )}
                 {dependencies}{danger}
               </div>
@@ -684,7 +723,7 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
               {task.hasVisualization && showViz
                 ? <div className="af-dt-viz"><VisualizationFrame taskKey={task.key} /></div>
                 : branchLink
-                  ? <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} inline
+                  ? <Changes taskKey={task.key} branchLabel={branchLink.label} updatedAt={task.updatedAt} sharedDiff={sharedDiff} inline
                       submitted={task.submission ? { id: task.submission.id, headSha: task.submission.headSha } : null} />
                   : <div className="af-dt-empty">No branch linked yet — changes appear once the agent pushes one.</div>}
             </>

@@ -51,6 +51,6 @@ export function getTranscript(db: DB, key: string): TranscriptResponse {
   if (!task) return none;
   const row = getTranscriptRow(db, task.id);
   if (!row) return none;
-  const engine: TranscriptEngine = row.engine === 'codex' ? 'codex' : 'claude';
+  const engine: TranscriptEngine = row.engine === 'codex' || row.engine === 'antigravity' ? row.engine : 'claude';
   return { state: row.state, engine, attempt: row.attempt, bytes: row.bytes, blocks: parseTranscript(decodeRaw(row), engine) };
 }

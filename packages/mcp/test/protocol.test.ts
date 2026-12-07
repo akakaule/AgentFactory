@@ -84,6 +84,23 @@ describe('buildProtocol stage shapes', () => {
     expect(finish).not.toMatch(/git worktree|git push|git commit/);
   });
 
+  it('description stage keeps the spec proportionate and adds no scope', () => {
+    const finish = buildProtocol({ stage: 'description', repoPath: 'c:/Git/App', key: 'AF-5' }).finish.join('\n');
+    expect(finish).toMatch(/proportionate/i);
+    expect(finish).toMatch(/do not add criteria for work the task did not ask for/i);
+    expect(finish).toMatch(/at most 8 acceptance criteria/i);
+    // no author criteria to keep: the writer defines them
+    expect(finish).not.toMatch(/already has acceptance criteria/i);
+  });
+
+  it('description stage keeps acceptance criteria the task already has, only sharpening them', () => {
+    const finish = buildProtocol({ stage: 'description', repoPath: 'c:/Git/App', key: 'AF-6', existingCriteria: true }).finish.join('\n');
+    expect(finish).toMatch(/already has acceptance criteria/i);
+    expect(finish).toMatch(/keep them/i);
+    expect(finish).toMatch(/do not grow the list past 8/i);
+    expect(finish).toMatch(/proportionate/i);
+  });
+
   // The board wraps text itself; column-wrapped prose renders as a ragged narrow block there.
   it.each(['description', 'plan'] as const)('%s stage tells the writer not to hard-wrap prose', (stage) => {
     const p = buildProtocol({ stage, repoPath: 'c:/Git/App', key: 'AF-4' });
@@ -175,12 +192,21 @@ describe('buildProtocol worktree base', () => {
     expect(p.setup.slice(0, -1)).toEqual(['git worktree add "c:/Git/App/.worktrees/AF-5" -b feature/AF-5-a']);
   });
 
-  it('reclaim ignores any base and reuses the existing branch (no -b, no fetch)', () => {
+  it('reclaim reuses the existing branch first, and only a missing one is created from the base', () => {
     const p = impl({ branchCreated: false, base: { ref: 'origin/main', fetch: true } });
-    // reuse-first so a real reclaim keeps its commits; create-fallback recovers a branch a
-    // prior claim named but died before creating (no base ref on a reclaim → from HEAD).
+    // reuse-first so a real reclaim keeps its commits. The fetch lets git restore a branch that
+    // is only on origin (its local copy is removed when a task is cancelled); the fallback creates
+    // one that exists nowhere from the default branch, not from whatever the main checkout is on.
     expect(p.setup.slice(0, -1)).toEqual([
-      'git worktree add "c:/Git/App/.worktrees/AF-5" feature/AF-5-a || git worktree add "c:/Git/App/.worktrees/AF-5" -b feature/AF-5-a',
+      'git fetch origin',
+      'git worktree add "c:/Git/App/.worktrees/AF-5" feature/AF-5-a || git worktree add "c:/Git/App/.worktrees/AF-5" -b feature/AF-5-a origin/main',
+    ]);
+  });
+
+  it('reclaim with a no-fetch base (no origin): no fetch, the fallback still names the base', () => {
+    const p = impl({ branchCreated: false, base: { ref: 'master', fetch: false } });
+    expect(p.setup.slice(0, -1)).toEqual([
+      'git worktree add "c:/Git/App/.worktrees/AF-5" feature/AF-5-a || git worktree add "c:/Git/App/.worktrees/AF-5" -b feature/AF-5-a master',
     ]);
   });
 

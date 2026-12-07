@@ -45,7 +45,7 @@ export function reviewApprove(
     const approved = assertApprovableRevision(db, current, expected, true);
     auditUnknownFreshness(db, current, approved, ts, actorUserId, actorDelegate);
     applyApproval(db, current, 'human', ts, undefined, actorUserId, delivery, overrideReason,
-      approved ? { submissionId: approved.id, headSha: approved.headSha } : null, actorDelegate);
+      approved ? { submissionId: approved.id, headSha: approved.headSha } : null, null, actorDelegate);
     return toDetail(db, findRowByKey(db, key)!);
   });
 }

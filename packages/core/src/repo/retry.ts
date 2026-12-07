@@ -37,15 +37,13 @@ export function markRetryRunning(db: DB, reservation: RetryReservation): RetryRe
 
 function nextAttempt(db: DB, budgetId: number): number {
   const row = db.prepare(
-    `SELECT COALESCE(MAX(attempt), attempts_used) AS last
-       FROM retry_attempt JOIN retry_budget ON retry_budget.id = retry_attempt.budget_id
-      WHERE retry_budget.id = ?`,
-  ).get(budgetId) as unknown as { last: number } | undefined;
-  if (row === undefined) {
-    const budget = db.prepare('SELECT attempts_used FROM retry_budget WHERE id = ?').get(budgetId) as unknown as { attempts_used: number };
-    return budget.attempts_used;
-  }
-  return row.last + 1;
+    `SELECT MAX(a.attempt) AS max_attempt, b.attempts_used AS attempts_used
+       FROM retry_budget b
+       LEFT JOIN retry_attempt a ON a.budget_id = b.id
+      WHERE b.id = ?
+      GROUP BY b.id`,
+  ).get(budgetId) as unknown as { max_attempt: number | null; attempts_used: number };
+  return row.max_attempt === null ? row.attempts_used : Math.max(row.max_attempt + 1, row.attempts_used);
 }
 
 function currentBudgetRow(db: DB, taskId: number, operation: RetryOperation): BudgetRow | undefined {
@@ -186,7 +184,14 @@ export function reconcileRetry(
 
 /** Refund reservations that never reached `running` and outlived the startup grace period. */
 export function reconcileAbandonedRetryReservations(db: DB, cutoff: string): number {
-  const rows = db.prepare(`SELECT id FROM retry_attempt WHERE state = 'reserved' AND reserved_at <= ?`).all(cutoff) as Array<{ id: string }>;
+  const rows = db.prepare(
+    `SELECT a.id FROM retry_attempt a
+      WHERE a.state = 'reserved' AND a.reserved_at <= ?
+        AND NOT EXISTS (
+          SELECT 1 FROM task_execution e
+           WHERE e.retry_id = a.id AND e.state = 'running'
+        )`,
+  ).all(cutoff) as Array<{ id: string }>;
   let count = 0;
   for (const row of rows) {
     const changed = db.prepare(
@@ -295,15 +300,47 @@ export function advanceRetryBudget(db: DB, taskId: number, operation: RetryOpera
  * watcher report the same episode twice; Restart task starts a new generation and clears it.
  */
 export function deliveryExhaustionReported(db: DB, taskId: number): boolean {
-  const row = currentBudgetRow(db, taskId, 'delivery');
-  if (!row || row.attempts_used < row.max_attempts) return false;
+  return deliveryExhaustionReportedByTaskIds(db, [taskId]).has(taskId);
+}
+
+/**
+ * Batched version of deliveryExhaustionReported across `taskIds` (at most 2 SQL queries total:
+ * latest delivery budget per task, then failure/v1 notes only for tasks whose budget is spent).
+ */
+export function deliveryExhaustionReportedByTaskIds(db: DB, taskIds: number[]): Set<number> {
+  const reported = new Set<number>();
+  if (taskIds.length === 0) return reported;
+  const unique = [...new Set(taskIds)];
+  const placeholders = unique.map(() => '?').join(',');
+  const spent = db.prepare(
+    `SELECT b.task_id AS taskId, b.created_at AS createdAt
+     FROM retry_budget b
+     JOIN (
+       SELECT task_id, MAX(generation) AS max_gen
+       FROM retry_budget
+       WHERE operation = 'delivery' AND task_id IN (${placeholders})
+       GROUP BY task_id
+     ) l ON l.task_id = b.task_id AND l.max_gen = b.generation
+     WHERE b.operation = 'delivery' AND b.attempts_used >= b.max_attempts`,
+  ).all(...unique) as Array<{ taskId: number; createdAt: string }>;
+  if (spent.length === 0) return reported;
+  const sinceByTask = new Map(spent.map((r) => [r.taskId, r.createdAt]));
+  const spentIds = spent.map((r) => r.taskId);
+  const spentPlaceholders = spentIds.map(() => '?').join(',');
   const notes = db.prepare(
-    `SELECT body FROM activity WHERE task_id = ? AND type = 'comment' AND created_at >= ? AND lower(body) LIKE 'failure/v1%'`,
-  ).all(taskId, row.created_at) as Array<{ body: string }>;
-  return notes.some((n) => {
+    `SELECT task_id AS taskId, body, created_at AS createdAt FROM activity
+     WHERE task_id IN (${spentPlaceholders}) AND type = 'comment' AND lower(body) LIKE 'failure/v1%'`,
+  ).all(...spentIds) as Array<{ taskId: number; body: string; createdAt: string }>;
+  for (const n of notes) {
+    if (reported.has(n.taskId)) continue;
+    const since = sinceByTask.get(n.taskId);
+    if (since === undefined || n.createdAt < since) continue;
     const parsed = parseFailureComment(n.body);
-    return parsed?.reason === 'repair_exhausted' && parsed.source === 'watcher';
-  });
+    if (parsed?.reason === 'repair_exhausted' && parsed.source === 'watcher') {
+      reported.add(n.taskId);
+    }
+  }
+  return reported;
 }
 
 export function deliveryBudgetExhausted(db: DB, taskId: number): boolean {

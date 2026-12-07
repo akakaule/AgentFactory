@@ -170,8 +170,8 @@ export interface SubmissionSummary {
 export interface ExpectedRevision { submissionId: number; headSha?: string | null | undefined; }
 
 /**
- * The AI review as the human decides on it (docs/spec/2026-10-21-review-decision-panel-design.md
- * §5): each distinct issue once, grouped by what it needs from the human, and each acceptance
+ * The AI review as the human decides on it:
+ * each distinct issue once, grouped by what it needs from the human, and each acceptance
  * criterion's status. Derived at read time from the AiReviewSummary — see src/reviewBrief.ts.
  */
 export type ReviewHeadline = 'changes_needed' | 'your_call' | 'minor' | 'clean' | 'pending';
@@ -235,7 +235,7 @@ export interface FailureSummary {
 }
 
 /**
- * Advisory failure triage (docs/spec/2026-09-25-failure-triage-design.md): a likely-cause label
+ * Advisory failure triage: a likely-cause label
  * for the current failure, derived at read time by local rules (src/failureTriageRules.ts).
  * Only human feedback is persisted (`failure-triage-feedback/v1` markers). Never changes lifecycle.
  */
@@ -318,6 +318,10 @@ export interface IntakeSettings {
   queueGate: IntakeQueueGateMode;
   /** Also refuse to queue a task with no current assessment (never assessed, edited since, or the assessment failed). */
   queueRequiresAssessment: boolean;
+  /** Workspaces whose clean implementation reviews approve themselves when the current assessment is at or
+   *  under both ceilings (core/src/autoApprove.ts). Empty = auto-approve is off. The ceilings stop at
+   *  medium by design: high risk and large or architectural work always go to a human. */
+  autoApproveWorkspaces: string[]; autoApproveMaxRisk: 'low' | 'medium'; autoApproveMaxComplexity: 'trivial' | 'small' | 'medium';
 }
 export interface TaskIntakeState {
   key: string; title: string; spec: string; acceptanceCriteria: string; stage: Stage; plan: string | null;
@@ -469,6 +473,7 @@ export interface AgentMilestone { msg: string; at: string; }
 export interface AgentSessionView {
   key: string; title: string; status: Status; workspace: string; stage: Stage;
   label: string | null;            // the claimant/worker label (session identity)
+  host: string | null;             // the machine the worker runs on (null = not reported)
   phase: string | null;            // latest milestone message
   phaseAt: string | null;          // when the latest milestone arrived
   recent: AgentMilestone[];        // small rolling feed (latest last)
@@ -478,7 +483,7 @@ export interface AgentSessionView {
 }
 
 /** Which agent CLI produced a transcript. */
-export type TranscriptEngine = 'claude' | 'codex';
+export type TranscriptEngine = 'claude' | 'codex' | 'antigravity';
 
 /**
  * One normalized block of an agent session transcript, parsed from the engine's raw JSONL
@@ -523,6 +528,7 @@ export interface SupervisorView {
   pollSeconds: number | null; // its poll interval (drives the staleness threshold)
   polls: number;             // cumulative poll cycles since it started
   version: string | null;    // optional build/version string
+  host: string | null;       // the machine it runs on (null = not reported)
   startedAt: string;
   lastSeenAt: string;
   healthy: boolean;          // beat within HEALTHY_MISSED_POLLS × pollSeconds (else it's down)
@@ -539,7 +545,7 @@ export type AgentRole = (typeof AGENT_ROLES)[number];
 export interface TaskTokenUsage {
   stage: Stage | null;
   role: AgentRole | null;
-  agent: 'codex' | 'claude' | null;
+  agent: 'codex' | 'claude' | 'antigravity' | null;
   model: string | null;
   tokensIn: number | null;
   tokensOut: number | null;
@@ -676,6 +682,9 @@ export interface RecordVerificationInput {
 export interface AddTaskMetricsInput {
   model?: string; tokensIn?: number; tokensOut?: number; costUsd?: number; reportedBy?: string; executionId?: string;
   role?: AgentRole;
+  /** The cached part of `tokensIn`. When present and no `costUsd` came with the report, the board
+   *  prices it from `model_prices` (Antigravity reports tokens only, and exports no OTel). */
+  tokensCached?: number;
 }
 export interface AddCommentInput { actor: Actor; body: string; actorUserId?: number | null; actorDelegate?: string | null; executionId?: string | undefined; }
 export interface AddAttachmentInput { filename: string; mime: string; dataBase64: string; }

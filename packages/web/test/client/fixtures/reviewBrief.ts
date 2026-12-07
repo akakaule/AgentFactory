@@ -2,7 +2,7 @@ import { buildReviewBrief, consensusFindings, consensusFindingSchema, parseAiRev
 import raw from '../../../../core/test/fixtures/review-brief/af146-round3.json?raw';
 import type { AiReviewSummary, ReviewBrief, Stage } from '../../../client/src/types.js';
 
-/** AF-146's round-3 consensus review (core's spec §5.5 fixture), built into briefs the way the board builds them. */
+/** AF-146's round-3 consensus review (core's fixture), built into briefs the way the board builds them. */
 interface Fixture { acceptanceCriteria: string; review: { reviewer: string; verdict: string; findings: unknown[]; consensus: ReviewConsensus } }
 const FIXTURE = JSON.parse(raw) as Fixture;
 

@@ -37,19 +37,19 @@ function composeFixFeedback(fb: ParsedPrFeedback, ev: ParsedFeedbackEval | null)
  * worker knows what to do, then setStatus('queued') (which clears the claimant) + a status_change.
  */
 export function applyFeedbackFix(db: DB, key: string, actorUserId: number | null = null, now: () => string = nowIso, actorDelegate: string | null = null): TaskDetail {
-  const row = findRowByKey(db, key);
-  if (!row) throw new NotFoundError(`task not found: ${key}`);
-  if (row.status !== 'delivering') throw new ValidationError(`apply feedback requires a delivering task (got ${row.status})`);
-
-  // SQL marker lookup over the FULL history — the recentActivity window (50 rows) let a chatty
-  // delivering task scroll its pr-feedback marker out of sight and fail with "no PR feedback".
-  const feedback = markerCommentsDesc(db, row.id, 'pr-feedback/v1')
-    .map(parsePrFeedbackComment).find((p): p is ParsedPrFeedback => p !== null);
-  if (!feedback) throw new ValidationError('no PR feedback to apply — add feedback and evaluate it first');
-  const evalv = markerCommentsDesc(db, row.id, 'feedback-eval/v1')
-    .map(parseFeedbackEvalComment).find((p): p is ParsedFeedbackEval => p !== null) ?? null;
-
   return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    if (row.status !== 'delivering') throw new ValidationError(`apply feedback requires a delivering task (got ${row.status})`);
+
+    // SQL marker lookup over the FULL history — the recentActivity window (50 rows) let a chatty
+    // delivering task scroll its pr-feedback marker out of sight and fail with "no PR feedback".
+    const feedback = markerCommentsDesc(db, row.id, 'pr-feedback/v1')
+      .map(parsePrFeedbackComment).find((p): p is ParsedPrFeedback => p !== null);
+    if (!feedback) throw new ValidationError('no PR feedback to apply — add feedback and evaluate it first');
+    const evalv = markerCommentsDesc(db, row.id, 'feedback-eval/v1')
+      .map(parseFeedbackEvalComment).find((p): p is ParsedFeedbackEval => p !== null) ?? null;
+
     const ts = now();
     advanceRetryBudget(db, row.id, 'dispatcher:implementation', ts, 'apply delivery feedback');
     clearDelivery(db, row.id); // feedback creates a new implementation revision, not a repair of the old approval

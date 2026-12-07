@@ -150,6 +150,7 @@ function safeStringify(v: unknown): string {
  */
 export function parseTranscript(raw: string, engine: TranscriptEngine = 'claude'): TranscriptBlock[] {
   if (engine === 'codex') return parseCodexTranscript(raw);
+  if (engine === 'antigravity') return parseAntigravityTranscript(raw);
   const lines = raw.split('\n').map(parseLine).filter((l): l is RawLine => l !== null);
   const results = collectResults(lines);
   const blocks: TranscriptBlock[] = [];
@@ -242,4 +243,79 @@ function parseCodexTranscript(raw: string): TranscriptBlock[] {
     }
   }
   return blocks;
+}
+
+/**
+ * The Antigravity runner's NDJSON (`{type:'update', update}` = an ACP session/update). Streamed
+ * message/thought chunks merge into one block per run of the same kind; a tool call and its
+ * `tool_call_update`s fold into one block keyed by `toolCallId`. A call whose input carries a
+ * command line renders as a bash block.
+ */
+function parseAntigravityTranscript(raw: string): TranscriptBlock[] {
+  type Entry =
+    | { kind: 'text' | 'thinking'; role: 'user' | 'assistant'; text: string }
+    | { kind: 'call'; call: Record<string, unknown> };
+  const entries: Entry[] = [];
+  const calls = new Map<string, Extract<Entry, { kind: 'call' }>>();
+  for (const line of raw.split('\n')) {
+    let e: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (!parsed || typeof parsed !== 'object') continue;
+      e = parsed as Record<string, unknown>;
+    } catch { continue; /* partial NDJSON tail */ }
+    if (e['type'] !== 'update' || !e['update'] || typeof e['update'] !== 'object') continue;
+    const u = e['update'] as Record<string, unknown>;
+    const kind = u['sessionUpdate'];
+    if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk' || kind === 'user_message_chunk') {
+      const content = u['content'];
+      const text = content && typeof content === 'object' ? str((content as Record<string, unknown>)['text']) : '';
+      if (!text) continue;
+      const blockKind = kind === 'agent_thought_chunk' ? 'thinking' : 'text';
+      const role = kind === 'user_message_chunk' ? 'user' : 'assistant';
+      const last = entries.at(-1);
+      if (last && last.kind === blockKind && last.role === role) last.text += text;
+      else entries.push({ kind: blockKind, role, text });
+    } else if ((kind === 'tool_call' || kind === 'tool_call_update') && typeof u['toolCallId'] === 'string') {
+      const existing = calls.get(u['toolCallId']);
+      if (existing) Object.assign(existing.call, Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined && v !== null)));
+      else {
+        const entry = { kind: 'call' as const, call: { ...u } };
+        calls.set(u['toolCallId'], entry);
+        entries.push(entry);
+      }
+    }
+  }
+
+  const contentText = (content: unknown): string => Array.isArray(content)
+    ? content.map((c) => {
+      const inner = c && typeof c === 'object' ? (c as Record<string, unknown>)['content'] : null;
+      return inner && typeof inner === 'object' ? str((inner as Record<string, unknown>)['text']) : '';
+    }).filter(Boolean).join('\n')
+    : '';
+
+  return entries.flatMap((entry, i): TranscriptBlock[] => {
+    const base = { id: `agy:${i}`, at: null, sidechain: false };
+    if (entry.kind !== 'call') {
+      const text = entry.text.trim();
+      return text ? [{ ...base, role: entry.role, kind: entry.kind, text: clamp(redact(text), MAX_TEXT).text }] : [];
+    }
+    const c = entry.call;
+    const name = str(c['name']) || str(c['title']) || 'tool';
+    const input = c['rawInput'] && typeof c['rawInput'] === 'object' ? c['rawInput'] as Record<string, unknown> : null;
+    const rawOut = c['rawOutput'];
+    const outText = typeof rawOut === 'string' ? rawOut : rawOut != null ? safeStringify(rawOut) : contentText(c['content']);
+    const isError = c['status'] === 'failed';
+    const command = input ? str(input['CommandLine']) || str(input['command']) : '';
+    if (command) {
+      const cmd = clamp(redact(command), MAX_INPUT);
+      const out = clamp(redact(outText), MAX_OUTPUT);
+      return [{ ...base, role: 'assistant', kind: 'bash', command: cmd.text, description: null,
+        stdout: out.text || null, stderr: null, exitCode: null, isError, truncated: cmd.truncated || out.truncated }];
+    }
+    const inp = clamp(redact(safeStringify(input ?? {})), MAX_INPUT);
+    const result = clamp(redact(outText), MAX_OUTPUT);
+    return [{ ...base, role: 'assistant', kind: 'tool', name, input: inp.text, result: result.text || null,
+      isError, truncated: inp.truncated || result.truncated }];
+  });
 }

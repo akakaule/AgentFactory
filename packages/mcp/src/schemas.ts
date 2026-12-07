@@ -4,7 +4,7 @@ export const StatusEnum = z.enum(['backlog', 'queued', 'in_progress', 'in_review
 // The subset an agent may target via update_status. 'delivering' is deliberately excluded: that
 // state (and its edges) belong to the watcher supervisor, which drives core directly — the MCP
 // surface must never let an agent move a task into or out of delivery verification. 'cancelled'
-// is human-only: an agent can neither cancel a task nor be told to move one.
+// is reached through cancel_task (work that has not begun only), never through update_status.
 export const AgentStatusEnum = StatusEnum.exclude(['delivering', 'cancelled']);
 export const LinkSchema = z.object({
   kind: z.enum(['branch', 'pr', 'worktree', 'log', 'url']),

@@ -5,8 +5,11 @@
  * remote deployment swaps it for a stored `workspace.origin_url` without touching any caller
  * (ops/reviewApprove.ts and the watcher's self-heal both take it as an injected resolver).
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { isAbsolute } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 export type RemoteRef =
   | { provider: 'github'; owner: string; repo: string }
@@ -78,6 +81,20 @@ export function resolveOriginUrl(repoPath: string): string | null {
       cwd: repoPath, encoding: 'utf8', timeout: 5_000, windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Non-blocking variant of resolveOriginUrl for HTTP request handlers — never throws. */
+export async function resolveOriginUrlAsync(repoPath: string): Promise<string | null> {
+  if (!isAbsolute(repoPath)) return null;
+  try {
+    const { stdout } = await execFileAsync('git', ['remote', 'get-url', 'origin'], {
+      cwd: repoPath, encoding: 'utf8', timeout: 5_000, windowsHide: true,
+    });
+    const out = stdout.trim();
     return out || null;
   } catch {
     return null;

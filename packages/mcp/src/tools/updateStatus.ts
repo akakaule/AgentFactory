@@ -13,12 +13,12 @@ export function registerUpdateStatus(server: McpServer, core: McpCore, opts: Ser
     {
       title: 'Update status',
       description:
-        'Move a task to a new status. As an agent, the sane uses are: move a task to "blocked" when you are stuck waiting on something, or move it from "blocked" back to "in_progress" when the blocker is resolved. When moving to "blocked", ALWAYS pass `note` with a one-line reason for why you are stuck (e.g. "needs a DB password", "ADO work item lacks acceptance criteria") — it is shown to the human as the focused block reason. Do NOT use this to move a task to "in_review" or "done" — use submit_result to hand off for review; humans approve.',
+        'Move a task to a new status. As an agent, the sane uses are: move a task to "blocked" when you are stuck waiting on something, or move it from "blocked" back to "in_progress" when the blocker is resolved. When moving to "blocked", ALWAYS pass `note` with a one-line reason for why you are stuck (e.g. "needs a DB password", "ADO work item lacks acceptance criteria") — it is shown to the human as the focused block reason. Do NOT use this to move a task to "in_review" or "done" — use submit_result to hand off for review; humans approve. To drop a task that has not begun, use cancel_task. You may also move a "backlog" task to "queued" so a worker picks it up, but only when a human asked you to start that task — never to start follow-up work you filed on your own. Pass `note` saying who asked. Task Intelligence refuses a task it has flagged; a human must then edit or queue it.',
       inputSchema: {
         key: taskKey,
         status: AgentStatusEnum,
-        note: z.string().optional().describe('One-line reason for the status change; required in spirit when moving to "blocked" — surfaced to the human as the block reason.'),
-        decision: decisionRequestSchema.optional().describe('Only with status "blocked", when you need a human to choose: { question, options: 2-4 of { id (short lowercase slug), label, detail? }, recommended?: an option id }. The board shows the options; the answer returns as a binding feedback activity on the reclaim.'),
+        note: z.string().optional().describe('One-line reason for the status change; required in spirit when moving to "blocked" — surfaced to the human as the block reason. Required when queueing a backlog task: say who asked for it.'),
+        decision: decisionRequestSchema.optional().describe('Only with status "blocked", when you need a human to choose: { question, options: 2-4 of { id (short lowercase slug), label, detail?, closes? }, recommended?: an option id }. Set `closes: true` on an option that ends the task with no further work (e.g. "close as already delivered"): when the human picks it the task is closed instead of re-queued. The board shows the options; the answer returns as a binding feedback activity on the reclaim.'),
       },
     },
     async ({ key, status, note, decision }) => {
@@ -37,7 +37,7 @@ export function registerUpdateStatus(server: McpServer, core: McpCore, opts: Ser
         if (current.status === 'cancelled') {
           return {
             isError: true as const,
-            content: [{ type: 'text' as const, text: 'this task was cancelled by a human — stop working on it; only a human can reopen it from the board' }],
+            content: [{ type: 'text' as const, text: 'this task was cancelled — stop working on it; only a human can reopen it from the board' }],
           };
         }
         if (decision && status !== 'blocked') {

@@ -1,4 +1,4 @@
-import { codexOtelOverride, type OtelConfig, type OtelSession } from '@agentfactory/core';
+import { codexOtelOverride, resolveAgyCommand, resolveNpmCmdShim, type AgyRunnerConfig, type OtelConfig, type OtelSession, type ResolvedCommand } from '@agentfactory/core';
 import type { ReviewEngine, ReasoningEffort } from './config.js';
 
 /**
@@ -26,6 +26,7 @@ export function pickFromWhich(platform: NodeJS.Platform, output: string): string
 const OVERRIDE_ENV: Record<ReviewEngine, string> = {
   codex: 'AGENTFACTORY_CODEX_BIN',
   claude: 'AGENTFACTORY_CLAUDE_BIN',
+  antigravity: 'AGENTFACTORY_AGY_BIN',
 };
 
 export interface ResolveEngineOpts {
@@ -33,18 +34,30 @@ export interface ResolveEngineOpts {
   env: NodeJS.ProcessEnv;
   /** Returns the first resolved path for a command, or null if unresolved. */
   lookup: (name: string) => string | null;
+  /** Checked when resolving Antigravity's default Windows install or Windows `.cmd` npm shims. */
+  fileExists?: ((path: string) => boolean) | undefined;
+  readFile?: ((path: string) => string) | undefined;
 }
 
 /**
  * Resolve a review engine's command. `AGENTFACTORY_{CODEX,CLAUDE}_BIN` overrides everything;
- * else use the PATH lookup; else fall back to the platform's default shim name.
+ * else use the PATH lookup; else fall back to the platform's default shim name. On Windows,
+ * `.cmd` npm shims (`claude.cmd`, `codex.cmd`) are resolved directly to `node <entry.js>` so
+ * `cmd.exe` is avoided whenever possible.
  */
-export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup }: ResolveEngineOpts): string {
-  const override = env[OVERRIDE_ENV[engine]];
-  if (override && override.trim().length > 0) return override;
-  const found = lookup(engine);
-  if (found) return found;
-  return platform === 'win32' ? `${engine}.cmd` : engine;
+export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup, fileExists, readFile }: ResolveEngineOpts): ResolvedCommand {
+  // agy: AGENTFACTORY_AGY_BIN, else PATH `agy`, else %LOCALAPPDATA%/agy/bin/agy.exe (throws when absent)
+  if (engine === 'antigravity') return { command: resolveAgyCommand({ platform, env, lookup, fileExists: fileExists ?? (() => false) }), args: [] };
+  const override = env[OVERRIDE_ENV[engine]]?.trim();
+  const found = override || lookup(engine) || (platform === 'win32' ? `${engine}.cmd` : engine);
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
+    const direct = resolveNpmCmdShim(found, {
+      ...(fileExists ? { fileExists } : {}),
+      ...(readFile ? { readFile } : {}),
+    });
+    if (direct) return direct;
+  }
+  return { command: found, args: [] };
 }
 
 export interface EngineArgsOpts {
@@ -85,4 +98,24 @@ export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, ot
   if (model) args.push('--model', model);
   if (reasoningEffort) args.push('--effort', reasoningEffort);
   return args;
+}
+
+/**
+ * The ACP runner config for one Antigravity review/visualization session: read-only (every
+ * permission request denied, no MCP servers), the final agent message captured to `outputFile`
+ * like codex's `--output-last-message`.
+ */
+export function buildAgyReviewConfig(opts: {
+  agy: string; cwd: string; outputFile: string; model?: string | undefined; reasoningEffort?: ReasoningEffort | undefined;
+}): AgyRunnerConfig {
+  return {
+    command: opts.agy,
+    cwd: opts.cwd,
+    mode: 'default',
+    readOnly: true,
+    ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.reasoningEffort ? { effort: opts.reasoningEffort } : {}),
+    mcpServers: [],
+    outputFile: opts.outputFile,
+  };
 }

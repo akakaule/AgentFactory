@@ -559,14 +559,32 @@ CREATE INDEX IF NOT EXISTS idx_attention_resolved ON attention_occurrence(resolv
 CREATE INDEX IF NOT EXISTS idx_outbox_updated ON notification_outbox(updated_at);
 `;
 
-// Migration #38 — delegate tokens (AF-202). api_token.delegate (0/1) marks a user-bound token an
+// Migration #38 — where things run. `host` is the machine a supervisor (heartbeat) or a worker
+// session (claim) reports it runs on, now that supervisors can run on other machines in board
+// mode. Display-only and sanitized on write (src/host.ts); NULL = not reported (every row before
+// this migration, or an older supervisor/worker). Both tables stay outside getVersion(). Guarded in
+// migrate.ts so a branch that reorders slots on merge stays safe.
+export const MIGRATION_38_SUPERVISOR_HOST_SQL = `ALTER TABLE supervisor_heartbeat ADD COLUMN host TEXT;`;
+export const MIGRATION_38_SESSION_HOST_SQL = `ALTER TABLE agent_session ADD COLUMN host TEXT;`;
+
+// Migration #39 — indexes for batched/per-task lookups and getVersion()'s MAX(updated_at) on
+// task_visualization: agent_session(task_id, started_at, id) backs stage attribution in analytics
+// and tokenBreakdownFor; task_visualization(updated_at) backs getVersion()'s MAX shortcut;
+// task_submission(task_id, stage, id) backs latestSubmissionFor and batched submission lookups.
+export const MIGRATION_39_SQL = `
+CREATE INDEX IF NOT EXISTS idx_agent_session_task ON agent_session(task_id, started_at, id);
+CREATE INDEX IF NOT EXISTS idx_task_visualization_updated ON task_visualization(updated_at);
+CREATE INDEX IF NOT EXISTS idx_task_submission_task_stage ON task_submission(task_id, stage, id);
+`;
+
+// Migration #40 — delegate tokens. api_token.delegate (0/1) marks a user-bound token an
 // agent uses on that user's behalf; activity.actor_delegate records the delegate's label on each
 // row such a token writes (NULL for everything else, including every row before this migration).
 // The delegate invariant (user-bound, never service/supervisor) is enforced in createApiToken.
 // Guarded in migrate.ts.
-export const MIGRATION_38_TOKEN_SQL = `
+export const MIGRATION_40_TOKEN_SQL = `
 ALTER TABLE api_token ADD COLUMN delegate INTEGER NOT NULL DEFAULT 0 CHECK (delegate IN (0,1));
 `;
-export const MIGRATION_38_ACTIVITY_SQL = `
+export const MIGRATION_40_ACTIVITY_SQL = `
 ALTER TABLE activity ADD COLUMN actor_delegate TEXT;
 `;

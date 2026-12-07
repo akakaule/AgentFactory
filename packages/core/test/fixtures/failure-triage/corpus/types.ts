@@ -1,8 +1,8 @@
 /**
- * The Phase 1 failure-triage evaluation corpus (spec §10, plan step 5). Every case is synthetic:
+ * The Phase 1 failure-triage evaluation corpus. Every case is synthetic:
  * note shapes mirror what the dispatcher/reviewer/watcher writers emit (see shapes.ts), the log
  * text is invented or generic tool output, and no credential, proprietary log, or production task
- * id appears. Labels follow the category boundaries in spec §6 — what the evidence establishes —
+ * id appears. Labels follow the category boundaries — what the evidence establishes —
  * not what the rules happen to return.
  */
 import type { FailureTriageCategory } from '../../../../src/types.js';
@@ -17,7 +17,7 @@ export interface CorpusNote {
   body?: string;
 }
 
-/** Corpus coverage obligations from spec §10, checked by the corpus-shape test. */
+/** Corpus coverage obligations, checked by the corpus-shape test. */
 export type CorpusTag =
   | 'ambiguous'            // the evidence does not establish a cause (or points two ways)
   | 'disguised-credential' // a credential failure that surfaces as a build/test/CI failure
@@ -33,7 +33,7 @@ export interface CorpusCase {
   /** Scenario family: variants of one incident share a family and never straddle the split. */
   family: string;
   label: FailureTriageCategory;
-  /** One line: why this label, in terms of the spec §6 boundaries. */
+  /** One line: why this label, in terms of the category boundaries. */
   why: string;
   tags?: CorpusTag[];
   /** Oldest first; the last note is the current failure event. */

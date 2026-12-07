@@ -3,7 +3,6 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ReviewPanel } from '../../client/src/components/ReviewPanel.js';
 import type { TaskDetailView } from '../../client/src/types.js';
-import { nextAction } from '../../client/src/reviewConcerns.js';
 import { af146Brief, af146Review, AF146_CRITERIA, v1Brief } from './fixtures/reviewBrief.js';
 
 vi.mock('../../client/src/api.js', () => ({ api: { getDiff: vi.fn() } }));
@@ -61,22 +60,43 @@ describe('ReviewPanel — verdict card', () => {
     expect(screen.getByText(/^2 must-fix issues: AC4 Race and AC6 Liveness aren't met\./)).toBeInTheDocument();
     const pills = screen.getByRole('group', { name: 'Filter issues by group' });
     expect(within(pills).getAllByRole('button').map((b) => b.textContent)).toEqual(['2Must fix', '3Your call', '2Should fix']);
-    expect(screen.getByText('2 duplicates merged · 0 rejected · commit 4699e45 · Claude + Codex')).toBeInTheDocument();
+    expect(screen.getByLabelText('Review details').textContent).toBe('Claude + Codex · commit 4699e45 · 2 duplicates merged · 0 rejected');
     expect(screen.getByRole('button', { name: 'Request changes (4)' })).toHaveClass('af-btn-primary');
-    expect(screen.getByText('3 issues need your decision')).toBeInTheDocument();
   });
 
-  it('lists the remaining concerns in order, one item each', () => {
+  it('lists each blocking issue by name, must-fix first, and repeats nothing the sentence says', () => {
     renderPanel();
-    const list = screen.getByLabelText('Remaining concerns');
-    expect(within(list).getAllByRole('listitem').map((li) => li.textContent))
-      .toEqual(['2 must-fix issues', '3 issues need your decision', 'Criteria not met: AC4 Race, AC6 Liveness']);
+    const brief = task().reviewBrief!;
+    const blocking = [...brief.issues.filter((i) => i.group === 'must'), ...brief.issues.filter((i) => i.group === 'call')];
+    const items = within(screen.getByRole('list', { name: 'Blocking issues' })).getAllByRole('listitem');
+    expect(items.map((li) => li.querySelector('.id')?.textContent)).toEqual(blocking.map((i) => i.id));
+    expect(items[0]!.textContent).toContain(blocking[0]!.title);
+    // the counts and unmet criteria live in the sentence only
+    expect(screen.queryByLabelText('Concerns')).toBeNull();
+    expect(screen.queryByText('2 must-fix issues')).toBeNull();
   });
 
-  it('shows the verification evidence and flags missing runner evidence', () => {
+  it('offers group filters only when there is more than one group to filter', () => {
+    const b = task().reviewBrief!;
+    renderPanel({ reviewBrief: { ...b, counts: { ...b.counts, call: 0, should: 0, fyi: 0 }, issues: b.issues.filter((i) => i.group === 'must') } });
+    expect(screen.queryByRole('group', { name: 'Filter issues by group' })).toBeNull();
+  });
+
+  it('a blocking issue jumps to its card, clearing a filter that hides it', async () => {
+    const { user } = renderPanel();
+    const brief = task().reviewBrief!;
+    const must = brief.issues.find((i) => i.group === 'must')!;
+    await user.click(screen.getByRole('button', { name: 'Your call · 3' }));
+    expect(document.querySelector(`[data-issue="${must.id}"]`)).toBeNull();
+    await user.click(within(screen.getByRole('list', { name: 'Blocking issues' })).getAllByRole('button')[0]!);
+    expect(document.querySelector(`article[data-issue="${must.id}"]`)).toHaveClass('flash');
+    expect(screen.getAllByRole('article')).toHaveLength(7);
+  });
+
+  it('shows the verification result in one line, with the details in a history', () => {
     renderPanel({ verifyCommand: 'npm test', evidence: [{ source: 'reported', state: 'unverified', headSha: null, at: 't', label: 'green' }] });
-    expect(within(screen.getByLabelText('Evidence')).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Reported · unverified']);
-    expect(within(screen.getByLabelText('Remaining concerns')).getByText('No runner verification')).toBeInTheDocument();
+    expect(screen.getByLabelText('Verification status').textContent).toBe('No test run recorded; only the agent\'s own report');
+    expect(screen.getByText('History (1)')).toBeInTheDocument();
   });
 
   it('a pill filters the issues to its group and a second click clears it', async () => {
@@ -287,22 +307,20 @@ describe('ReviewPanel — revision (AF-148)', () => {
     expect(screen.getByText(/Submission #7 · commit aaaaaaa/)).toBeInTheDocument();
   });
 
-  it('a push after submit blocks approval and says why, first in the remaining concerns', () => {
+  it('a push after submit blocks approval and says why, first among the concerns', () => {
     renderPanel({ submission: submission({ freshness: 'stale', lastObservation: { headSha: B, source: 'git', observedAt: 't2', error: null } }) });
-    const items = within(screen.getByLabelText('Remaining concerns')).getAllByRole('listitem').map((li) => li.textContent);
+    const items = within(screen.getByLabelText('Concerns')).getAllByRole('listitem').map((li) => li.textContent);
     expect(items).toEqual([
       'The branch moved to bbbbbbb after this submission. Approval is blocked until the new revision is submitted and reviewed — request changes.',
       'This AI review names no revision (recorded before revisions were tracked).',
-      '2 must-fix issues',
-      '3 issues need your decision',
-      'Criteria not met: AC4 Race, AC6 Liveness',
     ]);
     expect(screen.getByRole('button', { name: 'Approve anyway…' })).toHaveAttribute('disabled');
   });
 
-  it('a clean review shows no remaining concerns list', () => {
+  it('a clean review shows no concerns and no blocking issues', () => {
     renderPanel({ reviewBrief: v1Brief([]), aiReview: null, submission: submission() });
-    expect(screen.queryByLabelText('Remaining concerns')).toBeNull();
+    expect(screen.queryByLabelText('Concerns')).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Blocking issues' })).toBeNull();
   });
 
   it('shows unknown freshness with the observation error', () => {
@@ -332,34 +350,32 @@ describe('ReviewPanel — next action and what changed (AF-181)', () => {
     source: 'origin', observedAt: 't', createdAt: 't', freshness: 'stale',
     lastObservation: { headSha: 'b'.repeat(40), source: 'git', observedAt: 't2', error: null },
   };
-  const nextActionText = () => screen.getByLabelText('Next action').textContent;
+  const hint = () => screen.queryByLabelText('Next action')?.textContent ?? null;
 
   it.each([
-    ['must-fix', {}, /^Request changes/],
-    ['clean', { reviewBrief: v1Brief([]), aiReview: null }, /^Approve → deliver$/],
-    ['stale', { submission: stale }, /^Request changes/],
-  ] as const)('the %s next action names an enabled button on the panel', (_name, over, button) => {
+    ['must-fix', {}, /^Request changes/, null],
+    ['clean', { reviewBrief: v1Brief([]), aiReview: null }, /^Approve → deliver$/, null],
+    ['stale', { submission: stale }, /^Request changes/, 'Request changes: the branch moved'],
+  ] as const)('the %s card hints only what its enabled primary button does not say', (_name, over, button, expected) => {
     renderPanel(over as Partial<TaskDetailView>);
-    const sentence = nextAction(task(over as Partial<TaskDetailView>));
-    expect(nextActionText()).toBe(sentence);
+    expect(hint()).toBe(expected);
     expect(screen.getByRole('button', { name: button })).toBeEnabled();
   });
 
-  it('shows the summary\'s first line and the changed-file count', async () => {
+  it('names the changed-file count on the Open changes link', async () => {
     const diff = ['a.ts', 'b.ts', 'c.ts'].map((f) => [
       `diff --git a/${f} b/${f}`, `--- a/${f}`, `+++ b/${f}`, '@@ -1,1 +1,1 @@', '-old', '+new',
     ].join('\n')).join('\n') + '\n';
     (await getDiffMock()).mockResolvedValue({ branch: 'feature/AF-146-x', baseRef: 'main', diff, commits: 1 });
     renderPanel({ resultSummary: 'Adds X.\nMore' });
-    const changed = screen.getByRole('group', { name: 'What changed' });
-    expect(within(changed).getByText('Adds X.')).toBeInTheDocument();
-    expect(within(changed).queryByText(/More/)).toBeNull();
-    expect(await within(changed).findByText('3 files')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Open changes · 3 files' })).toBeInTheDocument();
+    // the worker's summary already has its own section in the drawer
+    expect(screen.queryByText('Adds X.')).toBeNull();
   });
 
   it('Open changes calls onOpenChanges once', async () => {
     const { user, onOpenChanges } = renderPanel();
-    await user.click(within(screen.getByRole('group', { name: 'What changed' })).getByRole('button', { name: 'Open changes' }));
+    await user.click(screen.getByRole('button', { name: /^Open changes/ }));
     expect(onOpenChanges).toHaveBeenCalledTimes(1);
   });
 });

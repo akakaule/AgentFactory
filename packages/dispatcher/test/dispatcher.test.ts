@@ -105,6 +105,23 @@ describe('spawn gating', () => {
     expect(env.AGENTFACTORY_REPO_PATH).toBe(local);
   });
 
+  it('reports its host on the heartbeat and hands the same host to its workers', async () => {
+    const core = makeCore();
+    seedQueued(core, 'ws', 'Work');
+    const { spawn, calls } = makeFakeSpawn();
+    const mcpFiles = new Map<string, string>();
+    const d = new Dispatcher(
+      makeConfig({ name: 'dispatcher-vm' }),
+      { ...makeDeps(core, spawn, { console: makeFakeConsole(), writeMcp: (p, c) => void mcpFiles.set(p, c) }), host: 'agentvm01' },
+    );
+
+    await d.tick();
+    expect(core.listSupervisors().find((s) => s.name === 'dispatcher-vm')?.host).toBe('agentvm01');
+    const args = calls[0]!.req.args;
+    const env = JSON.parse(mcpFiles.get(args[args.indexOf('--mcp-config') + 1]!)!).mcpServers.agentfactory.env;
+    expect(env.AGENTFACTORY_HOST).toBe('agentvm01');
+  });
+
   it('board mode without an override warns once and falls back to the board path', async () => {
     const core = makeCore('ws', '/board-machine/ws');
     seedQueued(core, 'ws', 'One');
@@ -1576,5 +1593,201 @@ describe('transcript capture', () => {
     const tr = core.getTranscript(key);
     expect(tr.state).toBe('final'); // yet the transcript survived the strand
     expect(tr.blocks[0]).toMatchObject({ kind: 'text', text: 'thinking hard' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// credential hygiene (env scrubbing + temp MCP/agy config cleanup)
+// ---------------------------------------------------------------------------
+describe('worker credential hygiene', () => {
+  it('strips supervisor board.tokenEnv and unrelated host PAT env vars from spawned worker env', async () => {
+    const core = makeCore();
+    seedQueued(core, 'ws', 'Scrubbed worker');
+    const { spawn, calls } = makeFakeSpawn();
+    const deps = makeDeps(core, spawn, {
+      console: makeFakeConsole(),
+      baseEnv: {
+        PATH: '/usr/bin',
+        MY_SUPERVISOR_TOKEN: 'sup-secret',
+        MY_WORKER_TOKEN: 'worker-plain',
+        AGENTFACTORY_TOKEN: 'ambient-sup-token',
+        AGENTFACTORY_SUPERVISOR_TOKEN: 'sup-secret-2',
+        GITHUB_TOKEN: 'gh-shared',
+        GITHUB_TOKEN_OTHER: 'gh-other',
+        GH_TOKEN: 'gh-ambient',
+        AZDO_PAT: 'ado-shared',
+        AZDO_PAT_OTHER: 'ado-other',
+        AGENTFACTORY_GIT_PAT_X: 'git-pat',
+      },
+    });
+    const d = new Dispatcher(
+      makeConfig({
+        db: undefined,
+        board: {
+          url: 'http://board:8787',
+          token: 'sup-secret',
+          tokenEnv: 'MY_SUPERVISOR_TOKEN',
+          workerToken: 'worker-plain',
+          workerTokenEnv: 'MY_WORKER_TOKEN',
+        },
+      }),
+      deps,
+    );
+
+    await d.tick();
+    const env = calls[0]!.req.env;
+    expect(env['PATH']).toBe('/usr/bin');
+    expect(env['AGENTFACTORY_TOKEN']).toBe('worker-plain');
+    expect(env['MY_SUPERVISOR_TOKEN']).toBeUndefined();
+    expect(env['MY_WORKER_TOKEN']).toBeUndefined();
+    expect(env['AGENTFACTORY_SUPERVISOR_TOKEN']).toBeUndefined();
+    expect(env['GITHUB_TOKEN']).toBeUndefined();
+    expect(env['GITHUB_TOKEN_OTHER']).toBeUndefined();
+    expect(env['GH_TOKEN']).toBeUndefined();
+    expect(env['AZDO_PAT']).toBeUndefined();
+    expect(env['AZDO_PAT_OTHER']).toBeUndefined();
+    expect(env['AGENTFACTORY_GIT_PAT_X']).toBeUndefined();
+  });
+
+  it('deletes temporary *.mcp.json files on reap and on dispatcher.stop()', async () => {
+    const core = makeCore();
+    seedQueued(core, 'ws', 'Reaped');
+    seedQueued(core, 'ws', 'Stopped');
+    const written: string[] = [];
+    const removed: string[] = [];
+    const { spawn, calls } = makeFakeSpawn();
+    const d = new Dispatcher(
+      makeConfig({ maxConcurrent: 2 }),
+      makeDeps(core, spawn, {
+        console: makeFakeConsole(),
+        writeMcp: (p) => void written.push(p),
+        removeFile: (p) => void removed.push(p),
+      }),
+    );
+
+    await d.tick();
+    expect(written).toHaveLength(2);
+    expect(written[0]).toMatch(/\.mcp\.json$/);
+    expect(removed).toEqual([]);
+
+    // Reap first session after claiming & submitting -> its temp mcp config is deleted
+    const firstLabel = workerLabel(calls[0]!.req.env);
+    const claimed = core.claimNextTask({ workspace: 'ws', claimedBy: firstLabel })!;
+    core.submitResult(claimed.key, { summary: 'done' });
+    await calls[0]!.child.exit(0);
+    await d.tick();
+    expect(removed).toEqual([written[0]]);
+
+    // Stop dispatcher -> second live session's temp mcp config is deleted too
+    d.stop();
+    expect(removed).toEqual([written[0], written[1]]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Claude unclaimed exit settlement (regression: inverted settleRetry branch)
+// ---------------------------------------------------------------------------
+describe('Claude unclaimed exit settlement', () => {
+  it('consumes retry budget and skip-lists when Claude exits non-zero without claiming', async () => {
+    const core = makeCore();
+    const key = seedQueued(core, 'ws', 'Claude crash before claim');
+    const { spawn, calls } = makeFakeSpawn();
+    const log = makeFakeConsole();
+    const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, spawn, { console: log }));
+
+    await d.tick();
+    expect(calls).toHaveLength(1);
+    calls[0]!.child.emitStderr('Error: auth failed\n');
+    await calls[0]!.child.exit(1);
+
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, exhausted: false });
+    expect(core.getTask(key).failure).toMatchObject({ source: 'dispatcher', reason: 'crashed', attempt: 1, maxAttempts: 2 });
+    expect(d.isSkipListed(key)).toBe(false);
+
+    await d.tick();
+    expect(calls).toHaveLength(2);
+    await calls[1]!.child.exit(1);
+
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2, exhausted: true });
+    expect(d.isSkipListed(key)).toBe(true);
+
+    await d.tick();
+    expect(calls).toHaveLength(2); // no more spawns once cap reached
+  });
+
+  it('refunds the retry reservation when Claude exits cleanly (code 0) without claiming', async () => {
+    const core = makeCore();
+    const key = seedQueued(core, 'ws', 'Claude clean unclaimed exit');
+    const { spawn, calls } = makeFakeSpawn();
+    const log = makeFakeConsole();
+    const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, spawn, { console: log }));
+
+    await d.tick();
+    expect(calls).toHaveLength(1);
+    await calls[0]!.child.exit(0);
+
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0, exhausted: false });
+    expect(core.getTask(key).failure).toBeNull();
+    expect(d.isSkipListed(key)).toBe(false);
+    expect(core.getCurrentExecution(key)).toBeNull();
+  });
+});
+
+describe('findClaimed performance', () => {
+  it('does not scan historical done tasks with getTask while a spawned session is booting/unclaimed', async () => {
+    const core = makeCore();
+    const historicalKeys: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const k = seedQueued(core, 'ws', `Historical ${i}`);
+      core.claimNextTask({ taskKey: k, claimedBy: `old-worker-${i}` });
+      core.submitResult(k, { summary: 'done' });
+      core.reviewApprove(k, null, null, { submissionId: core.getTask(k).submission!.id });
+      historicalKeys.push(k);
+    }
+
+    const activeKey = seedQueued(core, 'ws', 'Current task');
+    // Advance clock past the historical tasks so session.startedAtMs is strictly newer.
+    let nowMs = Date.now() + 60_000;
+    const getTaskCalls: string[] = [];
+    const listTasksWorkspaceCalls: number[] = [];
+    const trackedCore = new Proxy(core, {
+      get(target, prop, receiver) {
+        if (prop === 'getTask') {
+          return (key: string) => {
+            getTaskCalls.push(key);
+            return target.getTask(key);
+          };
+        }
+        if (prop === 'listTasks') {
+          return (opts?: Parameters<typeof target.listTasks>[0]) => {
+            if (opts && !opts.status && opts.workspace === 'ws') listTasksWorkspaceCalls.push(1);
+            return target.listTasks(opts);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const { spawn, calls } = makeFakeSpawn();
+    const d = new Dispatcher(
+      makeConfig(),
+      makeDeps(trackedCore, spawn, { now: () => nowMs, console: makeFakeConsole() }),
+    );
+
+    await d.tick(); // spawns worker for activeKey
+    expect(calls).toHaveLength(1);
+    getTaskCalls.length = 0;
+    listTasksWorkspaceCalls.length = 0;
+
+    // Session is still booting (has not claimed activeKey yet). Run another tick:
+    nowMs += 5_000;
+    await d.tick();
+
+    // Must not call getTask for any historical done task, and must cache findClaimed across
+    // cancelCompletedSessions + tailTranscripts within the tick.
+    const historicalSet = new Set(historicalKeys);
+    expect(getTaskCalls.filter((k) => historicalSet.has(k))).toEqual([]);
+    expect(getTaskCalls).toEqual([activeKey]);
+    expect(listTasksWorkspaceCalls).toHaveLength(1);
   });
 });

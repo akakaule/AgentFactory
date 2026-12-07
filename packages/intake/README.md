@@ -61,4 +61,4 @@ decision intake makes. With it on, a queued spec-stage task in an opted-in works
 (default: complexity trivial or small, risk low, readiness ≥ 80%), core moves the task straight to
 implementation with a `Task Intelligence: simple task (…)` note, and the worker writes the
 acceptance criteria (protocol v9). No supervisor change is involved: the move happens inside
-`recordIntakeAssessment`. See `docs/spec/2026-10-25-intake-skip-spec-design.md`.
+`recordIntakeAssessment`.

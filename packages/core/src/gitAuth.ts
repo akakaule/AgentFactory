@@ -29,13 +29,18 @@ export interface GitAuth {
   configValue: string;
 }
 
+export interface GitAuthScope {
+  taskKey?: string | undefined;
+  executionId?: string | undefined;
+}
+
 /**
  * The git config entries (as ordered key/value pairs) that make a worker use this managed credential:
  *   1. `http.<bare>.extraheader` — the auth header carrying the PAT.
  *   2. `url.<bare>.insteadOf` — only when the on-disk origin embeds a credential: rewrites it to the
  *      bare URL at resolution time so the extraheader is authoritative. (Overriding `remote.origin.url`
  *      via config does NOT work — it is multi-valued and appends rather than replaces.)
- * Injected via `GIT_CONFIG_*` env (worker) or `-c key=value` (server-side).
+ * Injected via `GIT_CONFIG_*` env vars (never `-c` on argv, where secrets leak into process listings).
  */
 export function gitAuthConfigPairs(auth: GitAuth): Array<[string, string]> {
   const pairs: Array<[string, string]> = [[auth.configKey, auth.configValue]];
@@ -43,6 +48,32 @@ export function gitAuthConfigPairs(auth: GitAuth): Array<[string, string]> {
     pairs.push([`url.${auth.remoteUrl}.insteadOf`, auth.originUrl]);
   }
   return pairs;
+}
+
+/**
+ * Build `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` env entries for a managed
+ * `GitAuth` header without exposing secrets on `git` process argv. Prepends an empty reset for
+ * `auth.configKey` so any inherited `extraheader` for the same URL cannot produce a duplicate
+ * `Authorization` header (GitHub 400). Preserves any existing `GIT_CONFIG_*` entries in `baseEnv`.
+ */
+export function gitAuthEnv(
+  auth: Pick<GitAuth, 'configKey' | 'configValue'> & { remoteUrl?: string | undefined; originUrl?: string | undefined },
+  baseEnv: NodeJS.ProcessEnv = {},
+): Record<string, string> {
+  const n = Number(baseEnv['GIT_CONFIG_COUNT'] ?? '0') || 0;
+  const pairs: Array<[string, string]> = [
+    [auth.configKey, ''],
+    [auth.configKey, auth.configValue],
+  ];
+  if (auth.originUrl !== undefined && auth.remoteUrl !== undefined && auth.originUrl !== auth.remoteUrl) {
+    pairs.push([`url.${auth.remoteUrl}.insteadOf`, auth.originUrl]);
+  }
+  const out: Record<string, string> = { GIT_CONFIG_COUNT: String(n + pairs.length) };
+  pairs.forEach(([key, value], i) => {
+    out[`GIT_CONFIG_KEY_${n + i}`] = key;
+    out[`GIT_CONFIG_VALUE_${n + i}`] = value;
+  });
+  return out;
 }
 
 /** Strip `user[:pass]@` userinfo from an http(s) URL. Returns null for non-http (e.g. ssh) URLs,

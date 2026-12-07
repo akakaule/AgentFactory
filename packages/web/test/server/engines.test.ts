@@ -17,14 +17,18 @@ describe('engines REST API — board-wide engine availability', () => {
   it('GET /api/engines defaults to every engine enabled', async () => {
     const res = await app.request('/api/engines');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ claude: { enabled: true }, codex: { enabled: true } });
+    expect(await res.json()).toEqual({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: false } });
   });
 
   it('PUT /api/engines merges a partial toggle and returns the full set', async () => {
     const res = await put(app, '/api/engines', { codex: { enabled: false } });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ claude: { enabled: true }, codex: { enabled: false } });
+    expect(await res.json()).toEqual({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
     expect(core.getEngineSettings().codex.enabled).toBe(false);
+    // the opt-in Antigravity engine is switched on the same way
+    const on = await put(app, '/api/engines', { antigravity: { enabled: true } });
+    expect(on.status).toBe(200);
+    expect(await on.json()).toEqual({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: true } });
   });
 
   it('PUT /api/engines rejects unknown engines and non-boolean values → 400', async () => {
@@ -38,7 +42,7 @@ describe('engines REST API — board-wide engine availability', () => {
     const auth = { authorization: `Bearer ${service}` };
     const read = await tokenApp.request('/api/agent/engines', { headers: auth });
     expect(read.status).toBe(200);
-    expect(await read.json()).toEqual({ claude: { enabled: true }, codex: { enabled: true } });
+    expect(await read.json()).toEqual({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: false } });
     const write = await put(tokenApp, '/api/engines', { codex: { enabled: false } }, auth);
     expect(write.status).toBe(403);
     expect(core.getEngineSettings().codex.enabled).toBe(true);

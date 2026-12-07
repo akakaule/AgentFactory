@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, basename } from 'node:path';
+import { join, dirname, basename, resolve } from 'node:path';
 import { makeClient, textOf } from './harness.js';
 
 const clients: Array<Awaited<ReturnType<typeof makeClient>>['client']> = [];
@@ -80,6 +80,74 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     core.updateStatus('AF-1', 'blocked', 'agent');
     for (const action of ['status', 'diff', 'log', 'merge_default', 'continue_merge']) expect((await call(action)).isError).toBe(true);
   }, 90_000);
+
+  /** A published task branch whose merge_default conflicts on shared.txt; returns the pre-merge HEAD. */
+  async function conflictingMerge(f: Awaited<ReturnType<typeof fixture>>) {
+    const { repo, call, worktree } = f;
+    writeFileSync(join(repo, 'shared.txt'), 'base\n');
+    git(repo, 'add', 'shared.txt'); git(repo, 'commit', '-m', 'base'); git(repo, 'push');
+    await call('prepare');
+    writeFileSync(join(worktree, 'shared.txt'), 'task\n');
+    await call('commit', { message: 'feat: task change' });
+    await call('push');
+    writeFileSync(join(repo, 'shared.txt'), 'main\n');
+    git(repo, 'add', 'shared.txt'); git(repo, 'commit', '-m', 'main change'); git(repo, 'push');
+    const before = git(worktree, 'rev-parse', 'HEAD');
+    expect(JSON.parse(textOf(await call('merge_default'))).mergeState).toBe('conflicts');
+    return before;
+  }
+  const mergeHeadPath = (worktree: string) => resolve(worktree, git(worktree, 'rev-parse', '--git-path', 'MERGE_HEAD'));
+
+  it('aborts a conflicting merge back to the pre-merge HEAD', async () => {
+    const f = await fixture();
+    const before = await conflictingMerge(f);
+    const result = await f.call('abort_merge');
+    expect(result.isError).not.toBe(true);
+    const payload = JSON.parse(textOf(result));
+    expect(payload).toMatchObject({ action: 'abort_merge', ok: true, mergeState: 'aborted' });
+    expect(git(f.worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect(existsSync(mergeHeadPath(f.worktree))).toBe(false);
+    const status = JSON.parse(textOf(await f.call('status')));
+    expect(status.mergeHead).toBeNull();
+    expect(status.files).toEqual([]);
+    expect(status.conflicts).toEqual([]);
+  }, 90_000);
+
+  it('refuses abort_merge with no merge in progress', async () => {
+    const { call, worktree } = await fixture();
+    await call('prepare');
+    writeFileSync(join(worktree, 'keep.txt'), 'untouched');
+    const before = git(worktree, 'rev-parse', 'HEAD');
+    const result = await call('abort_merge');
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('No merge is in progress; inspect status before aborting.');
+    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect(readFileSync(join(worktree, 'keep.txt'), 'utf8')).toBe('untouched');
+  });
+
+  it('cleans up a published worktree after abort_merge', async () => {
+    const f = await fixture();
+    await conflictingMerge(f);
+    expect((await f.call('abort_merge')).isError).not.toBe(true);
+    expect((await f.call('cleanup')).isError).not.toBe(true);
+    expect(existsSync(f.worktree)).toBe(false);
+  }, 90_000);
+
+  it('refuses abort_merge after the claim is lost and keeps the merge open', async () => {
+    const f = await fixture();
+    await conflictingMerge(f);
+    f.core.updateStatus('AF-1', 'blocked', 'agent');
+    expect((await f.call('abort_merge')).isError).toBe(true);
+    expect(existsSync(mergeHeadPath(f.worktree))).toBe(true);
+  }, 90_000);
+
+  it('advertises abort_merge next to continue_merge', async () => {
+    const { client } = await fixture();
+    const tool = (await client.listTools()).tools.find(t => t.name === 'task_git')!;
+    const action = (tool.inputSchema.properties as Record<string, { enum?: string[] }>)['action'];
+    expect(action?.enum).toContain('abort_merge');
+    expect(tool.description).toMatch(/continue_merge[^.]*abort_merge/);
+  });
 
   it('merges a clean default-branch update idempotently', async () => {
     const { repo, call, worktree } = await fixture();

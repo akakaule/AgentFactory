@@ -15,8 +15,8 @@ function attribution(triage: FailureTriageSummary): string {
 }
 
 /**
- * Advisory likely-cause label inside the failure banner (docs/spec/2026-09-25-failure-triage-design.md
- * §9). Fixed text only — the label, the local line that matched, and the fixed next-check suggestion.
+ * Advisory likely-cause label inside the failure banner.
+ * Fixed text only — the label, the local line that matched, and the fixed next-check suggestion.
  * Confirm/correct binds the exact failure event the form was opened for, so a newer failure arriving
  * mid-edit is never labeled by it.
  */

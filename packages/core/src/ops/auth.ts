@@ -1,5 +1,6 @@
 import type { DB } from '../db.js';
 import type { User } from '../types.js';
+import { transaction } from '../transaction.js';
 import { nowIso } from '../time.js';
 import { ValidationError } from '../errors.js';
 import { generateToken, hashToken } from '../token.js';
@@ -12,16 +13,18 @@ export function createUser(
   input: { email: string; displayName?: string; oidcSubject?: string | null; isSystem?: boolean },
   now: () => string = nowIso,
 ): User {
-  const existing = findUserByEmail(db, input.email);
-  if (existing) return toUser(existing);
-  const id = insertUser(db, {
-    email: input.email,
-    displayName: input.displayName ?? '',
-    oidcSubject: input.oidcSubject ?? null,
-    isSystem: input.isSystem ?? false,
-    createdAt: now(),
+  return transaction(db, () => {
+    const existing = findUserByEmail(db, input.email);
+    if (existing) return toUser(existing);
+    const id = insertUser(db, {
+      email: input.email,
+      displayName: input.displayName ?? '',
+      oidcSubject: input.oidcSubject ?? null,
+      isSystem: input.isSystem ?? false,
+      createdAt: now(),
+    });
+    return toUser(findUserById(db, id)!);
   });
-  return toUser(findUserById(db, id)!);
 }
 
 export interface CreatedApiToken {

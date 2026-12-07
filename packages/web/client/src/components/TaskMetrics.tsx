@@ -1,5 +1,7 @@
 import type { TaskMetricsView } from '../types.js';
 import { fmtDur, fmtNum } from '../metrics.js';
+import { formatMoney, useDisplayCurrency } from '../currency.js';
+import type { DisplayCurrency } from '../types.js';
 
 type Usage = NonNullable<TaskMetricsView['tokenBreakdown']>[number];
 const stageLabel = (stage: Usage['stage']) => stage === 'description' ? 'Spec'
@@ -12,15 +14,16 @@ const exactTokens = (value: number | null) => value === null ? 'n/a' : value.toL
 const sumTokens = (values: Array<number | null>) => values.every(v => v === null)
   ? null : values.reduce<number>((total, v) => total + (v ?? 0), 0);
 const ESTIMATE_NOTE = 'Estimated: priced after the fact from Agents › Prices, assuming 90% of input was cached.';
-/** `$1.23`, `≈$1.23` when (part of) it was estimated, `n/a` when nothing was priced. */
-const money = (value: number | null | undefined, estimated = false) =>
-  value == null ? 'n/a' : `${estimated ? '≈' : ''}$${value.toFixed(2)}`;
+/** `$1.23` (or the board's display currency), `≈` when (part of) it was estimated, `n/a` when nothing was priced. */
+const money = (cur: DisplayCurrency, value: number | null | undefined, estimated = false) =>
+  value == null ? 'n/a' : formatMoney(value, cur, { estimated });
 const costOf = (group: Usage[]) => ({
   value: sumTokens(group.map(row => row.costUsd ?? null)),
   estimated: group.some(row => row.costEstimated),
 });
 
 function TokenBreakdown({ rows }: { rows: Usage[] }) {
+  const cur = useDisplayCurrency();
   const stages = [...new Set(rows.map(row => row.stage))];
   const totals = (group: Usage[]) => [
     sumTokens(group.map(row => row.tokensIn)),
@@ -39,22 +42,22 @@ function TokenBreakdown({ rows }: { rows: Usage[] }) {
               {group.map(row => <tr key={JSON.stringify([row.role, row.agent, row.model])}>
                 <td>{stageLabel(stage)}</td>
                 <td>{roleLabel(row.role)}</td>
-                <td>{row.agent === 'codex' ? 'Codex' : row.agent === 'claude' ? 'Claude' : 'Unknown'}</td>
+                <td>{row.agent === 'codex' ? 'Codex' : row.agent === 'claude' ? 'Claude' : row.agent === 'antigravity' ? 'Antigravity' : 'Unknown'}</td>
                 <th scope="row" className="af-token-model">{row.model ?? 'Unknown'}</th>
                 <td>{exactTokens(row.tokensIn)}</td><td>{exactTokens(row.tokensOut)}</td>
                 <td>{exactTokens(sumTokens([row.tokensIn, row.tokensOut]))}</td>
-                <td title={row.costEstimated ? ESTIMATE_NOTE : undefined}>{money(row.costUsd, row.costEstimated)}</td>
+                <td title={row.costEstimated ? ESTIMATE_NOTE : undefined}>{money(cur, row.costUsd, row.costEstimated)}</td>
               </tr>)}
               {group.length > 1 && <tr className="af-token-subtotal">
                 <th scope="row" colSpan={4}>{stageLabel(stage)} subtotal</th>
                 {totals(group).map((value, i) => <td key={i}>{exactTokens(value)}</td>)}
-                <td>{money(costOf(group).value, costOf(group).estimated)}</td>
+                <td>{money(cur, costOf(group).value, costOf(group).estimated)}</td>
               </tr>}
             </tbody>;
           })}
           <tfoot><tr><th scope="row" colSpan={4}>All stages</th>
             {totals(rows).map((value, i) => <td key={i}>{exactTokens(value)}</td>)}
-            <td>{money(costOf(rows).value, costOf(rows).estimated)}</td>
+            <td>{money(cur, costOf(rows).value, costOf(rows).estimated)}</td>
           </tr></tfoot>
         </table>
       </div>
@@ -72,6 +75,7 @@ const SEGS: Array<{ label: string; hue: string; get: (m: TaskMetricsView) => num
 ];
 
 export function TaskMetrics({ metrics }: { metrics: TaskMetricsView }) {
+  const cur = useDisplayCurrency();
   const hasTokens = metrics.tokensIn != null || metrics.tokensOut != null;
   if (metrics.claimCount === 0 && !hasTokens) {
     return <div className="af-mnone">No metrics yet — this task hasn't been worked.</div>;
@@ -104,16 +108,16 @@ export function TaskMetrics({ metrics }: { metrics: TaskMetricsView }) {
           : metrics.costByModel && metrics.costByModel.length > 1
             ? null
             : <span className="af-mchip" title={metrics.costEstimated ? ESTIMATE_NOTE : undefined}>
-                {money(metrics.costUsd, metrics.costEstimated)}
+                {money(cur, metrics.costUsd, metrics.costEstimated)}
                 {(metrics.costByModel?.[0]?.model ?? metrics.model) && <> · <b>{metrics.costByModel?.[0]?.model ?? metrics.model}</b></>}
               </span>}
       </div>
       {metrics.costUsd != null && metrics.costByModel && metrics.costByModel.length > 1 && (
         <div className="af-mchips" role="group" aria-label="Cost by model">
-          <span className="af-mchip" title={metrics.costEstimated ? ESTIMATE_NOTE : undefined}>{money(metrics.costUsd, metrics.costEstimated)}</span>
+          <span className="af-mchip" title={metrics.costEstimated ? ESTIMATE_NOTE : undefined}>{money(cur, metrics.costUsd, metrics.costEstimated)}</span>
           {metrics.costByModel.map((c) => (
             <span key={c.model ?? 'unknown'} className="af-mchip" title={c.estimated ? ESTIMATE_NOTE : undefined}>
-              <b>{c.model ?? 'unknown model'}</b> {money(c.costUsd, c.estimated)}
+              <b>{c.model ?? 'unknown model'}</b> {money(cur, c.costUsd, c.estimated)}
             </span>
           ))}
         </div>
@@ -122,7 +126,7 @@ export function TaskMetrics({ metrics }: { metrics: TaskMetricsView }) {
         <div className="af-mchips" role="group" aria-label="Cost by activity">
           {metrics.costByRole.map((c) => (
             <span key={c.role ?? 'unattributed'} className="af-mchip" title={c.estimated ? ESTIMATE_NOTE : undefined}>
-              <b>{c.role === null ? 'Unattributed' : roleLabel(c.role)}</b> {money(c.costUsd, c.estimated)}
+              <b>{c.role === null ? 'Unattributed' : roleLabel(c.role)}</b> {money(cur, c.costUsd, c.estimated)}
             </span>
           ))}
         </div>

@@ -15,6 +15,7 @@ const saved: IntakeSettings = {
   architecturalNeedsAttention: false, riskAttentionLevel: null, maxHoldMinutes: 60,
   skipSpec: false, skipSpecMaxComplexity: 'small', skipSpecMaxRisk: 'low', skipSpecMinReadiness: 0.8,
   queueGate: 'block', queueRequiresAssessment: false,
+  autoApproveWorkspaces: [], autoApproveMaxRisk: 'medium', autoApproveMaxComplexity: 'medium',
 };
 
 const ws = (id: number, name: string) => ({ id, name }) as Workspace;
@@ -39,6 +40,13 @@ describe('IntakeSettingsPanel', () => {
     const api = await getApi();
     api.getIntakeSettings.mockReset();
     api.setIntakeSettings.mockReset();
+  });
+
+  it('closes on Escape, like the ✕', async () => {
+    const onClose = vi.fn();
+    await open({ onClose });
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('shows the opt-in count, saved opt-ins first, and a disabled Save until something changes', async () => {
@@ -99,7 +107,7 @@ describe('IntakeSettingsPanel', () => {
     expect(screen.queryByRole('group', { name: 'Simple means at most' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('switch', { name: 'Skip spec for simple tasks' }));
-    await user.click(screen.getByRole('button', { name: 'Trivial' }));
+    await user.click(within(screen.getByRole('group', { name: 'Highest complexity' })).getByRole('button', { name: 'Trivial' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Highest risk' }), 'medium');
     const ready = screen.getByRole('spinbutton', { name: 'Minimum readiness %' });
     await user.clear(ready);
@@ -142,11 +150,60 @@ describe('IntakeSettingsPanel', () => {
     expect(api.setIntakeSettings).toHaveBeenCalledWith({ ...saved, readinessNeedsAttention: false });
   });
 
+  it('turns on auto-approve for an assessed workspace and sets the ceilings, which stop at medium', async () => {
+    const api = await open();
+    const group = screen.getByRole('group', { name: 'Auto-approve workspaces' });
+    // only workspaces Task Intelligence assesses can auto-approve
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['beta']);
+    await userEvent.click(within(group).getByRole('button', { name: 'beta' }));
+    expect(within(group).getByRole('button', { name: 'beta' })).toHaveAttribute('aria-pressed', 'true');
+
+    await userEvent.click(within(screen.getByRole('group', { name: 'Auto-approve highest complexity' })).getByRole('button', { name: 'Up to small' }));
+    const risk = screen.getByRole('combobox', { name: 'Auto-approve highest risk' });
+    expect(within(risk).getAllByRole('option').map((o) => o.getAttribute('value'))).toEqual(['low', 'medium']);
+    await userEvent.selectOptions(risk, 'low');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.setIntakeSettings).toHaveBeenCalledWith({
+      ...saved, autoApproveWorkspaces: ['beta'], autoApproveMaxComplexity: 'small', autoApproveMaxRisk: 'low',
+    }));
+  });
+
+  it('opting a workspace out of Task Intelligence also drops it from auto-approve', async () => {
+    const api = await getApi();
+    api.getIntakeSettings.mockResolvedValue({ ...saved, autoApproveWorkspaces: ['beta'] });
+    api.setIntakeSettings.mockResolvedValue(saved);
+    render(<IntakeSettingsPanel workspaces={workspaces} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByRole('dialog', { name: 'Task Intelligence settings' });
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'beta' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.setIntakeSettings).toHaveBeenCalledWith({ ...saved, workspaces: [], autoApproveWorkspaces: [] }));
+  });
+
   it('Cancel closes without saving', async () => {
     const onClose = vi.fn();
     const api = await open({ onClose });
     await userEvent.setup().click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalled();
     expect(api.setIntakeSettings).not.toHaveBeenCalled();
+  });
+
+  it('allows closing via button, backdrop click, or Escape during loading/error states', async () => {
+    const api = await getApi();
+    api.getIntakeSettings.mockRejectedValue(new Error('load failed'));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const { container } = render(<IntakeSettingsPanel workspaces={workspaces} onSaved={vi.fn()} onClose={onClose} />);
+
+    expect(await screen.findByText('load failed')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await user.click(container.querySelector('.af-overlay')!);
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(3);
   });
 });

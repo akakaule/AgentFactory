@@ -26,9 +26,12 @@ const ANON: Principal = { kind: 'anon' };
 function bearerFrom(c: Context): string | null {
   const h = c.req.header('authorization');
   if (h && /^Bearer\s+/i.test(h)) return h.replace(/^Bearer\s+/i, '').trim();
-  // EventSource cannot set an Authorization header, so /events also accepts ?access_token=.
-  const q = c.req.query('access_token');
-  return q ? q.trim() : null;
+  // EventSource cannot set an Authorization header, so ONLY /events accepts ?access_token=.
+  if (c.req.path === '/events') {
+    const q = c.req.query('access_token');
+    return q ? q.trim() : null;
+  }
+  return null;
 }
 
 /** Resolve the caller to a Principal. null = a credential is required but missing/invalid.
@@ -51,7 +54,7 @@ export function resolvePrincipal(core: Core, config: AuthConfig, c: Context): Pr
 export function authMiddleware(core: Core, config: AuthConfig): MiddlewareHandler {
   return async (c, next) => {
     const principal = resolvePrincipal(core, config, c);
-    if (!principal) throw new HTTPException(401, { message: 'authentication required' });
+    if (!principal) throw new HTTPException(401, { res: Response.json({ message: 'authentication required' }, { status: 401 }) });
     c.set('principal', principal);
     await next();
   };

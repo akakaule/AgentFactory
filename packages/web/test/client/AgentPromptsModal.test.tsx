@@ -18,6 +18,14 @@ import { api } from '../../client/src/api.js';
 describe('AgentPromptsModal — global agent system prompts', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it('closes on Escape, like the ✕', async () => {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AgentPromptsModal onClose={onClose} />);
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('loads the current global prompts and saves the edited values', async () => {
     const onClose = vi.fn();
     const user = userEvent.setup();
@@ -44,6 +52,8 @@ describe('AgentPromptsModal — global agent system prompts', () => {
     const codex = await screen.findByRole('checkbox', { name: 'Codex enabled' });
     await waitFor(() => expect(codex).not.toBeChecked());
     expect(screen.getByRole('checkbox', { name: 'Claude enabled' })).toBeChecked();
+    // a board that never stored the Antigravity key shows it off (opt-in engine)
+    expect(screen.getByRole('checkbox', { name: 'Antigravity enabled' })).not.toBeChecked();
 
     await user.click(codex);
     await waitFor(() => expect(api.setEngineSettings).toHaveBeenCalledWith({ codex: { enabled: true } }));

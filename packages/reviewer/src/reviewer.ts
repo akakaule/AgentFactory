@@ -1,14 +1,15 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
-import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ReviewRevision, AgentModels, ModelProfile } from '@agentfactory/core';
-import { formatReviewRevision, claudeOtelEnv, type AgentRole, type OtelSession } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
+import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ReviewRevision, AgentModels, ModelProfile, ResolvedCommand } from '@agentfactory/core';
+import { formatReviewRevision, claudeOtelEnv, resolveHost, type AgentRole, type OtelSession } from '@agentfactory/core';
+import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
+import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
 import { collectReview, combinedReview, reviewFingerprint, type ReviewRound } from './reviewRound.js';
 import { createConsensus, collectBallot, consensusReview } from './consensus.js';
 import { buildConsensusPrompt } from './consensusPrompt.js';
 import type { ReviewerDeps, SpawnedChild, LogWriter } from './types.js';
-import { buildEngineArgs } from './engine.js';
+import { buildEngineArgs, buildAgyReviewConfig } from './engine.js';
 import { buildReviewPrompt, ensureMarker, buildFeedbackEvalPrompt, ensureFeedbackEvalMarker } from './review.js';
 import { buildVisualizationPrompt, extractHtml, sanitizeMermaid, MAX_VISUALIZATION_BYTES } from './viz.js';
 import type { BranchDiff } from '@agentfactory/core';
@@ -54,6 +55,28 @@ interface ReviewSession {
   /** visualize sessions only: the vizAttempts budget key, pinned at spawn so a result submitted
    *  mid-session cannot shift it. */
   vizKey?: string | undefined;
+  /** Temporary Antigravity runner config file deleted on reap/stop. */
+  agyConfigPath?: string | undefined;
+  /** Resolves once the reservation's 'running' transition settles; reap awaits it so a fast exit
+   *  cannot race ahead and get overwritten by a late 'running' update. */
+  marked?: Promise<void> | undefined;
+}
+
+const REVIEW_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|AGENTFACTORY_SUPERVISOR_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
+
+/** Strip board tokens, host PATs, and managed git credentials from spawned review child env. */
+export function sanitizeReviewEnv(
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  board?: { tokenEnv?: string | undefined } | undefined,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...(baseEnv ?? {}) };
+  const tokenEnv = board?.tokenEnv?.toUpperCase();
+  for (const key of Object.keys(out)) {
+    if (REVIEW_STRIP_ENV.test(key) || (tokenEnv !== undefined && key.toUpperCase() === tokenEnv)) {
+      delete out[key];
+    }
+  }
+  return out;
 }
 
 const LOG_TAIL_CHARS = 4000;
@@ -81,7 +104,7 @@ export class Reviewer {
    *  budget, and there is no skip-set for clearRestarted's failure-null forgiveness to resurrect. */
   /** Visualization retries are durable; this cache only supports the local diagnostic log. */
   private readonly vizAttempts = new Map<string, number>();
-  private readonly engineCommands = new Map<ReviewEngine, string>(); // cached resolutions
+  private readonly engineCommands = new Map<ReviewEngine, ResolvedCommand>(); // cached resolutions
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false; // re-entrancy guard (same shape as the watcher's)
   private stopping = false;
@@ -114,6 +137,9 @@ export class Reviewer {
     }
     for (const session of this.running.values()) {
       this.deps.terminateProcessTree(session.child, 'SIGTERM');
+      if (session.agyConfigPath) {
+        try { this.deps.clearOutput(session.agyConfigPath); } catch { /* best-effort */ }
+      }
     }
   }
 
@@ -148,14 +174,20 @@ export class Reviewer {
     await this.enforceTimeouts();
     const served = await this.servedWorkspaces();
     await this.recordHeartbeat(served);
-    for (const workspace of served) await this.pollWorkspace(workspace);
+    const activeInReview = new Set<string>();
+    for (const workspace of served) {
+      const keys = await this.pollWorkspace(workspace);
+      for (const k of keys) activeInReview.add(k);
+    }
+    this.pruneVizAttempts(activeInReview);
     await Promise.all([...this.settling]); // exits fired during this tick too
   }
 
   /** Board engine toggles, read once per tick. A failed read keeps the previous tick's answer. */
   private async refreshEngineSettings(): Promise<void> {
     try {
-      this.engineSettings = await this.deps.core.getEngineSettings();
+      // normalized: a board older than an engine omits its key (a missing engine reads as its default)
+      this.engineSettings = normalizeEngineSettings(await this.deps.core.getEngineSettings());
     } catch (err) {
       this.console.warn(`[reviewer] could not read engine settings; keeping previous: ${(err as Error).message}`);
     }
@@ -315,6 +347,7 @@ export class Reviewer {
         inFlight: this.running.size,
         capacity: this.config.maxConcurrent * served.length,
         pollSeconds: this.config.pollSeconds,
+        host: this.deps.host === undefined ? resolveHost() : this.deps.host,
       });
     } catch {
       /* health is advisory — never let a heartbeat write break the poll loop */
@@ -407,10 +440,11 @@ export class Reviewer {
     return `${detail.key}@${this.latestResultAt(detail)}`;
   }
 
-  private async pollWorkspace(workspace: string): Promise<void> {
-    let slots = this.config.maxConcurrent - this.runningCount(workspace);
-    if (slots <= 0) return;
+  private async pollWorkspace(workspace: string): Promise<string[]> {
     const inReview = await this.deps.core.listTasks({ status: 'in_review', workspace });
+    const inReviewKeys = inReview.map((t) => t.key);
+    let slots = this.config.maxConcurrent - this.runningCount(workspace);
+    if (slots <= 0) return inReviewKeys;
     this.clearRestarted(inReview);
 
     // Visualization pass FIRST, so the page exists by the time the verdict posts (hasRunningFor
@@ -437,7 +471,7 @@ export class Reviewer {
     // Delivering-feedback evaluation: a human forwarded a PR-review comment (pr-feedback/v1) onto a
     // delivering task — critically evaluate it and post a feedback-eval/v1 verdict.
     slots = this.config.maxConcurrent - this.runningCount(workspace);
-    if (slots <= 0) return;
+    if (slots <= 0) return inReviewKeys;
     const delivering = await this.deps.core.listTasks({ status: 'delivering', workspace });
     this.clearRestarted(delivering);
     for (const task of delivering) {
@@ -446,6 +480,15 @@ export class Reviewer {
       if (this.hasRunningFor(task.key)) continue;
       if (!this.needsEval(await this.deps.core.getTask(task.key))) continue;
       if (await this.startReview(workspace, task.key, 'feedback-eval')) slots -= 1;
+    }
+    return inReviewKeys;
+  }
+
+  /** Drop cached viz attempt counts for tasks that have left `in_review` so the map stays bounded. */
+  private pruneVizAttempts(activeInReviewKeys: Set<string>): void {
+    for (const vizKey of this.vizAttempts.keys()) {
+      const taskKey = vizKey.slice(0, vizKey.indexOf('@') === -1 ? vizKey.length : vizKey.indexOf('@'));
+      if (!activeInReviewKeys.has(taskKey)) this.vizAttempts.delete(vizKey);
     }
   }
 
@@ -458,10 +501,11 @@ export class Reviewer {
     }
   }
 
-  private resolveCommand(engine: ReviewEngine): string {
+  private resolveCommand(engine: ReviewEngine): ResolvedCommand {
     let cmd = this.engineCommands.get(engine);
     if (cmd === undefined) {
-      cmd = this.deps.resolveEngine(engine);
+      const resolved = this.deps.resolveEngine(engine);
+      cmd = typeof resolved === 'string' ? { command: resolved, args: [] } : resolved;
       this.engineCommands.set(engine, cmd);
     }
     return cmd;
@@ -477,7 +521,7 @@ export class Reviewer {
    */
   private applyOtel(env: NodeJS.ProcessEnv, engine: ReviewEngine, session: OtelSession): void {
     const otel = this.config.otel;
-    if (!otel) return;
+    if (!otel || engine === 'antigravity') return; // agy exports no OTel: its usage comes from the runner result
     if (engine === 'claude') {
       Object.assign(env, claudeOtelEnv(otel, session));
     } else {
@@ -518,14 +562,14 @@ export class Reviewer {
       const { headSha, baseSha } = sub;
       const diff = await this.deps.revisionDiff(repo, baseSha, headSha).catch(async (err: unknown) => {
         if (!(err instanceof NotFoundError)) throw err;
-        await this.deps.fetchRef(repo, branch);
+        await this.deps.fetchRef(repo, branch, detail.workspace);
         return this.deps.revisionDiff(repo, baseSha, headSha);
       });
       return { diffRef: `${branch} (submission #${sub.id}, ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)})`, diff };
     }
     let diffRef = branch;
     if (detail.kind === 'pr-review') {
-      await this.deps.fetchRef(this.repoFor(detail), branch);
+      await this.deps.fetchRef(this.repoFor(detail), branch, detail.workspace);
       diffRef = `origin/${branch}`;
     }
     const diff = await this.deps.computeDiff(this.repoFor(detail), diffRef);
@@ -641,7 +685,8 @@ export class Reviewer {
     }
     const label = `${workspace}#${key}-r${attempt}`;
     const fileBase = `${this.deps.logDir}/${key}-review-${attempt}`;
-    this.launchSession({ workspace, key, stage, mode, attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, bound });
+    try { this.launchSession({ workspace, key, stage, mode, attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, bound }); }
+    catch (err) { await this.burnAttempt(key, attempt, reservation.maxAttempts, `could not launch ${mode}: ${(err as Error).message}`, reservation.id, executionId); return false; }
     this.console.log(`[reviewer] ${mode === 'feedback-eval' ? 'evaluating feedback on' : 'reviewing'} ${key} (${stage}) via ${engine} — ${label}, log ${fileBase}.log`);
     return true;
   }
@@ -674,11 +719,18 @@ export class Reviewer {
     }
     if (!this.needsVisualization(detail)) return false; // superseded between list and load
     const vizKey = this.vizKeyFor(detail);
+    if ((this.vizAttempts.get(vizKey) ?? 0) >= this.config.maxAttempts) return false;
     const role = this.roleProfile('visualization', workspace, this.config.visualization.engine ?? this.config.engine, this.config.visualization.model ?? this.config.model);
     const choice = this.engineChoice(role.engine, role.model, role.reasoningEffort);
     if (!choice) return false; // nothing may run; the review pass decides for itself
     if (choice.engine !== role.engine) this.console.log(`[reviewer] ${key}: ${role.engine} disabled on the board; visualizing via ${choice.engine}`);
     const { engine, model, reasoningEffort } = choice;
+
+    const reserved = await this.reserveSession(key, `visualization:${vizKey}`, workspace);
+    if (reserved === null || reserved === 'busy') return false;
+    const { reservation, executionId } = reserved;
+    const attempt = reservation.attempt;
+
     let prompt: string;
     let bound: ReviewRevision | undefined;
     try {
@@ -687,19 +739,22 @@ export class Reviewer {
       if (detail.submission) bound = { submissionId: detail.submission.id, headSha: diff.headSha ?? null };
       prompt = buildVisualizationPrompt({ task: detail, branch: diffRef, diff, maxDiffChars: this.config.maxDiffChars });
     } catch (err) {
-      const attempt = (this.vizAttempts.get(vizKey) ?? 0) + 1;
-      this.burnVizAttempt(key, vizKey, attempt, this.config.maxAttempts, `could not prepare visualization: ${(err as Error).message}`);
+      const reason = `could not prepare visualization: ${(err as Error).message}`;
+      this.burnVizAttempt(key, vizKey, attempt, reservation.maxAttempts, reason);
+      await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason });
       return false;
     }
 
-    const reserved = await this.reserveSession(key, `visualization:${vizKey}`, workspace);
-    if (reserved === null || reserved === 'busy') return false;
-    const { reservation, executionId } = reserved;
-    const attempt = reservation.attempt;
-
     const label = `${workspace}#${key}-viz${attempt}`;
     const fileBase = `${this.deps.logDir}/${key}-viz-${attempt}`;
-    this.launchSession({ workspace, key, stage: detail.stage, mode: 'visualize', attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, vizKey, ...(bound ? { bound } : {}) });
+    try {
+      this.launchSession({ workspace, key, stage: detail.stage, mode: 'visualize', attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, vizKey, ...(bound ? { bound } : {}) });
+    } catch (err) {
+      const reason = `could not launch visualization: ${(err as Error).message}`;
+      this.burnVizAttempt(key, vizKey, attempt, reservation.maxAttempts, reason);
+      await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason });
+      return false;
+    }
     this.console.log(`[reviewer] visualizing ${key} via ${engine} — ${label}, log ${fileBase}.log`);
     return true;
   }
@@ -758,21 +813,41 @@ export class Reviewer {
     vizKey?: string | undefined;
   }): void {
     const { workspace, key, stage, mode, attempt, maxAttempts, reservationId, executionId, engine, model, prompt, label, fileBase, vizKey } = opts;
-    const outputFile = engine === 'codex' ? `${fileBase}.out` : null;
+    const outputFile = engine === 'codex' || engine === 'antigravity' ? `${fileBase}.out` : null;
     if (outputFile) this.deps.clearOutput(outputFile);
+    const resolved = this.resolveCommand(engine);
     const logWriter = this.deps.openLog(`${fileBase}.log`);
     const otelSession: OtelSession = { taskKey: key, workspace, worker: label, role: OTEL_ROLE[mode] };
-    const args = buildEngineArgs({
+    let spawnCommand = resolved.command;
+    let args: string[];
+    let agyConfigPath: string | undefined;
+    if (engine === 'antigravity') {
+      if (!this.deps.agyRunner || !this.deps.writeFile) throw new Error('Antigravity is not wired into this reviewer (agyRunner/writeFile)');
+      agyConfigPath = `${fileBase}.agy.json`;
+      this.deps.writeFile(agyConfigPath, JSON.stringify(buildAgyReviewConfig({
+        agy: resolved.command, cwd: this.deps.logDir, outputFile: outputFile!, model, reasoningEffort: opts.reasoningEffort,
+      }), null, 2));
+      spawnCommand = this.deps.agyRunner.command;
+      args = [...this.deps.agyRunner.args, '--config', agyConfigPath];
+    } else args = [...resolved.args, ...buildEngineArgs({
       engine,
       model,
       reasoningEffort: opts.reasoningEffort,
       outputFile: outputFile ?? '',
       otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
-    });
-    const env: NodeJS.ProcessEnv = { ...(this.deps.baseEnv ?? {}) };
+    })];
+    const env: NodeJS.ProcessEnv = sanitizeReviewEnv(this.deps.baseEnv, this.config.board);
     if (this.config.otel) this.applyOtel(env, engine, otelSession);
 
-    const child = this.deps.spawn({ command: this.resolveCommand(engine), args, cwd: this.deps.logDir, env, stdin: prompt });
+    let child: SpawnedChild;
+    try {
+      child = this.deps.spawn({ command: spawnCommand, args, cwd: this.deps.logDir, env, stdin: prompt });
+    } catch (err) {
+      if (agyConfigPath) {
+        try { this.deps.clearOutput(agyConfigPath); } catch { /* best-effort */ }
+      }
+      throw err;
+    }
     const session: ReviewSession = {
       bound: opts.round?.bound ?? opts.bound,
       label,
@@ -795,9 +870,10 @@ export class Reviewer {
       timedOut: false,
       round: opts.round,
       vizKey,
+      ...(agyConfigPath ? { agyConfigPath } : {}),
     };
     this.running.set(label, session);
-    void Promise.resolve(this.deps.core.settleRetry(reservationId, { state: 'running' })).catch((err) => {
+    session.marked = Promise.resolve(this.deps.core.settleRetry(reservationId, { state: 'running' })).then(() => {}, (err: unknown) => {
       this.console.warn(`[reviewer] could not mark ${label} running: ${(err as Error).message}`);
     });
 
@@ -811,7 +887,19 @@ export class Reviewer {
       this.appendLog(session, `\n[reviewer] spawn error: ${err.message}\n`);
       this.trackReap(session, null);
     });
-    child.on('exit', (code) => this.trackReap(session, code));
+    // Reap on 'close' — every output line read, so a final result line printed just before exit
+    // still counts — falling back shortly after 'exit' if a descendant keeps the pipes open.
+    let exitCode: number | null = null;
+    let closeTimer: NodeJS.Timeout | null = null;
+    child.on('exit', (code) => {
+      exitCode = code;
+      closeTimer = setTimeout(() => this.trackReap(session, exitCode), this.deps.stdioCloseGraceMs ?? 2000);
+      closeTimer.unref?.();
+    });
+    child.on('close', (code) => {
+      if (closeTimer) clearTimeout(closeTimer);
+      this.trackReap(session, closeTimer ? exitCode : code);
+    });
     if (opts.round?.deadlineMs !== undefined) {
       const remaining = Math.min(this.config.reviewMinutes * 60000, opts.round.deadlineMs - this.deps.now());
       session.deadlineTimer = setTimeout(() => {
@@ -833,6 +921,12 @@ export class Reviewer {
   /** CLI errors are not review JSON, even when a wrapper exits zero. Codex final-file
    * recovery keeps its existing semantics; Claude streaming output is not that artifact. */
   private claudeFailure(session: ReviewSession, code: number | null, output: string): string | null {
+    if (session.engine === 'antigravity') {
+      // the runner reports agy/ACP errors (not logged in, unknown model, refusal) as NDJSON events
+      if (!agyFailed(session.stdout) && (code === 0 || output.trim())) return null;
+      const error = agyError(session.stdout);
+      return `antigravity ${code === 0 ? 'failed' : `exited code ${code ?? 'null'}`}${error ? `: ${error.slice(0, 500)}` : ''}`;
+    }
     if (session.engine !== 'claude') return null;
     const errorLine = output.trimStart().match(/^Error:[^\r\n]*/i)?.[0];
     if (code === 0 && !errorLine) return null;
@@ -848,8 +942,12 @@ export class Reviewer {
     if (session.settled) return;
     session.settled = true;
     try {
+      await session.marked;
       await this.reapSettled(session, code);
     } finally {
+      if (session.agyConfigPath) {
+        try { this.deps.clearOutput(session.agyConfigPath); } catch { /* best-effort */ }
+      }
       this.running.delete(session.label);
     }
   }
@@ -857,6 +955,7 @@ export class Reviewer {
   private async reapSettled(session: ReviewSession, code: number | null): Promise<void> {
     if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
     session.logWriter.end();
+    if (session.engine === 'antigravity') await this.recordAgyUsage(session);
     // A cancelled task is not a failed review: no failure note, no burnt attempt, no next round
     // member. Core already refunded the attempt; this settle is an idempotent no-op backstop.
     if (session.humanCancelled) {
@@ -874,6 +973,12 @@ export class Reviewer {
       const detail = await this.deps.core.getTask(session.key);
       if (this.stopping || detail.status !== 'in_review' || !this.needsReview(detail)
         || reviewFingerprint(detail) !== session.round.fingerprint) {
+        if (session.reservationId) {
+          await this.deps.core.settleRetry(session.reservationId, {
+            state: 'cancelled',
+            reason: this.stopping ? 'reviewer stopping' : 'review round superseded',
+          });
+        }
         this.console.log(`[reviewer] discarded superseded/stopped review round for ${session.key}`);
         return;
       }
@@ -1041,6 +1146,25 @@ export class Reviewer {
   }
 
   /** The verdict text: codex's captured final message (file), or claude's stdout. */
+  /** Antigravity usage, read from the runner's ACP result (agy exports no OTel). Best-effort. */
+  private async recordAgyUsage(session: ReviewSession): Promise<void> {
+    if (!this.deps.core.addTaskMetrics) return;
+    const m = parseAgyMetrics(session.stdout);
+    if (m.tokensIn === undefined && m.tokensOut === undefined) return;
+    try {
+      await this.deps.core.addTaskMetrics(session.key, {
+        reportedBy: `${ANTIGRAVITY_REPORTER_PREFIX}${session.label}`, role: OTEL_ROLE[session.mode],
+        ...(m.model ? { model: m.model } : {}),
+        ...(m.tokensIn !== undefined ? { tokensIn: m.tokensIn } : {}),
+        ...(m.tokensOut !== undefined ? { tokensOut: m.tokensOut } : {}),
+        ...(m.tokensCached !== undefined ? { tokensCached: m.tokensCached } : {}),
+        ...(session.executionId ? { executionId: session.executionId } : {}),
+      });
+    } catch (err) {
+      this.console.warn(`[reviewer] failed to record Antigravity usage for ${session.key}: ${(err as Error).message}`);
+    }
+  }
+
   private readVerdict(session: ReviewSession): string {
     if (session.outputFile) return this.deps.readOutput(session.outputFile);
     return session.stdout;

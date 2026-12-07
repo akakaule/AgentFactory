@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import type { GitAuth } from '@agentfactory/core';
+import { gitAuthEnv, type GitAuth } from '@agentfactory/core';
 
 const execFileAsync = promisify(execFile);
 
@@ -18,22 +18,22 @@ const SAFE_REF = /^(?!-)(?!.*\.\.)(?!.*@\{)[^\x00-\x20\x7f:?*[\\^~]+$/;
 
 /** Run a git read. `ok:false` = git ran but exited non-zero (stderr is the reason, with any
  *  Authorization value redacted); throws GitError only if git is absent. */
-async function runGit(repoPath: string, args: string[], timeoutMs?: number): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+async function runGit(repoPath: string, args: string[], opts: { timeoutMs?: number; env?: Record<string, string> } = {}): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
     const { stdout } = await execFileAsync('git', args, {
       cwd: repoPath,
       encoding: 'utf8',
       windowsHide: true,
       // never wait on a terminal or Git Credential Manager prompt: a headless worker can't answer it
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
-      ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', ...opts.env },
+      ...(opts.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
     });
     return { ok: true, stdout, stderr: '' };
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderr?: string; killed?: boolean };
     // existsSync(repoPath) ran before any spawn, so ENOENT can only mean the binary.
     if (e.code === 'ENOENT') throw new GitError('git executable not found');
-    if (timeoutMs !== undefined && e.killed) return { ok: false, stdout: '', stderr: `fatal: git timed out after ${Math.round(timeoutMs / 1000)}s` };
+    if (opts.timeoutMs !== undefined && e.killed) return { ok: false, stdout: '', stderr: `fatal: git timed out after ${Math.round(opts.timeoutMs / 1000)}s` };
     return { ok: false, stdout: '', stderr: redact(e.stderr ?? '') };
   }
 }
@@ -46,14 +46,15 @@ function redact(text: string): string {
 }
 
 /**
- * `-c` args that authenticate a server-side git read with a resolved workspace credential.
+ * `GIT_CONFIG_*` env vars that authenticate a server-side git read with a resolved workspace
+ * credential without exposing the secret on `git`'s argv (visible in process listings).
  * `http.<url>.extraheader` is multi-valued and the dispatcher injects the same header into the
- * worker's env (GIT_CONFIG_*), which this MCP server inherits — so an empty value first RESETS
+ * worker's env (`GIT_CONFIG_*`), which this MCP server inherits — so an empty value first RESETS
  * the list, else git sends two Authorization headers and GitHub answers 400 "Duplicate header"
  * (surfacing here as "origin unreachable"). Mirrors the reset `task_git` does for the push.
  */
-export function authConfigArgs(auth: GitAuth): string[] {
-  return ['-c', `${auth.configKey}=`, '-c', `${auth.configKey}=${auth.configValue}`];
+export function authConfigEnv(auth: GitAuth, baseEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return gitAuthEnv(auth, baseEnv);
 }
 
 /**
@@ -175,11 +176,16 @@ export async function checkSubmission(opts: { repoPath: string; branch: string |
   const hasOrigin = remotes.ok && remotes.stdout.split(/\r?\n/).map((s) => s.trim()).includes('origin');
   if (hasOrigin) {
     // With a resolved workspace credential, authenticate the check with `http.<origin>.extraheader`
-    // against the bare origin URL — so an expired PAT embedded in the on-disk origin URL can't 401
-    // the verify. Without one, fall back to `origin` and whatever ambient credential git resolves.
+    // via GIT_CONFIG_* env vars (never `-c` on argv) against the bare origin URL — so an expired PAT
+    // embedded in the on-disk origin URL can't 401 the verify. Without one, fall back to `origin`
+    // and whatever ambient credential git resolves.
     const target = auth ? auth.remoteUrl : 'origin';
-    const authArgs = auth ? authConfigArgs(auth) : [];
-    const ls = await runGit(repoPath, [...authArgs, 'ls-remote', '--heads', '--end-of-options', target, branch], opts.remoteTimeoutMs ?? REMOTE_TIMEOUT_MS);
+    const authEnv = auth ? authConfigEnv(auth, process.env) : undefined;
+    const expectedRef = `refs/heads/${branch}`;
+    const ls = await runGit(repoPath, ['ls-remote', '--heads', '--end-of-options', target, expectedRef], {
+      timeoutMs: opts.remoteTimeoutMs ?? REMOTE_TIMEOUT_MS,
+      ...(authEnv ? { env: authEnv } : {}),
+    });
     if (!ls.ok) {
       // configured but unreachable — fail closed; the push needed this same network moments ago.
       // Carry git's own reason so an auth failure (401/400) is distinguishable from an outage.
@@ -187,17 +193,28 @@ export async function checkSubmission(opts: { repoPath: string; branch: string |
       const diagnostic = lines.filter((l) => /^(fatal|error|remote):/i.test(l));
       const reason = (diagnostic.length > 0 ? diagnostic : lines).slice(-2).join(' ');
       failures.push(`origin is configured but unreachable, so the push could not be verified — retry submit once the remote responds.${reason ? `\n      git said: ${reason}` : ''}`);
-    } else if (ls.stdout.trim() === '') {
-      failures.push(`branch ${branch} is not on origin — push it:\n      git push -u origin ${branch}`);
     } else {
-      const remoteSha = ls.stdout.trim().split(/\s+/)[0] ?? '';
-      const local = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', branch]);
-      const localSha = local.stdout.trim();
-      if (local.ok && localSha && localSha !== remoteSha) {
-        failures.push(`origin/${branch} is behind your local branch — push the latest commits:\n      git push origin ${branch}`);
-      } else if (FULL_SHA.test(remoteSha)) {
-        // the handed-over revision is what origin holds; its base is computable when the commit is local
-        revision = { headSha: remoteSha, baseSha: local.ok ? await mergeBaseWithDefault(repoPath, remoteSha) : null, source: 'origin' };
+      const match = ls.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [sha, ref] = line.split(/\s+/);
+          return { sha: sha ?? '', ref: ref ?? '' };
+        })
+        .find((entry) => entry.ref === expectedRef);
+      if (!match) {
+        failures.push(`branch ${branch} is not on origin — push it:\n      git push -u origin ${branch}`);
+      } else {
+        const remoteSha = match.sha;
+        const local = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', branch]);
+        const localSha = local.stdout.trim();
+        if (local.ok && localSha && localSha !== remoteSha) {
+          failures.push(`origin/${branch} is behind your local branch — push the latest commits:\n      git push origin ${branch}`);
+        } else if (FULL_SHA.test(remoteSha)) {
+          // the handed-over revision is what origin holds; its base is computable when the commit is local
+          revision = { headSha: remoteSha, baseSha: local.ok ? await mergeBaseWithDefault(repoPath, remoteSha) : null, source: 'origin' };
+        }
       }
     }
   } else {

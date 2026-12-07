@@ -48,7 +48,13 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, dragging, onDragS
       onClick={() => onOpen(task.key)}
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onOpen(task.key); }}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === ' ') e.preventDefault();
+          onOpen(task.key);
+        }
+      }}
     >
       <span className="af-bar" style={{ background: STATUS_COLORS[task.status] }}></span>
       <div className="af-card-top">

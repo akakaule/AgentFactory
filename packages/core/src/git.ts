@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { NotFoundError, ValidationError } from './errors.js';
+import { gitAuthEnv, type GitAuth } from './gitAuth.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -52,7 +54,7 @@ const REMOTE_HEAD_TIMEOUT_MS = 15_000;
 /** A fetch moves objects, so it gets longer than ls-remote — but never forever. */
 const FETCH_TIMEOUT_MS = 120_000;
 
-async function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}): Promise<{ ok: boolean; stdout: string; timedOut?: boolean }> {
+async function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}): Promise<{ ok: boolean; stdout: string; timedOut?: boolean; stderr?: string }> {
   try {
     const { stdout } = await execFileAsync('git', args, {
       cwd: repoPath,
@@ -64,11 +66,11 @@ async function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}
     });
     return { ok: true, stdout };
   } catch (err) {
-    const e = err as NodeJS.ErrnoException & { killed?: boolean };
+    const e = err as NodeJS.ErrnoException & { killed?: boolean; stderr?: unknown };
     // existsSync(repoPath) ran before any spawn, so ENOENT can only mean the binary.
     if (e.code === 'ENOENT') throw new GitError('git executable not found');
     if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new GitError('diff too large to display');
-    return { ok: false, stdout: '', ...(opts.timeoutMs !== undefined && e.killed ? { timedOut: true } : {}) };
+    return { ok: false, stdout: '', ...(opts.timeoutMs !== undefined && e.killed ? { timedOut: true } : {}), ...(typeof e.stderr === 'string' ? { stderr: e.stderr } : {}) };
   }
 }
 
@@ -97,14 +99,14 @@ export async function resolveBaseRef(repoPath: string): Promise<string> {
  * against itself and report a clean review. Qualifying makes such a ref a (non-existent) branch
  * name, so the fetch fails loudly rather than reviewing the wrong thing.
  */
-export async function fetchRemoteRef(repoPath: string, ref: string, opts: { timeoutMs?: number } = {}): Promise<void> {
+export async function fetchRemoteRef(repoPath: string, ref: string, opts: { timeoutMs?: number; auth?: GitAuth | null } = {}): Promise<void> {
   if (!SAFE_REF.test(ref)) throw new ValidationError(`invalid branch ref: ${ref}`);
   if (!existsSync(repoPath)) throw new GitError(`repository path does not exist: ${repoPath}`);
   const src = ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   // A network call on the reviewer's tick and the board's diff route: it never waits on a credential
   // prompt and gives up on a hung origin, so one stalled remote can't freeze reviewing or a request.
   const r = await runGit(repoPath, ['fetch', '--quiet', 'origin', `+${src}:refs/remotes/origin/${ref}`],
-    { timeoutMs: opts.timeoutMs ?? FETCH_TIMEOUT_MS, env: NON_INTERACTIVE_ENV });
+    { timeoutMs: opts.timeoutMs ?? FETCH_TIMEOUT_MS, env: { ...NON_INTERACTIVE_ENV, ...(opts.auth ? gitAuthEnv(opts.auth, process.env) : {}) } });
   if (r.timedOut) throw new GitError(`git fetch timed out for origin ${ref}`);
   if (!r.ok) throw new GitError(`git fetch failed for origin ${ref}`);
 }
@@ -145,11 +147,11 @@ export interface RemoteHead { headSha: string | null; error: string | null; }
 export async function remoteBranchHead(repoPath: string, branch: string, auth: { remoteUrl: string; configKey: string; configValue: string } | null = null, opts: { timeoutMs?: number } = {}): Promise<RemoteHead> {
   if (!SAFE_REF.test(branch)) return { headSha: null, error: `branch ref is not checkable: ${branch}` };
   if (!existsSync(repoPath)) return { headSha: null, error: `repository path does not exist: ${repoPath}` };
-  const authArgs = auth ? ['-c', `${auth.configKey}=`, '-c', `${auth.configKey}=${auth.configValue}`] : [];
+  const env = auth ? { ...NON_INTERACTIVE_ENV, ...gitAuthEnv(auth, process.env) } : NON_INTERACTIVE_ENV;
   let r: { ok: boolean; stdout: string; timedOut?: boolean };
   try {
-    r = await runGit(repoPath, [...authArgs, 'ls-remote', '--heads', '--end-of-options', auth ? auth.remoteUrl : 'origin', `refs/heads/${branch}`],
-      { timeoutMs: opts.timeoutMs ?? REMOTE_HEAD_TIMEOUT_MS, env: NON_INTERACTIVE_ENV });
+    r = await runGit(repoPath, ['ls-remote', '--heads', '--end-of-options', auth ? auth.remoteUrl : 'origin', `refs/heads/${branch}`],
+      { timeoutMs: opts.timeoutMs ?? REMOTE_HEAD_TIMEOUT_MS, env });
   } catch (err) {
     return { headSha: null, error: (err as Error).message };
   }
@@ -177,4 +179,100 @@ export async function revisionDiff(repoPath: string, baseSha: string, headSha: s
   if (!diff.ok) throw new GitError(`git diff failed for ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)}`);
   const count = await runGit(repoPath, ['rev-list', '--count', '--end-of-options', `${baseSha}..${headSha}`, '--']);
   return { baseRef: baseSha, diff: diff.stdout, commits: parseInt(count.stdout.trim(), 10) || 0, headSha, baseSha };
+}
+
+/** What `removeTaskCheckout` did with one task's worktree and local branch. */
+export interface TaskCheckoutCleanup {
+  /** `skipped`: something is at the path, but it is not a worktree of this repository — left alone. */
+  worktree: 'removed' | 'absent' | 'skipped' | 'failed';
+  branch: 'deleted' | 'absent' | 'failed';
+  /** The branch's last commit, so deleted work can still be found by id until git collects it. */
+  headSha: string | null;
+  /** Changed and untracked files the removed worktree still held. */
+  uncommittedFiles: number;
+  error: string | null;
+}
+
+const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+const samePath = (a: string, b: string): boolean => {
+  const normalize = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+  return normalize(a) === normalize(b);
+};
+/** Git's own reason for a refusal: its last line of stderr, bounded. */
+const gitReason = (r: { stderr?: string }, fallback: string): string =>
+  (r.stderr ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 300) ?? fallback;
+
+/**
+ * Finish what `git worktree remove` leaves on Windows: it will not delete through a junction (npm's
+ * workspace links are junctions), so it drops the registration, exits 0 and leaves the directory
+ * with the links in it. Remove those links — the link, never its target — and the directories that
+ * are then empty. A regular file is never deleted here; the count of what remains is returned.
+ */
+function clearLinkResidue(dir: string): number {
+  let left = 0;
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) unlinkSync(path);
+    else if (stat.isDirectory()) left += clearLinkResidue(path);
+    else left++;
+  }
+  if (left === 0) rmdirSync(dir);
+  return left;
+}
+
+/**
+ * Drop a task's local checkout: its worktree at `<repoPath>/.worktrees/<key>` — with whatever
+ * uncommitted work it holds — and its local `feature/<key>-…` branch, pushed or not. For a task
+ * whose work was abandoned (cancelled). Origin is never contacted, so a pushed branch and its PR stay.
+ *
+ * Only git deletes files: the path must be a registered worktree of this repository, and anything
+ * else found there is left in place. A branch git refuses to delete (checked out somewhere) is
+ * reported, not forced. Throws only for input that must never reach git or a missing repository.
+ */
+export async function removeTaskCheckout(repoPath: string, key: string, branch: string): Promise<TaskCheckoutCleanup> {
+  if (!TASK_KEY.test(key)) throw new ValidationError(`invalid task key: ${key}`);
+  if (!SAFE_REF.test(branch) || !branch.startsWith(`feature/${key}-`)) throw new ValidationError(`not the feature branch of ${key}: ${branch}`);
+  if (!existsSync(repoPath)) throw new GitError(`repository path does not exist: ${repoPath}`);
+  const worktree = join(realpathSync.native(repoPath), '.worktrees', key);
+  const result: TaskCheckoutCleanup = { worktree: 'absent', branch: 'absent', headSha: null, uncommittedFiles: 0, error: null };
+  const errors: string[] = [];
+
+  // A registration whose directory someone deleted by hand would keep the branch "checked out".
+  await runGit(repoPath, ['worktree', 'prune']);
+  const list = await runGit(repoPath, ['worktree', 'list', '--porcelain']);
+  if (!list.ok) throw new GitError(`not a git repository: ${repoPath}`);
+  const registered = list.stdout.split(/\r?\n/).some((line) => line.startsWith('worktree ') && samePath(line.slice(9), worktree));
+  if (registered) {
+    const status = await runGit(worktree, ['status', '--porcelain', '--untracked-files=all']);
+    if (status.ok) result.uncommittedFiles = status.stdout.split(/\r?\n/).filter(Boolean).length;
+    const removed = await runGit(repoPath, ['worktree', 'remove', '--force', worktree]);
+    result.worktree = removed.ok ? 'removed' : 'failed';
+    if (!removed.ok) errors.push(`could not remove the worktree: ${gitReason(removed, 'git worktree remove failed')}`);
+    else if (existsSync(worktree)) {
+      try {
+        const left = clearLinkResidue(worktree);
+        if (left > 0) errors.push(`${left} file(s) git could not delete remain in ${worktree}`);
+      } catch (err) {
+        errors.push(`leftover links in ${worktree} could not be removed: ${(err as Error).message}`);
+      }
+    }
+  } else if (existsSync(worktree)) {
+    result.worktree = 'skipped';
+    errors.push(`${worktree} is not a registered worktree of this repository; left in place`);
+  }
+
+  const head = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${branch}^{commit}`]);
+  if (head.ok) {
+    result.headSha = head.stdout.trim();
+    if (result.worktree === 'failed') {
+      result.branch = 'failed'; // still checked out in the worktree that would not go
+    } else {
+      const deleted = await runGit(repoPath, ['branch', '-D', '--end-of-options', branch]);
+      result.branch = deleted.ok ? 'deleted' : 'failed';
+      if (!deleted.ok) errors.push(`could not delete the branch: ${gitReason(deleted, 'git branch -D failed')}`);
+    }
+  }
+  if (errors.length > 0) result.error = errors.join('; ');
+  return result;
 }

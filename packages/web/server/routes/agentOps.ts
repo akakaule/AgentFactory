@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, CI_MODES, COORDINATED_RESTART, ValidationError } from '@agentfactory/core';
 import type { Core } from '../types.js';
@@ -10,7 +11,9 @@ import { requireService, requireSupervisor, principalOf } from '../auth.js';
 // `.passthrough()` keeps core the authority on any extra fields it knows about.
 const claimBody = z.object({ workspace: z.string().min(1).optional(), claimedBy: z.string().min(1).optional(),
   executionId: z.string().min(1).optional(),
-  taskKey: z.string().min(1).optional(), stage: z.enum(['description', 'plan', 'implementation']).optional() });
+  taskKey: z.string().min(1).optional(), stage: z.enum(['description', 'plan', 'implementation']).optional(),
+  // Display-only; core sanitizes it (src/host.ts), so this bound only refuses abuse.
+  host: z.string().max(200).nullable().optional() });
 const progressBody = z.object({
   executionId: z.string().min(1).optional(),
   message: z.string().min(1).max(500),
@@ -19,13 +22,15 @@ const progressBody = z.object({
 });
 const agentCommentBody = z.object({ body: z.string().min(1), executionId: z.string().min(1).optional() });
 const agentStatusBody = z.object({ status: z.string().min(1), note: z.string().optional(), executionId: z.string().min(1).optional() });
-const releaseClaimBody = z.object({ executionId: z.string().min(1).optional() });
+const agentRestartBody = z.object({ reason: z.string().trim().min(1).max(500) });
+const releaseClaimBody =z.object({ executionId: z.string().min(1).optional() });
 const transcriptAppendBody = z.object({ chunk: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const transcriptSaveBody = z.object({ raw: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const heartbeatBody = z.object({
   name: z.string().min(1), kind: z.enum(['dispatcher', 'reviewer', 'watcher', 'intake']),
   workspaces: z.array(z.string()), inFlight: z.number().int().nonnegative(), capacity: z.number().int().nonnegative(),
   pollSeconds: z.number().nullable().optional(), version: z.string().nullable().optional(),
+  host: z.string().max(200).nullable().optional(),
 });
 const deliveryBeginBody = z.object({ provider: z.enum(['github', 'azdo']), branch: z.string().min(1), prUrl: z.string().nullable().optional() });
 const deliveryEpisode = z.object({
@@ -58,6 +63,12 @@ const retrySettleBody = z.object({ state: z.enum(['running', 'succeeded', 'faile
 const intakeAssessmentBody = z.record(z.unknown());
 const intakeBeginBody = z.object({ revision: z.string().min(1), maxAttempts: z.number().int().positive() });
 const executionReconcileBody = z.object({ graceMs: z.number().finite().nonnegative() });
+const executionReserveBody = z.object({
+  operation: z.string().trim().min(1),
+  maxAttempts: z.number().int().positive(),
+  owner: z.string().nullable().optional(),
+  startImmediately: z.boolean().optional(),
+});
 
 type AgentOpsCore = Core & {
   reportProgress(key: string, input: { message: string; tokensIn?: number; tokensOut?: number; executionId?: string }): void;
@@ -117,13 +128,18 @@ export function agentOpsRoutes(core: Core): Hono {
   // ── claim / deliver ────────────────────────────────────────────────────────
   r.post('/claim', validated('json', claimBody), (c) => {
     const b = c.req.valid('json');
-    const claim = core.claimNextTask({ workspace: b.workspace, claimedBy: b.claimedBy, executionId: b.executionId, taskKey: b.taskKey, stage: b.stage });
+    const claim = core.claimNextTask({ workspace: b.workspace, claimedBy: b.claimedBy, executionId: b.executionId, taskKey: b.taskKey, stage: b.stage, host: b.host });
     return c.json(claim); // null = queue empty (the caller's idle signal, not an error)
   });
 
-  r.post('/tasks/:key/execution/reserve', async (c) => {
-    const b = await body<{ operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean }>(c);
-    return c.json(agentCore.reserveExecution(c.req.param('key'), b));
+  r.post('/tasks/:key/execution/reserve', validated('json', executionReserveBody), (c) => {
+    const b = c.req.valid('json');
+    return c.json(agentCore.reserveExecution(c.req.param('key'), {
+      operation: b.operation,
+      maxAttempts: b.maxAttempts,
+      ...(b.owner !== undefined ? { owner: b.owner } : {}),
+      ...(b.startImmediately !== undefined ? { startImmediately: b.startImmediately } : {}),
+    }));
   });
 
   r.post('/tasks/:key/submit', async (c) =>
@@ -160,6 +176,10 @@ export function agentOpsRoutes(core: Core): Hono {
     const b = c.req.valid('json');
     return c.json(core.updateStatus(c.req.param('key'), b.status as Parameters<Core['updateStatus']>[1], 'agent', null, b.note, b.executionId));
   });
+  // Restart a skip-listed task as the agent: any service token, a reason, and once per task until a
+  // human restarts it (core enforces both). The human restart stays on /api/tasks/:key/restart.
+  r.post('/tasks/:key/restart', validated('json', agentRestartBody), (c) =>
+    c.json(core.restartTaskAsAgent(c.req.param('key'), c.req.valid('json').reason)));
   // The execution id IS the ownership fence — supervisor-gated so a plain worker token can never
   // read the current fence and replay it from a superseded session.
   r.get('/tasks/:key/execution', requireSupervisor, (c) =>
@@ -273,6 +293,34 @@ export function agentOpsRoutes(core: Core): Hono {
 
   r.get('/workspaces/:name/git-auth', (c) => {
     const name = c.req.param('name');
+    const p = principalOf(c);
+    if (p.kind !== 'service') {
+      throw new HTTPException(403, { res: Response.json({ message: 'agent ops require a service token' }, { status: 403 }) });
+    }
+    if (!p.supervisor) {
+      // Plain service tokens (workers) may only read git-auth for a workspace in which they
+      // prove ownership of a live, running implementation claim via its unguessable executionId
+      // capability (GET /tasks/:key/execution is supervisor-gated, so workers cannot forge it).
+      const taskKey = (c.req.header('x-agentfactory-task-key') ?? c.req.query('taskKey'))?.trim();
+      const executionId = (c.req.header('x-agentfactory-execution-id') ?? c.req.query('executionId'))?.trim();
+      const deny = () => new HTTPException(403, {
+        res: Response.json({ message: 'git-auth requires a supervisor token or an active implementation claim (taskKey + executionId) in this workspace' }, { status: 403 }),
+      });
+      if (!taskKey || !executionId) throw deny();
+      let task: ReturnType<Core['getTask']>;
+      try {
+        task = core.getTask(taskKey);
+      } catch {
+        throw deny();
+      }
+      if (task.workspace !== name || task.status !== 'in_progress' || task.stage !== 'implementation') {
+        throw deny();
+      }
+      const current = agentCore.getCurrentExecution(taskKey) as { id?: string; state?: string } | null;
+      if (!current || current.id !== executionId || current.state !== 'running') {
+        throw deny();
+      }
+    }
     audit(c, 'git-auth', name);
     return c.json(core.resolveGitAuth(name)); // GitAuth | null
   });

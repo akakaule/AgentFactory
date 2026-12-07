@@ -29,21 +29,34 @@ describe('pickFromWhich', () => {
 
 describe('resolveClaudeCommand', () => {
   it('honours AGENTFACTORY_CLAUDE_BIN override', () => {
-    const cmd = resolveClaudeCommand({ platform: 'win32', env: { AGENTFACTORY_CLAUDE_BIN: 'D:\\claude.cmd' }, lookup: () => null });
-    expect(cmd).toBe('D:\\claude.cmd');
+    const cmd = resolveClaudeCommand({ platform: 'win32', env: { AGENTFACTORY_CLAUDE_BIN: 'D:\\claude.cmd' }, lookup: () => null, fileExists: () => false });
+    expect(cmd).toEqual({ command: 'D:\\claude.cmd', args: [] });
   });
 
-  it('uses the PATH lookup when present', () => {
-    const cmd = resolveClaudeCommand({ platform: 'win32', env: {}, lookup: () => 'C:\\bin\\claude.cmd' });
-    expect(cmd).toBe('C:\\bin\\claude.cmd');
+  it('resolves a Windows claude.cmd npm shim directly to node + cli.js (avoiding cmd.exe)', () => {
+    const cmd = resolveClaudeCommand({
+      platform: 'win32',
+      env: {},
+      lookup: () => 'C:\\npm\\claude.cmd',
+      fileExists: (p) => p.replace(/\\/g, '/').endsWith('/node_modules/@anthropic-ai/claude-code/cli.js'),
+    });
+    expect(cmd).toEqual({
+      command: process.execPath,
+      args: [expect.stringMatching(/node_modules[\\/]@anthropic-ai[\\/]claude-code[\\/]cli\.js$/)],
+    });
+  });
+
+  it('uses the PATH lookup when present (and falls back to .cmd if no JS entry exists)', () => {
+    const cmd = resolveClaudeCommand({ platform: 'win32', env: {}, lookup: () => 'C:\\bin\\claude.cmd', fileExists: () => false });
+    expect(cmd).toEqual({ command: 'C:\\bin\\claude.cmd', args: [] });
   });
 
   it('falls back to claude.cmd on win32 when unresolved', () => {
-    expect(resolveClaudeCommand({ platform: 'win32', env: {}, lookup: () => null })).toBe('claude.cmd');
+    expect(resolveClaudeCommand({ platform: 'win32', env: {}, lookup: () => null, fileExists: () => false })).toEqual({ command: 'claude.cmd', args: [] });
   });
 
   it('falls back to claude on posix when unresolved', () => {
-    expect(resolveClaudeCommand({ platform: 'linux', env: {}, lookup: () => null })).toBe('claude');
+    expect(resolveClaudeCommand({ platform: 'linux', env: {}, lookup: () => null })).toEqual({ command: 'claude', args: [] });
   });
 });
 
@@ -69,6 +82,13 @@ describe('buildWorkerPrompt', () => {
     expect(p).toContain('stage is plan');
     expect(p).toContain('stage is implementation');
     expect(p).toContain('acceptanceCriteria');
+  });
+
+  it('tells the spec writer to keep existing criteria and not to add scope', () => {
+    const p = buildWorkerPrompt();
+    expect(p).toMatch(/already has acceptance criteria, keep them/i);
+    expect(p).toMatch(/at most 8 acceptance criteria/i);
+    expect(p).toMatch(/proportionate/i);
   });
 });
 

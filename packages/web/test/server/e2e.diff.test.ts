@@ -1,5 +1,5 @@
 /**
- * End-to-end diff view test (spec acceptance criteria #1 and #2).
+ * End-to-end diff view test.
  *
  * One human (Hono HTTP API) + one worker (separate Core connection on the same
  * temp FILE database, like e2e.loop.test.ts) + a real temp git repo as the

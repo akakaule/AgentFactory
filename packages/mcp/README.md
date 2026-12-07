@@ -4,7 +4,7 @@ A stdio MCP server that exposes the AgentFactory task board to an agent runtime.
 
 ## What it is
 
-This package implements the [Model Context Protocol](https://modelcontextprotocol.io/) server for AgentFactory. It gives an AI agent (e.g. Claude Code, Claude Desktop) read/write access to the task board through 7 tools:
+This package implements the [Model Context Protocol](https://modelcontextprotocol.io/) server for AgentFactory. It gives an AI agent (e.g. Claude Code, Claude Desktop) read/write access to the task board through these tools:
 
 | Tool | Description |
 |---|---|
@@ -15,6 +15,8 @@ This package implements the [Model Context Protocol](https://modelcontextprotoco
 | `report_progress` | Post a short, live progress milestone (and optional so-far token counts) for the in-progress task; ephemeral, distinct from `add_comment` |
 | `submit_result` | Submit a result for a completed task |
 | `update_status` | Transition a task to a new status |
+| `cancel_task` | Cancel a task that has not begun (backlog, or queued and never claimed), with a reason; only a human reopens it |
+| `restart_task` | Restart a skip-listed task (attempts ran out) with a reason: it keeps its status and gets a fresh attempt budget. An agent may do this once per task; if it is skip-listed again, a human restarts it |
 
 **Task creation is human-only** — tasks are created via the web UI. The agent only consumes and progresses work items.
 

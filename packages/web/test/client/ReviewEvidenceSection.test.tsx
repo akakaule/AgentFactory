@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
-import { ReviewEvidenceSection } from '../../client/src/components/ReviewEvidenceSection.js';
+import userEvent from '@testing-library/user-event';
+import { ReviewEvidenceSection, verificationStatus } from '../../client/src/components/ReviewEvidenceSection.js';
 import { remainingConcerns } from '../../client/src/reviewConcerns.js';
 import type { EvidenceItem, TaskDetailView } from '../../client/src/types.js';
 
@@ -22,39 +23,83 @@ function task(over: Partial<TaskDetailView> = {}): TaskDetailView {
   } as TaskDetailView;
 }
 
-const rows = () => within(screen.getByLabelText('Evidence')).getAllByRole('listitem').map((li) => li.textContent);
+/** AF-248's shape: two older runs (stale), a pass on the reviewed commit, two worker reports. */
+const AF248: EvidenceItem[] = [
+  item({ source: 'runner', state: 'stale', headSha: '37cfe05aaaa', at: '2026-11-30T10:00:00Z', label: 'dotnet test' }),
+  item({ source: 'runner', state: 'stale', headSha: '0943b5faaaa', at: '2026-11-30T12:00:00Z', label: 'dotnet test' }),
+  item({ source: 'runner', state: 'passed', headSha: '6abdc3eaaaa', at: '2026-11-30T14:00:00Z', label: 'dotnet test' }),
+  item({ source: 'reported', state: 'unverified', label: 'passed: all tests passed' }),
+  item({ source: 'reported', state: 'unverified', label: 'passed: 312 tests' }),
+];
+
+const status = () => screen.getByLabelText('Verification status');
+const history = () => within(screen.getByLabelText('Evidence')).queryAllByRole('listitem').map((li) => li.textContent);
+
+describe('verificationStatus', () => {
+  it('a pass on the reviewed commit is the headline, whatever older runs said', () => {
+    expect(verificationStatus(AF248)).toEqual({ tone: 'passed', text: 'Tests passed on 6abdc3e' });
+  });
+  it('a failure on the reviewed commit', () => {
+    expect(verificationStatus([item({ source: 'runner', state: 'timed_out', headSha: 'abc1234def' })])).toEqual({ tone: 'failed', text: 'Tests timed out on abc1234' });
+  });
+  it('only older runs', () => {
+    expect(verificationStatus([item({ source: 'runner', state: 'stale', headSha: 'abc1234def' })])).toEqual({ tone: 'stale', text: 'Last test run was on an older commit (abc1234)' });
+  });
+  it('only the agent\'s own word', () => {
+    expect(verificationStatus([item({ source: 'reported', state: 'unverified', label: 'passed' })])).toEqual({ tone: 'unverified', text: 'No test run recorded; only the agent\'s own report' });
+  });
+  it('nothing at all', () => {
+    expect(verificationStatus([])).toEqual({ tone: 'unverified', text: 'No verification evidence' });
+  });
+});
 
 describe('ReviewEvidenceSection', () => {
-  it('lists each item as source · state · sha or check name, runner first', () => {
-    render(<ReviewEvidenceSection evidence={[
-      item({ source: 'provider', state: 'passed', label: 'build' }),
-      item({ source: 'reported', state: 'unverified', label: 'all green' }),
-      item({ source: 'runner', state: 'passed', headSha: 'abc1234def5678', label: 'npm test' }),
-    ]} />);
-    expect(rows()).toEqual(['Runner · passed · abc1234', 'Reported · unverified', 'Provider · passed · build']);
+  it('leads with the reviewed commit\'s result and keeps the rest in a collapsed history', async () => {
+    render(<ReviewEvidenceSection evidence={AF248} />);
+    expect(status().textContent).toBe('Tests passed on 6abdc3e');
+    const details = screen.getByText('History (4)').closest('details')!;
+    expect(details.open).toBe(false);
+    await userEvent.setup().click(screen.getByText('History (4)'));
+    expect(history()).toEqual([
+      'Test run · older commit · 0943b5f',
+      'Test run · older commit · 37cfe05',
+      'Agent report · unverified',
+      'Agent report · unverified',
+    ]);
   });
 
   it('never shows a worker report as a pass', () => {
     render(<ReviewEvidenceSection evidence={[item({ source: 'reported', state: 'unverified', label: 'passed: all tests passed' })]} />);
-    expect(screen.getByLabelText('Evidence').textContent).not.toContain('passed');
+    expect(screen.getByLabelText('Evidence').textContent).not.toMatch(/passed/i);
   });
 
-  it('shows a stale runner item as stale', () => {
-    render(<ReviewEvidenceSection evidence={[item({ source: 'runner', state: 'stale', label: 'npm test' })]} />);
-    expect(rows()).toEqual(['Runner · stale']);
+  it('names CI checks by name', () => {
+    render(<ReviewEvidenceSection evidence={[item({ source: 'runner', state: 'passed', headSha: 'abc1234' }), item({ source: 'provider', state: 'failed', label: 'build' })]} />);
+    expect(history()).toEqual(['CI check · failed · build']);
   });
 
-  it('says so when there is no evidence', () => {
-    render(<ReviewEvidenceSection evidence={[]} />);
-    expect(screen.getByLabelText('Evidence').textContent).toContain('No verification evidence');
+  it('has no history when the headline is the only item', () => {
+    render(<ReviewEvidenceSection evidence={[item({ source: 'runner', state: 'passed', headSha: 'abc1234' })]} />);
+    expect(screen.queryByText(/^History/)).toBeNull();
   });
 });
 
 describe('remainingConcerns · verification evidence', () => {
-  it('flags a stale runner item', () => {
+  it('flags verification for an older commit only when no run covers the reviewed commit', () => {
     const t = task({ verifyCommand: 'npm test', evidence: [item({ source: 'runner', state: 'stale', headSha: 'abc1234' })] });
     expect(remainingConcerns(t)).toContain('Verification is for an older commit');
     expect(remainingConcerns(t)).not.toContain('No runner verification');
+  });
+
+  it('older runs next to a pass on the reviewed commit raise nothing (AF-248)', () => {
+    expect(remainingConcerns(task({ verifyCommand: 'npm test', evidence: AF248 }))).toEqual([]);
+  });
+
+  it('flags a failed run on the reviewed commit', () => {
+    expect(remainingConcerns(task({ evidence: [
+      item({ source: 'runner', state: 'passed', headSha: 'abc1234', at: '2026-01-01T00:00:00Z' }),
+      item({ source: 'runner', state: 'failed', headSha: 'abc1234', at: '2026-01-02T00:00:00Z' }),
+    ] }))).toEqual(['Verification failed on the reviewed commit']);
   });
 
   it('flags a missing runner item only when the workspace has a verify command', () => {

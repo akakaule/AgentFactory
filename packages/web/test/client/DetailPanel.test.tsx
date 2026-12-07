@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { DetailPanel } from '../../client/src/components/DetailPanel.js';
+import { DetailPanel, isSafeHttpUrl } from '../../client/src/components/DetailPanel.js';
 import type { TaskDetail } from '../../client/src/types.js';
 import { v1Brief } from './fixtures/reviewBrief.js';
 import { nextAction } from '../../client/src/reviewConcerns.js';
@@ -173,6 +173,26 @@ describe('DetailPanel', () => {
     expect(screen.getByText('These are the acceptance criteria')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'PR #42' })).toHaveAttribute('href', 'https://example.com/pr/42');
     expect(screen.getByText('A comment here')).toBeInTheDocument();
+  });
+
+  it('renders a Markdown spec and acceptance criteria as formatted text, not raw markup', async () => {
+    // The drawer lazy-loads the Markdown chunk; load it first so the first transform of
+    // react-markdown under vitest doesn't race findByRole's timeout.
+    await import('../../client/src/components/Markdown.js');
+    const mocked = await getApiMock();
+    mocked.getTask.mockResolvedValue({
+      ...backlogTask,
+      spec: '## Problem\n\n`PostMessageAuditAsync` stores **raw** input.\n\n## Desired behavior\n\n- Keep only `Comment`\n- Stamp the auditor',
+      acceptanceCriteria: '1. A forged body is stored as a `Comment`\n2. A caller without the role gets 403',
+    });
+
+    const { container } = render(<DetailPanel taskKey="AF-10" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+    expect(await screen.findByRole('heading', { name: 'Problem' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Desired behavior' })).toBeInTheDocument();
+    expect(screen.queryByText(/## Problem/)).toBeNull();
+    expect(screen.getByText('PostMessageAuditAsync').tagName).toBe('CODE');
+    expect(container.querySelectorAll('.af-md ol > li')).toHaveLength(2);
   });
 
   it('links to the task from the drawer header and copies its absolute URL', async () => {
@@ -1121,6 +1141,29 @@ describe('DetailPanel', () => {
       expect(screen.queryByRole('dialog', { name: /Changes on/ })).not.toBeInTheDocument();
     });
 
+    it('fetches GET /api/tasks/:key/diff once across ReviewPanel, Overview Changes, and the Changes tab', async () => {
+      const mocked = await getApiMock();
+      mocked.getDiff.mockClear();
+      mocked.getTask.mockResolvedValue({ ...inReviewTask, links: [{ id: 9, taskId: 2, kind: 'branch', label: 'task/AF-11', url: 'https://example.com/b' }] });
+      mocked.getDiff.mockResolvedValue({
+        branch: 'task/AF-11', baseRef: 'main', commits: 2,
+        diff: ['diff --git a/foo.ts b/foo.ts', '--- a/foo.ts', '+++ b/foo.ts', '@@ -1 +1 @@', '-old line', '+new line', ''].join('\n'),
+      });
+      const user = userEvent.setup();
+      render(<DetailPanel taskKey="AF-11" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+      // Overview mounts both ReviewPanel ("Open changes · 1 file") and Changes summary ("1 file")
+      expect(await screen.findByRole('button', { name: /Open changes · 1 file/ })).toBeInTheDocument();
+      expect(screen.getByText('1 file')).toBeInTheDocument();
+      expect(mocked.getDiff).toHaveBeenCalledTimes(1);
+
+      // Switching to the Changes tab and back reuses the shared diff without refetching
+      await user.click(screen.getByRole('tab', { name: 'Changes' }));
+      expect(await screen.findByText('new line')).toBeInTheDocument();
+      await user.click(screen.getByRole('tab', { name: 'Overview' }));
+      expect(mocked.getDiff).toHaveBeenCalledTimes(1);
+    });
+
     it('moves between tabs with the arrow keys', async () => {
       const mocked = await getApiMock();
       mocked.getTask.mockResolvedValue(backlogTask);
@@ -1132,6 +1175,36 @@ describe('DetailPanel', () => {
       await user.keyboard('{ArrowLeft}');
       expect(screen.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByRole('tab', { name: /Activity/ })).toHaveFocus();
+    });
+  });
+
+  describe('safe link rendering', () => {
+    it('accepts only http and https URLs in isSafeHttpUrl', () => {
+      expect(isSafeHttpUrl('https://github.com/org/repo/pull/1')).toBe(true);
+      expect(isSafeHttpUrl('http://localhost:8787/task')).toBe(true);
+      expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+      expect(isSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+      expect(isSafeHttpUrl('file:///etc/passwd')).toBe(false);
+      expect(isSafeHttpUrl('feature/AF-10-branch')).toBe(false);
+    });
+
+    it('renders non-HTTP link values as plain text instead of clickable anchors', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue({
+        ...backlogTask,
+        links: [
+          { id: 1, taskId: 1, kind: 'pr', label: 'Safe PR', url: 'https://example.com/pr/1' },
+          { id: 2, taskId: 1, kind: 'url', label: 'Bad JS', url: 'javascript:alert(1)' },
+          { id: 3, taskId: 1, kind: 'worktree', label: 'Local path', url: 'C:\\repo\\.worktrees\\AF-10' },
+        ],
+      });
+      render(<DetailPanel taskKey="AF-10" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+      expect(await screen.findByRole('link', { name: 'Safe PR' })).toHaveAttribute('href', 'https://example.com/pr/1');
+      expect(screen.queryByRole('link', { name: 'Bad JS' })).not.toBeInTheDocument();
+      expect(screen.getByText('Bad JS')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Local path' })).not.toBeInTheDocument();
+      expect(screen.getByText('Local path')).toBeInTheDocument();
     });
   });
 });
