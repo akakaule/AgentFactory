@@ -26,10 +26,10 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
     title: 'Task Git lifecycle',
     description: 'Perform the required Git writes for this server\'s assigned implementation task. ' +
       'Use prepare before coding, commit with a Conventional Commit message, verify to run the workspace verify command and record its result, push after tests pass, ' +
-      'then cleanup after publishing. Use status/diff/log to inspect work, merge_default to merge origin default, and continue_merge after resolving conflicts. ' +
+      'then cleanup after publishing. Use status/diff/log to inspect work, merge_default to merge origin default, continue_merge after resolving conflicts, and abort_merge to cancel a merge in progress. ' +
       'Cleanup refuses dirty or unpublished work. No force push or branch reset is supported.',
     inputSchema: {
-      action: z.enum(['prepare', 'status', 'diff', 'log', 'merge_default', 'continue_merge', 'commit', 'verify', 'push', 'cleanup']),
+      action: z.enum(['prepare', 'status', 'diff', 'log', 'merge_default', 'continue_merge', 'abort_merge', 'commit', 'verify', 'push', 'cleanup']),
       message: z.string().trim().min(1).max(4000).optional(),
     },
   }, async ({ action, message }) => {
@@ -202,6 +202,10 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
           await git(worktree, ['diff', '--cached', '--check']);
           await git(worktree, ['commit', '-m', message]);
           result = { mergeState: 'merged', targetSha: merging };
+        } else if (action === 'abort_merge') {
+          if (!merging) throw new Error('No merge is in progress; inspect status before aborting.');
+          await git(worktree, ['merge', '--abort']);
+          result = { mergeState: 'aborted' };
         } else if (action === 'commit') {
           if (merging) throw new Error('Finish the active merge with continue_merge before committing.');
           if (!message) throw new Error('A commit message is required.');
