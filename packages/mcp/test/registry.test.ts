@@ -30,6 +30,14 @@ describe('tool registry', () => {
     expect(ct?.description).toMatch(/not.*queued|never auto-spawn|will NOT run/i);
   });
 
+  it('create_task steers agents toward implementable tasks rather than plans', async () => {
+    const { client } = await makeClient();
+    const { tools } = await client.listTools();
+    const ct = tools.find((t) => t.name === 'create_task');
+    expect(ct?.description).toMatch(/implement/i);
+    expect(ct?.description).toMatch(/not.*plan/i);
+  });
+
   it('get_next_task defers to the protocol payload as the source of truth', async () => {
     const { client } = await makeClient();
     const { tools } = await client.listTools();

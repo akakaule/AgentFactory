@@ -121,3 +121,75 @@ describe('queueing through the intake gate', () => {
     expect(core.queueWithIntakeAcknowledgment(task.key, {}).status).toBe('queued');
   });
 });
+
+describe('an agent queueing a backlog task', () => {
+  it('queues an ungated task with a reason, attributed to the agent, without owning an execution', () => {
+    const core = createCore(makeTestDb());
+    const task = core.createTask({ title: 'follow-up', spec: 's', acceptanceCriteria: 'a' });
+
+    expect(core.updateStatus(task.key, 'queued', 'agent', null, 'Alvin asked to start it').status).toBe('queued');
+    expect(core.getTask(task.key).activity.find((a) => a.toStatus === 'queued'))
+      .toMatchObject({ type: 'status_change', actor: 'agent', fromStatus: 'backlog', body: 'Alvin asked to start it' });
+  });
+
+  it('must say why', () => {
+    const core = createCore(makeTestDb());
+    const task = core.createTask({ title: 'follow-up', spec: 's', acceptanceCriteria: 'a' });
+
+    expect(() => core.updateStatus(task.key, 'queued', 'agent')).toThrow('an agent queueing a task must give a reason');
+    expect(() => core.updateStatus(task.key, 'queued', 'agent', null, '   ')).toThrow('an agent queueing a task must give a reason');
+    expect(core.getTask(task.key).status).toBe('backlog');
+  });
+
+  it('is refused for a flagged task in block mode, and queues once the edited spec assesses eligible', () => {
+    const core = createCore(makeTestDb());
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'] });
+    const task = core.createTask({ title: 'flagged', spec: 's', acceptanceCriteria: 'a' });
+    core.recordIntakeAssessment(task.key, assessed(task.key, intakeRevision({ ...core.getTask(task.key), plan: null })));
+
+    expect(() => core.updateStatus(task.key, 'queued', 'agent', null, 'asked'))
+      .toThrow('Task Intelligence blocks queueing: the requested outcome is unclear');
+    expect(core.getTask(task.key).status).toBe('backlog');
+
+    core.updateTask(task.key, { spec: 'a clearer spec' });
+    core.recordIntakeAssessment(task.key, assessed(task.key, intakeRevision({ ...core.getTask(task.key), plan: null }), 0.9));
+    expect(core.updateStatus(task.key, 'queued', 'agent', null, 'asked').status).toBe('queued');
+  });
+
+  it('cannot give the acknowledgment itself: a flagged task waits for a human, then queues', () => {
+    const core = createCore(makeTestDb());
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], queueGate: 'acknowledge' });
+    const task = core.createTask({ title: 'flagged', spec: 's', acceptanceCriteria: 'a' });
+    const revision = intakeRevision({ ...core.getTask(task.key), plan: null });
+    core.recordIntakeAssessment(task.key, assessed(task.key, revision));
+
+    expect(() => core.updateStatus(task.key, 'queued', 'agent', null, 'asked'))
+      .toThrow(`queueing ${task.key} needs a human's acknowledgment: the requested outcome is unclear`);
+    expect(core.getTask(task.key).status).toBe('backlog');
+
+    core.overrideIntake(task.key, { expectedRevision: revision });
+    expect(core.updateStatus(task.key, 'queued', 'agent', null, 'asked').status).toBe('queued');
+  });
+
+  it('is refused for an unassessed task when an assessment is required', () => {
+    const core = createCore(makeTestDb());
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], queueRequiresAssessment: true });
+    const task = core.createTask({ title: 'fresh', spec: 's', acceptanceCriteria: 'a' });
+
+    expect(() => core.updateStatus(task.key, 'queued', 'agent', null, 'asked'))
+      .toThrow('Task Intelligence blocks queueing: Task Intelligence has not assessed this task yet');
+  });
+
+  it('does not extend to reopening a cancelled task or to pr-review tasks', () => {
+    const core = createCore(makeTestDb());
+    const cancelled = core.createTask({ title: 'dropped', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(cancelled.key, 'cancelled', 'human');
+    expect(() => core.updateStatus(cancelled.key, 'queued', 'agent', null, 'asked')).toThrow();
+    expect(core.getTask(cancelled.key).status).toBe('cancelled');
+
+    const review = core.createTask({ title: 'review a PR', spec: 's', acceptanceCriteria: 'a', kind: 'pr-review',
+      links: [{ kind: 'branch', label: 'feature/teammate', url: 'https://github.com/o/r/pull/1' }] });
+    expect(() => core.updateStatus(review.key, 'queued', 'agent', null, 'asked')).toThrow(/pr-review/);
+    expect(core.getTask(review.key).status).toBe('backlog');
+  });
+});

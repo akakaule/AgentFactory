@@ -165,6 +165,21 @@ describe('agent ops — authorization boundary', () => {
     expect(await ok.json()).toMatchObject({ status: 'cancelled' });
   });
 
+  it('an agent queues a backlog task with a reason; without one, or against the queue gate, it is refused', async () => {
+    const idle = core.createTask({ title: 'Follow-up', spec: 's', acceptanceCriteria: 'a' });
+    expect((await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'queued' }, service)).status).toBe(400);
+    const ok = await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'queued', note: 'the operator asked to start it' }, service);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'queued' });
+    expect(core.getTask(idle.key).activity.find((a) => a.toStatus === 'queued')).toMatchObject({ actor: 'agent', body: 'the operator asked to start it' });
+
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], queueRequiresAssessment: true });
+    const gated = core.createTask({ title: 'Unassessed', spec: 's', acceptanceCriteria: 'a' });
+    const refused = await post(app, `/api/agent/tasks/${gated.key}/status`, { status: 'queued', note: 'asked' }, service);
+    expect(refused.status).toBe(409);
+    expect(core.getTask(gated.key).status).toBe('backlog');
+  });
+
   it('cancelling begun work is human-only: a service token is refused, a human cancels a claimed task', async () => {
     const t = queuedTask(core);
     core.claimNextTask({ claimedBy: 'w1' });
