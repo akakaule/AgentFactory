@@ -181,19 +181,8 @@ export async function revisionDiff(repoPath: string, baseSha: string, headSha: s
   return { baseRef: baseSha, diff: diff.stdout, commits: parseInt(count.stdout.trim(), 10) || 0, headSha, baseSha };
 }
 
-/** What `removeTaskCheckout` did with one task's worktree and local branch. */
-export interface TaskCheckoutCleanup {
-  /** `skipped`: something is at the path, but it is not a worktree of this repository — left alone. */
-  worktree: 'removed' | 'absent' | 'skipped' | 'failed';
-  branch: 'deleted' | 'absent' | 'failed';
-  /** The branch's last commit, so deleted work can still be found by id until git collects it. */
-  headSha: string | null;
-  /** Changed and untracked files the removed worktree still held. */
-  uncommittedFiles: number;
-  error: string | null;
-}
-
-const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+/** Directory names directly under `<repoPath>/.worktrees/` that are task worktrees (`AF-<n>`). */
+const TASK_WORKTREE_KEY = /^AF-\d+$/;
 const samePath = (a: string, b: string): boolean => {
   const normalize = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
   return normalize(a) === normalize(b);
@@ -221,58 +210,91 @@ function clearLinkResidue(dir: string): number {
   return left;
 }
 
+/** The task keys with a directory under `<repoPath>/.worktrees/` (other entries are ignored). */
+export function listTaskWorktreeKeys(repoPath: string): string[] {
+  const dir = join(repoPath, '.worktrees');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && TASK_WORKTREE_KEY.test(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
+/** What `removeCancelledWorktree` did with one cancelled task's worktree. */
+export interface CancelledWorktreeCleanup {
+  /** `removed`; left because of `uncommitted` changes or an `unpublished` head; `absent`: no
+   *  registered worktree of this repository at the path (anything there is left alone). */
+  outcome: 'removed' | 'uncommitted' | 'unpublished' | 'absent';
+  /** The worktree's path. */
+  path: string;
+  /** A merge in progress was aborted (its unfinished resolution discarded). */
+  mergeAborted: boolean;
+}
+
+/** The origin default branch as a remote-tracking ref: origin/HEAD's target, else origin/main,
+ *  else origin/master; null when none exists. A local branch never counts. */
+async function originDefaultRef(cwd: string): Promise<string | null> {
+  const head = await runGit(cwd, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+  if (head.ok && head.stdout.trim().startsWith('refs/remotes/origin/')) return head.stdout.trim();
+  for (const name of ['main', 'master']) {
+    const ref = `refs/remotes/origin/${name}`;
+    if ((await runGit(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`])).ok) return ref;
+  }
+  return null;
+}
+
+/** Whether `head` is published: the last-fetched tip of `origin/<branch>` for the branch checked
+ *  out in the worktree, or contained in the origin default branch. Never fetches. */
+async function headIsPublished(cwd: string, head: string): Promise<boolean> {
+  const branch = await runGit(cwd, ['symbolic-ref', '--quiet', 'HEAD']);
+  const name = branch.ok ? branch.stdout.trim() : '';
+  if (name.startsWith('refs/heads/')) {
+    const tracking = await runGit(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${name.slice('refs/heads/'.length)}^{commit}`]);
+    if (tracking.ok && tracking.stdout.trim() === head) return true;
+  }
+  const base = await originDefaultRef(cwd);
+  if (!base) return false;
+  return (await runGit(cwd, ['merge-base', '--is-ancestor', head, base])).ok;
+}
+
 /**
- * Drop a task's local checkout: its worktree at `<repoPath>/.worktrees/<key>` — with whatever
- * uncommitted work it holds — and its local `feature/<key>-…` branch, pushed or not. For a task
- * whose work was abandoned (cancelled). Origin is never contacted, so a pushed branch and its PR stay.
- *
- * Only git deletes files: the path must be a registered worktree of this repository, and anything
- * else found there is left in place. A branch git refuses to delete (checked out somewhere) is
- * reported, not forced. Throws only for input that must never reach git or a missing repository.
+ * Remove a cancelled task's worktree at `<repoPath>/.worktrees/<key>` when nothing unpublished
+ * would be lost. A merge in progress is aborted first. The worktree is then removed with a plain
+ * `git worktree remove` (never `--force`) only if `git status --porcelain --untracked-files=all`
+ * is empty and its HEAD is published (see `headIsPublished`); otherwise it is left and the reason
+ * returned. Git-ignored files go with the worktree. No branch is deleted, nothing is fetched or
+ * pushed, and no ref changes. Throws `GitError` when git fails (the message names the step).
  */
-export async function removeTaskCheckout(repoPath: string, key: string, branch: string): Promise<TaskCheckoutCleanup> {
-  if (!TASK_KEY.test(key)) throw new ValidationError(`invalid task key: ${key}`);
-  if (!SAFE_REF.test(branch) || !branch.startsWith(`feature/${key}-`)) throw new ValidationError(`not the feature branch of ${key}: ${branch}`);
+export async function removeCancelledWorktree(repoPath: string, key: string): Promise<CancelledWorktreeCleanup> {
+  if (!TASK_WORKTREE_KEY.test(key)) throw new ValidationError(`invalid task key: ${key}`);
   if (!existsSync(repoPath)) throw new GitError(`repository path does not exist: ${repoPath}`);
-  const worktree = join(realpathSync.native(repoPath), '.worktrees', key);
-  const result: TaskCheckoutCleanup = { worktree: 'absent', branch: 'absent', headSha: null, uncommittedFiles: 0, error: null };
-  const errors: string[] = [];
+  const path = join(realpathSync.native(repoPath), '.worktrees', key);
+  const result: CancelledWorktreeCleanup = { outcome: 'absent', path, mergeAborted: false };
 
-  // A registration whose directory someone deleted by hand would keep the branch "checked out".
-  await runGit(repoPath, ['worktree', 'prune']);
   const list = await runGit(repoPath, ['worktree', 'list', '--porcelain']);
-  if (!list.ok) throw new GitError(`not a git repository: ${repoPath}`);
-  const registered = list.stdout.split(/\r?\n/).some((line) => line.startsWith('worktree ') && samePath(line.slice(9), worktree));
-  if (registered) {
-    const status = await runGit(worktree, ['status', '--porcelain', '--untracked-files=all']);
-    if (status.ok) result.uncommittedFiles = status.stdout.split(/\r?\n/).filter(Boolean).length;
-    const removed = await runGit(repoPath, ['worktree', 'remove', '--force', worktree]);
-    result.worktree = removed.ok ? 'removed' : 'failed';
-    if (!removed.ok) errors.push(`could not remove the worktree: ${gitReason(removed, 'git worktree remove failed')}`);
-    else if (existsSync(worktree)) {
-      try {
-        const left = clearLinkResidue(worktree);
-        if (left > 0) errors.push(`${left} file(s) git could not delete remain in ${worktree}`);
-      } catch (err) {
-        errors.push(`leftover links in ${worktree} could not be removed: ${(err as Error).message}`);
-      }
-    }
-  } else if (existsSync(worktree)) {
-    result.worktree = 'skipped';
-    errors.push(`${worktree} is not a registered worktree of this repository; left in place`);
+  if (!list.ok) throw new GitError(`could not list worktrees: ${gitReason(list, 'git worktree list failed')}`);
+  const registered = list.stdout.split(/\r?\n/).some((line) => line.startsWith('worktree ') && samePath(line.slice(9), path));
+  if (!registered || !existsSync(path)) return result;
+
+  if ((await runGit(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).ok) {
+    const aborted = await runGit(path, ['merge', '--abort']);
+    if (!aborted.ok) throw new GitError(`git merge --abort failed: ${gitReason(aborted, 'git merge --abort failed')}`);
+    result.mergeAborted = true;
   }
 
-  const head = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${branch}^{commit}`]);
-  if (head.ok) {
-    result.headSha = head.stdout.trim();
-    if (result.worktree === 'failed') {
-      result.branch = 'failed'; // still checked out in the worktree that would not go
-    } else {
-      const deleted = await runGit(repoPath, ['branch', '-D', '--end-of-options', branch]);
-      result.branch = deleted.ok ? 'deleted' : 'failed';
-      if (!deleted.ok) errors.push(`could not delete the branch: ${gitReason(deleted, 'git branch -D failed')}`);
-    }
+  const status = await runGit(path, ['status', '--porcelain', '--untracked-files=all']);
+  if (!status.ok) throw new GitError(`git status failed: ${gitReason(status, 'git status failed')}`);
+  if (status.stdout.trim() !== '') return { ...result, outcome: 'uncommitted' };
+
+  const head = await runGit(path, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  if (!head.ok) throw new GitError(`could not read HEAD: ${gitReason(head, 'git rev-parse HEAD failed')}`);
+  if (!(await headIsPublished(path, head.stdout.trim()))) return { ...result, outcome: 'unpublished' };
+
+  const removed = await runGit(repoPath, ['worktree', 'remove', path]);
+  if (!removed.ok) throw new GitError(`git worktree remove failed: ${gitReason(removed, 'git worktree remove failed')}`);
+  if (existsSync(path)) {
+    const left = clearLinkResidue(path);
+    if (left > 0) throw new GitError(`${left} file(s) git could not delete remain in ${path}`);
   }
-  if (errors.length > 0) result.error = errors.join('; ');
-  return result;
+  return { ...result, outcome: 'removed' };
 }

@@ -103,10 +103,10 @@ export const baseConfigSchema = z.object({
    */
   staleClaimMinutes: z.number().nonnegative().default(120),
   /**
-   * Remove a cancelled task's worktree (`<repoPath>/.worktrees/<key>`) and local `feature/<key>-…`
-   * branch from this machine's clone, uncommitted and unpushed work included; the branch on origin
-   * and its PR are left alone. Covers tasks cancelled before the dispatcher started. `false` leaves
-   * cancelled tasks' checkouts in place.
+   * Remove a cancelled task's worktree (`<repoPath>/.worktrees/<key>`) from this machine's clone
+   * on ticks 1, 21, 41, … — only when it is clean and its head is published on origin (never
+   * `--force`); a merge in progress is aborted first. The branch is kept. `false` leaves cancelled
+   * tasks' worktrees in place.
    */
   cleanupCancelled: z.boolean().default(true),
   /**
