@@ -15,8 +15,11 @@ export function registerCreateTask(server: McpServer, core: McpCore, opts: Serve
       title: 'Create task',
       description:
         'File a NEW task onto the board to propose follow-up work you discover (e.g. a bug or refactor ' +
-        'outside the task you are on). The task is created in BACKLOG, not queued: it will NOT run until a ' +
-        'human triages and queues it, so this never auto-spawns another agent. It lands in the server\'s ' +
+        'outside the task you are on). Prefer tasks that can be implemented — a concrete change that ships, ' +
+        'not a task to write a plan: if something is a plan, file a task to implement it instead (the default ' +
+        'spec stage already refines intent before implementation). The task is created in BACKLOG, not queued: it does NOT run until it is ' +
+        'queued. Leave that to a human\'s triage; queue it yourself (update_status to "queued") only when a ' +
+        'human asked you to start it, so filing a follow-up never spawns another agent on its own. It lands in the server\'s ' +
         'pinned workspace unless you pass `workspace`. Provide `title` and `spec` (what needs doing and why). ' +
         `${NO_HARD_WRAP} ` +
         '`stage` defaults to `description` (the spec stage, which writes the spec and acceptance criteria before ' +

@@ -125,4 +125,24 @@ describe('durable retry budgets', () => {
     expect(core.getRetryBudget(predicted, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0 });
     expect(core.getRetryBudget(actual, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1 });
   });
+
+  it('legacy-seeded budget with 0 retry_attempt rows reserves the next attempt number, not 1', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const key = queued(core, 'legacy');
+    const taskId = (db.prepare('SELECT id FROM task WHERE key = ?').get(key) as { id: number }).id;
+    // Seed a legacy failure/v1 comment reporting attempt 2/4 with no retry_attempt rows yet.
+    db.prepare(
+      `INSERT INTO activity(task_id, type, actor, body, created_at)
+       VALUES (?, 'comment', 'agent', 'failure/v1\n\`\`\`json\n{"reason":"crashed","source":"dispatcher","attempt":2,"maxAttempts":4,"detail":"old"}\n\`\`\`', '2026-01-01T00:00:00.000Z')`,
+    ).run(taskId);
+
+    const next = core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 4 });
+    expect(next).toMatchObject({ attempt: 3, maxAttempts: 4 });
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 3, maxAttempts: 4 });
+
+    const fourth = core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 4 });
+    expect(fourth).toMatchObject({ attempt: 4, maxAttempts: 4 });
+    expect(core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 4 })).toBeNull();
+  });
 });

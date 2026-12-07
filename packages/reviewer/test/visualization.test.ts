@@ -55,6 +55,20 @@ describe('auto-visualization', () => {
     expect(calls.length).toBe(2);
   });
 
+  it('saves the visualization session usage under the visualization role, the review under review', async () => {
+    const core = makeCore();
+    seedInReview(core, 'ws', 'Ship it', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(vizConfig({ otel: { endpoint: 'http://localhost:8787' } }), makeDeps(core, spawn, { readOutput: byPath(sampleHtml()), console: makeFakeConsole() }));
+
+    await r.tick();
+    await calls[0]!.child.exit(0);
+    await r.tick();
+    const role = (i: number) => calls[i]!.req.args.find((a) => a.startsWith('otel.exporter='))?.match(/X-AF-Role="([^"]+)"/)?.[1];
+    expect(role(0)).toBe('visualization');
+    expect(role(1)).toBe('review');
+  });
+
   it('doc stages get no visualization — the review runs immediately', async () => {
     const core = makeCore();
     seedInReview(core, 'ws', 'Plan it', 'plan');
@@ -352,5 +366,43 @@ describe('visualization revision (AF-148 round 9)', () => {
     await calls[0]!.child.exit(0);
     const d = core.getTask(key);
     expect(d.visualizationRevision).toEqual({ submissionId: d.submission!.id, headSha: d.submission!.headSha });
+  });
+
+  it('bounds prepareDiff failures in startVisualization at maxAttempts and prunes vizAttempts after leaving in_review', async () => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Broken diff viz', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    const log = makeFakeConsole();
+    let diffAttempts = 0;
+    const r = new Reviewer(
+      vizConfig({ maxAttempts: 2 }),
+      makeDeps(core, spawn, {
+        console: log,
+        revisionDiff: async () => {
+          diffAttempts += 1;
+          throw new Error('git diff broken');
+        },
+        computeDiff: async () => {
+          diffAttempts += 1;
+          throw new Error('git diff broken');
+        },
+      }),
+    );
+
+    // Tick 1 & 2: viz prepareDiff fails (2 attempts) and review also tries/fails.
+    await r.tick();
+    await r.tick();
+    const diffAfter2 = diffAttempts;
+    // Tick 3 & 4: viz must stop retrying prepareDiff once maxAttempts is reached.
+    await r.tick();
+    await r.tick();
+    expect(diffAttempts).toBe(diffAfter2);
+    expect(calls).toHaveLength(0);
+    expect(log.warnings.filter((w) => w.includes('could not prepare visualization'))).toHaveLength(2);
+    expect(log.warnings.some((w) => w.includes('giving up on visualization'))).toBe(true);
+
+    // Move task out of in_review so vizAttempts prunes its entry cleanly.
+    core.reviewRequestChanges(key, { feedback: 'rework' });
+    await r.tick();
   });
 });

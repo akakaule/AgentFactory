@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { parseUnifiedDiff, type ParsedDiff } from '../diff.js';
+import { parseUnifiedDiff } from '../diff.js';
+import type { LoadedDiff, TaskDiffState } from '../useTaskDiff.js';
 import { DiffModal } from './DiffModal.js';
 import { DiffView } from './DiffView.js';
 
@@ -14,25 +15,31 @@ interface Props {
   onViewDiff?: () => void;
   /** The current submission's recorded revision (AF-148): lets the view reproduce the submitted snapshot. */
   submitted?: { id: number; headSha: string | null } | null;
+  /** Preloaded live-branch diff state lifted into DetailPanel (avoids redundant fetches). */
+  sharedDiff?: TaskDiffState | undefined;
 }
 
-interface Loaded { branch: string; baseRef: string; parsed: ParsedDiff; commits: number; headSha: string | null; }
-
-export function Changes({ taskKey, branchLabel, updatedAt, inline = false, onViewDiff, submitted = null }: Props) {
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [error, setError] = useState<string | null>(null);
+export function Changes({ taskKey, branchLabel, updatedAt, inline = false, onViewDiff, submitted = null, sharedDiff }: Props) {
+  const [localLoaded, setLocalLoaded] = useState<LoadedDiff | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [atSubmission, setAtSubmission] = useState(false);
 
+  const useShared = !atSubmission && sharedDiff !== undefined;
+
   useEffect(() => {
+    if (useShared) return;
     let alive = true;
-    setLoaded(null);
-    setError(null);
+    setLocalLoaded(null);
+    setLocalError(null);
     (atSubmission ? api.getDiff(taskKey, 'submission') : api.getDiff(taskKey))
-      .then((d) => { if (alive) setLoaded({ branch: d.branch, baseRef: d.baseRef, parsed: parseUnifiedDiff(d.diff), commits: d.commits, headSha: d.headSha ?? null }); })
-      .catch((e: Error) => { if (alive) setError(e.message); });
+      .then((d) => { if (alive) setLocalLoaded({ branch: d.branch, baseRef: d.baseRef, parsed: parseUnifiedDiff(d.diff), commits: d.commits, headSha: d.headSha ?? null }); })
+      .catch((e: Error) => { if (alive) setLocalError(e.message); });
     return () => { alive = false; };
-  }, [taskKey, branchLabel, updatedAt, atSubmission]);
+  }, [taskKey, branchLabel, updatedAt, atSubmission, useShared]);
+
+  const loaded = useShared ? (sharedDiff.updatedAt === updatedAt ? sharedDiff.loaded : null) : localLoaded;
+  const error = useShared ? (sharedDiff.updatedAt === updatedAt ? sharedDiff.error : null) : localError;
 
   // the live branch head differs from what was submitted ⇒ offer the reviewed snapshot
   const moved = !atSubmission && submitted?.headSha != null && loaded?.headSha != null && loaded.headSha !== submitted.headSha;

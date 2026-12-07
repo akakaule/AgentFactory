@@ -45,15 +45,23 @@ export function registerSubmitResult(server: McpServer, core: McpCore, opts: Ser
         // matters here: a remote worker's guard must inspect the LOCAL clone, not the
         // board's path (which doesn't exist on this machine and would degrade to skip).
         const detail = localizeRepo(await core.getTask(key), opts);
+        const executionId = opts.executionContext?.get() ?? opts.executionId;
         const guard =
-          detail.stage === 'implementation'
-            ? await checkSubmission({ repoPath: detail.repoPath, branch: detail.branch, key, auth: await core.resolveGitAuth(detail.workspace) })
+          detail.stage === 'implementation' && detail.status === 'in_progress'
+            ? await checkSubmission({
+                repoPath: detail.repoPath,
+                branch: detail.branch,
+                key,
+                auth: await core.resolveGitAuth(detail.workspace, {
+                  taskKey: key,
+                  ...(executionId !== undefined ? { executionId } : {}),
+                }),
+              })
             : { ok: true as const, revision: undefined };
         if (!guard.ok) {
           return { isError: true as const, content: [{ type: 'text' as const, text: guard.message ?? 'Submission blocked.' }] };
         }
         const input: Parameters<McpCore['submitResult']>[1] & { executionId?: string } = { summary, links }; // explicit build for exactOptionalPropertyTypes
-        const executionId = opts.executionContext?.get() ?? opts.executionId;
         if (executionId !== undefined) input.executionId = executionId;
         if (claimAt !== undefined) input.claimAt = claimAt;
         if (spec !== undefined) input.spec = spec;
@@ -66,7 +74,7 @@ export function registerSubmitResult(server: McpServer, core: McpCore, opts: Ser
         let task = await core.submitResult(key, input);
         let metricsNote = '';
         if (metrics && Object.keys(metrics).length > 0) {
-          const input: AddTaskMetricsInput & { executionId?: string } = {};       // explicit build for exactOptionalPropertyTypes
+          const input: AddTaskMetricsInput & { executionId?: string } = { role: 'worker' }; // the submitting agent is the worker
           if (executionId !== undefined) input.executionId = executionId;
           if (metrics.model !== undefined) input.model = metrics.model;
           if (metrics.tokensIn !== undefined) input.tokensIn = metrics.tokensIn;

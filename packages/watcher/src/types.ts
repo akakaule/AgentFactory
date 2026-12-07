@@ -37,10 +37,14 @@ export type FetchJson = (
  */
 export interface WatcherDeps {
   core: WatcherCore;
+  /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
+  host?: string | null | undefined;
   fetchJson: FetchJson;
   /** Origin-URL resolver (core's resolveOriginUrl in production; a fake in tests). */
   resolveOrigin: (repoPath: string) => string | null;
   env: Record<string, string | undefined>;
+  /** Runs a token command (config github.tokenCommands) without a shell and returns its stdout. */
+  runCommand?: (argv: string[]) => Promise<string>;
   now: () => number;
   console: Pick<Console, 'log' | 'warn' | 'error'>;
 }

@@ -1,5 +1,5 @@
 /**
- * End-to-end analytics test (spec acceptance criteria #1–#3).
+ * End-to-end analytics test.
  *
  * Human (HTTP) + worker (separate Core connection on the same temp FILE DB).
  * Proves: a full feed-and-follow-up loop lands in /api/analytics with the right

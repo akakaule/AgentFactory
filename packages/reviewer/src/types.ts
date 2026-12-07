@@ -1,4 +1,4 @@
-import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport } from '@agentfactory/core';
+import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand, GitAuth } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 /**
@@ -18,6 +18,8 @@ export interface ReviewerCore {
   getTask(key: string): Awaitable<TaskDetail>;
   // the configured reviewer/evaluator system prompt (workspace override → global default → '').
   resolveAgentPrompt(key: AgentPromptKey, workspace: string): Awaitable<string>;
+  /** Managed git auth for fetching private remote refs (optional for fake test cores). */
+  resolveGitAuth?(workspace: string): Awaitable<GitAuth | null>;
   /** Board-wide engine availability, re-read every tick so an operator toggle applies live. */
   getEngineSettings(): Awaitable<EngineSettings>;
   /** Board per-role engine/model/effort (app_kv agent_models), re-read every tick. Optional: a
@@ -26,6 +28,8 @@ export interface ReviewerCore {
   /** Report this reviewer's config-file model defaults so the board can show them. */
   reportAgentModelDefaults?(report: AgentModelDefaultsReport): Awaitable<void>;
   addComment(key: string, input: { actor: Actor; body: string; executionId?: string | undefined }): Awaitable<Activity>;
+  /** Records a session's usage (Antigravity: read from the runner's ACP result; it exports no OTel). */
+  addTaskMetrics?(key: string, input: AddTaskMetricsInput): Awaitable<unknown>;
   reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined }): Awaitable<Execution | null>;
   touchExecution?(id: string): Awaitable<boolean>;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): Awaitable<RetryReservation | null>;
@@ -48,6 +52,8 @@ export interface SpawnedChild {
   stdout: StreamLike | null;
   stderr: StreamLike | null;
   on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  /** After 'exit', once stdout/stderr are fully read. */
+  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   on(event: 'error', listener: (err: Error) => void): unknown;
   kill(signal?: NodeJS.Signals | number): boolean;
 }
@@ -72,14 +78,23 @@ export interface LogWriter {
 /** Everything the supervisor needs from the outside world — all injectable for tests. */
 export interface ReviewerDeps {
   core: ReviewerCore;
+  /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
+  host?: string | null | undefined;
   spawn: SpawnFn;
-  /** Resolves a review engine CLI command (cached per engine after first call). */
-  resolveEngine: (engine: ReviewEngine) => string;
+  /** Resolves a review engine CLI command (cached per engine after first call); for antigravity, the agy executable. */
+  resolveEngine: (engine: ReviewEngine) => string | ResolvedCommand;
+  /** How to launch core's Antigravity ACP runner (`node <core>/dist/bin/antigravityRunner.js`). */
+  agyRunner?: { command: string; args: string[] } | undefined;
+  /** Writes a per-session runner config file (Antigravity). */
+  writeFile?: ((path: string, contents: string) => void) | undefined;
+  /** How long after a session's 'exit' to wait for its output pipes to close (a lingering
+   *  descendant can hold them open) before reaping anyway. Default 2000 ms. */
+  stdioCloseGraceMs?: number | undefined;
   /** Computes a branch's merge-base diff (production: core's `branchDiff`). */
   computeDiff: (repoPath: string, branch: string) => Promise<BranchDiff>;
   /** Fetches a ref from origin into refs/remotes/origin/<ref> (production: core's `fetchRemoteRef`);
    *  used for pr-review tasks whose PR head isn't in the local store before diffing. */
-  fetchRef: (repoPath: string, ref: string) => Promise<void>;
+  fetchRef: (repoPath: string, ref: string, workspace?: string) => Promise<void>;
   /** Diffs one recorded revision, base..head exactly as submitted (production: core's
    *  `revisionDiff`); throws NotFoundError when the commits are not in the local clone. */
   revisionDiff: (repoPath: string, baseSha: string, headSha: string) => Promise<BranchDiff>;

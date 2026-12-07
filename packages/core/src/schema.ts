@@ -541,3 +541,38 @@ ALTER TABLE workspace ADD COLUMN create_pull_requests INTEGER CHECK (create_pull
 export const MIGRATION_35_SQL = `
 ALTER TABLE task_metric ADD COLUMN cost_estimated INTEGER NOT NULL DEFAULT 0 CHECK (cost_estimated IN (0,1));
 `;
+
+// Migration #36 — task_metric.role: which supervisor session reported the usage (dispatcher worker,
+// reviewer review / visualization / PR-feedback evaluation). NULL = unattributed, which is every row
+// recorded before this migration — nothing reliable to backfill from. Guarded in migrate.ts.
+export const MIGRATION_36_SQL = `
+ALTER TABLE task_metric ADD COLUMN role TEXT CHECK (role IS NULL OR role IN ('worker','review','visualization','feedback'));
+`;
+
+// Migration #37 — indexes for getVersion()'s MAX() reads. It runs once per second per open board
+// tab; without an index led by the column SQLite reads the whole table (task_metric gains a row per
+// API request — ~90 ms per call at 300k rows, ~0.2 ms with these).
+export const MIGRATION_37_SQL = `
+CREATE INDEX IF NOT EXISTS idx_metric_created ON task_metric(created_at);
+CREATE INDEX IF NOT EXISTS idx_attention_first_seen ON attention_occurrence(first_seen_at);
+CREATE INDEX IF NOT EXISTS idx_attention_resolved ON attention_occurrence(resolved_at);
+CREATE INDEX IF NOT EXISTS idx_outbox_updated ON notification_outbox(updated_at);
+`;
+
+// Migration #38 — where things run. `host` is the machine a supervisor (heartbeat) or a worker
+// session (claim) reports it runs on, now that supervisors can run on other machines in board
+// mode. Display-only and sanitized on write (src/host.ts); NULL = not reported (every row before
+// this migration, or an older supervisor/worker). Both tables stay outside getVersion(). Guarded in
+// migrate.ts so a branch that reorders slots on merge stays safe.
+export const MIGRATION_38_SUPERVISOR_HOST_SQL = `ALTER TABLE supervisor_heartbeat ADD COLUMN host TEXT;`;
+export const MIGRATION_38_SESSION_HOST_SQL = `ALTER TABLE agent_session ADD COLUMN host TEXT;`;
+
+// Migration #39 — indexes for batched/per-task lookups and getVersion()'s MAX(updated_at) on
+// task_visualization: agent_session(task_id, started_at, id) backs stage attribution in analytics
+// and tokenBreakdownFor; task_visualization(updated_at) backs getVersion()'s MAX shortcut;
+// task_submission(task_id, stage, id) backs latestSubmissionFor and batched submission lookups.
+export const MIGRATION_39_SQL = `
+CREATE INDEX IF NOT EXISTS idx_agent_session_task ON agent_session(task_id, started_at, id);
+CREATE INDEX IF NOT EXISTS idx_task_visualization_updated ON task_visualization(updated_at);
+CREATE INDEX IF NOT EXISTS idx_task_submission_task_stage ON task_submission(task_id, stage, id);
+`;

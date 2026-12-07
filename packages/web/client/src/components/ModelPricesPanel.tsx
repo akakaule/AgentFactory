@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { ModelPrices } from '../types.js';
 import { api } from '../api.js';
 import { modelIdError } from '../agentModelMeta.js';
+import { formatMoney, useDisplayCurrency } from '../currency.js';
+import { DisplayCurrencyCard } from './DisplayCurrencyCard.js';
 
 const FIELDS = [
   { key: 'input', label: 'input', head: 'Input' },
@@ -35,9 +37,11 @@ function rowsError(rows: Row[]): string | null {
 const toPrices = (rows: Row[]): ModelPrices =>
   Object.fromEntries(rows.map((r) => [r.id.trim(), { input: price(r.input)!, cachedInput: price(r.cachedInput)!, output: price(r.output)! }]));
 
-/** Agents › Prices: USD per 1M tokens for models whose CLI reports no cost (Codex). Save sends the
- *  whole table; the OTLP receiver prices each event as it arrives. */
+/** Agents › Prices: USD per 1M tokens for models whose CLI reports no cost (Codex, Antigravity). Save
+ *  sends the whole table; Codex events are priced as they arrive over OTLP, Antigravity sessions when
+ *  the supervisor records their usage. */
 export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
+  const cur = useDisplayCurrency();
   const [loaded, setLoaded] = useState<ModelPrices | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [saving, setSaving] = useState(false);
@@ -71,17 +75,18 @@ export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
     api.estimatePastCosts()
       .then((r) => setEstimated(r.rows === 0
         ? 'No past usage left to price with these models.'
-        : `Priced ${r.rows} past usage rows: about $${r.usd.toFixed(2)}, estimated at 90% cached input.`))
+        : `Priced ${r.rows} past usage rows: about ${formatMoney(r.usd, cur)}, estimated at 90% cached input.`))
       .catch((e: Error) => setErr(e.message))
       .finally(() => setEstimating(false));
   };
 
   return (
     <div className="af-models">
+      <DisplayCurrencyCard />
       <section className="af-mcard" aria-label="Model prices">
         <table className="af-prices">
           <thead>
-            <tr><th>Model</th>{FIELDS.map((f) => <th key={f.key}>{f.head} <span className="af-prices-unit">$/1M</span></th>)}<th aria-label="Actions" /></tr>
+            <tr><th>Model</th>{FIELDS.map((f) => <th key={f.key}>{f.head} <span className="af-prices-unit">USD/1M</span></th>)}<th aria-label="Actions" /></tr>
           </thead>
           <tbody>
             {rows.map((r, i) => {
@@ -104,7 +109,7 @@ export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
             })}
           </tbody>
         </table>
-        {rows.length === 0 && <p className="af-mcard-hint">No prices: Codex rows show no cost.</p>}
+        {rows.length === 0 && <p className="af-mcard-hint">No prices: Codex and Antigravity rows show no cost.</p>}
         {invalid && <div className="af-err" role="alert">{invalid}</div>}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <button type="button" className="af-mini" onClick={() => edit([...rows, { id: '', isNew: true, input: '', cachedInput: '', output: '' }])}>+ Add model</button>
@@ -124,7 +129,8 @@ export function ModelPricesPanel({ onClose }: { onClose: () => void }) {
         </button>
       </footer>
       <p className="af-mcard-hint">
-        Prices Codex usage as each event arrives (Claude reports its own cost). Price past usage fills in older
+        Prices Codex usage as each event arrives and Antigravity usage as each session ends, by model id
+        (e.g. gemini-4-neon; Claude reports its own cost). Price past usage fills in older
         unpriced rows as an estimate (90% cached input), marked ≈. Use the standard API rates: fast mode and very
         long prompts bill higher, so those rows are estimates.
       </p>

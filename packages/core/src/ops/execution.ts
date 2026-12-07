@@ -6,7 +6,7 @@ import {
   createExecution, abandonedExecutionIds, currentExecution, executionById, executionForTask, settleExecution, supersedeExecution,
   operationPhase, EXECUTION_LEASE_MS, touchExecution as touchExecutionRow,
 } from '../repo/execution.js';
-import { reserveRetry as reserveRetryRow, settleRetry as settleRetryRow } from '../repo/retry.js';
+import { markRetryRunning, reserveRetry as reserveRetryRow, settleRetry as settleRetryRow } from '../repo/retry.js';
 import { appendActivity } from '../repo/activity.js';
 import { buildFailureComment } from '../failure.js';
 import { InvalidTransitionError, NotFoundError, ValidationError } from '../errors.js';
@@ -46,6 +46,7 @@ export function reserveExecution(db: DB, key: string, input: ReserveExecutionInp
     }
     const retry = reserveRetryRow(db, row.id, key, { operation: input.operation, maxAttempts: input.maxAttempts }, ts);
     if (!retry) return null;
+    if (input.startImmediately === true) markRetryRunning(db, retry);
     return createExecution(db, {
       id: retry.id,
       taskId: row.id, taskKey: key, stage: row.stage, operation: retry.operation,

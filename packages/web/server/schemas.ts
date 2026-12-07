@@ -29,6 +29,7 @@ export const agentPromptsBody = z.record(z.string(), z.string());
 export const engineSettingsBody = z.object({
   claude: z.object({ enabled: z.boolean() }).optional(),
   codex: z.object({ enabled: z.boolean() }).optional(),
+  antigravity: z.object({ enabled: z.boolean() }).optional(),
 }).strict();
 export const StageEnum = z.enum(['description', 'plan', 'implementation']);
 const LinkKindEnum = z.enum(['branch', 'pr', 'worktree', 'log', 'url']);
@@ -56,6 +57,8 @@ export const statusBody = z.object({
   headSha: FullSha.nullable().optional(),
 });
 export const feedbackBody = z.object({ feedback: z.string().min(1) });
+/** Answer a blocked task: a decision/v1 option id, free text, or both (core requires one). */
+export const answerBody = z.object({ optionId: z.string().min(1).max(20).optional(), answer: z.string().max(4000).optional() });
 // Approve: the human's reason for approving over must-fix issues or open decisions (core decides
 // when one is required). Blank normalizes to absent so core's message, not zod's, explains it.
 export const approveBody = z.object({
@@ -68,7 +71,7 @@ export const approveBody = z.object({
 export const prReviewedBody = z.object({ review: z.string().optional() });
 // A human's PR-review comment forwarded onto a delivering task for critical evaluation.
 export const prFeedbackBody = z.object({ feedback: z.string().min(1), author: z.string().optional(), url: z.string().optional() });
-export const listQuery = z.object({ status: StatusEnum.optional(), workspace: z.string().min(1).optional(), archived: z.enum(['true', 'false']).optional() });
+export const listQuery = z.object({ status: StatusEnum.optional(), workspace: z.string().min(1).optional(), archived: z.enum(['true', 'false']).optional(), delivery: z.enum(['true', 'false']).optional() });
 export const archiveAllBody = z.object({ workspace: z.string().min(1).optional() });
 export const attentionSnoozeBody = z.object({ until: z.string().min(1) });
 export const intakeOverrideBody = z.object({ expectedRevision: z.string().min(1), reason: z.string().optional() });

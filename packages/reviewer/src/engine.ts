@@ -1,3 +1,4 @@
+import { codexOtelOverride, resolveAgyCommand, resolveNpmCmdShim, type AgyRunnerConfig, type OtelConfig, type OtelSession, type ResolvedCommand } from '@agentfactory/core';
 import type { ReviewEngine, ReasoningEffort } from './config.js';
 
 /**
@@ -25,6 +26,7 @@ export function pickFromWhich(platform: NodeJS.Platform, output: string): string
 const OVERRIDE_ENV: Record<ReviewEngine, string> = {
   codex: 'AGENTFACTORY_CODEX_BIN',
   claude: 'AGENTFACTORY_CLAUDE_BIN',
+  antigravity: 'AGENTFACTORY_AGY_BIN',
 };
 
 export interface ResolveEngineOpts {
@@ -32,29 +34,30 @@ export interface ResolveEngineOpts {
   env: NodeJS.ProcessEnv;
   /** Returns the first resolved path for a command, or null if unresolved. */
   lookup: (name: string) => string | null;
+  /** Checked when resolving Antigravity's default Windows install or Windows `.cmd` npm shims. */
+  fileExists?: ((path: string) => boolean) | undefined;
+  readFile?: ((path: string) => string) | undefined;
 }
 
 /**
  * Resolve a review engine's command. `AGENTFACTORY_{CODEX,CLAUDE}_BIN` overrides everything;
- * else use the PATH lookup; else fall back to the platform's default shim name.
+ * else use the PATH lookup; else fall back to the platform's default shim name. On Windows,
+ * `.cmd` npm shims (`claude.cmd`, `codex.cmd`) are resolved directly to `node <entry.js>` so
+ * `cmd.exe` is avoided whenever possible.
  */
-export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup }: ResolveEngineOpts): string {
-  const override = env[OVERRIDE_ENV[engine]];
-  if (override && override.trim().length > 0) return override;
-  const found = lookup(engine);
-  if (found) return found;
-  return platform === 'win32' ? `${engine}.cmd` : engine;
-}
-
-export interface EngineOtelOpts {
-  worker?: string;
-  workspace?: string;
-  /** The board's base URL (the OTLP path is appended here — codex uses the endpoint verbatim). */
-  endpoint: string;
-  /** The task this spawn's token usage is attributed to (rides as a literal header value). */
-  taskKey: string;
-  /** Optional bearer token for a board running in token auth mode. */
-  token?: string | undefined;
+export function resolveEngineCommand(engine: ReviewEngine, { platform, env, lookup, fileExists, readFile }: ResolveEngineOpts): ResolvedCommand {
+  // agy: AGENTFACTORY_AGY_BIN, else PATH `agy`, else %LOCALAPPDATA%/agy/bin/agy.exe (throws when absent)
+  if (engine === 'antigravity') return { command: resolveAgyCommand({ platform, env, lookup, fileExists: fileExists ?? (() => false) }), args: [] };
+  const override = env[OVERRIDE_ENV[engine]]?.trim();
+  const found = override || lookup(engine) || (platform === 'win32' ? `${engine}.cmd` : engine);
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
+    const direct = resolveNpmCmdShim(found, {
+      ...(fileExists ? { fileExists } : {}),
+      ...(readFile ? { readFile } : {}),
+    });
+    if (direct) return direct;
+  }
+  return { command: found, args: [] };
 }
 
 export interface EngineArgsOpts {
@@ -66,29 +69,11 @@ export interface EngineArgsOpts {
   outputFile: string;
   /** When set, codex gets a `-c otel.exporter=...` override binding its token export to the
    *  task; ignored for claude (which reads OTLP from the environment). */
-  otel?: EngineOtelOpts | undefined;
+  otel?: (OtelConfig & OtelSession) | undefined;
 }
 
 /** Escape a value as a TOML basic string (the `-c` override value is parsed as TOML). */
 const tomlStr = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-
-/**
- * The codex OTel exporter override, passed as `-c otel.exporter=<TOML inline table>`.
- * Injected per spawn because config.toml cannot do this: codex uses the configured endpoint
- * VERBATIM (it never appends `/v1/logs`), and it does not interpolate env vars into header
- * values — so the task key must ride as a literal, per-session header. Written without
- * spaces or cmd.exe metacharacters so the value survives the Windows `.cmd`-shim spawn path.
- */
-export function buildOtelOverride({ endpoint, taskKey, token, worker, workspace }: EngineOtelOpts): string {
-  const url = `${endpoint.replace(/\/+$/, '')}/v1/logs`;
-  const headers = [
-    `X-Task-Key=${tomlStr(taskKey)}`,
-    ...(worker ? [`X-AF-Worker=${tomlStr(worker)}`] : []),
-    ...(workspace ? [`X-AF-Workspace=${tomlStr(workspace)}`] : []),
-    ...(token ? [`Authorization=${tomlStr(`Bearer ${token}`)}`] : []),
-  ].join(',');
-  return `otel.exporter={otlp-http={endpoint=${tomlStr(url)},protocol="json",headers={${headers}}}}`;
-}
 
 /**
  * Build the engine argv. The review prompt rides on STDIN for both engines (diffs exceed
@@ -103,7 +88,7 @@ export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, ot
       'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--color', 'never',
       '--output-last-message', outputFile,
     ];
-    if (otel) args.push('-c', buildOtelOverride(otel));
+    if (otel) args.push('-c', codexOtelOverride(otel, otel));
     if (model) args.push('-m', model);
     if (reasoningEffort) args.push('-c', `model_reasoning_effort=${tomlStr(reasoningEffort)}`);
     args.push('-'); // read the prompt from stdin
@@ -113,4 +98,24 @@ export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, ot
   if (model) args.push('--model', model);
   if (reasoningEffort) args.push('--effort', reasoningEffort);
   return args;
+}
+
+/**
+ * The ACP runner config for one Antigravity review/visualization session: read-only (every
+ * permission request denied, no MCP servers), the final agent message captured to `outputFile`
+ * like codex's `--output-last-message`.
+ */
+export function buildAgyReviewConfig(opts: {
+  agy: string; cwd: string; outputFile: string; model?: string | undefined; reasoningEffort?: ReasoningEffort | undefined;
+}): AgyRunnerConfig {
+  return {
+    command: opts.agy,
+    cwd: opts.cwd,
+    mode: 'default',
+    readOnly: true,
+    ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.reasoningEffort ? { effort: opts.reasoningEffort } : {}),
+    mcpServers: [],
+    outputFile: opts.outputFile,
+  };
 }

@@ -18,13 +18,26 @@ export class FakeChild extends EventEmitter {
   emitStderr(text: string): void {
     this.stderr.emit('data', text);
   }
-  /** Emits 'exit' and returns a drain promise: the supervisor's reap is async (#45 awaits),
-   *  so tests `await child.exit(0)` before asserting on post-reap state. */
+  /** Emits 'exit' then 'close' (output fully read, as a real child does) and returns a drain
+   *  promise: the supervisor's reap is async (#45 awaits), so tests `await child.exit(0)` before
+   *  asserting on post-reap state. */
   exit(code: number | null, signal: NodeJS.Signals | null = null): Promise<void> {
     if (!this.exited) {
       this.exited = true;
       this.emit('exit', code, signal);
+      this.emit('close', code, signal);
     }
+    return new Promise((r) => setImmediate(r));
+  }
+  /** Only 'exit': the process is gone but its output is still being read (see close()). */
+  exitBeforeOutput(code: number | null): Promise<void> {
+    this.exited = true;
+    this.emit('exit', code, null);
+    return new Promise((r) => setImmediate(r));
+  }
+  /** The output pipes close (after exitBeforeOutput). */
+  close(code: number | null): Promise<void> {
+    this.emit('close', code, null);
     return new Promise((r) => setImmediate(r));
   }
   fail(err: Error): Promise<void> {
@@ -118,6 +131,7 @@ export function makeConfig(overrides: Partial<DispatcherConfig> = {}): Dispatche
     sessionIdleMinutes: 15,
     maxAttempts: 2,
     staleClaimMinutes: 120,
+    cleanupCancelled: true,
     ...overrides,
   };
 }
@@ -127,11 +141,15 @@ export interface DepsOverrides {
   console?: FakeConsole;
   spawn?: SpawnFn;
   writeMcp?: (path: string, contents: string) => void;
+  removeFile?: (path: string) => void;
+  baseEnv?: NodeJS.ProcessEnv;
   uuid?: () => string;
   findTranscript?: (cwd: string, sessionId: string) => string | null;
   tailFile?: (path: string, offset: number) => { chunk: string; offset: number } | null;
   readFile?: (path: string) => string | null;
   terminateProcessTree?: DispatcherDeps['terminateProcessTree'];
+  cleanupCheckout?: DispatcherDeps['cleanupCheckout'];
+  host?: string | null;
 }
 
 export function makeDeps(core: Core, spawn: SpawnFn, overrides: DepsOverrides = {}): DispatcherDeps {
@@ -143,9 +161,12 @@ export function makeDeps(core: Core, spawn: SpawnFn, overrides: DepsOverrides = 
     mcp: { command: 'node', args: ['/abs/mcp/dist/index.js'] },
     openLog: () => noopLog(),
     writeMcp: overrides.writeMcp ?? (() => {}),
+    removeFile: overrides.removeFile,
+    cleanupCheckout: overrides.cleanupCheckout,
+    ...(overrides.host !== undefined ? { host: overrides.host } : {}),
     logDir: '/logs',
     now: overrides.now ?? (() => 0),
-    baseEnv: {},
+    baseEnv: overrides.baseEnv ?? {},
     console: overrides.console,
     // transcript capture: off by default (no file) so existing tests are unaffected
     // default mirrors the pre-tree behavior so kill assertions on the fake child keep working

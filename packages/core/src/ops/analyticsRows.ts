@@ -3,11 +3,11 @@ import type { Status, TaskMetricsView, IntakeErrorKind } from '../types.js';
 import { deriveTaskMetrics } from '../metrics.js';
 import { findingsAtApproval } from '../aiReview.js';
 import { parseFailureComment } from '../failure.js';
-import { activitySteps } from '../repo/activity.js';
-import { tokenAggregateFor, stageTokensFor } from '../repo/metrics.js';
+import { allActivityStepsByTaskId } from '../repo/activity.js';
+import { allSessionStagesByTaskId, allTaskMetricsByTaskId, stageTokensFromRows, tokenAggregateFromRows } from '../repo/metrics.js';
 import { nowIso } from '../time.js';
-import { intakeMarkerActivities } from '../repo/activity.js';
 import { parseIntakeComment, parseIntakeClaimComment, intakeOverrideRevision } from '../intake.js';
+import { resultEventsFromSessions, costBucketsFromRows, type ResultEvent, type CostBucket } from '../resultCosts.js';
 
 export interface AnalyticsTaskRow extends TaskMetricsView {
   key: string;
@@ -30,7 +30,9 @@ export interface IntakeAnalytics {
   failuresByKind: Record<string, number>; coverage: { numerator: number; denominator: number };
   reassessments: number; overrides: number; authFailuresIncluded: false;
 }
-export interface AnalyticsData { tasks: AnalyticsTaskRow[]; stranded: StrandedRelease[]; failures: FailureEvent[]; intake: IntakeAnalytics; }
+/** Inputs for the "cost per result" panel: priced spend buckets and the results they bought (src/resultCosts.ts). */
+export interface ResultCostData { spend: CostBucket[]; results: ResultEvent[]; }
+export interface AnalyticsData { tasks: AnalyticsTaskRow[]; stranded: StrandedRelease[]; failures: FailureEvent[]; intake: IntakeAnalytics; resultCosts: ResultCostData; }
 
 /**
  * All-time per-task metric rows + stranded-release events. The client filters
@@ -45,6 +47,7 @@ export function analyticsRows(db: DB, now: () => string = nowIso): AnalyticsData
   const tasks: AnalyticsTaskRow[] = [];
   const stranded: StrandedRelease[] = [];
   const failures: FailureEvent[] = [];
+  const resultCosts: ResultCostData = { spend: [], results: [] };
   let assessments = 0;
   let unavailable = 0;
   let reassessments = 0;
@@ -54,27 +57,45 @@ export function analyticsRows(db: DB, now: () => string = nowIso): AnalyticsData
   let coverageDenominator = 0;
   let coverageNumerator = 0;
 
+  const stepsByTask = allActivityStepsByTaskId(db);
+  const sessionsByTask = allSessionStagesByTaskId(db);
+  const metricsByTask = allTaskMetricsByTaskId(db);
+
   for (const r of rows) {
-    const steps = activitySteps(db, r.id);
-    const intakeActivities = intakeMarkerActivities(db, r.id);
-    const assessmentRows = intakeActivities.map((a) => parseIntakeComment(a.body)).filter((a): a is NonNullable<ReturnType<typeof parseIntakeComment>> => a !== null);
-    assessments += assessmentRows.length;
-    if (assessmentRows.length > 1) reassessments += assessmentRows.length - 1;
-    for (const a of assessmentRows) {
-      if (a.status === 'unavailable') unavailable += 1;
-      else latencies.push(a.latencyMs);
+    const steps = stepsByTask.get(r.id) ?? [];
+    const sessions = sessionsByTask.get(r.id) ?? [];
+    const metrics = metricsByTask.get(r.id) ?? [];
+    let taskAssessments = 0;
+    for (const s of steps) {
+      if (s.type !== 'comment' || !s.body) continue;
+      const lower = s.body.trimStart().toLowerCase();
+      if (lower.startsWith('intake/v1')) {
+        const parsed = parseIntakeComment(s.body);
+        if (parsed) {
+          taskAssessments += 1;
+          if (parsed.status === 'unavailable') unavailable += 1;
+          else latencies.push(parsed.latencyMs);
+        }
+      } else if (lower.startsWith('intake-override/v1')) {
+        if (intakeOverrideRevision(s.body) !== null) overrides += 1;
+      } else if (lower.startsWith('intake-claim/v1')) {
+        const context = parseIntakeClaimComment(s.body);
+        if (context) {
+          coverageDenominator += 1;
+          if (context.assessmentRevision !== null && context.assessmentRevision === context.sourceRevision) coverageNumerator += 1;
+        }
+      }
     }
-    overrides += intakeActivities.filter((a) => intakeOverrideRevision(a.body) !== null).length;
-    for (const a of intakeActivities) {
-      const context = parseIntakeClaimComment(a.body);
-      if (context) { coverageDenominator += 1; if (context.assessmentRevision !== null && context.assessmentRevision === context.sourceRevision) coverageNumerator += 1; }
-    }
+    assessments += taskAssessments;
+    if (taskAssessments > 1) reassessments += taskAssessments - 1;
     const derived = deriveTaskMetrics(steps, ts);
+    resultCosts.results.push(...resultEventsFromSessions(r.workspace, steps, sessions));
+    resultCosts.spend.push(...costBucketsFromRows(r.workspace, metrics, sessions));
     tasks.push({
       ...derived,
-      ...tokenAggregateFor(db, r.id),
+      ...tokenAggregateFromRows(metrics),
       key: r.key, title: r.title, workspace: r.workspace, status: r.status, worker: r.claimed_by, branch: r.branch,
-      stageTokens: stageTokensFor(db, r.id),
+      stageTokens: stageTokensFromRows(metrics, sessions),
       aiReviewFindings: findingsAtApproval(steps),
     });
 
@@ -104,7 +125,7 @@ export function analyticsRows(db: DB, now: () => string = nowIso): AnalyticsData
     return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * p) - 1)]!;
   };
   return {
-    tasks, stranded, failures,
+    tasks, stranded, failures, resultCosts,
     intake: {
       assessments, unavailable, unavailableRate: assessments ? unavailable / assessments : 0,
       latencyP50: percentile(latencies, 0.5), latencyP95: percentile(latencies, 0.95), failuresByKind,

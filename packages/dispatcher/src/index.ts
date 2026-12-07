@@ -1,16 +1,15 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { createWriteStream, mkdirSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync, openSync, readSync, closeSync, type Dirent } from 'node:fs';
+import { createWriteStream, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync, statSync, existsSync, readdirSync, openSync, readSync, closeSync, type Dirent } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities } from '@agentfactory/core';
+import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, removeTaskCheckout } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { Dispatcher } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
 import { resolveCodexCommand } from './codex.js';
-import { terminateProcessTree } from './processTree.js';
 import { encodeProjectDir } from './transcript.js';
 import type { DispatcherDeps, LogWriter, McpServerSpec, SpawnFn } from './types.js';
 
@@ -70,34 +69,37 @@ if (config.board) {
 const requireFrom = createRequire(import.meta.url);
 const mcpEntry = requireFrom.resolve('@agentfactory/mcp/dist/index.js');
 const mcp: McpServerSpec = { command: process.execPath, args: [mcpEntry] };
+// The Antigravity ACP runner ships in core's dist (exported subpath); agy workers run under it.
+const agyRunner: McpServerSpec = { command: process.execPath, args: [requireFrom.resolve('@agentfactory/core/antigravity-runner')] };
 
 const logDir = resolve(dirname(configPath), 'logs');
 mkdirSync(logDir, { recursive: true });
 
-/**
- * Quote one argv token for a `cmd.exe /c "<line>"` invocation (cross-spawn style). Only
- * tokens with whitespace or a quote need wrapping; backslashes preceding a quote (and at
- * the end) are doubled per the Windows CommandLineToArgvW rules.
- */
-function winQuote(s: string): string {
-  if (s === '') return '""';
-  if (!/[ \t"]/.test(s)) return s;
-  const escaped = s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1');
-  return `"${escaped}"`;
-}
-
 const realSpawn: SpawnFn = ({ command, args, cwd, env, stdin }) => {
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) {
-    // Modern Node refuses to spawn a .cmd/.bat without a shell (CVE-2024-27980), and
-    // shell:true does NOT quote args (it only concatenates). So drive cmd.exe ourselves
-    // with a hand-quoted command line and verbatim args. The argv here is quote-free
-    // (prompt) and file paths only — the MCP JSON went to a file — so this survives intact.
-    const line = [command, ...args].map(winQuote).join(' ');
-    return spawn(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', line], {
+    // Prefer resolving an npm `.cmd` shim directly to `node <entry.js>` so `cmd.exe` is never
+    // invoked. For any non-npm `.cmd`/`.bat` fallback, drive `cmd.exe /d /s /c` with outer
+    // quoting and double-escaped metacharacters (CVE-2024-27980 / BatBadBut).
+    const direct = resolveNpmCmdShim(command);
+    if (direct) {
+      const child = spawn(direct.command, [...direct.args, ...args], { cwd, env });
+      if (stdin !== undefined) {
+        child.stdin.on('error', () => { /* exit/error handles a CLI closing stdin early */ });
+        child.stdin.end(stdin);
+      }
+      return child;
+    }
+    const shim = spawn(process.env['ComSpec'] ?? 'cmd.exe', buildCmdExeArgs(command, args), {
       cwd,
       env,
       windowsVerbatimArguments: true,
     });
+    // cmd.exe passes its stdin through, so the prompt reaches the CLI on this path too
+    if (stdin !== undefined) {
+      shim.stdin.on('error', () => { /* exit/error handles a CLI closing stdin early */ });
+      shim.stdin.end(stdin);
+    }
+    return shim;
   }
   // POSIX, or a Windows .exe — spawn directly; Node applies correct argument quoting.
   const child = spawn(command, args, { cwd, env });
@@ -110,10 +112,18 @@ const realSpawn: SpawnFn = ({ command, args, cwd, env, stdin }) => {
 
 const openLog = (path: string): LogWriter => {
   const stream = createWriteStream(path, { flags: 'a' });
+  // a session log that can't be written (disk full, path removed) must not crash the supervisor
+  stream.on('error', (err) => console.error(`[dispatcher] log ${path}: ${err.message}`));
   return { write: (chunk) => void stream.write(chunk), end: () => stream.end() };
 };
 
-const writeMcp = (path: string, contents: string): void => writeFileSync(path, contents);
+const writeMcp = (path: string, contents: string): void => {
+  writeFileSync(path, contents, { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try { chmodSync(path, 0o600); } catch { /* best-effort */ }
+  }
+};
+const removeFile = (path: string): void => rmSync(path, { force: true });
 
 // -- transcript capture ------------------------------------------------------
 // Claude writes each session's transcript to <config>/projects/<encoded-cwd>/<session-id>.jsonl.
@@ -191,15 +201,19 @@ function lookupClaude(name: string): string | null {
 const deps: DispatcherDeps = {
   core,
   spawn: realSpawn,
-  resolveClaude: () => resolveClaudeCommand({ platform: process.platform, env: process.env, lookup: lookupClaude }),
+  resolveClaude: () => resolveClaudeCommand({ platform: process.platform, env: process.env, lookup: lookupClaude, fileExists: existsSync, readFile: (p) => readFileSync(p, 'utf8') }),
   resolveCodex: () => resolveCodexCommand({ platform: process.platform, env: process.env, lookup: lookupClaude, fileExists: existsSync }),
+  resolveAgy: () => resolveAgyCommand({ platform: process.platform, env: process.env, lookup: lookupClaude, fileExists: existsSync }),
+  agyRunner,
   mcp,
   openLog,
   writeMcp,
+  removeFile,
+  cleanupCheckout: removeTaskCheckout,
   logDir,
   now: () => Date.now(),
   baseEnv: process.env,
-  terminateProcessTree,
+  terminateProcessTree: killProcessTree,
   console,
   uuid: () => randomUUID(),
   findTranscript,
@@ -214,7 +228,8 @@ const wsDesc = config.workspaces
   : `all${config.excludeWorkspaces.length ? ` except [${config.excludeWorkspaces.join(', ')}]` : ''}`;
 console.log(
   `[dispatcher] starting — ${config.board ? `board ${config.board.url}` : `db ${config.db}`}, workspaces ${wsDesc}, ` +
-    `maxConcurrent ${config.maxConcurrent}, poll ${config.pollSeconds}s, permission ${config.permissionMode}${config.codexPermissionMode ? ` (codex ${config.codexPermissionMode})` : ''}`,
+    `maxConcurrent ${config.maxConcurrent}, poll ${config.pollSeconds}s, permission ${config.permissionMode}${config.codexPermissionMode ? ` (codex ${config.codexPermissionMode})` : ''}` +
+    `${config.antigravityPermissionMode ? ` (antigravity ${config.antigravityPermissionMode})` : ''}`,
 );
 console.log(`[dispatcher] mcp entry ${mcpEntry}; logs ${logDir}`);
 
@@ -230,3 +245,4 @@ const shutdown = (signal: string): void => {
 };
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+installCrashGuard('dispatcher', () => dispatcher.stop());

@@ -152,7 +152,7 @@ describe('two-model task review', () => {
     expect(calls[1]!.req.args).toContain('/logs/AF-1-review-r1-2-codex.out');
   });
 
-  it('does not launch the second reviewer during shutdown', async () => {
+  it('does not launch the second reviewer during shutdown and releases its reservation lock', async () => {
     const { core, key, calls, r } = setup();
     await r.tick();
     calls[0]!.child.emitStdout(aiReviewBody(0, 'claude'));
@@ -160,5 +160,49 @@ describe('two-model task review', () => {
     await calls[0]!.child.exit(0);
     expect(calls).toHaveLength(1);
     expect(core.getTask(key).aiReview).toBeNull();
+    expect(core.getCurrentExecution(key)).toBeNull();
+    expect(core.getRetryBudget(key, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 0 });
+  });
+
+  it('settles a superseded round reservation as cancelled so a fresh review can start immediately', async () => {
+    const { core, key, calls, r, finishClaude } = setup();
+    await r.tick();
+    await finishClaude();
+    // Human requests changes while reviewer 2 is still running, then worker resubmits
+    core.reviewRequestChanges(key, { feedback: 'Rework first' });
+    await calls[1]!.child.exit(0);
+    expect(core.getCurrentExecution(key)).toBeNull();
+    expect(core.getRetryBudget(key, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 0 });
+  });
+
+  it('awaits session.marked before settling on fast child exit', async () => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Fast exit', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    const settledStates: string[] = [];
+    let releaseRunning!: () => void;
+    const runningGate = new Promise<void>((res) => { releaseRunning = res; });
+    const wrapped = {
+      ...core,
+      settleRetry: async (id: string, input: { state: 'running' | 'succeeded' | 'failed' | 'cancelled'; reason?: string }) => {
+        if (input.state === 'running') {
+          await runningGate;
+        }
+        settledStates.push(input.state);
+        return core.settleRetry(id, input);
+      },
+    };
+    const config = parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false } });
+    const r = new Reviewer(config, makeDeps(wrapped, spawn, { readOutput: () => aiReviewBody(0), console: makeFakeConsole() }));
+
+    await r.tick();
+    const exitDone = calls[0]!.child.exit(0);
+    await Promise.resolve();
+    // Terminal settlement must wait for the 'running' transition to finish first
+    expect(settledStates).toEqual([]);
+    releaseRunning();
+    await exitDone;
+    await r.tick();
+    expect(settledStates).toEqual(['running', 'succeeded']);
   });
 });

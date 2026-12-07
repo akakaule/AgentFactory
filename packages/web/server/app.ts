@@ -8,6 +8,7 @@ import { agentPromptRoutes } from './routes/agentPrompts.js';
 import { engineRoutes } from './routes/engines.js';
 import { agentModelRoutes } from './routes/agentModels.js';
 import { modelPriceRoutes } from './routes/modelPrices.js';
+import { displayCurrencyRoutes } from './routes/displayCurrency.js';
 import { analyticsRoutes } from './routes/analytics.js';
 import { attachmentRoutes } from './routes/attachments.js';
 import { agentRoutes } from './routes/agents.js';
@@ -21,10 +22,11 @@ import { authRoutes } from './routes/auth.js';
 import { authMiddleware, type AuthConfig } from './auth.js';
 import { mapError } from './errors.js';
 import { registerSse } from './sse.js';
+import { createOriginCache, type OriginUrlResolver } from './originCache.js';
 import type { DiagnoseProbes } from '@agentfactory/core';
 import { createTelemetryStore, seedFromMetrics, DEFAULT_CAP, type TelemetryStore } from './telemetry.js';
 
-export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: AuthConfig; telemetry?: TelemetryStore; resolveOrigin?: (repoPath: string) => string | null;
+export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: AuthConfig; telemetry?: TelemetryStore; resolveOrigin?: OriginUrlResolver;
   detectBaseBranch?: (repoPath: string) => Promise<string | null>; diagnoseProbes?: DiagnoseProbes;
 } = {}): Hono {
   const auth = opts.auth ?? { mode: 'none' };
@@ -49,14 +51,16 @@ export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: Auth
   app.use('/api/*', guard);
   app.use('/events', guard);
   app.use('/v1/*', guard); // OTLP ingest — token mode requires a (service) token in OTLP headers
+  const originCache = createOriginCache(opts.resolveOrigin);
   app.route('/auth', authRoutes(core, auth));
-  app.route('/api/tasks', taskRoutes(core, { resolveOrigin: opts.resolveOrigin }));
+  app.route('/api/tasks', taskRoutes(core, { originCache }));
   app.route('/api/agent', agentOpsRoutes(core)); // #45: service-token agent ops (claim/submit/…)
-  app.route('/api/workspaces', workspaceRoutes(core, { resolveOrigin: opts.resolveOrigin, detectBaseBranch: opts.detectBaseBranch, diagnoseProbes: opts.diagnoseProbes }));
+  app.route('/api/workspaces', workspaceRoutes(core, { originCache, detectBaseBranch: opts.detectBaseBranch, diagnoseProbes: opts.diagnoseProbes }));
   app.route('/api/agent-prompts', agentPromptRoutes(core));
   app.route('/api/engines', engineRoutes(core));
   app.route('/api/agent-models', agentModelRoutes(core));
   app.route('/api/model-prices', modelPriceRoutes(core));
+  app.route('/api/display-currency', displayCurrencyRoutes(core));
   app.route('/api/analytics', analyticsRoutes(core));
   app.route('/api/attachments', attachmentRoutes(core));
   app.route('/api/agents', agentRoutes(core));

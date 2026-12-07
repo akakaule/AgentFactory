@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useEventStream } from '../useEventStream.js';
-import { useWorkspaces } from '../useWorkspaces.js';
+import type { Workspace } from '../types.js';
 import { wsColor } from '../wsColor.js';
 import { computeAnalytics, fmtDur, fmtNum, shortBranch, type AnalyticsData } from '../metrics.js';
 import { I } from '../icons.js';
 import { SpendPanel } from './SpendPanel.js';
+import { formatMoney, useDisplayCurrency } from '../currency.js';
 
 interface Props {
   ws: string;
   rangeDays: number | null;
   onRange: (d: number | null) => void;
   onOpen?: (key: string) => void;
+  workspaces?: Workspace[];
 }
 
 function StageRow({ label, hue, mono, val, max, fmt }: {
@@ -40,7 +42,9 @@ function AnalyticsEmpty({ ws, rangeDays }: { ws: string; rangeDays: number | nul
 type TokGroup = 'model' | 'workspace' | 'branch' | 'stage';
 const TASK_ROWS = 20;
 
-export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
+export function AnalyticsView({ ws, rangeDays, onRange, onOpen, workspaces = [] }: Props) {
+  const cur = useDisplayCurrency();
+  const money = (usd: number) => formatMoney(usd, cur);
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tokGroup, setTokGroup] = useState<TokGroup>('model');
@@ -48,14 +52,20 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
   // Surface a failed/timed-out load instead of swallowing it — otherwise `data` stays null
   // and the view sits on "Loading…" forever (indistinguishable from a real load). A stale
   // refetch failure keeps the data already on screen; the error UI only shows when empty.
+  const gen = useRef(0);
   const refetch = useCallback(() => {
+    const mine = ++gen.current;
     api.getAnalytics()
-      .then((d) => { setData(d); setError(null); })
-      .catch((e: unknown) => setError(e instanceof Error && e.message ? e.message : 'Could not load analytics.'));
+      .then((d) => { if (mine === gen.current) { setData(d); setError(null); } })
+      .catch((e: unknown) => {
+        if (mine === gen.current) setError(e instanceof Error && e.message ? e.message : 'Could not load analytics.');
+      });
   }, []);
-  useEffect(refetch, [refetch]);
+  useEffect(() => {
+    refetch();
+    return () => { gen.current += 1; };
+  }, [refetch]);
   useEventStream(refetch);
-  const { workspaces } = useWorkspaces();
 
   const a = useMemo(() => (data ? computeAnalytics(data, ws, rangeDays) : null), [data, ws, rangeDays]);
   const rangeLabel = rangeDays ? `last ${rangeDays} days` : 'all time';
@@ -133,7 +143,7 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
             <div className="an-kpi">
               {k.cost.per == null
                 ? <div className="v na">n/a</div>
-                : <div className="v">${k.cost.per.toFixed(2)}</div>}
+                : <div className="v">{money(k.cost.per)}</div>}
               <div className="l">Cost / accepted task</div>
               <div className="d">{k.cost.reported} of {k.cost.total} reported</div>
             </div>
@@ -226,63 +236,112 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen }: Props) {
             </div>
           )}
 
+          {/* Cost per result — spend divided by what it bought, next to the rework behind it */}
+          {a.resultCosts && (() => {
+            const rc = a.resultCosts;
+            const usd = (n: number | null) => n == null ? <span className="dim">n/a</span> : money(n);
+            const per = (n: number | null, d: number) => n == null ? <span className="dim">—</span>
+              : <>{n}{d > 0 && <span className="dim"> · {(n / d).toFixed(1)} / result</span>}</>;
+            return (
+              <section className="an-panel span" aria-label="Cost per result">
+                <div className="an-ph">
+                  <h3>Cost per result</h3><small>· priced spend ÷ results, {rangeLabel}</small>
+                  {rc.totalSpend > 0 && <span className="right">{money(rc.totalSpend)} spent</span>}
+                </div>
+                <div className="an-tablewrap">
+                  <table className="an-table">
+                    <thead>
+                      <tr>
+                        <th>Result</th><th className="r">Count</th><th className="r">Spend</th><th className="r">Cost / result</th>
+                        <th className="r">Sent back</th><th className="r">Reopened</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rc.rows.map((r) => (
+                        <tr key={r.kind}>
+                          <td>{r.label}</td>
+                          <td className="r mono">{r.count}</td>
+                          <td className="r mono">{usd(r.spend)}</td>
+                          <td className="r mono"><b>{usd(r.perResult)}</b></td>
+                          <td className="r mono">{per(r.sentBack, r.count)}</td>
+                          <td className="r mono">{per(r.reopened, r.count)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="an-caption">
+                  Spend counts every attempt, including ones that were sent back, so rework raises the cost per result instead of hiding.
+                  A merged PR carries all implementation-stage spend (worker, review, visualization, PR feedback) and its send-backs include {rc.repairs} delivery repair{rc.repairs === 1 ? '' : 's'};
+                  an approved spec carries all spec-stage spend; AI review spend is also part of those two rows.
+                  {rc.otherSpend > 0.005 && <> {money(rc.otherSpend)} sat outside both stages (legacy plan stage or reports with no session).</>}
+                  {' '}Unpriced usage is left out, never counted as $0.
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Spend by workspace */}
           <section className="an-panel span" aria-label="Spend by workspace">
             <div className="an-ph">
               <h3>Spend by workspace</h3><small>· done tasks, {rangeLabel}</small>
               {a.workspaceSpend.some((w) => w.cost != null) && (
-                <span className="right">${a.workspaceSpend.reduce((s, w) => s + (w.cost ?? 0), 0).toFixed(2)} total</span>
+                <span className="right">{money(a.workspaceSpend.reduce((s, w) => s + (w.cost ?? 0), 0))} total</span>
               )}
             </div>
-            <table className="an-table">
-              <thead>
-                <tr>
-                  <th>Workspace</th><th className="r">Done</th><th className="r">Reported</th><th className="r">Input</th>
-                  <th className="r">Output</th><th className="r">Tokens</th><th className="r">Cost</th><th className="r">Cost / task</th>
-                </tr>
-              </thead>
-              <tbody>
-                {a.workspaceSpend.map((w) => (
-                  <tr key={w.workspace}>
-                    <td><span className="an-wk"><span className="dot" style={{ background: wsColor(workspaces, w.workspace) }}></span><span className="mono">{w.workspace}</span></span></td>
-                    <td className="r mono">{w.done}</td>
-                    <td className="r mono dim">{w.reported} / {w.done}</td>
-                    <td className="r mono">{w.tokensIn == null ? <span className="dim">n/a</span> : fmtNum(w.tokensIn)}</td>
-                    <td className="r mono">{w.tokensOut == null ? <span className="dim">n/a</span> : fmtNum(w.tokensOut)}</td>
-                    <td className="r mono">{w.tokens == null ? <span className="dim">n/a</span> : fmtNum(w.tokens)}</td>
-                    <td className="r mono">{w.cost == null ? <span className="dim">n/a</span> : '$' + w.cost.toFixed(2)}</td>
-                    <td className="r mono">{w.costPerTask == null ? <span className="dim">n/a</span> : '$' + w.costPerTask.toFixed(2)}</td>
+            <div className="an-tablewrap">
+              <table className="an-table">
+                <thead>
+                  <tr>
+                    <th>Workspace</th><th className="r">Done</th><th className="r">Reported</th><th className="r">Input</th>
+                    <th className="r">Output</th><th className="r">Tokens</th><th className="r">Cost</th><th className="r">Cost / task</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {a.workspaceSpend.map((w) => (
+                    <tr key={w.workspace}>
+                      <td><span className="an-wk"><span className="dot" style={{ background: wsColor(workspaces, w.workspace) }}></span><span className="mono">{w.workspace}</span></span></td>
+                      <td className="r mono">{w.done}</td>
+                      <td className="r mono dim">{w.reported} / {w.done}</td>
+                      <td className="r mono">{w.tokensIn == null ? <span className="dim">n/a</span> : fmtNum(w.tokensIn)}</td>
+                      <td className="r mono">{w.tokensOut == null ? <span className="dim">n/a</span> : fmtNum(w.tokensOut)}</td>
+                      <td className="r mono">{w.tokens == null ? <span className="dim">n/a</span> : fmtNum(w.tokens)}</td>
+                      <td className="r mono">{w.cost == null ? <span className="dim">n/a</span> : money(w.cost)}</td>
+                      <td className="r mono">{w.costPerTask == null ? <span className="dim">n/a</span> : money(w.costPerTask)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             <div className="an-caption">Cost / task averages over tasks that reported a cost. Unreported usage shows <b>n/a</b>, never zero.</div>
           </section>
 
           {/* Spend by task */}
           <section className="an-panel span" aria-label="Spend by task">
             <div className="an-ph"><h3>Spend by task</h3><small>· done tasks, {rangeLabel}</small><span className="right">{a.taskSpend.length} tasks</span></div>
-            <table className="an-table">
-              <thead>
-                <tr>
-                  <th>Task</th><th>Title</th><th>Workspace</th><th className="r">Input</th>
-                  <th className="r">Output</th><th className="r">Tokens</th><th className="r">Cost</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(showAllTasks ? a.taskSpend : a.taskSpend.slice(0, TASK_ROWS)).map((t) => (
-                  <tr key={t.key} className="an-row-link" onClick={() => onOpen?.(t.key)}>
-                    <td className="mono">{t.key}</td>
-                    <td><span className="an-title" title={t.title}>{t.title}</span></td>
-                    <td><span className="an-wk"><span className="dot" style={{ background: wsColor(workspaces, t.workspace) }}></span><span className="mono dim">{t.workspace}</span></span></td>
-                    <td className="r mono">{t.tokensIn == null ? <span className="dim">n/a</span> : fmtNum(t.tokensIn)}</td>
-                    <td className="r mono">{t.tokensOut == null ? <span className="dim">n/a</span> : fmtNum(t.tokensOut)}</td>
-                    <td className="r mono">{t.tokens == null ? <span className="dim">n/a</span> : fmtNum(t.tokens)}</td>
-                    <td className="r mono">{t.cost == null ? <span className="dim">n/a</span> : '$' + t.cost.toFixed(2)}</td>
+            <div className="an-tablewrap">
+              <table className="an-table">
+                <thead>
+                  <tr>
+                    <th>Task</th><th>Title</th><th>Workspace</th><th className="r">Input</th>
+                    <th className="r">Output</th><th className="r">Tokens</th><th className="r">Cost</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {(showAllTasks ? a.taskSpend : a.taskSpend.slice(0, TASK_ROWS)).map((t) => (
+                    <tr key={t.key} className="an-row-link" onClick={() => onOpen?.(t.key)}>
+                      <td className="mono">{t.key}</td>
+                      <td><span className="an-title" title={t.title}>{t.title}</span></td>
+                      <td><span className="an-wk"><span className="dot" style={{ background: wsColor(workspaces, t.workspace) }}></span><span className="mono dim">{t.workspace}</span></span></td>
+                      <td className="r mono">{t.tokensIn == null ? <span className="dim">n/a</span> : fmtNum(t.tokensIn)}</td>
+                      <td className="r mono">{t.tokensOut == null ? <span className="dim">n/a</span> : fmtNum(t.tokensOut)}</td>
+                      <td className="r mono">{t.tokens == null ? <span className="dim">n/a</span> : fmtNum(t.tokens)}</td>
+                      <td className="r mono">{t.cost == null ? <span className="dim">n/a</span> : money(t.cost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             {!showAllTasks && a.taskSpend.length > TASK_ROWS && (
               <button className="an-more" onClick={() => setShowAllTasks(true)}>Show all {a.taskSpend.length} tasks</button>
             )}

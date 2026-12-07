@@ -1,3 +1,5 @@
+import { MAX_SPEC_CRITERIA } from '@agentfactory/core';
+
 /**
  * The worker protocol delivered as data in the claim payload — computed fresh by the
  * server on every claim, so it can never go stale the way a tool description does.
@@ -8,13 +10,23 @@
  * gets a branch and worktree.
  */
 export type Protocol =
-  | { version: number; stage: 'description' | 'plan'; setup: string[]; finish: string[] }
-  | { version: number; stage: 'implementation'; branch: string; worktree: string; setup: string[]; finish: string[] };
+  | { version: number; stage: 'description' | 'plan'; setup: string[]; finish: string[]; blocked: string }
+  | { version: number; stage: 'implementation'; branch: string; worktree: string; setup: string[]; finish: string[]; blocked: string };
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
+
+/** v11: how to stop for a human decision. The question's options render on the board's Needs-you
+ *  view; the human's answer comes back as a `feedback` activity on the reclaim. */
+export const BLOCKED_PROTOCOL =
+  'If you cannot continue without a human decision (an ambiguous requirement, a trade-off the spec does not settle), do not guess: call update_status with { status: "blocked", note: one-line reason, decision: { question, options: 2-4 concrete choices as { id, label, detail }, recommended: the id you would pick } }, then exit. Use `decision` only for a real choice; for a missing permission or credential pass just the note. On a reclaim, a `feedback` activity that answers your question is binding: follow it.';
 
 export type ProtocolInput =
-  | { stage: 'description'; repoPath: string; key: string }
+  | {
+      stage: 'description'; repoPath: string; key: string;
+      /** The task arrived with acceptance criteria its author wrote (not the placeholder): the spec
+       *  writer keeps them instead of writing a fresh, larger set. */
+      existingCriteria?: boolean;
+    }
   | { stage: 'plan'; repoPath: string; key: string }
   | {
       stage: 'implementation';
@@ -42,6 +54,17 @@ export type ProtocolInput =
 export const NO_HARD_WRAP =
   'Write prose as flowing text and do NOT hard-wrap it at a column width: a newline only ends a paragraph, a list item or a heading — the board wraps lines itself.';
 
+/** Spec writers tend to inflate a task: extra criteria for docs, evidence and polish nobody asked for
+ *  make the implementation slower and the review stricter than the task warrants. */
+export const PROPORTIONATE_SPEC =
+  'Keep the spec and criteria proportionate to the task: say what to change and how to tell it is done, nothing more. Do not add criteria for work the task did not ask for (extra docs, benchmarks, captured evidence, refactors, follow-up hardening); note such ideas in the summary instead. ' +
+  `Write as few acceptance criteria as cover what was asked — at most ${MAX_SPEC_CRITERIA} acceptance criteria; fold related checks into one criterion rather than splitting them.`;
+
+/** The author already wrote acceptance criteria: they are the definition of done, not a draft. */
+export const KEEP_EXISTING_CRITERIA =
+  'This task already has acceptance criteria from its author: keep them as the criteria, with their number and scope. Only sharpen what would block implementing or checking them (an ambiguous term, a missing expected value), and add a criterion only for a requirement the spec states that none of them covers. ' +
+  `Do not grow the list past ${MAX_SPEC_CRITERIA}; if the author wrote more, keep theirs as written.`;
+
 /** The board numbers acceptance criteria AC1…ACn by list position and names each by its prefix. */
 export const NUMBERED_CRITERIA =
   'Write the acceptance criteria as a numbered list, one verifiable criterion per item, each starting with a short name and a dash (`4. Race — two supervisors …`).';
@@ -62,11 +85,14 @@ export function buildProtocol(input: ProtocolInput): Protocol {
       setup: [],
       finish: [
         'Write the spec: rewrite the task intent into a spec precise enough to implement directly — implementation follows this stage with no separate plan (preserve any source-reference lines, e.g. an ADO work-item link, at the top) — and objectively verifiable acceptance criteria.',
+        PROPORTIONATE_SPEC,
+        ...(input.existingCriteria ? [KEEP_EXISTING_CRITERIA] : []),
         NUMBERED_CRITERIA,
         NO_HARD_WRAP,
         'Do NOT touch the repository — no branch, no worktree, no code changes.',
         'Call submit_result with { summary, claimAt: the claimedAt value from this claim, spec, acceptanceCriteria }.',
       ],
+      blocked: BLOCKED_PROTOCOL,
     };
   }
   if (input.stage === 'plan') {
@@ -81,26 +107,31 @@ export function buildProtocol(input: ProtocolInput): Protocol {
         'Do NOT create a branch or worktree, and make no commits.',
         'Call submit_result with { summary, claimAt: the claimedAt value from this claim, plan }.',
       ],
+      blocked: BLOCKED_PROTOCOL,
     };
   }
   const { stage, repoPath, key, branch, branchCreated } = input;
   const worktree = `${fwd(repoPath)}/.worktrees/${key}`;
   const wt = `"${worktree}"`; // quoted in commands so paths with spaces survive
   const setup: string[] = [];
+  // The default branch a new task branch starts from, when one was resolved (fetch first so
+  // origin/<default> is current); without it the branch starts from current HEAD — never block.
+  const base = input.base && SAFE_REF.test(input.base.ref) ? input.base : undefined;
+  if (base?.fetch) setup.push('git fetch origin');
   if (branchCreated) {
-    // First claim: branch from the latest default branch when one was resolved (fetch first so
-    // origin/<default> is current), else from current HEAD (legacy fallback — never block).
-    const base = input.base && SAFE_REF.test(input.base.ref) ? input.base : undefined;
-    if (base?.fetch) setup.push('git fetch origin');
     setup.push(base ? `git worktree add ${wt} -b ${branch} ${base.ref}` : `git worktree add ${wt} -b ${branch}`);
   } else {
     // Reuse the branch a prior claim named — normally it already exists (its PR is open), so
-    // adding a worktree on it updates the same PR. But the branch name is persisted at claim
-    // time, BEFORE the agent runs `git worktree add -b`; if that first claim died in between,
-    // the ref was never created. Fall back to creating it so a reclaim recovers instead of
-    // stranding on `fatal: invalid reference`. The reuse attempt comes first so a real reclaim
-    // keeps its existing commits untouched (re-creating would discard the open PR's work).
-    setup.push(`git worktree add ${wt} ${branch} || git worktree add ${wt} -b ${branch}`);
+    // adding a worktree on it updates the same PR. The reuse attempt comes first so a real reclaim
+    // keeps its existing commits untouched (re-creating would discard the open PR's work). Its
+    // local copy may be gone while origin still has it (a cancelled task's checkout is removed):
+    // after the fetch above, git restores it from origin/<branch> in that same first command.
+    // And it may exist nowhere: the name is persisted at claim time, BEFORE the agent runs
+    // `git worktree add -b`, so a first claim that died in between never created it, and a
+    // cancelled task's unpushed branch was deleted. Fall back to creating it — from the default
+    // branch like a first claim, not from whatever the main checkout has checked out — so a
+    // reclaim recovers instead of stranding on `fatal: invalid reference`.
+    setup.push(`git worktree add ${wt} ${branch} || git worktree add ${wt} -b ${branch}${base ? ` ${base.ref}` : ''}`);
   }
   // Verify-before-handoff runs inside the worktree, so it must come BEFORE the worktree is removed.
   // Without a workspace command, discover the CI checks instead of omitting gates such as Prettier.
@@ -156,5 +187,6 @@ export function buildProtocol(input: ProtocolInput): Protocol {
       input.managedGit ? 'Return to the repository root, then call task_git with { action: "cleanup" } to remove the published task worktree.' : `git worktree remove ${wt} && git worktree prune`,
       `Call submit_result with ${submitWith.slice(0, -1).join(', ')} and ${submitWith.at(-1)!}. Do not open a pull request: the board opens it after the implementation review is approved.`,
     ],
+    blocked: BLOCKED_PROTOCOL,
   };
 }

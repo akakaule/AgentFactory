@@ -23,17 +23,29 @@ mountStatic(app);
 
 // Unattended-loop notifier: when AF_NOTIFY_WEBHOOKS is set, alert on "needs a human" events.
 const notifyCfg = notifierConfigFromEnv(process.env);
-if (notifyCfg) {
-  new Notifier(notifyCfg, { core, fetch: (url, init) => fetch(url, init) }).start();
-}
+const notifier = notifyCfg ? new Notifier(notifyCfg, { core, fetch: (url, init) => fetch(url, init) }) : null;
+notifier?.start();
 
 // Git-credential monitor: probes each workspace's PAT so a rejected one raises the board banner and
 // holds that workspace's implementation work (AF_CREDENTIAL_CHECK_MIN, default 15; 0 = off).
 const credentialIntervalMs = credentialCheckIntervalMs(process.env);
-new CredentialMonitor(core, { intervalMs: credentialIntervalMs }).start();
+const credentialMonitor = new CredentialMonitor(core, { intervalMs: credentialIntervalMs });
+credentialMonitor.start();
 
-serve({ fetch: app.fetch, port }, (info) => {
+const server = serve({ fetch: app.fetch, port }, (info) => {
   console.log(`[agentfactory-web] http://localhost:${info.port}  (db: ${dbPath}, auth: ${authMode})`);
   console.log(`[agentfactory-web] credential monitor ${credentialIntervalMs > 0 ? `on — every ${credentialIntervalMs / 60_000} min` : 'off'}`);
   if (notifyCfg) console.log(`[agentfactory-web] notifier on — ${notifyCfg.webhooks.length} webhook(s), events: ${[...notifyCfg.events].join(', ')}`);
 });
+
+let stopping = false;
+const shutdown = (): void => {
+  if (stopping) return;
+  stopping = true;
+  notifier?.stop();
+  credentialMonitor.stop();
+  server.close();
+  process.exit(0);
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

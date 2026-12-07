@@ -1,5 +1,6 @@
 import type { DB } from '../db.js';
-import type { Task, TaskDetail, Status, Stage, TaskKind, UpdateTaskInput, AiReviewSummary, FailureSummary, IntakeQueueGate, IntakeSummary, Activity, FailureTriageFeedback, FailureTriageSummary, SubmissionSummary } from '../types.js';
+import type { Task, TaskDetail, Status, Stage, TaskKind, UpdateTaskInput, AiReviewSummary, FailureSummary, IntakeQueueGate, IntakeSummary, Activity, FailureTriageFeedback, FailureTriageSummary, SubmissionSummary, BlockSummary } from '../types.js';
+import { parseBlockNote } from '../decision.js';
 import { RECENT_ACTIVITY_LIMIT } from '../types.js';
 import { recentActivity, activitySteps, criteriaClaimsFor, verifyReportsFor, latestAiReviewComments, latestFailureNotePairs, latestResultIds, latestRestartMarkerIds, intakeMarkerActivities, intakeMarkerActivitiesByTaskIds, failureTriageFeedbackActivities, type FailureNoteRow } from './activity.js';
 import { linksFor } from './links.js';
@@ -8,14 +9,14 @@ import { attachmentsMeta } from './attachments.js';
 import { visualizationMetaFor } from './visualizations.js';
 import { verificationsFor } from './verifications.js';
 import { verificationEvidence } from '../verificationEvidence.js';
-import { latestSubmissionFor, reviewBinding, toSubmissionSummary, type DocContent } from './submissions.js';
+import { latestSubmissionFor, latestSubmissionsByTaskIds, submissionsByIds, reviewBindingFromRows, toSubmissionSummary, type DocContent, type SubmissionRow } from './submissions.js';
 import { deriveTaskMetrics } from '../metrics.js';
 import { parseAiReviewComment, summarizeAiReview } from '../aiReview.js';
 import { buildReviewBrief } from '../reviewBrief.js';
 import { parseFailureComment, summarizeFailure, type ParsedFailure } from '../failure.js';
 import { classifyFailureNote, parseFailureTriageFeedbackComment, summarizeFailureTriage } from '../failureTriage.js';
 import { deliveryByTaskIds } from './delivery.js';
-import { tokenAggregateFor, tokenBreakdownFor, costByTaskIds, costByModelFor } from './metrics.js';
+import { tokenAggregateFor, tokenBreakdownFor, costByTaskIds, costByModelFor, costByRoleFor } from './metrics.js';
 import { failingCredentialWorkspaces } from '../credentialHealth.js';
 import { nowIso } from '../time.js';
 import { dependenciesFor, dependentsFor } from './taskDependencies.js';
@@ -114,8 +115,8 @@ function latestQueuedByTaskIds(db: DB, ids: number[]): Map<number, { at: string;
 }
 
 /**
- * Intake pending hold — the pending branch of the intake spec's Stage 4 (§9), without the verdict
- * gate: queued implementation work in an intake-enabled workspace waits for an assessment of its
+ * Intake pending hold, without the verdict gate: queued implementation work in an
+ * intake-enabled workspace waits for an assessment of its
  * CURRENT revision (so a spec written by the description stage is assessed before anyone builds
  * it), for at most `maxHoldMinutes` after it was queued, then fails open. A current or unavailable
  * assessment releases it; the verdict itself stays advisory. A send-back or bounce re-queue keeps
@@ -224,7 +225,7 @@ export function feedbackFromActivity(a: Activity): FailureTriageFeedback | null 
 }
 
 /**
- * Failure triage per task (spec §7): only for tasks with a current failure that are neither
+ * Failure triage per task: only for tasks with a current failure that are neither
  * archived nor finished (done or cancelled). Two batched reads beyond the failure selection — the feedback markers — and
  * the rules run in-process.
  */
@@ -255,25 +256,44 @@ function failureAndTriage(db: DB, rows: TaskRow[]): { failures: Map<number, Fail
  * and whether a result supersedes it (pending). Malformed marker comments are skipped —
  * they degrade to plain comments and carry no chip.
  */
-function aiReviewByTaskIds(db: DB, ids: number[]): Map<number, AiReviewSummary> {
+function aiReviewByTaskIds(
+  db: DB,
+  rows: ReadonlyArray<DocContent & { id: number; stage: Stage; status: Status }>,
+  preloadedLatest?: Map<string, SubmissionRow>,
+): Map<number, AiReviewSummary> {
   const out = new Map<number, AiReviewSummary>();
-  if (ids.length === 0) return out;
-  const comments = latestAiReviewComments(db, ids);
+  if (rows.length === 0) return out;
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const comments = latestAiReviewComments(db, rows.map((r) => r.id));
   if (comments.size === 0) return out;
-  const results = latestResultIds(db, [...comments.keys()]);
+  const reviewedIds = [...comments.keys()];
+  const results = latestResultIds(db, reviewedIds);
+  const parsedEntries: Array<{ taskId: number; reviewId: number; parsed: NonNullable<ReturnType<typeof parseAiReviewComment>> }> = [];
+  const referencedSubIds: number[] = [];
   for (const [taskId, { id: reviewId, body }] of comments) {
     const parsed = parseAiReviewComment(body);
     if (!parsed) continue;
+    parsedEntries.push({ taskId, reviewId, parsed });
+    if (parsed.revision) referencedSubIds.push(parsed.revision.submissionId);
+  }
+  if (parsedEntries.length === 0) return out;
+  const subsById = submissionsByIds(db, referencedSubIds);
+  const latestByTaskStage = preloadedLatest ?? latestSubmissionsByTaskIds(db, parsedEntries.map((e) => e.taskId));
+  for (const { taskId, reviewId, parsed } of parsedEntries) {
+    const task = byId.get(taskId);
+    if (!task) continue;
     const resultId = results.get(taskId);
     const superseded = resultId !== undefined && resultId > reviewId;
-    const task = reviewedTaskFor(db, taskId);
-    const binding = parsed.revision ? reviewBinding(db, { ...task, id: taskId }, parsed.revision) : 'legacy';
+    const latestForStage = latestByTaskStage.get(`${taskId}:${task.stage}`);
+    const binding = parsed.revision
+      ? reviewBindingFromRows(task, parsed.revision, subsById.get(parsed.revision.submissionId), latestForStage)
+      : 'legacy';
     let summary = summarizeAiReview(parsed, superseded, binding);
     // An unbound green review cannot prove a tracked submission (it may predate a push the board
     // observes only later), so it reads pending until the reviewer posts a bound one. Unbound
     // findings keep their verdict — they still gate approval. A done task keeps its recorded
     // verdict, and tasks with no tracked submission keep the historical legacy reading.
-    if (summary?.verdict === 'clean' && binding === 'legacy' && task.status !== 'done' && latestSubmissionFor(db, taskId, task.stage) !== undefined)
+    if (summary?.verdict === 'clean' && binding === 'legacy' && task.status !== 'done' && latestForStage !== undefined)
       summary = summarizeAiReview(parsed, true, binding);
     if (summary) out.set(taskId, summary);
   }
@@ -292,13 +312,14 @@ export function submissionFor(db: DB, r: TaskRow): SubmissionSummary | null {
 
 /** Latest ai-review verdict for one task (or null). Used by the approve path. */
 export function aiReviewFor(db: DB, taskId: number): AiReviewSummary | null {
-  return aiReviewByTaskIds(db, [taskId]).get(taskId) ?? null;
+  const task = reviewedTaskFor(db, taskId);
+  return task ? (aiReviewByTaskIds(db, [{ ...task, id: taskId }]).get(taskId) ?? null) : null;
 }
 
 export function toDetail(db: DB, r: TaskRow): TaskDetail {
   const viz = visualizationMetaFor(db, r.id);
   const { failures, triage } = failureAndTriage(db, [r]);
-  const aiReview = aiReviewByTaskIds(db, [r.id]).get(r.id) ?? null;
+  const aiReview = aiReviewByTaskIds(db, [r]).get(r.id) ?? null;
   const intake = intakeForTask(db, r);
   const delivery = deliveryByTaskIds(db, [r.id]).get(r.id) ?? null;
   const submission = submissionFor(db, r);
@@ -310,6 +331,7 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
     failureTriage: triage.get(r.id) ?? null,
     delivery,
     intake,
+    block: blockByRows(db, [r]).get(r.id) ?? null,
     queueGate: queueGateFor(r, intake, storedIntakeSettings(db)),
     intakeHold: intakeHoldsByRows(db, [r], new Map([[r.id, intake]]), nowIso()).get(r.id) ?? null,
     hasVisualization: viz !== null,
@@ -337,6 +359,7 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
       ...tokenAggregateFor(db, r.id),
       tokenBreakdown: tokenBreakdownFor(db, r.id),
       costByModel: costByModelFor(db, r.id),
+      costByRole: costByRoleFor(db, r.id),
     },
   };
 }
@@ -401,37 +424,63 @@ export function setArchived(db: DB, id: number, archivedAt: string | null, ts: s
   // bumping updated_at moves getVersion(), so SSE-driven clients refetch on (un)archive
   db.prepare('UPDATE task SET archived_at = ?, updated_at = ? WHERE id = ?').run(archivedAt, ts, id);
 }
-export function listRows(db: DB, opts: { status?: Status | undefined; workspaceId?: number | undefined; archived?: boolean | undefined } = {}): Task[] {
+export function listRows(db: DB, opts: { status?: Status | undefined; workspaceId?: number | undefined; archived?: boolean | undefined; deliverySince?: string | undefined; doneSince?: string | undefined } = {}): Task[] {
   // archived rows are opt-in: every default listing (board, queue, MCP list_tasks) hides them
   const where: string[] = [opts.archived ? 'task.archived_at IS NOT NULL' : 'task.archived_at IS NULL'];
   const vals: (string | number)[] = [];
   if (opts.status) { where.push('task.status = ?'); vals.push(opts.status); }
+  // the watcher's candidates (see listTasks): delivering, or a delivery row on a task it can still act on
+  if (opts.deliverySince !== undefined) {
+    where.push(`(task.status = 'delivering' OR EXISTS (SELECT 1 FROM task_delivery d WHERE d.task_id = task.id AND (
+      task.status IN ('queued', 'in_progress', 'blocked', 'in_review')
+      OR (task.status = 'done' AND d.pr_state = 'merged' AND (d.checks_state = 'pending' OR d.state_changed_at >= ?)))))`);
+    vals.push(opts.deliverySince);
+  }
+  if (opts.doneSince !== undefined) {
+    where.push(`(task.status != 'done' OR task.updated_at >= ? OR EXISTS (SELECT 1 FROM attention_occurrence a WHERE a.task_key = task.key AND a.resolved_at IS NULL))`);
+    vals.push(opts.doneSince);
+  }
   if (opts.workspaceId !== undefined) { where.push('task.workspace_id = ?'); vals.push(opts.workspaceId); }
   const sql = `${SELECT_TASK}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY task.seq ASC`;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = (db.prepare(sql).all as (...a: any[]) => unknown)(...vals) as TaskRow[];
   const ids = rows.map((r) => r.id);
-  const reviews = aiReviewByTaskIds(db, ids);
+  const latestSubmissions = latestSubmissionsByTaskIds(db, ids);
+  const reviews = aiReviewByTaskIds(db, rows, latestSubmissions);
   const { failures, triage } = failureAndTriage(db, rows);
   const deliveries = deliveryByTaskIds(db, ids);
   const intakes = intakeByTaskIds(db, rows);
   const holds = intakeHoldsByRows(db, rows, intakes, nowIso());
   const intakeSettings = storedIntakeSettings(db);
   const costs = costByTaskIds(db, ids);
+  const blocks = blockByRows(db, rows);
   const failingCredentials = failingCredentialWorkspaces(db);
   // the brief (every issue with full evidence) is built for the cards that show it: tasks in review
-  return rows.map((r) => ({ ...toTask(r), aiReview: reviews.get(r.id) ?? null,
-    reviewBrief: r.status === 'in_review' ? buildReviewBrief(reviews.get(r.id) ?? null, r.acceptance_criteria, r.stage) : null, failure: failures.get(r.id) ?? null, failureTriage: triage.get(r.id) ?? null, delivery: deliveries.get(r.id) ?? null, intake: intakes.get(r.id) ?? null, intakeHold: holds.get(r.id) ?? null,
-    queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
-    submission: r.status === 'in_review' ? submissionRef(db, r) : null, costUsd: costs.get(r.id) ?? null,
-    credentialHold: r.status === 'queued' && r.stage === 'implementation' && failingCredentials.has(r.workspace_name) }));
+  return rows.map((r) => {
+    const latestSub = r.status === 'in_review' ? latestSubmissions.get(`${r.id}:${r.stage}`) : undefined;
+    return { ...toTask(r), aiReview: reviews.get(r.id) ?? null,
+      reviewBrief: r.status === 'in_review' ? buildReviewBrief(reviews.get(r.id) ?? null, r.acceptance_criteria, r.stage) : null, failure: failures.get(r.id) ?? null, failureTriage: triage.get(r.id) ?? null, delivery: deliveries.get(r.id) ?? null, intake: intakes.get(r.id) ?? null, intakeHold: holds.get(r.id) ?? null, block: blocks.get(r.id) ?? null,
+      queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
+      submission: latestSub ? { id: latestSub.id, headSha: latestSub.head_sha } : null, costUsd: costs.get(r.id) ?? null,
+      credentialHold: r.status === 'queued' && r.stage === 'implementation' && failingCredentials.has(r.workspace_name) };
+  });
 }
 
-/** The current submission's identity for a list row (see Task.submission). */
-function submissionRef(db: DB, r: TaskRow): { id: number; headSha: string | null } | null {
-  const s = latestSubmissionFor(db, r.id, r.stage);
-  return s ? { id: s.id, headSha: s.head_sha } : null;
+/** Block reason + decision per blocked task, from its latest move to blocked (see Task.block). */
+export function blockByRows(db: DB, rows: TaskRow[]): Map<number, BlockSummary> {
+  const out = new Map<number, BlockSummary>();
+  const ids = rows.filter((r) => r.status === 'blocked').map((r) => r.id);
+  if (!ids.length) return out;
+  const found = db.prepare(
+    `SELECT a.task_id AS taskId, a.body AS body, a.created_at AS at FROM activity a
+     JOIN (SELECT task_id, MAX(id) AS mid FROM activity
+           WHERE type = 'status_change' AND to_status = 'blocked' AND task_id IN (${ids.map(() => '?').join(',')})
+           GROUP BY task_id) l ON l.mid = a.id`,
+  ).all(...ids) as unknown as Array<{ taskId: number; body: string; at: string }>;
+  for (const f of found) out.set(f.taskId, { ...parseBlockNote(f.body), at: f.at });
+  return out;
 }
+
 /** The in_progress task a worker label already holds (oldest first), if any — the claim
  *  reconciliation read: a retried claim (lost HTTP response) returns the held task instead of
  *  claiming a second one. */

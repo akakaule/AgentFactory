@@ -26,6 +26,9 @@ export interface AdoSyncContext {
   /** The identity claimed items are assigned to (settings.assignTo, else the PAT owner). */
   assignee: string;
   log: (msg: string) => void;
+  /** Per-workspace cache of already-settled closed tasks (`task.key -> "${updatedAt}\0${closeState}"`)
+   *  so syncOutbound does not re-query every historical done task on every tick. */
+  syncedDone?: Map<string, string> | undefined;
 }
 
 const AUTH_STATUSES = new Set([203, 401, 403]);
@@ -141,31 +144,49 @@ export async function syncOutbound(ctx: AdoSyncContext): Promise<void> {
     });
   }
 
+  const doneSig = (t: Task, target: string) => `${t.updatedAt}\0${target}`;
+
   for (const rule of rules) {
     const byId = new Map<number, Task>();
     for (const t of await ctx.core.listTasks({ workspace, status: rule.status })) {
       if (rule.implementationOnly && t.stage !== 'implementation') continue;
+      if (rule.status === 'done' && ctx.syncedDone?.get(t.key) === doneSig(t, rule.target)) continue;
       const id = adoIdFromTitle(t.title);
       if (id !== null) byId.set(id, t);
     }
     if (byId.size === 0) continue;
     const items = await api.batch(project, [...byId.keys()], ['System.State']);
+    const seenIds = new Set<number>();
     for (const wi of items) {
       const id = Number(wi.id);
+      seenIds.add(id);
       const task = byId.get(id)!;
       const state = str(wi.fields['System.State']);
-      if (state === rule.target) continue; // already written — the idempotency guard
-      if (!rule.allowedFrom.includes(state)) continue; // moved by hand — not ours to touch
+      if (state === rule.target) {
+        if (rule.status === 'done') ctx.syncedDone?.set(task.key, doneSig(task, rule.target));
+        continue; // already written — the idempotency guard
+      }
+      if (!rule.allowedFrom.includes(state)) {
+        if (rule.status === 'done') ctx.syncedDone?.set(task.key, doneSig(task, rule.target));
+        continue; // moved by hand — not ours to touch
+      }
       const ops: JsonPatchOp[] = [
         { op: 'add', path: '/fields/System.State', value: rule.target },
         { op: 'add', path: '/fields/System.History', value: rule.comment(task) },
       ];
       try {
         await api.patch(project, id, ops); // no rev test: last-writer-wins on the write-back
+        if (rule.status === 'done') ctx.syncedDone?.set(task.key, doneSig(task, rule.target));
         log(`AB#${id}: → '${rule.target}' (${task.key} is ${rule.status})`);
       } catch (err) {
         if (isFatal(err)) throw err;
         log(`AB#${id}: write-back failed (${message(err)}) — will retry next poll`);
+      }
+    }
+    // Work items omitted by a successful batch (deleted/inaccessible in ADO) need not be re-queried every tick.
+    if (rule.status === 'done' && ctx.syncedDone) {
+      for (const [id, task] of byId) {
+        if (!seenIds.has(id)) ctx.syncedDone.set(task.key, doneSig(task, rule.target));
       }
     }
   }

@@ -38,6 +38,7 @@ vi.mock('../../client/src/api.js', () => ({
     listWorkspaces: vi.fn(),
     createWorkspace: vi.fn().mockResolvedValue({}),
     getAgentModels: vi.fn().mockResolvedValue({ settings: { global: {}, workspaces: {} }, defaults: {}, catalog: [] }),
+    getDisplayCurrency: vi.fn().mockResolvedValue({ currency: 'USD', usdToDkk: null }),
     getAnalytics: vi.fn().mockResolvedValue({ tasks: [], stranded: [] }),
     getSpend: vi.fn().mockResolvedValue({ month: '2026-10', dataUpTo: null, rows: [] }),
     getCredentialHealth: vi.fn().mockResolvedValue([]),
@@ -133,6 +134,23 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByText('New Task')).not.toBeInTheDocument();
+  });
+
+  it('gives the New task modal dialog semantics and closes it on Escape or backdrop click', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'New task' }));
+    const dialog = screen.getByRole('dialog', { name: 'New task' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'New task' }));
+    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    await user.click(container.querySelector('.af-overlay')!);
+    expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
   });
 
   it('switches to board view when Board button is clicked', async () => {

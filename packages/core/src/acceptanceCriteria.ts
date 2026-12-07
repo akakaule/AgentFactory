@@ -1,12 +1,17 @@
 /**
  * Acceptance criteria as numbered items — the one parser the reviewer prompt, the worker protocol
- * and the board UI all take criterion ids from, so an id can never drift between them
- * (docs/spec/2026-10-21-review-decision-panel-design.md §4.1). Ids are positional (AC1…ACn in
+ * and the board UI all take criterion ids from, so an id can never drift between them.
+ * Ids are positional (AC1…ACn in
  * order of appearance), whatever numbers the author typed.
  */
 /** What a task created at the spec stage carries until that stage writes real criteria. A task whose
  *  spec stage was skipped still has it at implementation, where the worker submits the criteria. */
 export const PLACEHOLDER_ACCEPTANCE_CRITERIA = 'To be defined by the description stage.';
+
+/** The most criteria a spec writer should produce: each one is a review checkpoint, and long lists
+ *  make the implementation slower and the review stricter than most tasks warrant. Guidance in the
+ *  spec-stage prompts, not a validation rule — an author's own longer list is kept as written. */
+export const MAX_SPEC_CRITERIA = 8;
 
 export interface AcceptanceCriterion { id: string; name: string | null; text: string }
 export interface ParsedCriteria { items: AcceptanceCriterion[]; general: string | null }

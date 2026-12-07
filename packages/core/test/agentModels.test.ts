@@ -82,7 +82,9 @@ describe('agent model settings: storage + validation', () => {
 
   it('the catalogue lists both engines for the dropdowns', () => {
     expect(MODEL_CATALOG.filter((m) => m.engine === 'claude').map((m) => m.id)).toContain('claude-opus-5-5');
+    expect(MODEL_CATALOG.filter((m) => m.engine === 'claude').map((m) => m.id)).toContain('claude-fable-5-2');
     expect(MODEL_CATALOG.filter((m) => m.engine === 'codex').map((m) => m.id)).toContain('gpt-6.1-sol');
+    expect(MODEL_CATALOG.filter((m) => m.engine === 'antigravity').map((m) => m.id)).toEqual(['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen']);
   });
 });
 
@@ -128,6 +130,9 @@ describe('agent model settings: CLI flags', () => {
     expect(modelProfileArgs({ engine: 'codex', model: 'gpt-6.1-sol', effort: 'high' })).toEqual(['-m', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="high"']);
     expect(modelProfileArgs({ engine: 'claude' })).toEqual([]);
     expect(modelProfileArgs({ engine: 'codex', effort: 'low' })).toEqual(['-c', 'model_reasoning_effort="low"']);
+    // Antigravity args are read by the ACP runner config builder, never passed to a shell
+    expect(modelProfileArgs({ engine: 'antigravity', model: 'gemini-4-neon', effort: 'xhigh' })).toEqual(['--model', 'gemini-4-neon', '--effort', 'xhigh']);
+    expect(modelProfileArgs({ engine: 'antigravity' })).toEqual([]);
   });
 
   it('parses a file profile back out of args — last value wins, the rest is extra', () => {
@@ -139,6 +144,8 @@ describe('agent model settings: CLI flags', () => {
     expect(profileFromArgs('codex', [], ['-c', 'model_reasoning_effort=low', '-c', 'other=1']))
       .toEqual({ engine: 'codex', effort: 'low', extraArgs: ['-c', 'other=1'] });
     expect(profileFromArgs('codex', [], [])).toEqual({ engine: 'codex' });
+    expect(profileFromArgs('antigravity', ['--model', 'gemini-4-carbon'], ['--model=gemini-4-neon', '--effort', 'high', '--extra']))
+      .toEqual({ engine: 'antigravity', model: 'gemini-4-neon', effort: 'high', extraArgs: ['--extra'] });
   });
 });
 

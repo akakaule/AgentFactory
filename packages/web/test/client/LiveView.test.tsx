@@ -37,6 +37,19 @@ describe('LiveView', () => {
     expect(screen.getByText(/running build/)).toBeInTheDocument();
   });
 
+  it('shows the host each agent runs on, and no host badge when it was not reported', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([agent({ host: 'agentvm01' }), agent({ key: 'AF-13', title: 'Other', host: null })]);
+
+    render(<LiveView onOpen={vi.fn()} />);
+
+    expect(await screen.findByText('Other')).toBeInTheDocument();
+    const badge = screen.getByText('agentvm01');
+    expect(badge).toHaveClass('af-hostbadge');
+    expect(badge.getAttribute('title')).toBe('Runs on agentvm01');
+    expect(document.querySelectorAll('.af-hostbadge')).toHaveLength(1);
+  });
+
   it('shows an empty state when nothing is running', async () => {
     const mocked = await getApiMock();
     mocked.listAgents.mockResolvedValue([]);
@@ -70,5 +83,21 @@ describe('LiveView', () => {
 
     await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
     expect(mocked.setStatus).toHaveBeenCalledWith('AF-12', 'queued');
+  });
+
+  it('preserves steering note text and shows an inline error when addComment rejects', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([agent()]);
+    mocked.addComment.mockRejectedValueOnce(new Error('Network down'));
+    const user = userEvent.setup();
+
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Note' }));
+    const box = screen.getByPlaceholderText(/Note for the next agent/) as HTMLTextAreaElement;
+    await user.type(box, 'keep this draft');
+    await user.click(screen.getByRole('button', { name: 'Send note' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network down');
+    expect(box.value).toBe('keep this draft');
   });
 });

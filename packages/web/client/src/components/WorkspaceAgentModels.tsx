@@ -1,6 +1,6 @@
 import type { AgentModelsView, ModelProfile, ReportedProfile, WorkspaceModelLayer } from '../types.js';
 import {
-  MAX_REVIEWERS, ROLE_LABEL, describeProfile, fileDefault, getRole, modelIdError, otherEngine, reviewerListError, toProfile, withRole,
+  MAX_REVIEWERS, ROLE_LABEL, describeProfile, fileDefault, getRole, modelIdError, nextEngine, reviewerListError, toProfile, withRole,
   type ProfileRole,
 } from '../agentModelMeta.js';
 import { ModelProfileEditor } from './ModelProfileEditor.js';
@@ -97,7 +97,7 @@ export function WorkspaceAgentModels({ view, draft, onChange }: {
           {reviewers && (
             <div>
               <button type="button" className="af-mini" disabled={reviewers.length >= MAX_REVIEWERS}
-                onClick={() => setReviewers([...reviewers, { engine: otherEngine(reviewers.at(-1)?.engine ?? 'claude') }])}>
+                onClick={() => setReviewers([...reviewers, { engine: nextEngine(reviewers.at(-1)?.engine ?? 'claude') }])}>
                 + Add reviewer
               </button>
             </div>

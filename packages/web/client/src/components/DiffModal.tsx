@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
 import type { ParsedDiff } from '../diff.js';
 import { DiffView } from './DiffView.js';
+import { Modal } from './Modal.js';
 import { I } from '../icons.js';
 
 interface Props {
@@ -11,31 +11,17 @@ interface Props {
 }
 
 export function DiffModal({ branch, baseRef, parsed, onClose }: Props) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   return (
-    <div className="af-overlay" onClick={onClose}>
-      <div
-        className="af-modal af-diffmodal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Changes on ${branch}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="af-diffmodal-head">
-          {I.branch({})}
-          <span className="ref">{branch}</span>
-          <span className="vs">vs {baseRef}</span>
-          <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
-        </div>
-        <div className="af-diffmodal-body">
-          <DiffView parsed={parsed} />
-        </div>
+    <Modal className="af-diffmodal" ariaLabel={`Changes on ${branch}`} onClose={onClose}>
+      <div className="af-diffmodal-head">
+        {I.branch({})}
+        <span className="ref">{branch}</span>
+        <span className="vs">vs {baseRef}</span>
+        <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
       </div>
-    </div>
+      <div className="af-diffmodal-body">
+        <DiffView parsed={parsed} />
+      </div>
+    </Modal>
   );
 }

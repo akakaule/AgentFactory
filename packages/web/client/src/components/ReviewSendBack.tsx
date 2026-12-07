@@ -11,7 +11,7 @@ interface Props {
   onClose: () => void;
 }
 
-/** "Request changes": exactly what the agent will get, what is left out and why, and a note (spec §6.7). */
+/** "Request changes": exactly what the agent will get, what is left out and why, and a note. */
 export function ReviewSendBack({ brief, decisions, onSend, onClose }: Props) {
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);

@@ -3,24 +3,28 @@ import { useTelemetry } from '../useTelemetry.js';
 import { fmtTokens } from '../liveFormat.js';
 import { shortTime } from '../time.js';
 import { I } from '../icons.js';
-import type { TelemetryEvent } from '../types.js';
+import type { DisplayCurrency, TelemetryEvent } from '../types.js';
+import { convertCost, formatAmount, useDisplayCurrency } from '../currency.js';
 
 const AGENT_META: Record<TelemetryEvent['agent'], { label: string; cls: string }> = {
   'claude-code': { label: 'Claude', cls: 'claude' },
   codex: { label: 'Codex', cls: 'codex' },
 };
 
-function fmtCost(n: number | null): string {
+/** Small per-event costs keep 4 decimals (in display units), so they don't all read 0.00. */
+function fmtCost(n: number | null, cur: DisplayCurrency): string {
   if (n == null) return '–';
-  return '$' + (n < 1 ? n.toFixed(4) : n.toFixed(2));
+  const v = convertCost(n, cur);
+  return formatAmount(v, cur, { decimals: v < 1 ? 4 : 2 });
 }
 
 /** Live feed of OTel token events as Claude/Codex submit them to POST /v1/logs. */
 export function TelemetryView({ onOpen }: { onOpen: (key: string) => void }) {
+  const cur = useDisplayCurrency();
   const events = useTelemetry();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    const id = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(id);
   }, []);
   const nowDate = new Date(now);
@@ -66,7 +70,7 @@ export function TelemetryView({ onOpen }: { onOpen: (key: string) => void }) {
           <div className="af-tel-stat"><div className="v mono">{fmtTokens(sum.tin)}</div><div className="l">Tokens in</div></div>
           <div className="af-tel-stat"><div className="v mono">{fmtTokens(sum.tcached)}</div><div className="l">Cached</div></div>
           <div className="af-tel-stat"><div className="v mono">{fmtTokens(sum.tout)}</div><div className="l">Tokens out</div></div>
-          <div className="af-tel-stat"><div className="v mono">{sum.hasCost ? fmtCost(sum.cost) : '–'}</div><div className="l">Cost</div></div>
+          <div className="af-tel-stat"><div className="v mono">{sum.hasCost ? fmtCost(sum.cost, cur) : '–'}</div><div className="l">Cost</div></div>
           <div className="af-tel-chips">
             {(['claude-code', 'codex'] as const).filter((a) => sum.byAgent[a] > 0).map((a) => (
               <span key={a} className={'af-tel-agent ' + AGENT_META[a].cls}><span className="d"></span>{AGENT_META[a].label} · {sum.byAgent[a]}</span>
@@ -78,35 +82,37 @@ export function TelemetryView({ onOpen }: { onOpen: (key: string) => void }) {
         </div>
 
         <div className="an-panel span">
-          <table className="an-table af-tel-table">
-            <thead>
-              <tr>
-                <th>Time</th><th>Task</th><th>Workspace</th><th>Worker</th><th>Agent</th><th>Model</th>
-                <th className="r">In</th><th className="r">Cached</th><th className="r">Out</th><th className="r">Cost</th>
-              </tr>
-            </thead>
-            <tbody>
-              {events.map((e) => {
-                const ag = AGENT_META[e.agent];
-                return (
-                  <tr key={e.seq}>
-                    <td className="dim" title={e.at}>{shortTime(e.at, nowDate)}</td>
-                    <td>{e.taskKey
-                      ? <button className="af-tel-key mono" onClick={() => onOpen(e.taskKey!)}>{e.taskKey}</button>
-                      : <span className="dim" title="arrived without a task key">unattributed</span>}</td>
-                    <td>{e.workspace ? <span className="af-wsbadge">{e.workspace}</span> : <span className="dim">–</span>}</td>
-                    <td className="mono dim">{e.worker ?? '–'}</td>
-                    <td><span className={'af-tel-agent ' + ag.cls}><span className="d"></span>{ag.label}</span></td>
-                    <td className="mono dim">{e.model ?? '–'}</td>
-                    <td className="r mono">{fmtTokens(e.tokensIn)}</td>
-                    <td className="r mono dim" title="cache-hit tokens, included in In">{e.tokensCached == null ? '–' : fmtTokens(e.tokensCached)}</td>
-                    <td className="r mono">{fmtTokens(e.tokensOut)}</td>
-                    <td className="r mono">{fmtCost(e.costUsd)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="an-tablewrap">
+            <table className="an-table af-tel-table">
+              <thead>
+                <tr>
+                  <th>Time</th><th>Task</th><th>Workspace</th><th>Worker</th><th>Agent</th><th>Model</th>
+                  <th className="r">In</th><th className="r">Cached</th><th className="r">Out</th><th className="r">Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {events.map((e) => {
+                  const ag = AGENT_META[e.agent];
+                  return (
+                    <tr key={e.seq}>
+                      <td className="dim" title={e.at}>{shortTime(e.at, nowDate)}</td>
+                      <td>{e.taskKey
+                        ? <button className="af-tel-key mono" onClick={() => onOpen(e.taskKey!)}>{e.taskKey}</button>
+                        : <span className="dim" title="arrived without a task key">unattributed</span>}</td>
+                      <td>{e.workspace ? <span className="af-wsbadge">{e.workspace}</span> : <span className="dim">–</span>}</td>
+                      <td className="mono dim">{e.worker ?? '–'}</td>
+                      <td><span className={'af-tel-agent ' + ag.cls}><span className="d"></span>{ag.label}</span></td>
+                      <td className="mono dim">{e.model ?? '–'}</td>
+                      <td className="r mono">{fmtTokens(e.tokensIn)}</td>
+                      <td className="r mono dim" title="cache-hit tokens, included in In">{e.tokensCached == null ? '–' : fmtTokens(e.tokensCached)}</td>
+                      <td className="r mono">{fmtTokens(e.tokensOut)}</td>
+                      <td className="r mono">{fmtCost(e.costUsd, cur)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>

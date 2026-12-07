@@ -1,11 +1,11 @@
-import { intakeRevision, type Core, type IntakeAssessmentV1, type Task, type TaskDetail, type TaskIntakeState } from '@agentfactory/core';
+import { intakeRevision, resolveHost, type Core, type IntakeAssessmentV1, type Task, type TaskDetail, type TaskIntakeState } from '@agentfactory/core';
 import type { IntakeConfig } from './config.js';
 import { IntakeProviderError, type TaskIntakeDecisionProvider } from './provider.js';
 
 type Awaitable<T> = T | Promise<T>;
 type AwaitableSlice<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Awaitable<Awaited<R>> : T[P] };
 export type IntakeCore = AwaitableSlice<Core, 'listTasks' | 'getTask' | 'listWorkspaces' | 'recordSupervisorHeartbeat' | 'intakeRuntimeSettings' | 'beginIntakeAssessment' | 'recordIntakeAssessment' | 'settleRetry'>;
-export interface IntakeSupervisorDeps { core: IntakeCore; provider: TaskIntakeDecisionProvider; now?: () => number; console?: Pick<Console, 'log' | 'warn' | 'error'>; exit?: (code: number) => void; }
+export interface IntakeSupervisorDeps { core: IntakeCore; provider: TaskIntakeDecisionProvider; host?: string | null | undefined; now?: () => number; console?: Pick<Console, 'log' | 'warn' | 'error'>; exit?: (code: number) => void; }
 
 export class IntakeSupervisor {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -27,16 +27,43 @@ export class IntakeSupervisor {
     if (this.authFailed) return;
     const settings = await this.deps.core.intakeRuntimeSettings();
     const workspaces = settings.workspaces;
-    const list = await this.deps.core.listTasks();
-    const settleBefore = (this.deps.now?.() ?? Date.now()) - settings.settleSeconds * 1000;
+    try {
+      await this.deps.core.recordSupervisorHeartbeat({ name: this.config.name, kind: 'intake', workspaces, inFlight: 0, capacity: this.config.maxPerTick, pollSeconds: this.config.pollSeconds, host: this.deps.host === undefined ? resolveHost() : this.deps.host });
+    } catch (error) {
+      this.deps.console?.warn('[intake] heartbeat failed:', error);
+    }
+    if (settings.mode === 'off' || workspaces.length === 0) return;
+
+    // Fetch only active eligible statuses (skipping done/cancelled/archived/in_review/delivering/blocked).
+    const lists = await Promise.all(
+      (['queued', 'backlog', 'in_progress'] as const).map((status) => this.deps.core.listTasks({ status, archived: false })),
+    );
+    const seen = new Set<string>();
+    const list: Task[] = [];
+    for (const batch of lists) {
+      for (const task of batch) {
+        if (seen.has(task.key)) continue;
+        seen.add(task.key);
+        list.push(task);
+      }
+    }
+
+    const effectiveSettleSeconds = Math.max(settings.settleSeconds, this.config.settleSeconds ?? 0);
+    const settleBefore = (this.deps.now?.() ?? Date.now()) - effectiveSettleSeconds * 1000;
     // A held task (queued implementation work waiting for this assessment, e.g. a spec the
     // description stage just wrote) skips the settle window and goes first: nobody is mid-edit,
     // and every minute here delays the worker.
     const candidates = list.filter((task) => task.kind === 'code' && !task.archivedAt && (task.status === 'queued' || task.status === 'backlog' || task.status === 'in_progress') && workspaces.includes(task.workspace) && (task.intake == null || task.intake.state === 'stale') && (task.intakeHold != null || Date.parse(task.updatedAt) <= settleBefore));
     candidates.sort((a, b) => Number(b.intakeHold != null) - Number(a.intakeHold != null) || statusRank(a.status) - statusRank(b.status) || a.updatedAt.localeCompare(b.updatedAt) || a.key.localeCompare(b.key));
-    await this.deps.core.recordSupervisorHeartbeat({ name: this.config.name, kind: 'intake', workspaces, inFlight: 0, capacity: this.config.maxPerTick, pollSeconds: this.config.pollSeconds });
-    if (settings.mode === 'off' || candidates.length === 0) return;
-    for (const task of candidates.slice(0, Math.min(settings.maxPerTick, this.config.maxPerTick))) await this.assess(task.key, settings.maxAttempts);
+    if (candidates.length === 0) return;
+    for (const task of candidates.slice(0, Math.min(settings.maxPerTick, this.config.maxPerTick))) {
+      try {
+        await this.assess(task.key, settings.maxAttempts);
+      } catch (error) {
+        if (error instanceof IntakeProviderError && error.kind === 'auth') throw error;
+        this.deps.console?.error(`[intake] failed to assess ${task.key}:`, error);
+      }
+    }
   }
   private async assess(key: string, maxAttempts: number): Promise<void> {
     const detail = await this.deps.core.getTask(key);

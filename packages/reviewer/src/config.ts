@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { boardSchema, repoPathOverridesSchema, xorDbBoard } from '@agentfactory/core';
+import { boardSchema, otelConfigSchema, repoPathOverridesSchema, xorDbBoard } from '@agentfactory/core';
 
 /**
  * The review engines the supervisor can drive. Codex is the default — an independent
- * second opinion on the (typically Claude) dispatcher's work; Claude is also supported.
+ * second opinion on the (typically Claude) dispatcher's work; Claude and Antigravity (agy,
+ * driven through core's ACP runner) are also supported.
  */
-export const REVIEW_ENGINES = ['codex', 'claude'] as const;
+export const REVIEW_ENGINES = ['codex', 'claude', 'antigravity'] as const;
 export type ReviewEngine = (typeof REVIEW_ENGINES)[number];
 
 const reasoningEffortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -13,7 +14,7 @@ export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 const reviewerProfileSchema = z.object({
   engine: z.enum(REVIEW_ENGINES),
   model: z.string().min(1).optional(),
-  /** codex: `-c model_reasoning_effort=…`; claude: `--effort …`. Omitted = the CLI's own default. */
+  /** codex: `-c model_reasoning_effort=…`; claude: `--effort …`; antigravity: the ACP thought level. Omitted = the CLI's own default. */
   reasoningEffort: reasoningEffortSchema.optional(),
 }).strict();
 export type ReviewerProfile = z.infer<typeof reviewerProfileSchema>;
@@ -79,21 +80,11 @@ export const baseConfigSchema = z.object({
     .strict()
     .default({}),
   /**
-   * Optional OpenTelemetry export. When set, each spawned review binds its token usage to the
-   * task so usage lands attributed (not "unattributed") in the live Telemetry feed + per-task
-   * rollup. Wiring is per engine: the `claude` engine gets the OTLP env vars + a `task.key`
-   * resource attribute (like the dispatcher); the `codex` engine gets a per-spawn
-   * `-c otel.exporter=...` override carrying the endpoint (`<endpoint>/v1/logs`) and a literal
-   * `X-Task-Key` header — no `[otel]` block in `~/.codex/config.toml` is needed (codex uses a
-   * configured endpoint verbatim and does not interpolate env vars into header values).
+   * Optional OpenTelemetry export. When set, each spawned review (and visualization) exports its
+   * token usage to the board's `/v1/logs`, attributed to the task — the same wiring as the
+   * dispatcher's workers (`claudeOtelEnv` / `codexOtelOverride` in core).
    */
-  otel: z
-    .object({
-      endpoint: z.string().min(1),
-      token: z.string().min(1).optional(),
-    })
-    .strict()
-    .optional(),
+  otel: otelConfigSchema.optional(),
 });
 
 /** The base schema plus the db/board XOR. Kept separate because ZodEffects cannot be

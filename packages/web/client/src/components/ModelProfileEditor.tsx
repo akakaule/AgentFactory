@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AgentEngine, Effort, ModelCatalogEntry, ModelProfile } from '../types.js';
-import { EFFORTS, ENGINE_LABEL, commandPreview, modelIdError } from '../agentModelMeta.js';
+import { EFFORTS, ENGINE_LABEL, commandPreview, modelIdError, AGENT_ENGINES } from '../agentModelMeta.js';
 
 const CUSTOM = '__custom__';
 
@@ -37,7 +37,7 @@ export function ModelProfileEditor({ label, value, catalog, onChange }: {
       <div className="af-mp-row">
         <span className="af-mp-k">Engine</span>
         <div className="af-seg" role="group" aria-label={`${label} engine`}>
-          {(['claude', 'codex'] as const).map((e) => (
+          {AGENT_ENGINES.map((e) => (
             <button key={e} type="button" aria-pressed={value.engine === e} className={value.engine === e ? 'on' : ''} onClick={() => setEngine(e)}>
               {ENGINE_LABEL[e]}
             </button>

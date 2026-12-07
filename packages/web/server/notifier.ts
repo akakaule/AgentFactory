@@ -15,12 +15,16 @@ import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, Notif
  */
 
 export type NotifyEvent = NotificationEventType;
+/** How long a finished task stays in the notifier's scan (see durableTick). */
+const DONE_SETTLE_MS = 24 * 60 * 60_000;
+
 export const ALL_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'failed', 'skip_listed', 'supervisor_down', 'queue_empty', 'blocked', 'setup_needed', 'delivery_wait', 'delivery_stalled'];
 /** Sensible default: the "needs a human" events, without the noisier transient-failure / queue-empty ones. */
 export const DEFAULT_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'skip_listed', 'supervisor_down', 'blocked', 'setup_needed', 'delivery_stalled'];
 
 const CURSOR_KEY = 'notify_cursor';
 const ACTIVITY_PAGE = 200;
+const MAX_NOTIFICATION_TEXT = 16384;
 
 /** Task-state attention whose episodes begin when the task enters a status (see durableTick). */
 const STATUS_EPISODES: Partial<Record<Status, readonly NotifyEvent[]>> = {
@@ -34,14 +38,19 @@ export interface NotifierCore {
   getKv(key: string): string | null;
   setKv(key: string, value: string): void;
   listSupervisors(): SupervisorView[];
-  listTasks(opts?: { status?: Status | undefined }): Task[];
+  listTasks(opts?: { status?: Status | undefined; doneSince?: string | undefined }): Task[];
+  /** Resolves a task an activity row names that the scoped listing left out (a long-done one). */
+  getTask?(key: string): Task;
   captureNotifications?: (input: CaptureNotificationsInput) => void | Promise<void>;
   listNotificationOutbox?: (now?: string, limit?: number) => NotificationOutboxEntry[] | Promise<NotificationOutboxEntry[]>;
   settleNotificationOutbox?: (id: number, input: { ok: boolean; now?: string; retryAt?: string; error?: string }) => boolean | Promise<boolean>;
 }
 
 /** Minimal fetch surface (global `fetch` satisfies it); injectable so tests don't hit the network. */
-export type NotifyFetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number }>;
+export type NotifyFetch = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
+) => Promise<{ ok: boolean; status: number; body?: { cancel?: () => Promise<unknown> | unknown } | null }>;
 
 export interface NotifierConfig {
   webhooks: string[];
@@ -193,8 +202,7 @@ export class Notifier {
   }
 
   private classify(row: ActivityFeedRow): { type: NotifyEvent; text: string } | null {
-    const ev = this.classifyText(row);
-    return ev && this.cfg.boardUrl ? { ...ev, text: `${ev.text} ${this.cfg.boardUrl.replace(/\/+$/, '')}/#task=${row.taskKey}` } : ev;
+    return this.classifyText(row);
   }
 
   private classifyText(row: ActivityFeedRow): { type: NotifyEvent; text: string } | null {
@@ -240,8 +248,23 @@ export class Notifier {
     // Task state is read BEFORE activity: a transition another process commits between the two reads
     // then arrives as a row whose task still shows its old state (the row closes the old episode, and
     // the next tick observes the new state once) — never as a state whose entry row a later tick replays.
-    const tasks = this.deps.core.listTasks();
+    // Done tasks drop out once settled: finished more than a day ago with no open alert. The day
+    // covers the tick that resolves a finishing task's alerts even across a notifier outage; an
+    // alert still open keeps its task listed until it is resolved.
+    const tasks = this.deps.core.listTasks({ doneSince: new Date(Date.now() - DONE_SETTLE_MS).toISOString() });
     const current = this.taskOccurrences(tasks);
+    const outside = new Map<string, Task | undefined>();
+    const taskFor = (key: string): Task | undefined => {
+      const listed = tasks.find(t => t.key === key);
+      if (listed || !this.deps.core.getTask) return listed;
+      if (!outside.has(key)) {
+        let found: Task | undefined;
+        // archived tasks were never listed; a deleted one is simply gone
+        try { const t = this.deps.core.getTask(key); found = t.archivedAt ? undefined : t; } catch { found = undefined; }
+        outside.set(key, found);
+      }
+      return outside.get(key);
+    };
     // Drain the activity backlog (one bounded capture per page) before observing current state, so a
     // state's entry row can't be consumed after its alert went out (more than a page of downtime activity).
     for (;;) {
@@ -250,7 +273,7 @@ export class Notifier {
       const occurrences: CaptureNotificationsInput['occurrences'] = [];
       const episodeStarts = new Set<string>();
       for (const row of rows) {
-        const task = tasks.find(t => t.key === row.taskKey);
+        const task = taskFor(row.taskKey);
         if (task && row.type === 'status_change' && row.toStatus) {
           for (const eventType of STATUS_EPISODES[row.toStatus] ?? []) episodeStarts.add(`task:${task.key}:${eventType}`);
         }
@@ -312,7 +335,11 @@ export class Notifier {
       const now = new Date().toISOString();
       try {
         const res = await this.fetchWithTimeout(item.destination, item.text, item.occurrenceId);
-        if (!res.ok) throw new Error(`webhook returned ${res.status}`);
+        try {
+          if (!res.ok) throw new Error(`webhook returned ${res.status}`);
+        } finally {
+          void Promise.resolve(res.body?.cancel?.()).catch(() => {});
+        }
         await this.deps.core.settleNotificationOutbox!(item.id, { ok: true, now });
       } catch (err) {
         const delay = Math.min((this.cfg.retryBaseMs ?? 15000) * 2 ** item.attempts, this.cfg.retryMaxMs ?? 900000);
@@ -327,7 +354,7 @@ export class Notifier {
     }
   }
 
-  private async fetchWithTimeout(url: string, text: string, occurrenceId: number): Promise<{ ok: boolean; status: number }> {
+  private async fetchWithTimeout(url: string, text: string, occurrenceId: number): Promise<{ ok: boolean; status: number; body?: { cancel?: () => Promise<unknown> | unknown } | null }> {
     const timeoutMs = this.cfg.timeoutMs ?? 10000;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -395,9 +422,11 @@ export class Notifier {
   }
 
   private taskText(text: string, taskKey: string): string {
-    const url = this.taskUrl(taskKey);
-    const suffix = url ? ` — <${url}|open task>` : '';
-    return `${text.slice(0, Math.max(0, 16384 - suffix.length))}${suffix}`;
+    const board = this.cfg.boardUrl?.trim();
+    const suffix = board
+      ? ` ${board.replace(/\/+$/, '')}/#task=${taskKey}`
+      : (() => { const url = this.taskUrl(taskKey); return url ? ` — <${url}|open task>` : ''; })();
+    return `${text.slice(0, Math.max(0, MAX_NOTIFICATION_TEXT - suffix.length))}${suffix}`.slice(0, MAX_NOTIFICATION_TEXT);
   }
 
   private taskUrl(taskKey: string): string | null {
@@ -421,6 +450,7 @@ export class Notifier {
     for (const url of this.cfg.webhooks) {
       try {
         const res = await this.deps.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+        void Promise.resolve(res.body?.cancel?.()).catch(() => {});
         if (!res.ok) this.console.warn(`[notifier] webhook returned ${res.status}`);
       } catch (err) {
         this.console.warn(`[notifier] webhook failed: ${(err as Error).message}`);

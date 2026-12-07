@@ -1,3 +1,4 @@
+import type { DecisionRequest } from './decision.js';
 import type { AgentPrompts } from './agentPrompts.js';
 import type { ReviewConsensus } from './reviewConsensus.js';
 import type { AdoSyncSettings, AdoSyncSettingsInput } from './adoSync.js';
@@ -169,8 +170,8 @@ export interface SubmissionSummary {
 export interface ExpectedRevision { submissionId: number; headSha?: string | null | undefined; }
 
 /**
- * The AI review as the human decides on it (docs/spec/2026-10-21-review-decision-panel-design.md
- * §5): each distinct issue once, grouped by what it needs from the human, and each acceptance
+ * The AI review as the human decides on it:
+ * each distinct issue once, grouped by what it needs from the human, and each acceptance
  * criterion's status. Derived at read time from the AiReviewSummary — see src/reviewBrief.ts.
  */
 export type ReviewHeadline = 'changes_needed' | 'your_call' | 'minor' | 'clean' | 'pending';
@@ -234,7 +235,7 @@ export interface FailureSummary {
 }
 
 /**
- * Advisory failure triage (docs/spec/2026-09-25-failure-triage-design.md): a likely-cause label
+ * Advisory failure triage: a likely-cause label
  * for the current failure, derived at read time by local rules (src/failureTriageRules.ts).
  * Only human feedback is persisted (`failure-triage-feedback/v1` markers). Never changes lifecycle.
  */
@@ -317,6 +318,10 @@ export interface IntakeSettings {
   queueGate: IntakeQueueGateMode;
   /** Also refuse to queue a task with no current assessment (never assessed, edited since, or the assessment failed). */
   queueRequiresAssessment: boolean;
+  /** Workspaces whose clean implementation reviews approve themselves when the current assessment is at or
+   *  under both ceilings (core/src/autoApprove.ts). Empty = auto-approve is off. The ceilings stop at
+   *  medium by design: high risk and large or architectural work always go to a human. */
+  autoApproveWorkspaces: string[]; autoApproveMaxRisk: 'low' | 'medium'; autoApproveMaxComplexity: 'trivial' | 'small' | 'medium';
 }
 export interface TaskIntakeState {
   key: string; title: string; spec: string; acceptanceCriteria: string; stage: Stage; plan: string | null;
@@ -358,6 +363,10 @@ export interface DeliverySummary {
   repairExhausted?: boolean;           // derived on task reads: the repair budget is spent and its repair_exhausted note posted (until Restart task)
 }
 
+/** Why a blocked task is blocked: the reason the agent gave when it blocked, and the structured
+ *  question (decision/v1) it asked, if any. Derived from the latest move to blocked. */
+export interface BlockSummary { reason: string | null; decision: DecisionRequest | null; at: string; }
+
 export interface Task {
   id: number; key: string; title: string; spec: string; acceptanceCriteria: string;
   status: Status; stage: Stage; kind: TaskKind; resultSummary: string | null; seq: number;
@@ -371,6 +380,7 @@ export interface Task {
   delivery: DeliverySummary | null; // watcher-observed PR/pipeline state (migration #18); null when never in delivery
   intake?: IntakeSummary | null; // derived from intake/v1 markers; hidden when intake is off or not opted in
   queueGate?: IntakeQueueGate | null; // derived for backlog/cancelled tasks: whether Task Intelligence lets them be queued
+  block?: BlockSummary | null; // derived for blocked tasks: the agent's block reason and, when it asked one, its decision/v1 question
   intakeHold?: { until: string } | null; // derived: queued implementation work waiting (≤ maxHoldMinutes) for its revision's intake assessment; unclaimable meanwhile
   failureTriage?: FailureTriageSummary | null; // derived likely cause of the current failure; null when none / archived / done
   // list rows: the identity of an in-review task's current submission (what a review-closing drag
@@ -462,6 +472,7 @@ export interface AgentMilestone { msg: string; at: string; }
 export interface AgentSessionView {
   key: string; title: string; status: Status; workspace: string; stage: Stage;
   label: string | null;            // the claimant/worker label (session identity)
+  host: string | null;             // the machine the worker runs on (null = not reported)
   phase: string | null;            // latest milestone message
   phaseAt: string | null;          // when the latest milestone arrived
   recent: AgentMilestone[];        // small rolling feed (latest last)
@@ -471,7 +482,7 @@ export interface AgentSessionView {
 }
 
 /** Which agent CLI produced a transcript. */
-export type TranscriptEngine = 'claude' | 'codex';
+export type TranscriptEngine = 'claude' | 'codex' | 'antigravity';
 
 /**
  * One normalized block of an agent session transcript, parsed from the engine's raw JSONL
@@ -516,16 +527,24 @@ export interface SupervisorView {
   pollSeconds: number | null; // its poll interval (drives the staleness threshold)
   polls: number;             // cumulative poll cycles since it started
   version: string | null;    // optional build/version string
+  host: string | null;       // the machine it runs on (null = not reported)
   startedAt: string;
   lastSeenAt: string;
   healthy: boolean;          // beat within HEALTHY_MISSED_POLLS × pollSeconds (else it's down)
   staleSeconds: number;      // seconds since the last heartbeat
 }
 
-/** Recorded usage grouped by inferred pipeline stage, reported agent engine, and model. */
+/** Which supervisor session a usage report came from: a dispatcher worker, or a reviewer's
+ *  review, change-visualization or PR-feedback evaluation. Null on a report = unattributed
+ *  (recorded before migration #36, or by a caller that does not say). */
+export const AGENT_ROLES = ['worker', 'review', 'visualization', 'feedback'] as const;
+export type AgentRole = (typeof AGENT_ROLES)[number];
+
+/** Recorded usage grouped by inferred pipeline stage, session role, reported agent engine, and model. */
 export interface TaskTokenUsage {
   stage: Stage | null;
-  agent: 'codex' | 'claude' | null;
+  role: AgentRole | null;
+  agent: 'codex' | 'claude' | 'antigravity' | null;
   model: string | null;
   tokensIn: number | null;
   tokensOut: number | null;
@@ -536,6 +555,9 @@ export interface TaskTokenUsage {
 /** One model's share of a task's cost. */
 export interface TaskModelCost { model: string | null; costUsd: number; estimated: boolean; }
 
+/** One session role's share of a task's cost (null = unattributed reports). */
+export interface TaskRoleCost { role: AgentRole | null; costUsd: number; estimated: boolean; }
+
 /** Per-task metrics: stage walk over the activity log + worker-reported token aggregate. */
 export interface TaskMetricsView {
   queueMin: number; workMin: number; reviewMin: number; blockedMin: number; deliveringMin: number;
@@ -544,6 +566,7 @@ export interface TaskMetricsView {
   /** Task detail only; omitted by older servers and analytics summaries. */
   tokenBreakdown?: TaskTokenUsage[];
   costByModel?: TaskModelCost[]; // priced cost per model, most expensive first
+  costByRole?: TaskRoleCost[];   // priced cost per session role, in AGENT_ROLES order, unattributed last
   costEstimated?: boolean;       // part of costUsd was estimated after the fact
 }
 
@@ -657,6 +680,10 @@ export interface RecordVerificationInput {
 }
 export interface AddTaskMetricsInput {
   model?: string; tokensIn?: number; tokensOut?: number; costUsd?: number; reportedBy?: string; executionId?: string;
+  role?: AgentRole;
+  /** The cached part of `tokensIn`. When present and no `costUsd` came with the report, the board
+   *  prices it from `model_prices` (Antigravity reports tokens only, and exports no OTel). */
+  tokensCached?: number;
 }
 export interface AddCommentInput { actor: Actor; body: string; actorUserId?: number | null; executionId?: string | undefined; }
 export interface AddAttachmentInput { filename: string; mime: string; dataBase64: string; }

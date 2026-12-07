@@ -4,7 +4,10 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./antigravity-runner": "./dist/bin/antigravityRunner.js"
+  },
   "scripts": { "build": "tsc -b", "test": "vitest run" },
   "dependencies": { "zod": "^3.23.0" }
 }

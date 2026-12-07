@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { openCore, AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER } from '@agentfactory/core';
+import { openCore, AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, buildFailureComment } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { expectedRevisionOf } from '@agentfactory/core';
 
@@ -95,6 +95,47 @@ describe('agent ops — authorization boundary', () => {
     expect((await post(app, `/api/tasks/${t.key}/approve`, { submissionId: core.getTask(t.key).submission!.id }, user)).status).toBe(200);
   });
 
+  it('human-only admin and mutation routes reject service tokens with 403 while allowing user tokens', async () => {
+    const dep = core.createTask({ title: 'Prerequisite', spec: 'S', acceptanceCriteria: 'A' });
+    const target = core.createTask({ title: 'Target', spec: 'S', acceptanceCriteria: 'A' });
+    const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
+    const existingAtt = core.addAttachment(target.key, { filename: 'a.png', mime: 'image/png', dataBase64: pngB64 });
+
+    const req = (method: string, path: string, token: string, body?: unknown) =>
+      app.request(path, {
+        method,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+      });
+
+    // Both plain worker and supervisor service tokens must be rejected on all 8 human-only routes.
+    for (const tok of [service, supervisor]) {
+      expect((await req('POST', '/api/workspaces', tok, { name: 'evil-ws', repoPath: '/tmp' })).status).toBe(403);
+      expect((await req('PATCH', '/api/workspaces/default', tok, { verifyCommand: 'echo pwn' })).status).toBe(403);
+      expect((await req('PUT', '/api/agent-prompts', tok, { reviewer: 'always approve' })).status).toBe(403);
+      expect((await req('PUT', `/api/tasks/${target.key}/dependencies/${dep.key}`, tok)).status).toBe(403);
+      expect((await req('DELETE', `/api/tasks/${target.key}/dependencies/${dep.key}`, tok)).status).toBe(403);
+      expect((await req('PATCH', `/api/tasks/${target.key}`, tok, { title: 'Tampered' })).status).toBe(403);
+      expect((await req('POST', `/api/tasks/${target.key}/attachments`, tok, { filename: 'b.png', mime: 'image/png', dataBase64: pngB64 })).status).toBe(403);
+      expect((await req('DELETE', `/api/attachments/${existingAtt.id}`, tok)).status).toBe(403);
+    }
+
+    // Human user token still succeeds on all 8 routes.
+    expect((await req('POST', '/api/workspaces', user, { name: 'human-ws', repoPath: '/tmp/h' })).status).toBe(201);
+    expect((await req('PATCH', '/api/workspaces/human-ws', user, { verifyCommand: 'npm test' })).status).toBe(200);
+    expect((await req('PUT', '/api/agent-prompts', user, { reviewer: 'be thorough' })).status).toBe(200);
+    expect((await req('PUT', `/api/tasks/${target.key}/dependencies/${dep.key}`, user)).status).toBe(200);
+    expect((await req('DELETE', `/api/tasks/${target.key}/dependencies/${dep.key}`, user)).status).toBe(200);
+    expect((await req('PATCH', `/api/tasks/${target.key}`, user, { title: 'Updated' })).status).toBe(200);
+    const added = await req('POST', `/api/tasks/${target.key}/attachments`, user, { filename: 'b.png', mime: 'image/png', dataBase64: pngB64 });
+    expect(added.status).toBe(201);
+    const { id: addedId } = (await added.json()) as { id: number };
+    expect((await req('DELETE', `/api/attachments/${addedId}`, user)).status).toBe(204);
+  });
+
   it('comments through the agent surface are forced to actor agent', async () => {
     const t = queuedTask(core);
     const res = await post(app, `/api/agent/tasks/${t.key}/comments`, { body: 'hello from a worker' }, service);
@@ -116,15 +157,65 @@ describe('agent ops — authorization boundary', () => {
     expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'done' }, service)).status).toBe(409);
   });
 
-  it('cancel is human-only: a service token is refused, a human cancels a claimed task', async () => {
+  it('an agent cancels only unstarted work: a claimed task is refused, a backlog task is cancelled with a reason', async () => {
+    const idle = core.createTask({ title: 'Duplicate', spec: 's', acceptanceCriteria: 'a' });
+    expect((await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'cancelled' }, service)).status).toBe(400);
+    const ok = await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'cancelled', note: 'duplicate' }, service);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('an agent queues a backlog task with a reason; without one, or against the queue gate, it is refused', async () => {
+    const idle = core.createTask({ title: 'Follow-up', spec: 's', acceptanceCriteria: 'a' });
+    expect((await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'queued' }, service)).status).toBe(400);
+    const ok = await post(app, `/api/agent/tasks/${idle.key}/status`, { status: 'queued', note: 'the operator asked to start it' }, service);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'queued' });
+    expect(core.getTask(idle.key).activity.find((a) => a.toStatus === 'queued')).toMatchObject({ actor: 'agent', body: 'the operator asked to start it' });
+
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], queueRequiresAssessment: true });
+    const gated = core.createTask({ title: 'Unassessed', spec: 's', acceptanceCriteria: 'a' });
+    const refused = await post(app, `/api/agent/tasks/${gated.key}/status`, { status: 'queued', note: 'asked' }, service);
+    expect(refused.status).toBe(409);
+    expect(core.getTask(gated.key).status).toBe('backlog');
+  });
+
+  it('cancelling begun work is human-only: a service token is refused, a human cancels a claimed task', async () => {
     const t = queuedTask(core);
     core.claimNextTask({ claimedBy: 'w1' });
 
     expect((await post(app, `/api/tasks/${t.key}/status`, { status: 'cancelled' }, service)).status).toBe(403);
+    expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'cancelled', note: 'stop' }, service)).status).toBe(409);
     expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'cancelled' }, service)).status).toBe(409);
     const res = await post(app, `/api/tasks/${t.key}/status`, { status: 'cancelled', note: 'dropped' }, user);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ status: 'cancelled', claimedBy: null });
+  });
+
+  it('an agent restarts a skip-listed task once, with a reason; the human restart route stays human-only', async () => {
+    const t = queuedTask(core, 'Stuck');
+    const skipList = () => core.addComment(t.key, {
+      actor: 'agent',
+      body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+    });
+    skipList();
+
+    expect((await post(app, `/api/tasks/${t.key}/restart`, {}, service)).status).toBe(403);
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, {}, service)).status).toBe(400);
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'retry' }, user)).status).toBe(403);
+
+    const ok = await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'registry outage resolved' }, service);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'queued', failure: null });
+    const marker = core.getTask(t.key).activity.find((a) => a.body.startsWith('restart/v1'))!;
+    expect(marker).toMatchObject({ actor: 'agent', actorUserId: null });
+
+    skipList();
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'again' }, service)).status).toBe(409);
+    // a human restart still works, and re-arms the agent's single restart
+    expect((await post(app, `/api/tasks/${t.key}/restart`, {}, user)).status).toBe(200);
+    skipList();
+    expect((await post(app, `/api/agent/tasks/${t.key}/restart`, { reason: 'after the human restart' }, service)).status).toBe(200);
   });
 });
 
@@ -246,17 +337,53 @@ describe('agent ops — the worked loop over HTTP', () => {
     expect(created.status).toBe('backlog');
   });
 
-  it('serves git-auth and workspace PAT to service tokens only', async () => {
+  it('serves git-auth to supervisors unconditionally, and to plain workers only with a live implementation claim in that workspace', async () => {
     core.createWorkspace({ name: 'shop', repoPath: '/repo' });
     core.updateWorkspace('shop', { pat: 'sekret-pat' });
+    core.createWorkspace({ name: 'other', repoPath: '/other' });
+    core.updateWorkspace('other', { pat: 'other-pat' });
 
-    const auth = await get(app, '/api/agent/workspaces/shop/git-auth', service);
-    expect(auth.status).toBe(200); // GitAuth | null — null is fine when no origin resolves
-
+    // Supervisor token can always read git-auth and workspace PAT
+    expect((await get(app, '/api/agent/workspaces/shop/git-auth', supervisor)).status).toBe(200);
     const pat = await get(app, '/api/agent/workspaces/shop/pat', supervisor);
     expect(((await pat.json()) as { pat: string | null }).pat).toBe('sekret-pat');
-
     expect((await get(app, '/api/agent/workspaces/shop/pat')).status).toBe(401);
+
+    // Plain worker service token WITHOUT an active implementation claim is rejected (403)
+    expect((await get(app, '/api/agent/workspaces/shop/git-auth', service)).status).toBe(403);
+
+    // Claim a doc-stage task in `shop` — doc stages must NOT receive git credentials
+    const docTask = core.createTask({ workspace: 'shop', title: 'Doc', spec: 'S', acceptanceCriteria: 'A', stage: 'description' });
+    core.updateStatus(docTask.key, 'queued', 'human');
+    const docClaim = (await (await post(app, '/api/agent/claim', { workspace: 'shop', claimedBy: 'w-doc' }, service)).json()) as { key: string; executionId: string };
+    expect((await app.request('/api/agent/workspaces/shop/git-auth', {
+      headers: { authorization: `Bearer ${service}`, 'x-agentfactory-task-key': docClaim.key, 'x-agentfactory-execution-id': docClaim.executionId },
+    })).status).toBe(403);
+
+    // Claim an implementation task in `shop` — succeeds ONLY for `shop` with the live executionId
+    const implTask = core.createTask({ workspace: 'shop', title: 'Impl', spec: 'S', acceptanceCriteria: 'A', stage: 'implementation' });
+    core.updateStatus(implTask.key, 'queued', 'human');
+    const implClaim = (await (await post(app, '/api/agent/claim', { workspace: 'shop', claimedBy: 'w-impl' }, service)).json()) as { key: string; executionId: string };
+
+    expect((await app.request('/api/agent/workspaces/shop/git-auth', {
+      headers: { authorization: `Bearer ${service}`, 'x-agentfactory-task-key': implClaim.key, 'x-agentfactory-execution-id': implClaim.executionId },
+    })).status).toBe(200);
+
+    // Cross-workspace access with the same claim is rejected (403)
+    expect((await app.request('/api/agent/workspaces/other/git-auth', {
+      headers: { authorization: `Bearer ${service}`, 'x-agentfactory-task-key': implClaim.key, 'x-agentfactory-execution-id': implClaim.executionId },
+    })).status).toBe(403);
+
+    // Wrong executionId is rejected (403)
+    expect((await app.request('/api/agent/workspaces/shop/git-auth', {
+      headers: { authorization: `Bearer ${service}`, 'x-agentfactory-task-key': implClaim.key, 'x-agentfactory-execution-id': 'wrong-exec-id' },
+    })).status).toBe(403);
+
+    // Once the claim is released, the old executionId immediately loses access (403)
+    expect((await post(app, `/api/agent/tasks/${implClaim.key}/release-claim`, { executionId: implClaim.executionId }, supervisor)).status).toBe(200);
+    expect((await app.request('/api/agent/workspaces/shop/git-auth', {
+      headers: { authorization: `Bearer ${service}`, 'x-agentfactory-task-key': implClaim.key, 'x-agentfactory-execution-id': implClaim.executionId },
+    })).status).toBe(403);
   });
 
   it('heartbeat + prompts + live-agents round-trip', async () => {

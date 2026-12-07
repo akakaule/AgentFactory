@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { openCore, createHttpCore } from '@agentfactory/core';
+import { openCore, createHttpCore, buildFailureComment } from '@agentfactory/core';
 import { buildApp } from '../../web/server/app.js';
 import { buildServer, type ServerOptions } from '../src/server.js';
 import { textOf } from './harness.js';
@@ -59,6 +59,37 @@ describe('MCP over createHttpCore (remote-worker wiring)', () => {
     expect(Buffer.from(image!.data!, 'base64').equals(png)).toBe(true);
   });
 
+  it('cancel_task cancels a backlog task through the board API, as the agent', async () => {
+    const { client, core } = await makeHttpBackedClient();
+    const t = core.createTask({ title: 'Duplicate', spec: 'S', acceptanceCriteria: 'A' });
+    const res = await client.callTool({ name: 'cancel_task', arguments: { key: t.key, reason: 'duplicate' } });
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.status).toBe('cancelled');
+    expect(task.activity.find((a) => a.toStatus === 'cancelled')).toMatchObject({ actor: 'agent', body: 'duplicate' });
+  });
+
+  it('restart_task restarts a skip-listed task through the board API, as the agent, once', async () => {
+    const { client, core } = await makeHttpBackedClient();
+    const t = core.createTask({ title: 'Stuck', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const failureNote = buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 });
+    core.addComment(t.key, { actor: 'agent', body: failureNote });
+
+    const res = await client.callTool({ name: 'restart_task', arguments: { key: t.key, reason: 'outage resolved' } });
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.failure).toBeNull();
+    const marker = task.activity.find((a) => a.body.startsWith('restart/v1'))!;
+    expect(marker.actor).toBe('agent');
+    expect(marker.body).toContain('outage resolved');
+
+    core.addComment(t.key, { actor: 'agent', body: failureNote });
+    const again = await client.callTool({ name: 'restart_task', arguments: { key: t.key, reason: 'once more' } });
+    expect((again as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(again).toLowerCase()).toContain('human');
+  });
+
   it('update_status runs as agent and blocked-flow works end to end', async () => {
     const { client, core } = await makeHttpBackedClient();
     const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
@@ -109,6 +140,20 @@ describe('MCP over createHttpCore (remote-worker wiring)', () => {
     })) as { isError?: boolean };
     expect(res.isError).toBeFalsy(); // the submit committed — an error would provoke a doomed retry
     expect(textOf(res)).toContain('Do not resubmit');
+    expect(core.getTask(t.key).status).toBe('in_review');
+  });
+
+  it('implementation submit_result over HTTP uses the live claim fence to resolve git-auth with a plain worker token', async () => {
+    const { client, core } = await makeHttpBackedClient({ workerLabel: 'remote-impl' });
+    const t = core.createTask({ title: 'Impl over HTTP', spec: 'S', acceptanceCriteria: 'A', stage: 'implementation' });
+    core.updateStatus(t.key, 'queued', 'human');
+    await client.callTool({ name: 'get_next_task', arguments: {} });
+
+    const res = (await client.callTool({
+      name: 'submit_result',
+      arguments: { key: t.key, summary: 'implemented', links: [] },
+    })) as { isError?: boolean };
+    expect(res.isError).toBeFalsy();
     expect(core.getTask(t.key).status).toBe('in_review');
   });
 

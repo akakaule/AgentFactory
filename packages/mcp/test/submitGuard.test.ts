@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkSubmission, authConfigArgs } from '../src/git.js';
+import { checkSubmission, authConfigEnv } from '../src/git.js';
 import { makeClient, textOf } from './harness.js';
 
 const BRANCH = 'feature/AF-1-test';
@@ -116,15 +116,44 @@ describe('checkSubmission — origin variants', GIT_SUITE, () => {
     expect(res.message).toContain('does not appear to be a git repository');
   });
 
-  it('resets an inherited extraheader before adding the resolved PAT (no duplicate Authorization)', () => {
+  it('fails closed with a timeout when origin accepts the connection but never answers', async () => {
+    const { createServer } = await import('node:net');
+    const sockets: import('node:net').Socket[] = [];
+    const server = createServer((s) => { sockets.push(s); });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const repo = initRepo();
+      git(repo, 'remote', 'add', 'origin', `http://127.0.0.1:${(server.address() as { port: number }).port}/repo.git`);
+      const started = Date.now();
+      const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY, remoteTimeoutMs: 1500 });
+      expect(res.ok).toBe(false);
+      expect(res.message).toContain('timed out');
+      expect(Date.now() - started).toBeLessThan(15_000);
+    } finally {
+      for (const s of sockets) s.destroy();
+      server.close();
+    }
+  });
+
+  it('resets an inherited extraheader before adding the resolved PAT via GIT_CONFIG_* env vars (no -c argv)', () => {
     // The dispatcher injects the workspace PAT into the worker env as GIT_CONFIG_* http.<url>.extraheader;
     // the MCP server inherits it. Adding a second value makes git send two Authorization headers and
     // GitHub answers 400 "Duplicate header" — which the guard used to report as "unreachable".
     const auth = { provider: 'github' as const, remoteUrl: 'https://github.com/o/r.git', originUrl: 'https://github.com/o/r.git', configKey: 'http.https://github.com/o/r.git.extraheader', configValue: 'Authorization: Basic Zm9v==' };
-    expect(authConfigArgs(auth)).toEqual([
-      '-c', 'http.https://github.com/o/r.git.extraheader=',
-      '-c', 'http.https://github.com/o/r.git.extraheader=Authorization: Basic Zm9v==',
-    ]);
+    expect(authConfigEnv(auth, {})).toEqual({
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_1: 'Authorization: Basic Zm9v==',
+    });
+    expect(authConfigEnv(auth, { GIT_CONFIG_COUNT: '1' })).toEqual({
+      GIT_CONFIG_COUNT: '3',
+      GIT_CONFIG_KEY_1: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_1: '',
+      GIT_CONFIG_KEY_2: 'http.https://github.com/o/r.git.extraheader',
+      GIT_CONFIG_VALUE_2: 'Authorization: Basic Zm9v==',
+    });
   });
 
   it('with auth, verifies against auth.remoteUrl (not the literal origin) + carries the extraheader', async () => {
@@ -241,5 +270,16 @@ describe('checkSubmission — resolves the handed-over revision (AF-148)', GIT_S
   it('a skipped guard (no branch) resolves no revision', async () => {
     const res = await checkSubmission({ repoPath: '', branch: null, key: KEY });
     expect(res).toEqual({ ok: true });
+  });
+
+  it('does not falsely match a different remote branch that merely ends with the branch name', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', 'origin', 'main');
+    // Push under a nested prefix `nested/<BRANCH>`, NOT `refs/heads/<BRANCH>`.
+    git(repo, 'push', 'origin', `${BRANCH}:refs/heads/nested/${BRANCH}`);
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toContain(`branch ${BRANCH} is not on origin`);
   });
 });

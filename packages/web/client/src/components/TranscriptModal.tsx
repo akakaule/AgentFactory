@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { TranscriptBlock, TranscriptEngine } from '../types.js';
+import { Modal } from './Modal.js';
 import { I } from '../icons.js';
 
 /** Initial render cap — only the last N blocks render until expanded (transcripts run to thousands). */
@@ -125,31 +126,17 @@ export function TranscriptBlocks({ blocks }: { blocks: TranscriptBlock[] }) {
 }
 
 export function TranscriptModal({ blocks, bytes, engine, state, onClose }: Props) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   return (
-    <div className="af-overlay" onClick={onClose}>
-      <div
-        className="af-modal af-txmodal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Agent transcript"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="af-txmodal-head">
-          {I.bot({})}
-          <span className="ref">Transcript</span>
-          <TranscriptMeta engine={engine} count={blocks.length} bytes={bytes} state={state} />
-          <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
-        </div>
-        <div className="af-txmodal-body">
-          <TranscriptBlocks blocks={blocks} />
-        </div>
+    <Modal className="af-txmodal" ariaLabel="Agent transcript" onClose={onClose}>
+      <div className="af-txmodal-head">
+        {I.bot({})}
+        <span className="ref">Transcript</span>
+        <TranscriptMeta engine={engine} count={blocks.length} bytes={bytes} state={state} />
+        <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
       </div>
-    </div>
+      <div className="af-txmodal-body">
+        <TranscriptBlocks blocks={blocks} />
+      </div>
+    </Modal>
   );
 }

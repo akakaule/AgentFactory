@@ -1,6 +1,6 @@
 import type { DB } from './db.js';
 import { transaction } from './transaction.js';
-import { SCHEMA_SQL, MIGRATION_2_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL, MIGRATION_7_SQL, MIGRATION_8_SQL, MIGRATION_9_SQL, MIGRATION_10_SQL, MIGRATION_11_SQL, MIGRATION_12_SQL, MIGRATION_13_SQL, MIGRATION_15_SQL, MIGRATION_16_SQL, MIGRATION_17_SQL, MIGRATION_18_SQL, MIGRATION_19_SQL, MIGRATION_20_SQL, MIGRATION_21_SQL, MIGRATION_23_SQL, MIGRATION_24_SQL, MIGRATION_25_SQL, MIGRATION_27_SQL, MIGRATION_28_SQL, MIGRATION_30_SQL, MIGRATION_33_SQL, MIGRATION_34_SQL, MIGRATION_35_SQL, WORKSPACE_PROFILE_COLUMNS, ATTENTION_SCHEMA_SQL } from './schema.js';
+import { SCHEMA_SQL, MIGRATION_2_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL, MIGRATION_7_SQL, MIGRATION_8_SQL, MIGRATION_9_SQL, MIGRATION_10_SQL, MIGRATION_11_SQL, MIGRATION_12_SQL, MIGRATION_13_SQL, MIGRATION_15_SQL, MIGRATION_16_SQL, MIGRATION_17_SQL, MIGRATION_18_SQL, MIGRATION_19_SQL, MIGRATION_20_SQL, MIGRATION_21_SQL, MIGRATION_23_SQL, MIGRATION_24_SQL, MIGRATION_25_SQL, MIGRATION_27_SQL, MIGRATION_28_SQL, MIGRATION_30_SQL, MIGRATION_33_SQL, MIGRATION_34_SQL, MIGRATION_35_SQL, MIGRATION_36_SQL, MIGRATION_37_SQL, MIGRATION_38_SUPERVISOR_HOST_SQL, MIGRATION_38_SESSION_HOST_SQL, MIGRATION_39_SQL, WORKSPACE_PROFILE_COLUMNS, ATTENTION_SCHEMA_SQL } from './schema.js';
 
 /**
  * Widen a CHECK constraint by rebuilding the table (SQLite cannot ALTER a CHECK). The rebuild is
@@ -221,6 +221,22 @@ const MIGRATIONS: Migration[] = [
     const cols = (db.prepare("PRAGMA table_info('task_metric')").all() as Array<{ name: string }>).map((c) => c.name);
     if (!cols.includes('cost_estimated')) db.exec(MIGRATION_35_SQL);
   },
+  // #36 — task_metric.role via ADD COLUMN, guarded like #35.
+  (db) => {
+    const cols = (db.prepare("PRAGMA table_info('task_metric')").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!cols.includes('role')) db.exec(MIGRATION_36_SQL);
+  },
+  (db) => db.exec(MIGRATION_37_SQL),
+  // #38 — supervisor_heartbeat.host + agent_session.host via ADD COLUMN, each guarded like #34.
+  (db) => {
+    const has = (table: string) =>
+      (db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).some((c) => c.name === 'host');
+    if (!has('supervisor_heartbeat')) db.exec(MIGRATION_38_SUPERVISOR_HOST_SQL);
+    if (!has('agent_session')) db.exec(MIGRATION_38_SESSION_HOST_SQL);
+  },
+  // #39 — indexes for agent_session stage attribution, task_visualization MAX(updated_at), and
+  // task_submission (task_id, stage, id) lookups.
+  (db) => db.exec(MIGRATION_39_SQL),
 ];
 
 export function runMigrations(db: DB): void {
@@ -234,6 +250,8 @@ export function runMigrations(db: DB): void {
       db.exec('PRAGMA foreign_keys = OFF');
       try {
         transaction(db, () => {
+          const cur = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+          if (cur > v) return;
           m.run(db);
           const bad = db.prepare('PRAGMA foreign_key_check').all();
           if (bad.length > 0) throw new Error(`migration ${v + 1}: foreign_key_check failed (${bad.length} rows)`);
@@ -244,6 +262,8 @@ export function runMigrations(db: DB): void {
       }
     } else {
       transaction(db, () => {
+        const cur = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+        if (cur > v) return;
         m(db);
         db.exec(`PRAGMA user_version = ${v + 1}`);
       });

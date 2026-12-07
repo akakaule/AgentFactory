@@ -57,6 +57,8 @@ describe('gitAuthConfigPairs — real git honors the emitted config', () => {
     // shape that 401'd for the user (only here the host is unresolvable so no network is touched).
     const repo = mkTemp('af-repo-');
     git(repo, undefined, 'init', '-b', 'main');
+    git(repo, undefined, 'config', 'user.email', 't@e.com');
+    git(repo, undefined, 'config', 'user.name', 'T');
     const embedded = 'https://expiredpat@example.invalid/Org/_git/Repo';
     git(repo, undefined, 'remote', 'add', 'origin', embedded);
 

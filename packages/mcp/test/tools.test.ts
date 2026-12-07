@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { featureBranch, intakeRevision } from '@agentfactory/core';
+import { featureBranch, intakeRevision, buildFailureComment } from '@agentfactory/core';
 import { readFileSync } from 'node:fs';
 import { makeClient, textOf } from './harness.js';
 
@@ -51,6 +51,21 @@ describe('list_tasks', () => {
     expect(res.isError).toBeFalsy();
     const tasks = JSON.parse(textOf(res));
     expect(tasks.map((t: any) => t.key)).toEqual([t.key]);
+  });
+
+  it('lists archived tasks only when archived is true', async () => {
+    const { client, core } = await makeClient();
+    const active = core.createTask(makeTaskInput('Active'));
+    const archived = core.createTask(makeTaskInput('Archived'));
+    core.updateStatus(archived.key, 'cancelled', 'human');
+    core.archiveTask(archived.key);
+
+    const keysOf = async (args: Record<string, unknown>) =>
+      (JSON.parse(textOf(await client.callTool({ name: 'list_tasks', arguments: args }))) as { key: string }[]).map((t) => t.key);
+    expect(await keysOf({})).toEqual([active.key]);
+    expect(await keysOf({ archived: false })).toEqual([active.key]);
+    expect(await keysOf({ archived: true })).toEqual([archived.key]);
+    expect(await keysOf({ archived: true, status: 'cancelled' })).toEqual([archived.key]);
   });
 });
 
@@ -149,7 +164,7 @@ describe('claim protocol payload', () => {
     expect(payload.branchCreated).toBeUndefined();
 
     expect(payload.protocol).toBeTruthy();
-    expect(payload.protocol.version).toBe(10);
+    expect(payload.protocol.version).toBe(11);
     expect(payload.protocol.stage).toBe('implementation');
     expect(payload.protocol.branch).toBe(branch);
     expect(payload.protocol.worktree).toMatch(new RegExp(`[\\\\/]\\.worktrees[\\\\/]${t.key}$`));
@@ -201,6 +216,22 @@ describe('claim protocol payload', () => {
     expect(payload.protocol.setup).toEqual([]);
     expect(payload.protocol.branch).toBeUndefined();
     expect(payload.protocol.finish.join('\n')).toContain('submit_result');
+  });
+
+  it('a spec-stage claim keeps acceptance criteria the task already has, and defines them otherwise', async () => {
+    const { client, core } = await makeClient();
+    const defined = core.createTask({ title: 'With criteria', spec: 'Guard the audit route', acceptanceCriteria: '1. AC1 — a forged auditor is ignored', stage: 'description' });
+    core.updateStatus(defined.key, 'queued', 'human');
+    const first = JSON.parse(textOf(await client.callTool({ name: 'get_next_task', arguments: {} })));
+    expect(first.key).toBe(defined.key);
+    expect(first.protocol.finish.join('\n')).toMatch(/already has acceptance criteria/i);
+
+    const { client: other, core: core2 } = await makeClient();
+    const open = core2.createTask({ title: 'Just an intent', spec: 'Guard the audit route', stage: 'description' });
+    core2.updateStatus(open.key, 'queued', 'human');
+    const second = JSON.parse(textOf(await other.callTool({ name: 'get_next_task', arguments: {} })));
+    expect(second.key).toBe(open.key);
+    expect(second.protocol.finish.join('\n')).not.toMatch(/already has acceptance criteria/i);
   });
 });
 
@@ -545,6 +576,27 @@ describe('submit_result', () => {
 // update_status
 // ---------------------------------------------------------------------------
 describe('update_status', () => {
+  it('queues a backlog task when given a reason, attributed to the agent', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Follow-up'));
+
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'queued', note: 'the operator asked to start it' } });
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.status).toBe('queued');
+    expect(task.activity.find((a) => a.toStatus === 'queued')).toMatchObject({ actor: 'agent', body: 'the operator asked to start it' });
+  });
+
+  it('refuses to queue a backlog task without a reason', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Follow-up'));
+
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'queued' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toContain('must give a reason');
+    expect(core.getTask(t.key).status).toBe('backlog');
+  });
+
   it('moves in_progress task to blocked', async () => {
     const { client, core } = await makeClient();
     const t = core.createTask(makeTaskInput('Task'));
@@ -572,6 +624,50 @@ describe('update_status', () => {
 
     const blocked = core.getTask(t.key).activity.find((a) => a.type === 'status_change' && a.toStatus === 'blocked');
     expect(blocked!.body).toBe('needs a DB password');
+  });
+
+  it('v11: a decision rides the block note and surfaces as the task block', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Task'));
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask(); // in_progress
+    const decision = { question: 'Which?', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', detail: 'slower' }], recommended: 'a' };
+
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'blocked', note: 'spec is ambiguous', decision } });
+
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.block?.reason).toBe('spec is ambiguous');
+    expect(task.block?.decision).toEqual(decision);
+  });
+
+  it('a closing decision option is described and stored', async () => {
+    const { client, core } = await makeClient();
+    const tool = (await client.listTools()).tools.find((t) => t.name === 'update_status')!;
+    const desc = (tool.inputSchema.properties as Record<string, { description?: string }>).decision!.description!;
+    expect(desc).toContain('closes?');
+    expect(desc).toContain('closes: true');
+    const t = core.createTask(makeTaskInput('Task'));
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask(); // in_progress
+    const decision = { question: 'Close it?', options: [{ id: 'close', label: 'Close', closes: true }, { id: 'b', label: 'B' }], recommended: 'close' };
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'blocked', note: 'already delivered', decision } });
+    expect(res.isError).toBeFalsy();
+    expect(core.getTask(t.key).block?.decision).toEqual(decision);
+  });
+
+  it('v11: refuses a decision on any move but blocked, and an invalid decision', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Task'));
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask(); // in_progress
+    const decision = { question: 'Which?', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] };
+
+    const wrongStatus = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'in_progress', decision } });
+    expect(wrongStatus.isError).toBe(true);
+    const oneOption = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'blocked', decision: { ...decision, options: [decision.options[0]] } } });
+    expect(oneOption.isError).toBe(true);
+    expect(core.getTask(t.key).status).toBe('in_progress');
   });
 
   it('returns isError when agent tries in_review -> done', async () => {
@@ -636,7 +732,7 @@ describe('update_status', () => {
 
     const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'blocked', note: 'stuck' } });
     expect(res.isError).toBe(true);
-    expect(textOf(res).toLowerCase()).toContain('cancelled by a human');
+    expect(textOf(res).toLowerCase()).toContain('was cancelled');
     expect(core.getTask(t.key).status).toBe('cancelled');
   });
 
@@ -902,5 +998,122 @@ describe('MCP review binding', () => {
     expect(doc).toMatch(/`submissionId`.*`headSha`.*match/s);
     // a fallback live diff binds the head the diff returned, never the submitted SHA copied over
     expect(doc).toContain('head=<diff headSha>');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cancel_task
+// ---------------------------------------------------------------------------
+describe('cancel_task', () => {
+  it('cancels a backlog task with the reason, attributed to the agent', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Duplicate'));
+    const res = await client.callTool({ name: 'cancel_task', arguments: { key: t.key, reason: 'duplicate of AF-9' } });
+    expect(res.isError).toBeFalsy();
+    const task = core.getTask(t.key);
+    expect(task.status).toBe('cancelled');
+    expect(task.activity.find((a) => a.toStatus === 'cancelled')).toMatchObject({ actor: 'agent', body: 'duplicate of AF-9' });
+  });
+
+  it('cancels a queued task that was never claimed', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Queued'));
+    core.updateStatus(t.key, 'queued', 'human');
+    const res = await client.callTool({ name: 'cancel_task', arguments: { key: t.key, reason: 'no longer needed' } });
+    expect(res.isError).toBeFalsy();
+    expect(core.getTask(t.key).status).toBe('cancelled');
+  });
+
+  it('refuses a task that has begun, leaving it untouched', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Running'));
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask();
+    const res = await client.callTool({ name: 'cancel_task', arguments: { key: t.key, reason: 'stop' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res).toLowerCase()).toContain('human');
+    expect(core.getTask(t.key).status).toBe('in_progress');
+  });
+
+  it('requires a reason', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Task'));
+    let caught: unknown;
+    let res: any;
+    try {
+      res = await client.callTool({ name: 'cancel_task', arguments: { key: t.key, reason: '' } });
+    } catch (err) {
+      caught = err;
+    }
+    if (caught !== undefined) expect(caught).toBeTruthy();
+    else expect(res.isError).toBe(true);
+    expect(core.getTask(t.key).status).toBe('backlog');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// restart_task
+// ---------------------------------------------------------------------------
+describe('restart_task', () => {
+  const failureNote = () =>
+    buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 });
+  const restartMarkers = (task: { activity: Array<{ type: string; body: string; actor: string }> }) =>
+    task.activity.filter((a) => a.type === 'comment' && a.body.startsWith('restart/v1'));
+
+  async function skipListed() {
+    const made = await makeClient();
+    const t = made.core.createTask(makeTaskInput('Stuck'));
+    made.core.updateStatus(t.key, 'queued', 'human');
+    made.core.addComment(t.key, { actor: 'agent', body: failureNote() });
+    return { ...made, key: t.key };
+  }
+
+  it('restarts a skip-listed task with the reason, attributed to the agent', async () => {
+    const { client, core, key } = await skipListed();
+    const res = await client.callTool({ name: 'restart_task', arguments: { key, reason: 'registry outage, since resolved' } });
+    expect(res.isError).toBeFalsy();
+    expect(JSON.parse(textOf(res)).failure).toBeNull();
+    const task = core.getTask(key);
+    expect(task.status).toBe('queued');
+    expect(task.failure).toBeNull();
+    const [marker] = restartMarkers(task);
+    expect(marker).toMatchObject({ actor: 'agent' });
+    expect(marker!.body).toContain('registry outage, since resolved');
+  });
+
+  it('refuses a second agent restart and points at a human', async () => {
+    const { client, core, key } = await skipListed();
+    await client.callTool({ name: 'restart_task', arguments: { key, reason: 'first' } });
+    core.addComment(key, { actor: 'agent', body: failureNote() });
+
+    const res = await client.callTool({ name: 'restart_task', arguments: { key, reason: 'second' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res).toLowerCase()).toContain('human');
+    const task = core.getTask(key);
+    expect(task.failure).toMatchObject({ skipListed: true });
+    expect(restartMarkers(task)).toHaveLength(1);
+  });
+
+  it('refuses a task that is not skip-listed', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Fine'));
+    core.updateStatus(t.key, 'queued', 'human');
+    const res = await client.callTool({ name: 'restart_task', arguments: { key: t.key, reason: 'retry' } });
+    expect(res.isError).toBe(true);
+    expect(restartMarkers(core.getTask(t.key))).toHaveLength(0);
+  });
+
+  it('requires a reason', async () => {
+    const { client, core, key } = await skipListed();
+    let caught: unknown;
+    let res: any;
+    try {
+      res = await client.callTool({ name: 'restart_task', arguments: { key, reason: '' } });
+    } catch (err) {
+      caught = err;
+    }
+    if (caught !== undefined) expect(caught).toBeTruthy();
+    else expect(res.isError).toBe(true);
+    expect(core.getTask(key).failure).toMatchObject({ skipListed: true });
   });
 });

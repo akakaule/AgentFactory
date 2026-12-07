@@ -20,26 +20,52 @@ describe('resolveEngineCommand', () => {
   it('prefers the per-engine override env var', () => {
     expect(
       resolveEngineCommand('codex', { platform: 'win32', env: { AGENTFACTORY_CODEX_BIN: 'C:\\codex.exe' }, lookup: () => null }),
-    ).toBe('C:\\codex.exe');
+    ).toEqual({ command: 'C:\\codex.exe', args: [] });
     expect(
       resolveEngineCommand('claude', { platform: 'linux', env: { AGENTFACTORY_CLAUDE_BIN: '/bin/claude' }, lookup: () => null }),
-    ).toBe('/bin/claude');
+    ).toEqual({ command: '/bin/claude', args: [] });
+  });
+
+  it('resolves Windows claude.cmd and codex.cmd npm shims directly to node + entry.js', () => {
+    expect(
+      resolveEngineCommand('codex', {
+        platform: 'win32',
+        env: {},
+        lookup: () => 'C:\\npm\\codex.cmd',
+        fileExists: (p) => p.replace(/\\/g, '/').endsWith('/node_modules/@openai/codex/bin/codex.js'),
+      }),
+    ).toEqual({
+      command: process.execPath,
+      args: [expect.stringMatching(/node_modules[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/)],
+    });
+
+    expect(
+      resolveEngineCommand('claude', {
+        platform: 'win32',
+        env: {},
+        lookup: () => 'C:\\npm\\claude.cmd',
+        fileExists: (p) => p.replace(/\\/g, '/').endsWith('/node_modules/@anthropic-ai/claude-code/cli.js'),
+      }),
+    ).toEqual({
+      command: process.execPath,
+      args: [expect.stringMatching(/node_modules[\\/]@anthropic-ai[\\/]claude-code[\\/]cli\.js$/)],
+    });
   });
 
   it('uses the PATH lookup when there is no override', () => {
-    expect(resolveEngineCommand('codex', { platform: 'linux', env: {}, lookup: (n) => `/usr/bin/${n}` })).toBe('/usr/bin/codex');
+    expect(resolveEngineCommand('codex', { platform: 'linux', env: {}, lookup: (n) => `/usr/bin/${n}` })).toEqual({ command: '/usr/bin/codex', args: [] });
   });
 
   it('falls back to the platform shim name', () => {
-    expect(resolveEngineCommand('codex', { platform: 'win32', env: {}, lookup: () => null })).toBe('codex.cmd');
-    expect(resolveEngineCommand('claude', { platform: 'linux', env: {}, lookup: () => null })).toBe('claude');
+    expect(resolveEngineCommand('codex', { platform: 'win32', env: {}, lookup: () => null, fileExists: () => false })).toEqual({ command: 'codex.cmd', args: [] });
+    expect(resolveEngineCommand('claude', { platform: 'linux', env: {}, lookup: () => null })).toEqual({ command: 'claude', args: [] });
   });
 });
 
 describe('buildEngineArgs', () => {
   it('attributes Codex review phase sessions through OTLP headers', () => {
     const args = buildEngineArgs({ engine: 'codex', outputFile: 'out', otel: { endpoint: 'http://board', taskKey: 'AF-1',
-      worker: 'ws#AF-1-r1-2-codex-cross-examination', workspace: 'ws' } });
+      worker: 'ws#AF-1-r1-2-codex-cross-examination', workspace: 'ws', role: 'review' } });
     expect(args.join(' ')).toContain('X-AF-Worker="ws#AF-1-r1-2-codex-cross-examination"');
     expect(args.join(' ')).toContain('X-AF-Workspace="ws"');
   });
@@ -63,12 +89,12 @@ describe('buildEngineArgs', () => {
   it('codex: otel opts inject a full otlp-http exporter override via -c (endpoint gains /v1/logs, literal task key)', () => {
     const args = buildEngineArgs({
       engine: 'codex', outputFile: '/logs/x.out',
-      otel: { endpoint: 'http://localhost:8787/', taskKey: 'AF-7', token: 'svc' },
+      otel: { endpoint: 'http://localhost:8787/', taskKey: 'AF-7', workspace: 'ws', worker: 'ws#AF-7-r', role: 'review', token: 'svc' },
     });
     const i = args.indexOf('-c');
     expect(i).toBeGreaterThan(-1);
     expect(args[i + 1]).toBe(
-      'otel.exporter={otlp-http={endpoint="http://localhost:8787/v1/logs",protocol="json",headers={X-Task-Key="AF-7",Authorization="Bearer svc"}}}',
+      'otel.exporter={otlp-http={endpoint="http://localhost:8787/v1/logs",protocol="json",headers={X-Task-Key="AF-7",X-AF-Worker="ws#AF-7-r",X-AF-Workspace="ws",X-AF-Role="review",Authorization="Bearer svc"}}}',
     );
     expect(args.at(-1)).toBe('-'); // stdin marker stays last
   });
@@ -76,16 +102,16 @@ describe('buildEngineArgs', () => {
   it('codex: otel without a token omits the Authorization header', () => {
     const args = buildEngineArgs({
       engine: 'codex', outputFile: '/logs/x.out',
-      otel: { endpoint: 'http://localhost:8787', taskKey: 'AF-7' },
+      otel: { endpoint: 'http://localhost:8787', taskKey: 'AF-7', workspace: 'ws', worker: 'ws#AF-7-r', role: 'visualization' },
     });
     const override = args[args.indexOf('-c') + 1]!;
-    expect(override).toContain('headers={X-Task-Key="AF-7"}');
+    expect(override).toContain('headers={X-Task-Key="AF-7",X-AF-Worker="ws#AF-7-r",X-AF-Workspace="ws",X-AF-Role="visualization"}');
     expect(override).not.toContain('Authorization');
   });
 
   it('claude: otel opts are ignored (claude reads OTLP from the environment)', () => {
     expect(
-      buildEngineArgs({ engine: 'claude', outputFile: '', otel: { endpoint: 'http://x', taskKey: 'AF-7' } }),
+      buildEngineArgs({ engine: 'claude', outputFile: '', otel: { endpoint: 'http://x', taskKey: 'AF-7', workspace: 'ws', worker: 'ws#AF-7-r', role: 'review' } }),
     ).toEqual(['-p', '--output-format', 'text', '--permission-mode', 'plan', '--strict-mcp-config']);
   });
 

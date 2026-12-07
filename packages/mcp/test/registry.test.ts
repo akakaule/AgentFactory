@@ -2,12 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { makeClient } from './harness.js';
 
 describe('tool registry', () => {
-  it('exposes exactly the eight agent-facing tools', async () => {
+  it('exposes exactly the agent-facing tools', async () => {
     const { client } = await makeClient();
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ['add_comment', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'submit_result', 'update_status'].sort(),
+      ['add_comment', 'cancel_task', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'restart_task', 'submit_result', 'update_status'].sort(),
     );
   });
 
@@ -28,6 +28,14 @@ describe('tool registry', () => {
     // the safety contract: an agent can propose follow-up work, but never inject auto-running tasks
     expect(ct?.description).toMatch(/backlog/i);
     expect(ct?.description).toMatch(/not.*queued|never auto-spawn|will NOT run/i);
+  });
+
+  it('create_task steers agents toward implementable tasks rather than plans', async () => {
+    const { client } = await makeClient();
+    const { tools } = await client.listTools();
+    const ct = tools.find((t) => t.name === 'create_task');
+    expect(ct?.description).toMatch(/implement/i);
+    expect(ct?.description).toMatch(/not.*plan/i);
   });
 
   it('get_next_task defers to the protocol payload as the source of truth', async () => {

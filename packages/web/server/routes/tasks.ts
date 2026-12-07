@@ -2,9 +2,10 @@ import { Hono } from 'hono';
 import { validated } from '../validate.js';
 import type { Core } from '../types.js';
 import { NotFoundError, ValidationError, type UpdateTaskInput, type AddTaskMetricsInput } from '@agentfactory/core';
-import { createBody, updateBody, commentBody, statusBody, feedbackBody, approveBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
+import { createBody, updateBody, commentBody, statusBody, feedbackBody, answerBody, approveBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
 import { branchDiff } from '../git.js';
-import { refFromLabel, fetchRemoteRef, revisionDiff, parseRemoteUrl, resolveOriginUrl, pullRequestCreateUrl, type TaskDetail } from '@agentfactory/core';
+import { refFromLabel, fetchRemoteRef, revisionDiff, parseRemoteUrl, pullRequestCreateUrl, type TaskDetail } from '@agentfactory/core';
+import { createOriginCache, type OriginUrlResolver, type SharedOriginCache } from '../originCache.js';
 import { actorUserIdOf, actorOf, rejectService } from '../auth.js';
 
 // Generous ceiling for an attached visualization (self-contained HTML compresses well; a real one
@@ -26,7 +27,9 @@ function visualizationRevision(submissionId: string | undefined, headSha: string
 
 export interface TaskRouteOptions {
   /** Injectable origin-URL resolver for the create-PR deep link (tests pass a fake). */
-  resolveOrigin?: ((repoPath: string) => string | null) | undefined;
+  resolveOrigin?: OriginUrlResolver | undefined;
+  /** Shared bounded TTL origin cache (shared with workspaceRoutes when wired through buildApp). */
+  originCache?: SharedOriginCache | undefined;
 }
 
 /** A task detail plus the board-only `createPrUrl` affordance (see withCreatePrUrl). */
@@ -34,20 +37,20 @@ export type TaskDetailView = TaskDetail & { createPrUrl?: string };
 
 export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   const r = new Hono();
-  const resolveOrigin = opts.resolveOrigin ?? resolveOriginUrl;
+  const originCache = opts.originCache ?? createOriginCache(opts.resolveOrigin);
 
   // A delivering task whose watcher poll found no PR gets a deep link to the git host's
   // create-PR page — Azure DevOps has no PR step in the finish protocol (that's gh-only), so
   // the human opens it in the browser and the watcher picks it up on its next poll.
-  const withCreatePrUrl = (task: TaskDetail): TaskDetailView => {
+  const withCreatePrUrl = async (task: TaskDetail): Promise<TaskDetailView> => {
     if (task.status !== 'delivering' || task.delivery?.prState !== 'not_found') return task;
-    const remote = parseRemoteUrl(resolveOrigin(task.repoPath) ?? '');
+    const remote = parseRemoteUrl((await originCache.resolve(task.repoPath)) ?? '');
     return remote ? { ...task, createPrUrl: pullRequestCreateUrl(remote, task.delivery.branch) } : task;
   };
 
   r.get('/', validated('query', listQuery), (c) => {
-    const { status, workspace, archived } = c.req.valid('query');
-    return c.json(core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined }));
+    const { status, workspace, archived, delivery } = c.req.valid('query');
+    return c.json(core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined, delivery: delivery === 'true' ? true : undefined }));
   });
 
   // registered before the /:key routes so the static segment is never read as a task key.
@@ -55,7 +58,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   r.post('/archive-done', rejectService, validated('json', archiveAllBody), (c) =>
     c.json(core.archiveDoneTasks({ workspace: c.req.valid('json').workspace })));
 
-  r.get('/:key', (c) => c.json(withCreatePrUrl(core.getTask(c.req.param('key')))));
+  r.get('/:key', async (c) => c.json(await withCreatePrUrl(core.getTask(c.req.param('key')))));
   r.get('/:key/intake/history', (c) => c.json(core.intakeHistory(c.req.param('key'))));
   r.post('/:key/intake/override', rejectService, validated('json', intakeOverrideBody), (c) => {
     const b = c.req.valid('json');
@@ -77,13 +80,13 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     }));
   });
 
-  r.put('/:dependentKey/dependencies/:dependencyKey', (c) =>
+  r.put('/:dependentKey/dependencies/:dependencyKey', rejectService, (c) =>
     c.json(core.addTaskDependency(
       c.req.param('dependentKey'),
       c.req.param('dependencyKey'),
     )));
 
-  r.delete('/:dependentKey/dependencies/:dependencyKey', (c) =>
+  r.delete('/:dependentKey/dependencies/:dependencyKey', rejectService, (c) =>
     c.json(core.removeTaskDependency(
       c.req.param('dependentKey'),
       c.req.param('dependencyKey'),
@@ -104,7 +107,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
       } catch (err) {
         // the submitted commits may exist only on origin (pushed from another clone): fetch once
         if (!(err instanceof NotFoundError) || task.branch === null) throw err;
-        await fetchRemoteRef(task.repoPath, task.branch);
+        await fetchRemoteRef(task.repoPath, task.branch, { auth: core.resolveGitAuth(task.workspace) });
         snap = await at();
       }
       const { baseRef, diff, commits } = snap;
@@ -120,10 +123,25 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     // origin/<base>...origin/<head>. (Makes the Changes view + /visualize-task work for PR reviews.)
     let diffRef = ref;
     if (task.kind === 'pr-review') {
-      await fetchRemoteRef(task.repoPath, ref);
+      await fetchRemoteRef(task.repoPath, ref, { auth: core.resolveGitAuth(task.workspace) });
       diffRef = `origin/${ref}`;
     }
-    const { baseRef, diff, commits, headSha, baseSha } = await branchDiff(task.repoPath, diffRef);
+    let result: Awaited<ReturnType<typeof branchDiff>>;
+    try {
+      result = await branchDiff(task.repoPath, diffRef);
+    } catch (err) {
+      // A worker pushes its branch before submit and then removes its worktree and local branch, so
+      // a pushed code task's branch often lives only on origin: refresh origin/<ref> (best-effort, an
+      // offline origin keeps the remote-tracking ref it has) and diff that. Gone there too → the 404.
+      if (!(err instanceof NotFoundError) || task.kind === 'pr-review') throw err;
+      try { await fetchRemoteRef(task.repoPath, ref, { auth: core.resolveGitAuth(task.workspace) }); } catch { /* offline/unknown: use what is here */ }
+      try {
+        result = await branchDiff(task.repoPath, `origin/${ref}`);
+      } catch {
+        throw err;
+      }
+    }
+    const { baseRef, diff, commits, headSha, baseSha } = result;
     return c.json({ branch: branchLink.label, baseRef, diff, commits, headSha, baseSha, submissionId: task.submission?.id ?? null });
   });
 
@@ -136,7 +154,10 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   r.get('/:key/visualization', (c) => {
     const html = core.getVisualizationHtml(c.req.param('key'));
     if (html == null) throw new NotFoundError(`no visualization for ${c.req.param('key')}`);
-    return c.html(html);
+    return c.html(html, 200, {
+      'content-security-policy': 'sandbox allow-scripts',
+      'x-content-type-options': 'nosniff',
+    });
   });
 
   // POST attaches/replaces it. The body is the raw HTML (text/html, not JSON) — the producer uploads
@@ -147,7 +168,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   r.post('/:key/visualization', async (c) => {
     const html = await c.req.text();
     if (!html.trim()) throw new ValidationError('visualization HTML body is empty');
-    if (html.length > MAX_VISUALIZATION_BYTES) {
+    if (Buffer.byteLength(html, 'utf8') > MAX_VISUALIZATION_BYTES) {
       throw new ValidationError(`visualization HTML exceeds ${MAX_VISUALIZATION_BYTES} bytes`);
     }
     const executionId = c.req.header('x-agentfactory-execution-id');
@@ -166,7 +187,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     return c.json(core.createTask({ ...body, ...(stage ? { stage } : {}), actor: actorOf(c) }), 201);
   });
 
-  r.patch('/:key', validated('json', updateBody), (c) => {
+  r.patch('/:key', rejectService, validated('json', updateBody), (c) => {
     const b = c.req.valid('json');
     const fields: UpdateTaskInput = {};            // build explicitly to satisfy exactOptionalPropertyTypes
     if (b.title !== undefined) fields.title = b.title;
@@ -213,7 +234,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     return c.json(core.addTaskMetrics(c.req.param('key'), input), 201);
   });
 
-  r.post('/:key/attachments', validated('json', attachmentBody), (c) =>
+  r.post('/:key/attachments', rejectService, validated('json', attachmentBody), (c) =>
     c.json(core.addAttachment(c.req.param('key'), c.req.valid('json')), 201));
 
   r.post('/:key/archive', rejectService, (c) => c.json(core.archiveTask(c.req.param('key'))));
@@ -236,6 +257,12 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
 
   r.post('/:key/request-changes', rejectService, validated('json', feedbackBody), (c) =>
     c.json(core.reviewRequestChanges(c.req.param('key'), { feedback: c.req.valid('json').feedback, actorUserId: actorUserIdOf(c) })));
+
+  // Answer a blocked task's question (decision/v1 option and/or free text): binding feedback + unblock.
+  r.post('/:key/answer', rejectService, validated('json', answerBody), (c) => {
+    const { optionId, answer } = c.req.valid('json');
+    return c.json(core.answerBlock(c.req.param('key'), { optionId, answer, actorUserId: actorUserIdOf(c) }));
+  });
 
   // "Mark reviewed" for a pr-review: capture the review body (for the ado-bridge to post to the PR) and close.
   r.post('/:key/pr-reviewed', rejectService, validated('json', prReviewedBody), (c) =>

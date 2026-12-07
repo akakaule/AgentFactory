@@ -1,6 +1,6 @@
 /**
  * Advisory failure triage — the taxonomy, the episode/evidence rule, the display policy, and the
- * `failure-triage-feedback/v1` marker convention (docs/spec/2026-09-25-failure-triage-design.md).
+ * `failure-triage-feedback/v1` marker convention.
  *
  * Phase 1 labels are derived at read time from the `failure/v1` notes by local rules; only human
  * feedback is persisted. Nothing here changes a claim, retry budget, status, or notification, and
@@ -22,7 +22,7 @@ export const FAILURE_TRIAGE_NOTE_MAX = 500;
 /** Fixed category order — deterministic reporting and the correction selector. */
 export const FAILURE_TRIAGE_CATEGORIES: readonly FailureTriageCategory[] = ['access', 'configuration', 'infrastructure', 'build_test', 'agent_execution', 'delivery', 'unknown'];
 
-/** Display label and fixed next-check suggestion per category (spec §6). Never model-generated. */
+/** Display label and fixed next-check suggestion per category. Never model-generated. */
 export const FAILURE_TRIAGE_TAXONOMY: Record<FailureTriageCategory, { label: string; suggestion: string }> = {
   access: { label: 'Access or credentials', suggestion: 'Check the reported credential, account entitlement, or execution permission.' },
   configuration: { label: 'Setup or configuration', suggestion: 'Check the reported setup, dependency, or configuration.' },
@@ -39,7 +39,7 @@ export function isFailureTriageMarker(body: string): boolean {
   return FAILURE_TRIAGE_MARKER_PREFIXES.some((prefix) => text.startsWith(prefix));
 }
 
-// ── episodes and evidence (spec §4) ─────────────────────────────────────────────────────────
+// ── episodes and evidence ───────────────────────────────────────────────────────────────────
 
 export interface FailureNote { id: number; body: string; createdAt: string; }
 

@@ -28,9 +28,10 @@ export function latestAiReviewComments(db: DB, taskIds: number[]): Map<number, {
   const rows = db.prepare(
     `SELECT a.task_id AS taskId, a.id AS id, a.body AS body FROM activity a
      JOIN (SELECT task_id, MAX(id) AS mid FROM activity
-           WHERE type = 'comment' AND (lower(ltrim(body)) LIKE 'ai-review/v1%' OR lower(ltrim(body)) LIKE 'ai-review/v2%')
-           GROUP BY task_id) m ON a.id = m.mid
-     WHERE a.task_id IN (${placeholders})`
+           WHERE task_id IN (${placeholders}) AND type = 'comment' AND (lower(ltrim(body)) LIKE 'ai-review/v1%' OR lower(ltrim(body)) LIKE 'ai-review/v2%')
+           GROUP BY task_id) m ON a.id = m.mid`
+    // the task filter sits INSIDE the subquery: outside it, the MAX() ran over every comment in the
+    // whole activity history (archived tasks included) on every listing
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ).all(...taskIds) as Array<{ taskId: number; id: number; body: string }>;
   for (const r of rows) out.set(r.taskId, { id: r.id, body: r.body });
@@ -50,9 +51,8 @@ export function latestFailureComments(db: DB, taskIds: number[]): Map<number, { 
   const rows = db.prepare(
     `SELECT a.task_id AS taskId, a.id AS id, a.body AS body, a.created_at AS createdAt FROM activity a
      JOIN (SELECT task_id, MAX(id) AS mid FROM activity
-           WHERE type = 'comment' AND lower(body) LIKE 'failure/v1%'
-           GROUP BY task_id) m ON a.id = m.mid
-     WHERE a.task_id IN (${placeholders})`
+           WHERE task_id IN (${placeholders}) AND type = 'comment' AND lower(body) LIKE 'failure/v1%'
+           GROUP BY task_id) m ON a.id = m.mid`
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ).all(...taskIds) as Array<{ taskId: number; id: number; body: string; createdAt: string }>;
   for (const r of rows) out.set(r.taskId, { id: r.id, body: r.body, createdAt: r.createdAt });
@@ -212,6 +212,17 @@ export function latestRestartMarkerIds(db: DB, taskIds: number[]): Map<number, n
 }
 
 /**
+ * Who wrote the latest `restart/v1` marker of one task (null when it was never restarted). An
+ * agent may restart a task once: a latest marker of its own means the next restart is a human's.
+ */
+export function latestRestartMarkerActor(db: DB, taskId: number): Actor | null {
+  const row = db.prepare(
+    `SELECT actor FROM activity WHERE task_id = ? AND type = 'comment' AND lower(body) LIKE 'restart/v1%' ORDER BY id DESC LIMIT 1`
+  ).get(taskId) as { actor: Actor } | undefined;
+  return row?.actor ?? null;
+}
+
+/**
  * Latest `result` activity id per task id (one query for the whole list). A result newer
  * than the latest ai-review comment means a resubmission is awaiting re-review ⇒ pending.
  */
@@ -262,6 +273,22 @@ export function activitySteps(db: DB, taskId: number): ActivityStep[] {
     type: ActivityType; from_status: Status | null; to_status: Status | null; body: string; created_at: string;
   }>;
   return rows.map(r => ({ type: r.type, fromStatus: r.from_status, toStatus: r.to_status, body: r.body, createdAt: r.created_at }));
+}
+
+/** Bulk-load full status/activity history grouped by task_id, each task's entries in id ASC order. */
+export function allActivityStepsByTaskId(db: DB): Map<number, ActivityStep[]> {
+  const out = new Map<number, ActivityStep[]>();
+  const rows = db.prepare(
+    'SELECT task_id, type, from_status, to_status, body, created_at FROM activity ORDER BY id ASC',
+  ).all() as Array<{
+    task_id: number; type: ActivityType; from_status: Status | null; to_status: Status | null; body: string; created_at: string;
+  }>;
+  for (const r of rows) {
+    let list = out.get(r.task_id);
+    if (!list) { list = []; out.set(r.task_id, list); }
+    list.push({ type: r.type, fromStatus: r.from_status, toStatus: r.to_status, body: r.body, createdAt: r.created_at });
+  }
+  return out;
 }
 
 /** The latest activity id (the high-water mark a feed consumer initializes its cursor to). 0 = empty. */

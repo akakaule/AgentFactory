@@ -7,6 +7,7 @@ import { AGENT_PROMPT_FIELDS } from '../agentPromptMeta.js';
 import { AdoSyncSection, toDraft, fromDraft, type AdoSyncDraft } from './AdoSyncSection.js';
 import { WorkspaceAgentModels, workspaceModelsValid } from './WorkspaceAgentModels.js';
 import { RepoProfileSection, toProfileDraft, profilePatch, normalizeProfileDraft, type ProfileDraft } from './RepoProfileSection.js';
+import { useEscapeToClose } from '../useEscapeToClose.js';
 
 interface Props {
   workspaces: Workspace[];
@@ -52,7 +53,7 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved, credent
     () => Object.fromEntries(AGENT_PROMPT_FIELDS.map((f) => [f.key, po[f.key] ?? ''])),
   );
   // Azure DevOps work-item import settings (ADO origins only); sent only when the section changed
-  const [adoInitial] = useState<AdoSyncDraft>(() => toDraft(workspace.adoSync));
+  const [adoInitial, setAdoInitial] = useState<AdoSyncDraft>(() => toDraft(workspace.adoSync));
   const [ado, setAdo] = useState<AdoSyncDraft>(adoInitial);
   // repository profile; only the fields the user changed are sent
   const [profileInitial, setProfileInitial] = useState<ProfileDraft>(() => toProfileDraft(workspace));
@@ -94,7 +95,7 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved, credent
     if (adoDirty) body.adoSync = fromDraft(ado);
     Object.assign(body, profileChanges);
     // agent model overrides ride the board-wide document: re-read it and send it whole with only this
-    // workspace's entry replaced (§9.2), so another row's or the global tab's save made meanwhile is
+    // workspace's entry replaced, so another row's or the global tab's save made meanwhile is
     // kept — the server drops an empty entry
     const saveModels = modelsDirty && models
       ? api.getAgentModels()
@@ -112,6 +113,11 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved, credent
         const saved = normalizeProfileDraft(profile);
         setProfileInitial(saved);
         setProfile(saved);
+        if (adoDirty) {
+          const savedAdo = toDraft(fromDraft(ado));
+          setAdoInitial(savedAdo);
+          setAdo(savedAdo);
+        }
         onSaved();
       })
       .catch((e: Error) => setErr(e.message))
@@ -219,6 +225,7 @@ function WorkspaceItem({ workspace, dot, onSaved, models, onModelsSaved, credent
 }
 
 export function WorkspacesModal({ workspaces, focusWorkspace, onCreated, onClose, credentials = [], onCredentialCheck }: Props) {
+  useEscapeToClose(onClose);
   const checkCredential = onCredentialCheck ?? ((ws: string) => api.checkCredential(ws).then(() => undefined));
   const [name, setName] = useState('');
   const [repoPath, setRepoPath] = useState('');

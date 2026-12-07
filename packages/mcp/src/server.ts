@@ -7,6 +7,8 @@ import { registerCreateTask } from './tools/createTask.js';
 import { registerAddComment } from './tools/addComment.js';
 import { registerSubmitResult } from './tools/submitResult.js';
 import { registerUpdateStatus } from './tools/updateStatus.js';
+import { registerCancelTask } from './tools/cancelTask.js';
+import { registerRestartTask } from './tools/restartTask.js';
 import { registerReportProgress } from './tools/reportProgress.js';
 import { registerTaskGit } from './tools/taskGit.js';
 
@@ -14,6 +16,7 @@ import { registerTaskGit } from './tools/taskGit.js';
 export interface ServerOptions {
   defaultWorkspace?: string | undefined;
   workerLabel?: string | undefined; // recorded as claimed_by on every claim
+  host?: string | null | undefined; // the machine this server runs on, recorded on every claim's live session
   executionId?: string | undefined; // stable ownership fence injected by a supervisor
   executionContext?: { get(): string | undefined; set(id: string | undefined): void };
   taskKey?: string | undefined; // dispatched workers may only claim their intended task
@@ -49,6 +52,8 @@ export function buildServer(core: McpCore, opts: ServerOptions = {}): McpServer 
   registerAddComment(server, core, scoped);
   registerSubmitResult(server, core, scoped);
   registerUpdateStatus(server, core, scoped);
+  registerCancelTask(server, core);
+  registerRestartTask(server, core);
   registerReportProgress(server, core, scoped);
   registerTaskGit(server, core, scoped);
   return server;

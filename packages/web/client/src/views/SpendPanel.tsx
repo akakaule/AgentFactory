@@ -3,20 +3,22 @@ import { api } from '../api.js';
 import { useEventStream } from '../useEventStream.js';
 import type { Workspace } from '../types.js';
 import {
-  computeSpend, fmtNum, fmtUsd, monthLabel, recentMonths,
+  computeSpend, fmtNum, monthLabel, recentMonths,
   type SpendMetric, type SpendMonth, type SpendSplit,
 } from '../metrics.js';
+import { convertCost, formatAmount, useDisplayCurrency } from '../currency.js';
+import type { DisplayCurrency } from '../types.js';
 
 const MONTH_TABS = 3;
 
-/** Legend/tooltip amounts: whole dollars from $100 up, cents below. */
-function fmtAmount(v: number, metric: SpendMetric): string {
+/** Legend/tooltip amounts (already in display units): whole units from 100 up, cents/øre below. */
+function fmtAmount(v: number, metric: SpendMetric, cur: DisplayCurrency): string {
   if (metric === 'tokens') return fmtNum(v);
-  return v >= 100 ? '$' + Math.round(v).toLocaleString('en-US') : fmtUsd(v);
+  return v >= 100 ? formatAmount(v, cur, { whole: true }) : formatAmount(v, cur);
 }
-function fmtTick(v: number, metric: SpendMetric, max: number): string {
+function fmtTick(v: number, metric: SpendMetric, max: number, cur: DisplayCurrency): string {
   if (metric === 'tokens') return fmtNum(v);
-  return max >= 10 ? '$' + v.toLocaleString('en-US') : '$' + v.toFixed(2);
+  return max >= 10 && Number.isInteger(v) ? formatAmount(v, cur, { whole: true }) : formatAmount(v, cur);
 }
 function joinNames(names: string[]): string {
   return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
@@ -29,6 +31,7 @@ const dayLabel = (iso: string) =>
  * The month + workspace pick the data (one fetch each); metric and split are client-side views.
  */
 export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
+  const cur = useDisplayCurrency();
   const months = useMemo(() => recentMonths(Date.now(), MONTH_TABS), []);
   const [month, setMonth] = useState(months[0]!);
   const [ws, setWs] = useState(''); // '' = all workspaces (a workspace may literally be named "all")
@@ -70,7 +73,13 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
       .then((spend) => settle({ spend }))
       .catch((e: unknown) => settle({ message: e instanceof Error && e.message ? e.message : 'Could not load spend.' }));
   }, []);
-  useEffect(refetch, [refetch]);
+  useEffect(() => {
+    refetch();
+    return () => {
+      selGen.current += 1;
+      inflight.current = null;
+    };
+  }, [refetch]);
   useEventStream(refetch);
 
   const select = (next: { ws: string; month: string }) => {
@@ -87,8 +96,9 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
   const workspaceOrder = useMemo(() => workspaces.map((w) => w.name), [workspaces]);
   const current = data?.key === key ? data : null;
   const view = useMemo(
-    () => (current ? computeSpend(current.spend, split, metric, workspaceOrder) : null),
-    [current, split, metric, workspaceOrder],
+    // costs are scaled into the display currency first, so totals and axis ticks are round in it
+    () => (current ? computeSpend(metric === 'cost' ? { ...current.spend, rows: current.spend.rows.map((r) => ({ ...r, costUsd: convertCost(r.costUsd, cur) })) } : current.spend, split, metric, workspaceOrder) : null),
+    [current, split, metric, workspaceOrder, cur],
   );
   const scope = `${ws || 'all workspaces'}, ${monthLabel(month)}`;
 
@@ -133,19 +143,19 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
           <div className="an-spend-head">
             <div className="an-spend-title">{metric === 'cost' ? 'Total spend' : 'Total tokens'}, {scope}</div>
             <div className="an-spend-hero">
-              <span className="an-spend-total">{metric === 'cost' ? fmtUsd(view.total) : fmtNum(view.total)}</span>
+              <span className="an-spend-total">{metric === 'cost' ? formatAmount(view.total, cur) : fmtNum(view.total)}</span>
               <span className="an-spend-src">{view.series.length ? joinNames(view.series.map((s) => s.key)) : metric === 'cost' ? 'nothing priced' : 'nothing reported'}</span>
             </div>
             {view.series.length > 0 && (
               <div className="an-spend-split">
                 {view.series.map((s) => (
-                  <i key={s.key} style={{ flexGrow: s.value, background: s.color }} title={`${s.key} ${fmtAmount(s.value, metric)}`}></i>
+                  <i key={s.key} style={{ flexGrow: s.value, background: s.color }} title={`${s.key} ${fmtAmount(s.value, metric, cur)}`}></i>
                 ))}
               </div>
             )}
             <div className="an-spend-legend">
               {view.series.map((s) => (
-                <span key={s.key}><i style={{ background: s.color }}></i>{s.key}<b>{fmtAmount(s.value, metric)}</b></span>
+                <span key={s.key}><i style={{ background: s.color }}></i>{s.key}<b>{fmtAmount(s.value, metric, cur)}</b></span>
               ))}
             </div>
             {metric === 'cost' && view.unpricedTokens > 0 && (
@@ -156,7 +166,7 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
           <div className="an-spend-chart" role="img" aria-label={`Daily ${metric === 'cost' ? 'spend' : 'tokens'} for ${scope}`}>
             <div className="an-spend-axis">
               {view.ticks.map((t) => (
-                <span key={t} style={{ bottom: `${(t / view.max) * 100}%` }}>{fmtTick(t, metric, view.max)}</span>
+                <span key={t} style={{ bottom: `${(t / view.max) * 100}%` }}>{fmtTick(t, metric, view.max, cur)}</span>
               ))}
             </div>
             <div className="an-spend-plot">
@@ -164,7 +174,7 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
               {view.days.map((d) => {
                 const parts = view.series.filter((s) => (d.values[s.key] ?? 0) > 0);
                 const title = parts.length
-                  ? `${d.date} · ${parts.map((s) => `${s.key} ${fmtAmount(d.values[s.key]!, metric)}`).join(' · ')}`
+                  ? `${d.date} · ${parts.map((s) => `${s.key} ${fmtAmount(d.values[s.key]!, metric, cur)}`).join(' · ')}`
                   : `${d.date} · nothing reported`;
                 return (
                   <div className="an-spend-day" key={d.date} title={title}>

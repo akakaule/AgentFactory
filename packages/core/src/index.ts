@@ -18,24 +18,28 @@ export { addTaskDependency, removeTaskDependency } from './ops/taskDependencies.
 export { claimNextTask, type ClaimOptions, type ClaimResult } from './ops/claimNextTask.js';
 export { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, EXECUTION_LEASE_MS, type ReserveExecutionInput } from './ops/execution.js';
 export { featureBranch, kebabTitle } from './branch.js';
-export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, GitError, type BranchDiff, type RemoteHead } from './git.js';
+export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, removeTaskCheckout, GitError, type BranchDiff, type RemoteHead, type TaskCheckoutCleanup } from './git.js';
 export { observeRevision, issueRevisionReadTicket, type RevisionObservationInput } from './ops/observeRevision.js';
 export { isAiReviewMarker, parseAiReviewComment, summarizeAiReview, findingsAtApproval, normalizeCriteria, normalizeFix, formatReviewRevision, parseReviewRevision, type ParsedAiReview } from './aiReview.js';
-export { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA, type AcceptanceCriterion, type ParsedCriteria } from './acceptanceCriteria.js';
+export { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA, MAX_SPEC_CRITERIA, type AcceptanceCriterion, type ParsedCriteria } from './acceptanceCriteria.js';
 export { buildReviewBrief } from './reviewBrief.js';
 export { CRITERIA_CLAIMS_MARKER, isCriteriaClaimsMarker, buildCriteriaClaimsComment, parseCriteriaClaims } from './criteriaClaims.js';
 export { isFailureMarker, parseFailureComment, summarizeFailure, buildFailureComment, isRestartMarker, buildRestartComment, FAILURE_REASONS, type FailureReason, type ParsedFailure, type FailureCommentInput } from './failure.js';
-export { parseRemoteUrl, resolveOriginUrl, pullRequestCreateUrl, type RemoteRef } from './remote.js';
+export { parseRemoteUrl, resolveOriginUrl, resolveOriginUrlAsync, pullRequestCreateUrl, type RemoteRef } from './remote.js';
 export { effectiveWorkspaceProfile, DEFAULT_CI_MODE, type EffectiveWorkspaceProfile, type ProfileSource } from './workspaceProfile.js';
+export { autoApproveDecision, autoApproveCandidate, type AutoApproveFacts, type AutoApproveDecision } from './autoApprove.js';
 export { diagnoseWorkspace, defaultDiagnoseProbes, type DiagnoseProbes, type DiagnosticCheck, type DiagnosticId, type DiagnosticStatus, type WorkspaceDiagnosis } from './diagnoseWorkspace.js';
+export { resolveHost, sanitizeHost, MAX_HOST_LENGTH } from './host.js';
 export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, buildInboundWiql, htmlToText, adoIdFromTitle, ADO_IMPORT_MARKER, type AdoSyncSettings, type AdoSyncSettingsInput } from './adoSync.js';
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
 export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
+export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
 export { isPrFeedbackMarker, parsePrFeedbackComment, buildPrFeedbackComment, isFeedbackEvalMarker, parseFeedbackEvalComment, buildFeedbackEvalComment, FEEDBACK_DISPOSITIONS, type FeedbackDisposition, type ParsedPrFeedback, type ParsedFeedbackEval } from './prFeedback.js';
 export { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 export { applyFeedbackFix } from './ops/applyFeedbackFix.js';
-export { resolveGitAuth, gitAuthConfigPairs, bareHttpUrl, type GitAuth } from './gitAuth.js';
+export { resolveGitAuth, gitAuthConfigPairs, gitAuthEnv, bareHttpUrl, type GitAuth, type GitAuthScope } from './gitAuth.js';
+export { resolveNpmCmdShim, winQuote, winQuoteCommand, buildCmdExeArgs, type ResolvedCommand } from './winSpawn.js';
 export { listCredentialHealth, recordCredentialCheck, EXPIRY_WARN_DAYS, type CredentialCheck, type CredentialHealthView, type CredentialState, type CredentialStatus } from './credentialHealth.js';
 export { probeCredential, parseGithubExpiry } from './probeCredential.js';
 export { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
@@ -47,13 +51,21 @@ export { submitResult } from './ops/submitResult.js';
 export { updateStatus } from './ops/updateStatus.js';
 export { releaseClaim } from './ops/releaseClaim.js';
 export { createHttpCore, assertBoardCapabilities, type HttpCore, type HttpCoreOptions, type BoardIdentity } from './httpCore.js';
+export { otelConfigSchema, claudeOtelEnv, codexOtelOverride, type OtelConfig, type OtelSession } from './otel.js';
+export {
+  ANTIGRAVITY_REPORTER_PREFIX, AGY_MODES, agyModeFor, resolveAgyCommand, agyProfileFromArgs, parseAgyMetrics, agyFailed, agyError, agyPermissionDenials,
+  type AgyRunnerConfig, type AgyMcpServer, type AgyMode, type AgyMetrics,
+} from './antigravity.js';
 export { boardSchema, repoPathOverridesSchema, xorDbBoard, resolveBoardToken, assertAbsoluteOverrides, DEFAULT_TOKEN_ENV, type BoardConfig } from './boardConfig.js';
 export { restartTask } from './ops/restartTask.js';
 export { reserveRetry, settleRetry, reconcileRetry, reconcileAbandonedRetryReservations, recordRetryFailure, getRetryBudget, resetRetryBudget, type ReserveRetryInput, type SettleRetryInput, type ReconcileRetryInput, type RecordRetryFailureInput } from './ops/retry.js';
 export { reviewApprove } from './ops/reviewApprove.js';
 export { reviewPrReviewed, PR_REVIEW_FEEDBACK_MARKER } from './ops/reviewPrReviewed.js';
 export { reviewRequestChanges } from './ops/reviewRequestChanges.js';
-export { analyticsRows, type AnalyticsTaskRow, type StrandedRelease, type FailureEvent, type AnalyticsData } from './ops/analyticsRows.js';
+export { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
+export { DECISION_MARKER, decisionRequestSchema, formatBlockNote, parseBlockNote, type DecisionOption, type DecisionRequest } from './decision.js';
+export { analyticsRows, type AnalyticsTaskRow, type StrandedRelease, type FailureEvent, type AnalyticsData, type ResultCostData } from './ops/analyticsRows.js';
+export { type ResultEvent, type ResultKind, type CostBucket } from './resultCosts.js';
 export { spendByDay, type SpendRow, type SpendMonth } from './ops/spendByDay.js';
 export { estimatePastCosts, PAST_COST_CACHED_SHARE } from './ops/estimatePastCosts.js';
 export { addTaskMetrics } from './ops/addTaskMetrics.js';
@@ -76,6 +88,7 @@ export { appendTranscript, saveTranscript, getTranscript, type AppendTranscriptI
 export { attachVisualization, getVisualization, getVisualizationHtml, type AttachVisualizationInput } from './ops/visualization.js';
 export { type VisualizationMeta } from './repo/visualizations.js';
 export { recordSupervisorHeartbeat, listSupervisors } from './ops/supervisorHeartbeat.js';
+export { killProcessTree, installCrashGuard, type KillableChild, type ExecFileSyncFn, type ProcessKillFn, type ProcessTreeOptions, type CrashProcess } from './supervisorRuntime.js';
 export { type UpsertSupervisor } from './repo/supervisors.js';
 export { getIntakeSettings, setIntakeSettings } from './ops/intakeSettings.js';
 export { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideIntake, queueWithIntakeAcknowledgment, intakeRuntimeSettings, type BeginIntakeAssessmentResult } from './ops/intake.js';
@@ -128,6 +141,7 @@ import { getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt } from './agentP
 import type { AgentPromptKey } from './agentPrompts.js';
 import { reviewPrReviewed } from './ops/reviewPrReviewed.js';
 import { reviewRequestChanges } from './ops/reviewRequestChanges.js';
+import { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
 import { analyticsRows } from './ops/analyticsRows.js';
 import { spendByDay } from './ops/spendByDay.js';
 import { addTaskMetrics } from './ops/addTaskMetrics.js';
@@ -154,11 +168,12 @@ import { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideI
 import { getEngineSettings, setEngineSettings } from './engineSettings.js';
 import { getAgentModels, setAgentModels, getAgentModelDefaults, reportAgentModelDefaults } from './agentModels.js';
 import { getModelPrices, setModelPrices } from './modelPrices.js';
+import { getDisplayCurrency, setDisplayCurrency } from './displayCurrency.js';
 import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
 import { nowIso } from './time.js';
 import type { ExpectedRevision, SubmissionSummary } from './types.js';
-import type { GitAuth } from './gitAuth.js';
+import type { GitAuth, GitAuthScope } from './gitAuth.js';
 import type { Status, Actor, CreateTaskInput, UpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
 
 export interface CoreOptions {
@@ -204,7 +219,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     archiveTask: (key: string) => archiveTask(db, key),
     unarchiveTask: (key: string) => unarchiveTask(db, key),
     archiveDoneTasks: (opts: { workspace?: string | undefined } = {}) => archiveDoneTasks(db, opts),
-    listTasks: (opts: { status?: Status | undefined; workspace?: string | undefined; archived?: boolean | undefined } = {}) => listTasks(db, opts),
+    listTasks: (opts: { status?: Status | undefined; workspace?: string | undefined; archived?: boolean | undefined; delivery?: boolean | undefined; doneSince?: string | undefined } = {}) => listTasks(db, opts),
     getTask: (key: string) => getTask(db, key),
     addTaskDependency: (dependentKey: string, dependencyKey: string) => addTaskDependency(db, dependentKey, dependencyKey),
     removeTaskDependency: (dependentKey: string, dependencyKey: string) => removeTaskDependency(db, dependentKey, dependencyKey),
@@ -223,7 +238,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     getWorkspace: (name: string) => getWorkspace(db, name),
     /** The git auth (http.extraheader against a bare origin) for a workspace, or null — used by
      *  the dispatcher (worker git env) and the MCP submit-verify. Resolves DB PAT → env → null. */
-    resolveGitAuth: (workspace: string) => resolveGitAuth(db, workspace, { env: process.env, resolveOrigin }),
+    resolveGitAuth: (workspace: string, _scope?: GitAuthScope) => resolveGitAuth(db, workspace, { env: process.env, resolveOrigin }),
     /** Recorded git-credential health per workspace (the board banner + the implementation claim hold). */
     listCredentialHealth: () => listCredentialHealth(db),
     /** Probe a workspace's managed git credential now and record the result; null when it has none
@@ -275,6 +290,9 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     setModelPrices: (prices: unknown) => setModelPrices(db, prices),
     /** Price usage recorded before its model had a price, as an estimate (see ops/estimatePastCosts.ts). */
     estimatePastCosts: () => estimatePastCosts(db, getModelPrices(db)),
+    /** The board's display currency: costs stay USD, DKK converts at one human-set rate. */
+    getDisplayCurrency: () => getDisplayCurrency(db),
+    setDisplayCurrency: (input: unknown) => setDisplayCurrency(db, input),
     getKv: (key: string) => getKv(db, key),
     setKv: (key: string, value: string) => setKv(db, key, value),
     captureNotifications: (input: CaptureNotificationsInput) => captureNotifications(db, input),
@@ -290,6 +308,8 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null),
     releaseClaim: (key: string, now?: () => string, executionId?: string) => releaseClaim(db, key, now, fenced(key, { executionId }).executionId),
     restartTask: (key: string, actorUserId: number | null = null) => restartTask(db, key, actorUserId),
+    // A separate binding, so no caller can turn a human restart into an agent's (or back) by an argument.
+    restartTaskAsAgent: (key: string, reason: string) => restartTask(db, key, null, nowIso, { actor: 'agent', reason }),
     reserveRetry: (key: string, input: { operation: RetryOperation; maxAttempts: number }) => reserveRetry(db, key, input),
     settleRetry: (id: string, input: { state: 'running' | 'succeeded' | 'failed' | 'cancelled'; reason?: string | undefined }) => settleRetry(db, id, input),
     reconcileRetry: (id: string, input: { actualKey: string; operation: RetryOperation; maxAttempts: number }) => reconcileRetry(db, id, input),
@@ -327,6 +347,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     failDelivery: (key: string, input: { reason: DeliveryFailureReason; detail: string; body?: string | undefined; expectedStateChangedAt?: string | undefined }) => failDelivery(db, key, input),
     reviewPrReviewed: (key: string, input: { review?: string | undefined; actorUserId?: number | null }) => reviewPrReviewed(db, key, input),
     reviewRequestChanges: (key: string, input: { feedback: string; actorUserId?: number | null }) => reviewRequestChanges(db, key, input),
+    answerBlock: (key: string, input: AnswerBlockInput) => answerBlock(db, key, input),
     analyticsRows: () => analyticsRows(db),
     spendByDay: (opts: { month?: string | undefined; workspace?: string | undefined } = {}) => spendByDay(db, opts),
     addTaskMetrics: (key: string, input: AddTaskMetricsInput) => addTaskMetrics(db, key, fenced(key, input)),

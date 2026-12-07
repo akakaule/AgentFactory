@@ -15,6 +15,9 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const [now, setNow] = useState(() => Date.now());
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [noteText, setNoteText] = useState('');
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [sendingNote, setSendingNote] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [confirmReassign, setConfirmReassign] = useState<string | null>(null);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -25,19 +28,31 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const reassign = (key: string) => {
     if (confirmReassign !== key) { setConfirmReassign(key); return; }
     setConfirmReassign(null);
-    api.setStatus(key, 'queued').catch(() => {});
+    setActionError(null);
+    api.setStatus(key, 'queued').catch((e: unknown) => {
+      setActionError(e instanceof Error && e.message ? e.message : 'Could not reassign task.');
+    });
   };
-  const sendNote = (key: string) => {
+  const sendNote = async (key: string) => {
     const body = noteText.trim();
-    if (!body) return;
-    api.addComment(key, body).catch(() => {});
-    setNoteFor(null);
-    setNoteText('');
+    if (!body || sendingNote) return;
+    setSendingNote(true);
+    setNoteError(null);
+    try {
+      await api.addComment(key, body);
+      setNoteFor(null);
+      setNoteText('');
+    } catch (e) {
+      setNoteError(e instanceof Error && e.message ? e.message : 'Could not send note.');
+    } finally {
+      setSendingNote(false);
+    }
   };
 
   return (
     <div className="af-live">
       <SupervisorStrip />
+      {actionError && <div className="af-err" role="alert" style={{ margin: '0 0 10px' }}>{actionError}</div>}
       {agents.length === 0 ? (
         <div className="af-live-empty">
           <div className="ico">{I.bot({})}</div>
@@ -56,6 +71,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
                   <div className="af-live-top">
                     <span className="af-key">{a.key}</span>
                     <span className="af-wsbadge">{a.workspace}</span>
+                    {a.host && <span className="af-wsbadge af-hostbadge" title={`Runs on ${a.host}`}>{a.host}</span>}
                     <span
                       className="af-pill"
                       style={{ color: STAGE_COLORS[a.stage], background: `color-mix(in srgb, ${STAGE_COLORS[a.stage]} 16%, transparent)` }}
@@ -80,7 +96,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
               <div className="af-live-actions">
                 <button
                   className="af-mini"
-                  onClick={() => { setNoteFor(noteFor === a.key ? null : a.key); setNoteText(''); }}
+                  onClick={() => { setNoteFor(noteFor === a.key ? null : a.key); setNoteText(''); setNoteError(null); }}
                   title="Leave a steering note — delivered to the next agent that claims this task."
                 >
                   Note
@@ -97,14 +113,18 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
                 <div className="af-live-note">
                   <textarea
                     value={noteText}
-                    onChange={(e) => setNoteText(e.target.value)}
+                    onChange={(e) => { setNoteText(e.target.value); if (noteError) setNoteError(null); }}
                     placeholder="Note for the next agent to claim this task…"
                     rows={2}
+                    disabled={sendingNote}
                     autoFocus
                   />
+                  {noteError && <div className="af-err" role="alert">{noteError}</div>}
                   <div className="af-live-note-actions">
-                    <button className="af-mini" onClick={() => setNoteFor(null)}>Cancel</button>
-                    <button className="af-mini go" onClick={() => sendNote(a.key)} disabled={!noteText.trim()}>Send note</button>
+                    <button className="af-mini" onClick={() => { setNoteFor(null); setNoteError(null); }} disabled={sendingNote}>Cancel</button>
+                    <button className="af-mini go" onClick={() => void sendNote(a.key)} disabled={!noteText.trim() || sendingNote}>
+                      {sendingNote ? 'Sending…' : 'Send note'}
+                    </button>
                   </div>
                 </div>
               )}

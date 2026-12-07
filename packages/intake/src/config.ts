@@ -4,7 +4,10 @@ import { boardSchema, repoPathOverridesSchema, xorDbBoard } from '@agentfactory/
 export const intakeConfigBaseSchema = z.object({
   db: z.string().min(1).optional(), board: boardSchema.optional(), repoPathOverrides: repoPathOverridesSchema.optional(),
   name: z.string().min(1).default('intake'), pollSeconds: z.number().positive().default(30),
-  settleSeconds: z.number().nonnegative().default(60), maxPerTick: z.number().int().positive().default(5),
+  /** Optional local minimum settle window (seconds). When set, acts as a floor on top of the
+   *  board's live `intakeRuntimeSettings().settleSeconds` (`Math.max(board, local)`), mirroring
+   *  how `maxPerTick` acts as a local ceiling (`Math.min(board, local)`). */
+  settleSeconds: z.number().nonnegative().optional(), maxPerTick: z.number().int().positive().default(5),
   provider: z.object({
     name: z.enum(['fixture', 'jev']), endpoint: z.string().url().optional(), apiKeyEnv: z.string().min(1).default('TYPESAFE_API_KEY'),
     model: z.string().min(1).default('jev-1.13.0'), timeoutSeconds: z.number().int().min(1).max(120).default(20),

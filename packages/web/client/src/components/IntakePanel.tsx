@@ -20,6 +20,7 @@ export function IntakePanel({ task, onChanged }: { task: TaskDetail; onChanged?:
   const [ackReason, setAckReason] = useState('');
   const [reasonOpen, setReasonOpen] = useState(false);
   const [acknowledging, setAcknowledging] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const intake = task.intake;
   if (!intake) return null;
   const a = intake.assessment;
@@ -55,7 +56,16 @@ export function IntakePanel({ task, onChanged }: { task: TaskDetail; onChanged?:
         </>
       )}
       <div className="af-intake-actions">
-        <button className="af-intake-link" onClick={() => { if (history === null) void api.getIntakeHistory(task.key).then(setHistory); else setHistory(null); }}>
+        <button className="af-intake-link" onClick={() => {
+          if (history === null) {
+            setError(null);
+            void api.getIntakeHistory(task.key)
+              .then(setHistory)
+              .catch((e: unknown) => setError(e instanceof Error && e.message ? e.message : 'Could not load assessment history.'));
+          } else {
+            setHistory(null);
+          }
+        }}>
           {history === null ? 'Show assessment history' : 'Hide assessment history'}
         </button>
         {blocked && <div className="af-intake-muted">Can't be queued until this is resolved. Edit the task; it is re-assessed automatically.</div>}
@@ -74,15 +84,18 @@ export function IntakePanel({ task, onChanged }: { task: TaskDetail; onChanged?:
                 <button className="af-intake-link" onClick={() => setReasonOpen(true)}>Add optional note</button>
               )}
               <button className="af-mini go" disabled={acknowledging} onClick={() => {
+                setError(null);
                 setAcknowledging(true);
                 void api.overrideIntake(task.key, a.sourceRevision, ackReason.trim() || undefined)
                   .then(() => onChanged?.())
+                  .catch((e: unknown) => setError(e instanceof Error && e.message ? e.message : 'Could not acknowledge assessment.'))
                   .finally(() => setAcknowledging(false));
               }}>{acknowledging ? 'Acknowledging…' : 'Acknowledge and continue'}</button>
             </div>
           </div>
         )}
       </div>
+      {error && <div className="af-err" role="alert">{error}</div>}
       {history && <div className="af-intake-history">{history.map((entry) => <div key={entry.id}>{timeAgo(entry.createdAt)} · {entry.body.split('\n')[0]}</div>)}</div>}
     </section>
   );
