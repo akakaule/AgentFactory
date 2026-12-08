@@ -6,7 +6,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Core } from '@agentfactory/core';
 import { Dispatcher } from '../src/dispatcher.js';
 import { makeCore, seedQueued, makeConfig, makeDeps, makeFakeSpawn, makeFakeConsole, type FakeConsole } from './helpers.js';
@@ -78,7 +78,14 @@ const block = (f: Fixture, key: string): void => {
 const removedLine = (key: string): string => `[dispatcher] ${key}: removed the worktree of the cancelled task`;
 const mentioning = (c: FakeConsole, key: string): string[] =>
   [...c.logs, ...c.warnings, ...c.errors].filter((l) => l.includes(`${key}:`) || l.includes(`${key} `) || l.endsWith(key));
-const isRegistered = (f: Fixture, path: string): boolean => git(f.clone, 'worktree', 'list', '--porcelain').includes(`worktree ${path}`);
+const samePath = (a: string, b: string): boolean => {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+  return norm(a) === norm(b);
+};
+const isRegistered = (f: Fixture, path: string): boolean =>
+  git(f.clone, 'worktree', 'list', '--porcelain')
+    .split(/\r?\n/)
+    .some((line) => line.startsWith('worktree ') && samePath(line.slice(9), path));
 const mergeInProgress = (path: string): boolean => {
   try { git(path, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'); return true; } catch { return false; }
 };
