@@ -30,6 +30,7 @@ export function restartTask(
   actorUserId: number | null = null,
   now: () => string = nowIso,
   by: RestartBy = { actor: 'human' },
+  actorDelegate: string | null = null,
 ): TaskDetail {
   const agentReason = by.actor === 'agent' ? by.reason.trim().replace(/\s+/g, ' ') : null;
   if (by.actor === 'agent' && !agentReason) throw new ValidationError('an agent restarting a task must give a reason');
@@ -69,6 +70,7 @@ export function restartTask(
         : 'operator restarted — attempt budget reset; the supervisor will retry'),
       createdAt: ts,
       actorUserId: agentReason !== null ? null : actorUserId,
+      actorDelegate: agentReason !== null ? null : actorDelegate,
     });
     if (exhaustedDelivery) {
       resetRetryBudgetRow(db, row.id, 'delivery', budgetByTask(db, row.id, 'delivery')?.maxAttempts ?? 2, ts, resetReason);
