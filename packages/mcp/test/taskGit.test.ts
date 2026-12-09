@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync, writeFileSync, readFileSync, existsSync, mkd
 import { tmpdir } from 'node:os';
 import { join, dirname, basename, resolve } from 'node:path';
 import { makeClient, textOf } from './harness.js';
+import { classifyDiffCheck, formatLeftoverMarkers } from '../src/tools/taskGit.js';
 
 const clients: Array<Awaited<ReturnType<typeof makeClient>>['client']> = [];
 const repos: string[] = [];
@@ -250,11 +251,168 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     expect(existsSync(join(outside, 'AF-1'))).toBe(false);
   });
 
+  /** conflictingMerge, with the default branch also bringing whitespace findings in files the task never touched. */
+  async function conflictWithIncomingWhitespace(f: Awaited<ReturnType<typeof fixture>>) {
+    const { repo, call, worktree } = f;
+    writeFileSync(join(repo, 'shared.txt'), 'base\n');
+    git(repo, 'add', 'shared.txt'); git(repo, 'commit', '-m', 'base'); git(repo, 'push');
+    await call('prepare');
+    writeFileSync(join(worktree, 'shared.txt'), 'task\n');
+    await call('commit', { message: 'feat: task change' });
+    await call('push');
+    writeFileSync(join(repo, 'shared.txt'), 'main\n');
+    writeFileSync(join(repo, 'ws.txt'), 'trailing  \n');
+    writeFileSync(join(repo, 'eof.txt'), 'text\n\n');
+    git(repo, 'add', '.'); git(repo, 'commit', '-m', 'main change'); git(repo, 'push');
+    const before = git(worktree, 'rev-parse', 'HEAD');
+    const merged = JSON.parse(textOf(await call('merge_default')));
+    expect(merged.mergeState).toBe('conflicts');
+    return { before, targetSha: merged.targetSha as string };
+  }
+
+  it('continue_merge tolerates whitespace findings the default branch brings in', async () => {
+    const f = await fixture();
+    await conflictWithIncomingWhitespace(f);
+    writeFileSync(join(f.worktree, 'shared.txt'), 'resolved\n');
+    const result = await f.call('continue_merge', { message: 'merge: reconcile main' });
+    expect(result.isError, textOf(result)).not.toBe(true);
+    expect(JSON.parse(textOf(result)).mergeState).toBe('merged');
+    expect(git(f.worktree, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3);
+  }, 90_000);
+
+  it('continue_merge refuses a leftover marker in an unstaged resolution and names it', async () => {
+    const f = await fixture();
+    const { before, targetSha } = await conflictWithIncomingWhitespace(f);
+    writeFileSync(join(f.worktree, 'shared.txt'), 'resolved\n<<<<<<< HEAD\n');
+    const result = await f.call('continue_merge', { message: 'merge: reconcile main' });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('leftover conflict marker');
+    expect(textOf(result)).toContain('shared.txt:2');
+    expect(git(f.worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect(JSON.parse(textOf(await f.call('status'))).mergeHead).toBe(targetSha);
+    writeFileSync(join(f.worktree, 'shared.txt'), 'resolved\n');
+    expect((await f.call('continue_merge', { message: 'merge: reconcile main' })).isError).not.toBe(true);
+    expect(git(f.worktree, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3);
+  }, 90_000);
+
+  it('continue_merge refuses a leftover marker the worker staged by hand', async () => {
+    const f = await fixture();
+    const { before, targetSha } = await conflictWithIncomingWhitespace(f);
+    writeFileSync(join(f.worktree, 'shared.txt'), 'resolved\n<<<<<<< HEAD\n');
+    git(f.worktree, 'add', 'shared.txt');
+    const result = await f.call('continue_merge', { message: 'merge: reconcile main' });
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain('leftover conflict marker');
+    expect(text).toContain('shared.txt:2');
+    expect(text).not.toContain('ws.txt');
+    expect(text).not.toContain('eof.txt');
+    expect(git(f.worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect(JSON.parse(textOf(await f.call('status'))).mergeHead).toBe(targetSha);
+  }, 90_000);
+
+  it('continue_merge lists at most 20 leftover markers and counts the rest', async () => {
+    const f = await fixture();
+    await conflictingMerge(f);
+    writeFileSync(join(f.worktree, 'shared.txt'), Array.from({ length: 25 }, () => '<<<<<<< HEAD\n').join(''));
+    const result = await f.call('continue_merge', { message: 'merge: reconcile main' });
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    const listed = text.match(/^shared\.txt:\d+$/gm);
+    expect(listed).toEqual(Array.from({ length: 20 }, (_, i) => `shared.txt:${i + 1}`));
+    expect(text).toContain('and 5 more');
+  }, 90_000);
+
+  describe.skipIf(process.platform === 'win32')('with a failing check command', () => {
+    // Resolved lazily: vitest runs a skipped describe's body at collection time, and Windows may lack `sh`.
+    let realGit: string | undefined;
+    let savedPath: string | undefined;
+    afterEach(() => { if (savedPath !== undefined) { process.env['PATH'] = savedPath; savedPath = undefined; } });
+    /** Put a `git` on PATH that runs `onCheck` for any `--check` call and the real git otherwise. */
+    function stubCheck(repo: string, onCheck: string) {
+      realGit ??= execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+      const dir = join(repo, '.stub-bin');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'git'), `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "--check" ]; then\n${onCheck}\nfi; done\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+      savedPath = process.env['PATH'];
+      process.env['PATH'] = `${dir}:${savedPath ?? ''}`;
+    }
+    async function expectRefused(f: Awaited<ReturnType<typeof fixture>>, before: string, targetSha: string) {
+      const result = await f.call('continue_merge', { message: 'merge: reconcile main' });
+      expect(result.isError).toBe(true);
+      if (savedPath !== undefined) { process.env['PATH'] = savedPath; savedPath = undefined; }
+      expect(git(f.worktree, 'rev-parse', 'HEAD')).toBe(before);
+      expect(JSON.parse(textOf(await f.call('status'))).mergeHead).toBe(targetSha);
+      return textOf(result);
+    }
+
+    it('fails with git\'s stderr when the check exits with another code', async () => {
+      const f = await fixture();
+      const { before, targetSha } = await conflictWithIncomingWhitespace(f);
+      writeFileSync(join(f.worktree, 'shared.txt'), 'resolved\n');
+      stubCheck(f.repo, 'echo "fatal: stub index file corrupt" >&2; exit 128');
+      expect(await expectRefused(f, before, targetSha)).toContain('fatal: stub index file corrupt');
+    }, 90_000);
+
+    it('fails, with the process error, when a check dies after printing whitespace findings', async () => {
+      const f = await fixture();
+      const { before, targetSha } = await conflictWithIncomingWhitespace(f);
+      writeFileSync(join(f.worktree, 'shared.txt'), 'resolved\n');
+      stubCheck(f.repo, 'printf "ws.txt:1: trailing whitespace.\\n+trailing  \\n"; kill -KILL $$');
+      const text = await expectRefused(f, before, targetSha);
+      expect(text).toContain('Command failed');
+      expect(text).not.toContain('leftover conflict marker');
+    }, 90_000);
+  });
+
   it('does not expose Git mutations to an unpinned server or planning worker', async () => {
     for (const opts of [{}, { defaultWorkspace: 'test', taskKey: 'AF-1', workerLabel: 'worker', stage: 'plan' as const }]) {
       const { client } = await makeClient(opts);
       clients.push(client);
       expect((await client.listTools()).tools.map(t => t.name)).not.toContain('task_git');
     }
+  });
+});
+
+describe('classifyDiffCheck', () => {
+  const ws = 'ws.txt:1: trailing whitespace.\n+trailing  \n';
+  const marker = 'shared.txt:2: leftover conflict marker\n+<<<<<<< HEAD\n';
+  const ended = (over: Record<string, unknown>) => Object.assign(new Error('Command failed: git diff --check'), { code: 2, signal: null, killed: false, stdout: '', stderr: '' }, over);
+
+  it('passes a clean exit and whitespace-only findings', () => {
+    expect(classifyDiffCheck(null)).toEqual({ status: 'pass' });
+    expect(classifyDiffCheck(ended({ stdout: ws + 'eof.txt:2: new blank line at EOF.\n' }))).toEqual({ status: 'pass' });
+  });
+
+  it('collects marker locations in git order', () => {
+    expect(classifyDiffCheck(ended({ stdout: marker + ws + 'a b.txt:7: leftover conflict marker\n' })))
+      .toEqual({ status: 'markers', locations: ['shared.txt:2', 'a b.txt:7'] });
+  });
+
+  it('treats every other ending as a command failure, whatever is on stdout', () => {
+    for (const over of [
+      { code: 128, stderr: 'fatal: bad index\n', stdout: ws },
+      { code: null, signal: 'SIGKILL', stdout: ws },
+      { code: 2, signal: 'SIGTERM', killed: true, stdout: ws },
+      { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', message: 'stdout maxBuffer length exceeded', stdout: ws },
+      { code: 'ENOENT', message: 'spawn git ENOENT' },
+      { code: 2, stdout: '' },
+      { code: 2, stdout: '+only content\n' },
+    ]) expect(classifyDiffCheck(ended(over)).status).toBe('failed');
+  });
+
+  it('reports stderr, falling back to the process error message', () => {
+    expect(classifyDiffCheck(ended({ code: 128, stderr: 'fatal: bad index\n' }))).toEqual({ status: 'failed', detail: 'fatal: bad index\n' });
+    expect(classifyDiffCheck(ended({ code: 'ENOENT', message: 'spawn git ENOENT' }))).toEqual({ status: 'failed', detail: 'spawn git ENOENT' });
+    expect(classifyDiffCheck(ended({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', message: 'stdout maxBuffer length exceeded', stdout: ws })))
+      .toEqual({ status: 'failed', detail: 'stdout maxBuffer length exceeded' });
+  });
+
+  it('formats at most 20 locations and counts the rest', () => {
+    const text = formatLeftoverMarkers(Array.from({ length: 25 }, (_, i) => `f.txt:${i + 1}`));
+    expect(text).toContain('leftover conflict marker');
+    expect(text.match(/^f\.txt:\d+$/gm)).toHaveLength(20);
+    expect(text).toMatch(/and 5 more/);
+    expect(formatLeftoverMarkers(['f.txt:1'])).not.toMatch(/more/);
   });
 });
