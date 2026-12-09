@@ -47,6 +47,17 @@ describe('decision/v1 block notes', () => {
     expect(() => formatBlockNote('x', { ...decision, recommended: 'nope' })).toThrow(ValidationError);
   });
 
+  it('keeps a closing option through the marker and refuses a non-boolean closes', () => {
+    const closing: DecisionRequest = { ...decision, options: [decision.options[0]!, { id: 'close', label: 'Close it', closes: true }] };
+    expect(parseBlockNote(formatBlockNote('done elsewhere', closing)).decision).toEqual(closing);
+    expect(() => formatBlockNote('x', { ...decision, options: [decision.options[0]!, { id: 'c', label: 'C', closes: 'yes' as unknown as boolean }] })).toThrow(ValidationError);
+  });
+
+  it('a stored decision without closes parses with no closes key', () => {
+    const parsed = parseBlockNote(formatBlockNote('x', decision)).decision!;
+    for (const o of parsed.options) expect('closes' in o).toBe(false);
+  });
+
   it('refuses a decision with one option', () => {
     expect(() => formatBlockNote('x', { ...decision, options: [decision.options[0]!] })).toThrow(ValidationError);
   });
@@ -59,6 +70,13 @@ describe('Task.block', () => {
     expect(row.block?.reason).toBe('spec is ambiguous');
     expect(row.block?.decision).toEqual(decision);
     expect(getTask(db, key).block?.decision?.recommended).toBe('expiry');
+  });
+
+  it('carries closes on the derived block decision', () => {
+    const closing: DecisionRequest = { ...decision, options: [decision.options[0]!, { id: 'close', label: 'Close it', closes: true }] };
+    const { db, key } = blockedTask(formatBlockNote('done elsewhere', closing));
+    expect(listTasks(db).find((t) => t.key === key)!.block?.decision?.options[1]).toEqual({ id: 'close', label: 'Close it', closes: true });
+    expect(getTask(db, key).block?.decision?.options[1]?.closes).toBe(true);
   });
 
   it('is null once the task is no longer blocked', () => {
@@ -95,5 +113,56 @@ describe('answerBlock', () => {
     expect(() => answerBlock(db, key, { answer: '   ' })).toThrow(ValidationError);
     answerBlock(db, key, { optionId: 'every' });
     expect(() => answerBlock(db, key, { optionId: 'every' })).toThrow(InvalidTransitionError);
+  });
+
+  const closing: DecisionRequest = {
+    question: 'Close this task as delivered by #541?',
+    options: [
+      { id: 'close', label: 'Close as delivered by #541', closes: true },
+      { id: 'redo', label: 'Redo it', closes: false },
+      { id: 'other', label: 'Something smaller' },
+    ],
+    recommended: 'close',
+  };
+
+  it('cancels the task when the chosen option closes it, recording the answer first', () => {
+    const { db, key } = blockedTask(formatBlockNote('already delivered', closing));
+    const detail = answerBlock(db, key, { optionId: 'close', answer: 'merged last week', actorUserId: 1 });
+    expect(detail.status).toBe('cancelled');
+    const fb = detail.activity.find((a) => a.type === 'feedback')!;
+    expect(fb.actor).toBe('human');
+    expect(fb.actorUserId).toBe(1);
+    expect(fb.body).toContain(`Answer to your question: ${closing.question}`);
+    expect(fb.body).toContain('Chosen: Close as delivered by #541');
+    expect(fb.body).toContain('merged last week');
+    expect(fb.body).not.toContain('continue the task');
+    expect(fb.body.split('\n').at(-1)).toBe('The task was closed with this answer; no further work follows.');
+    const moved = detail.activity.find((a) => a.type === 'status_change' && a.toStatus === 'cancelled')!;
+    expect(moved.actor).toBe('human');
+    expect(moved.fromStatus).toBe('blocked');
+    expect(moved.body).toBe('answered: Close as delivered by #541');
+    expect(moved.actorUserId).toBe(1);
+    expect(moved.id).toBeGreaterThan(fb.id);
+    expect(detail.activity.some((a) => a.type === 'status_change' && a.toStatus === 'queued' && a.fromStatus === 'blocked')).toBe(false);
+  });
+
+  it('leaves no feedback when the closing move is refused', () => {
+    const { db, key } = blockedTask(formatBlockNote('already delivered', closing));
+    db.prepare("UPDATE task SET archived_at='2026-01-01T00:00:00.000Z' WHERE key=?").run(key);
+    expect(() => answerBlock(db, key, { optionId: 'close' })).toThrow(InvalidTransitionError);
+    const t = getTask(db, key);
+    expect(t.status).toBe('blocked');
+    expect(t.activity.some((a) => a.type === 'feedback')).toBe(false);
+  });
+
+  it('still queues for closes: false, an option without closes, and free text on a question with a closing option', () => {
+    for (const input of [{ optionId: 'redo' }, { optionId: 'other' }, { answer: 'do the small part only' }]) {
+      const { db, key } = blockedTask(formatBlockNote('already delivered', closing));
+      const detail = answerBlock(db, key, input);
+      expect(detail.status).toBe('queued');
+      expect(detail.activity.find((a) => a.type === 'feedback')!.body.split('\n').at(-1)).toBe('Treat this answer as binding and continue the task.');
+      const label = input.optionId ? closing.options.find((o) => o.id === input.optionId)!.label : null;
+      expect(detail.activity.find((a) => a.type === 'status_change' && a.toStatus === 'queued')!.body).toBe(label ? `answered: ${label}` : 'answered');
+    }
   });
 });

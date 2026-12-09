@@ -18,7 +18,7 @@ export { addTaskDependency, removeTaskDependency } from './ops/taskDependencies.
 export { claimNextTask, type ClaimOptions, type ClaimResult } from './ops/claimNextTask.js';
 export { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, EXECUTION_LEASE_MS, type ReserveExecutionInput } from './ops/execution.js';
 export { featureBranch, kebabTitle } from './branch.js';
-export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, removeTaskCheckout, GitError, type BranchDiff, type RemoteHead, type TaskCheckoutCleanup } from './git.js';
+export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, removeCancelledWorktree, listTaskWorktreeKeys, GitError, type BranchDiff, type RemoteHead, type CancelledWorktreeCleanup } from './git.js';
 export { observeRevision, issueRevisionReadTicket, type RevisionObservationInput } from './ops/observeRevision.js';
 export { isAiReviewMarker, parseAiReviewComment, summarizeAiReview, findingsAtApproval, normalizeCriteria, normalizeFix, formatReviewRevision, parseReviewRevision, type ParsedAiReview } from './aiReview.js';
 export { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA, MAX_SPEC_CRITERIA, type AcceptanceCriterion, type ParsedCriteria } from './acceptanceCriteria.js';
@@ -40,6 +40,8 @@ export { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 export { applyFeedbackFix } from './ops/applyFeedbackFix.js';
 export { resolveGitAuth, gitAuthConfigPairs, gitAuthEnv, bareHttpUrl, type GitAuth, type GitAuthScope } from './gitAuth.js';
 export { resolveNpmCmdShim, winQuote, winQuoteCommand, buildCmdExeArgs, type ResolvedCommand } from './winSpawn.js';
+export { listCredentialHealth, recordCredentialCheck, EXPIRY_WARN_DAYS, type CredentialCheck, type CredentialHealthView, type CredentialState, type CredentialStatus } from './credentialHealth.js';
+export { probeCredential, parseGithubExpiry } from './probeCredential.js';
 export { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
 export { AGENT_PROMPT_KEYS, getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt, getWorkspacePromptOverrides, isAgentPromptKey, type AgentPromptKey, type AgentPrompts } from './agentPrompts.js';
 export { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, awaitingPostMergeChecks, POST_MERGE_CHECK_PUBLICATION_MS, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
@@ -132,6 +134,8 @@ import { resolveOriginUrl } from './remote.js';
 import { observeRevision, issueRevisionReadTicket, type RevisionObservationInput } from './ops/observeRevision.js';
 import { remoteBranchHead, type RemoteHead } from './git.js';
 import { resolveGitAuth } from './gitAuth.js';
+import { listCredentialHealth, recordCredentialCheck, type CredentialCheck, type CredentialHealthView } from './credentialHealth.js';
+import { probeCredential } from './probeCredential.js';
 import { getWorkspacePat } from './repo/workspaces.js';
 import { getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt } from './agentPrompts.js';
 import type { AgentPromptKey } from './agentPrompts.js';
@@ -180,6 +184,8 @@ export interface CoreOptions {
   autoFence?: boolean | undefined;
   /** Injectable approve-time head observation (tests pass a fake; production runs `git ls-remote`). */
   resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null) => Promise<RemoteHead>) | undefined;
+  /** Injectable credential probe (tests pass a fake; production runs `git ls-remote` — probeCredential.ts). */
+  probeCredential?: ((auth: GitAuth) => Promise<CredentialCheck>) | undefined;
 }
 
 /** Bind every op to a single DB handle — the surface the mcp/web adapters consume. */
@@ -233,6 +239,19 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     /** The git auth (http.extraheader against a bare origin) for a workspace, or null — used by
      *  the dispatcher (worker git env) and the MCP submit-verify. Resolves DB PAT → env → null. */
     resolveGitAuth: (workspace: string, _scope?: GitAuthScope) => resolveGitAuth(db, workspace, { env: process.env, resolveOrigin }),
+    /** Recorded git-credential health per workspace (the board banner + the implementation claim hold). */
+    listCredentialHealth: () => listCredentialHealth(db),
+    /** Probe a workspace's managed git credential now and record the result; null when it has none
+     *  (ambient/ssh auth). A PAT replaced while the probe ran keeps its fresh, unchecked state. */
+    checkCredential: async (workspace: string): Promise<CredentialHealthView | null> => {
+      getWorkspace(db, workspace); // NotFoundError for an unknown workspace
+      const auth = resolveGitAuth(db, workspace, { env: process.env, resolveOrigin });
+      if (!auth) return null;
+      const check = await (opts.probeCredential ?? probeCredential)(auth);
+      if (resolveGitAuth(db, workspace, { env: process.env, resolveOrigin })?.configValue !== auth.configValue) return null;
+      recordCredentialCheck(db, workspace, check);
+      return listCredentialHealth(db).find((v) => v.workspace === workspace) ?? null;
+    },
     /** The raw stored PAT for a workspace, or null (watcher REST credential). Secret — never serialize. */
     getWorkspacePat: (workspace: string) => getWorkspacePat(db, workspace),
     /** Global default agent system prompts (app_kv) and the effective (override → global) resolver. */
@@ -240,7 +259,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     setGlobalPrompts: (partial: Record<string, string | null | undefined>) => setGlobalPrompts(db, partial),
     resolveAgentPrompt: (key: AgentPromptKey, workspace: string) => resolveAgentPrompt(db, key, workspace),
     createUser: (input: { email: string; displayName?: string; oidcSubject?: string | null; isSystem?: boolean }) => createUser(db, input),
-    createApiToken: (input: { label: string; userId?: number | null; isService?: boolean; isSupervisor?: boolean }) => createApiToken(db, input),
+    createApiToken: (input: { label: string; userId?: number | null; isService?: boolean; isSupervisor?: boolean; delegate?: boolean }) => createApiToken(db, input),
     authenticateToken: (rawToken: string) => authenticateToken(db, rawToken),
     reportProgress: (key: string, input: { message: string; tokensIn?: number; tokensOut?: number; executionId?: string }) => reportProgress(db, key, fenced(key, input)),
     touchAgentSession: (key: string) => touchAgentSession(db, key),
@@ -286,9 +305,9 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     snoozeAttention: (id: number, until: string) => snoozeAttention(db, id, until),
     addComment: (key: string, input: AddCommentInput) => addComment(db, key, fenced(key, input)),
     submitResult: (key: string, input: SubmitResultInput) => submitResult(db, key, fenced(key, input)),
-    updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null),
+    updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null, actorDelegate: string | null = null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null, actorDelegate),
     releaseClaim: (key: string, now?: () => string, executionId?: string) => releaseClaim(db, key, now, fenced(key, { executionId }).executionId),
-    restartTask: (key: string, actorUserId: number | null = null) => restartTask(db, key, actorUserId),
+    restartTask: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => restartTask(db, key, actorUserId, nowIso, { actor: 'human' }, actorDelegate),
     // A separate binding, so no caller can turn a human restart into an agent's (or back) by an argument.
     restartTaskAsAgent: (key: string, reason: string) => restartTask(db, key, null, nowIso, { actor: 'agent', reason }),
     reserveRetry: (key: string, input: { operation: RetryOperation; maxAttempts: number }) => reserveRetry(db, key, input),
@@ -301,8 +320,8 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     /** Delivering-feedback loop: attach a human's PR-review comment (trigger for the evaluator),
      *  and pull the task back to queued to apply a warranted verdict (composed feedback for the worker). */
     addPrFeedback: (key: string, input: AddPrFeedbackInput) => addPrFeedback(db, key, input),
-    applyFeedbackFix: (key: string, actorUserId: number | null = null) => applyFeedbackFix(db, key, actorUserId),
-    reviewApprove: (key: string, actorUserId: number | null = null, overrideReason?: string | null, expected?: ExpectedRevision | null) => reviewApprove(db, key, nowIso, actorUserId, resolveOrigin, overrideReason ?? null, expected ?? null),
+    applyFeedbackFix: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => applyFeedbackFix(db, key, actorUserId, nowIso, actorDelegate),
+    reviewApprove: (key: string, actorUserId: number | null = null, overrideReason?: string | null, expected?: ExpectedRevision | null, actorDelegate: string | null = null) => reviewApprove(db, key, nowIso, actorUserId, resolveOrigin, overrideReason ?? null, expected ?? null, actorDelegate),
     observeRevision: (key: string, input: RevisionObservationInput) => observeRevision(db, key, input),
     /** The git adapter's approve-time refresh: observe the current implementation submission's
      *  branch head on origin (outside any transaction) and record it — a later push then reads
@@ -326,8 +345,8 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     recordDeliveryCheck: (key: string, obs: DeliveryObservation) => recordDeliveryCheck(db, key, obs),
     completeDelivery: (key: string, note: string, expectedStateChangedAt?: string) => completeDelivery(db, key, note, expectedStateChangedAt),
     failDelivery: (key: string, input: { reason: DeliveryFailureReason; detail: string; body?: string | undefined; expectedStateChangedAt?: string | undefined }) => failDelivery(db, key, input),
-    reviewPrReviewed: (key: string, input: { review?: string | undefined; actorUserId?: number | null }) => reviewPrReviewed(db, key, input),
-    reviewRequestChanges: (key: string, input: { feedback: string; actorUserId?: number | null }) => reviewRequestChanges(db, key, input),
+    reviewPrReviewed: (key: string, input: { review?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null }) => reviewPrReviewed(db, key, input),
+    reviewRequestChanges: (key: string, input: { feedback: string; actorUserId?: number | null; actorDelegate?: string | null }) => reviewRequestChanges(db, key, input),
     answerBlock: (key: string, input: AnswerBlockInput) => answerBlock(db, key, input),
     analyticsRows: () => analyticsRows(db),
     spendByDay: (opts: { month?: string | undefined; workspace?: string | undefined } = {}) => spendByDay(db, opts),
@@ -344,11 +363,11 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     recordIntakeAssessment: (key: string, input: unknown) => recordIntakeAssessment(db, key, input),
     beginIntakeAssessment: (key: string, revision: string, maxAttempts: number) => beginIntakeAssessment(db, key, revision, maxAttempts),
     intakeHistory: (key: string) => intakeHistory(db, key),
-    overrideIntake: (key: string, input: { expectedRevision: string; reason?: string | undefined; actorUserId?: number | null }) => overrideIntake(db, key, input),
-    queueWithIntakeAcknowledgment: (key: string, input: { expectedRevision?: string | undefined; reason?: string | undefined; actorUserId?: number | null } = {}) => queueWithIntakeAcknowledgment(db, key, input),
+    overrideIntake: (key: string, input: { expectedRevision: string; reason?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null }) => overrideIntake(db, key, input),
+    queueWithIntakeAcknowledgment: (key: string, input: { expectedRevision?: string | undefined; reason?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null } = {}) => queueWithIntakeAcknowledgment(db, key, input),
     intakeRuntimeSettings: () => intakeRuntimeSettings(db),
     /** Advisory failure triage (human ops; the label itself is derived on Task.failureTriage). */
-    recordFailureTriageFeedback: (key: string, input: FailureTriageFeedbackInput & { actorUserId?: number | null }) => recordFailureTriageFeedback(db, key, input),
+    recordFailureTriageFeedback: (key: string, input: FailureTriageFeedbackInput & { actorUserId?: number | null; actorDelegate?: string | null }) => recordFailureTriageFeedback(db, key, input),
     failureTriageHistory: (key: string, opts: { beforeId?: number | undefined; limit?: number | undefined } = {}) => failureTriageHistory(db, key, opts),
     getFailureTriageSource: (key: string, activityId: number) => getFailureTriageSource(db, key, activityId),
   };

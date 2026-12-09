@@ -18,7 +18,7 @@ export function registerUpdateStatus(server: McpServer, core: McpCore, opts: Ser
         key: taskKey,
         status: AgentStatusEnum,
         note: z.string().optional().describe('One-line reason for the status change; required in spirit when moving to "blocked" — surfaced to the human as the block reason. Required when queueing a backlog task: say who asked for it.'),
-        decision: decisionRequestSchema.optional().describe('Only with status "blocked", when you need a human to choose: { question, options: 2-4 of { id (short lowercase slug), label, detail? }, recommended?: an option id }. The board shows the options; the answer returns as a binding feedback activity on the reclaim.'),
+        decision: decisionRequestSchema.optional().describe('Only with status "blocked", when you need a human to choose: { question, options: 2-4 of { id (short lowercase slug), label, detail?, closes? }, recommended?: an option id }. Set `closes: true` on an option that ends the task with no further work (e.g. "close as already delivered"): when the human picks it the task is closed instead of re-queued. The board shows the options; the answer returns as a binding feedback activity on the reclaim.'),
       },
     },
     async ({ key, status, note, decision }) => {

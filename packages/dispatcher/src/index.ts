@@ -5,7 +5,7 @@ import { createWriteStream, mkdirSync, readFileSync, writeFileSync, chmodSync, r
 import { resolve, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, removeTaskCheckout } from '@agentfactory/core';
+import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { Dispatcher } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
@@ -209,7 +209,6 @@ const deps: DispatcherDeps = {
   openLog,
   writeMcp,
   removeFile,
-  cleanupCheckout: removeTaskCheckout,
   logDir,
   now: () => Date.now(),
   baseEnv: process.env,

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { openCore, AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, buildFailureComment } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { expectedRevisionOf } from '@agentfactory/core';
@@ -384,6 +384,28 @@ describe('agent ops — the worked loop over HTTP', () => {
     expect((await app.request('/api/agent/workspaces/shop/git-auth', {
       headers: { authorization: `Bearer ${service}`, 'x-agentfactory-task-key': implClaim.key, 'x-agentfactory-execution-id': implClaim.executionId },
     })).status).toBe(403);
+  });
+
+  it('does not audit-log git-auth reads, while keeping workspace PAT audit logs', async () => {
+    core.createWorkspace({ name: 'shop', repoPath: '/repo' });
+    core.updateWorkspace('shop', { pat: 'sekret-pat' });
+    const implTask = core.createTask({ workspace: 'shop', title: 'Impl', spec: 'S', acceptanceCriteria: 'A', stage: 'implementation' });
+    core.updateStatus(implTask.key, 'queued', 'human');
+    const implClaim = (await (await post(app, '/api/agent/claim', { workspace: 'shop', claimedBy: 'w-impl' }, service)).json()) as { key: string; executionId: string };
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect((await get(app, '/api/agent/workspaces/shop/git-auth', supervisor)).status).toBe(200);
+      expect((await app.request('/api/agent/workspaces/shop/git-auth', {
+        headers: { authorization: `Bearer ${service}`, 'x-agentfactory-task-key': implClaim.key, 'x-agentfactory-execution-id': implClaim.executionId },
+      })).status).toBe(200);
+      expect(logSpy).not.toHaveBeenCalled();
+
+      expect((await get(app, '/api/agent/workspaces/shop/pat', supervisor)).status).toBe(200);
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("[audit] workspace PAT read for workspace 'shop'"));
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('heartbeat + prompts + live-agents round-trip', async () => {

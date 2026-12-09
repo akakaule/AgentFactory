@@ -51,6 +51,19 @@ describe('NeedsYouView', () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it('marks an option that closes the task, and only that one', () => {
+    const closing = { question: 'Close as delivered?', options: [
+      { id: 'close', label: 'Close as delivered', closes: true }, { id: 'redo', label: 'Redo it' },
+    ], recommended: 'close' };
+    render(<NeedsYouView multiWs={false} onOpen={vi.fn()} onChanged={vi.fn()} tasks={[
+      task('AF-9', { status: 'blocked', block: { reason: 'already delivered', decision: closing, at: now } }),
+    ]} />);
+    const c = card('AF-9');
+    expect(within(c).getByRole('radio', { name: /Close as delivered.*closes the task/ })).toBeInTheDocument();
+    expect(within(c).getByRole('radio', { name: /Redo it/ }).closest('label')!.textContent).not.toContain('closes the task');
+    expect(within(c).getAllByText('closes the task')).toHaveLength(1);
+  });
+
   it('needs written text for "Something else" and for a plain block', async () => {
     render(<NeedsYouView multiWs={false} onOpen={vi.fn()} onChanged={vi.fn()} tasks={[
       task('AF-2', { status: 'blocked', block: { reason: 'needs a DB password', decision: null, at: now } }),

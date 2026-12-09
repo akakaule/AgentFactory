@@ -576,3 +576,15 @@ CREATE INDEX IF NOT EXISTS idx_agent_session_task ON agent_session(task_id, star
 CREATE INDEX IF NOT EXISTS idx_task_visualization_updated ON task_visualization(updated_at);
 CREATE INDEX IF NOT EXISTS idx_task_submission_task_stage ON task_submission(task_id, stage, id);
 `;
+
+// Migration #40 — delegate tokens. api_token.delegate (0/1) marks a user-bound token an
+// agent uses on that user's behalf; activity.actor_delegate records the delegate's label on each
+// row such a token writes (NULL for everything else, including every row before this migration).
+// The delegate invariant (user-bound, never service/supervisor) is enforced in createApiToken.
+// Guarded in migrate.ts.
+export const MIGRATION_40_TOKEN_SQL = `
+ALTER TABLE api_token ADD COLUMN delegate INTEGER NOT NULL DEFAULT 0 CHECK (delegate IN (0,1));
+`;
+export const MIGRATION_40_ACTIVITY_SQL = `
+ALTER TABLE activity ADD COLUMN actor_delegate TEXT;
+`;
