@@ -324,11 +324,13 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
   }, 90_000);
 
   describe.skipIf(process.platform === 'win32')('with a failing check command', () => {
-    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    // Resolved lazily: vitest runs a skipped describe's body at collection time, and Windows may lack `sh`.
+    let realGit: string | undefined;
     let savedPath: string | undefined;
     afterEach(() => { if (savedPath !== undefined) { process.env['PATH'] = savedPath; savedPath = undefined; } });
     /** Put a `git` on PATH that runs `onCheck` for any `--check` call and the real git otherwise. */
     function stubCheck(repo: string, onCheck: string) {
+      realGit ??= execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
       const dir = join(repo, '.stub-bin');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'git'), `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "--check" ]; then\n${onCheck}\nfi; done\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
