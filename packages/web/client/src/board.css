@@ -1287,8 +1287,9 @@ a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%,
 .af-rv-override { padding: 0 16px; border-radius: 9px; border: 1px solid var(--active-2); background: color-mix(in srgb, var(--active-2) 16%, transparent); color: #FDE68A; font-weight: 600; }
 .af-rv-field { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 600; }
 .af-rv-field .af-rv-muted { font-weight: 400; }
-.af-rv-field textarea { width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg-deep); color: var(--ink); font: inherit; font-weight: 400; line-height: 1.5; resize: vertical; outline: none; }
-.af-rv-field textarea:focus { border-color: var(--accent); }
+.af-rv-field textarea, .af-rv-field input { width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg-deep); color: var(--ink); font: inherit; font-weight: 400; line-height: 1.5; outline: none; }
+.af-rv-field textarea { resize: vertical; }
+.af-rv-field textarea:focus, .af-rv-field input:focus { border-color: var(--accent); }
 .af-rv-unmet { padding: 11px 13px; border-radius: 10px; color: var(--st-blocked); font-weight: 600; background: color-mix(in srgb, var(--st-blocked) 8%, transparent); border: 1px solid color-mix(in srgb, var(--st-blocked) 35%, transparent); }
 .af-rv-sbgroup { display: flex; flex-direction: column; gap: 8px; }
 .af-rv-sbtitle { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: var(--g); }

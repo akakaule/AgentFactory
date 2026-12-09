@@ -46,6 +46,46 @@ describe('approve names the reviewed revision', () => {
     expect(core.getTask(key)).toMatchObject({ status: 'in_review', submission: { freshness: 'stale' } });
   });
 
+  it('POST /:key/mark-done closes a stale implementation review with reason and optional PR link', async () => {
+    const { core, app } = boardWith(() => ({ headSha: B, error: null }));
+    const { key, submissionId } = submitted(core, A);
+
+    // Blank reason rejected (400)
+    const badRes = await post(app, `/api/tasks/${key}/mark-done`, { reason: '   ', submissionId, headSha: A });
+    expect(badRes.status).toBe(400);
+
+    // Superseded submission rejected (409)
+    const superseded = await post(app, `/api/tasks/${key}/mark-done`, { reason: 'Merged in PR #124', submissionId: submissionId + 1, headSha: A });
+    expect(superseded.status).toBe(409);
+
+    // Valid deliberate close succeeds (200)
+    const okRes = await post(app, `/api/tasks/${key}/mark-done`, {
+      reason: 'Merged directly in PR #124',
+      prUrl: 'https://github.com/akakaule/AgentFactory/pull/124',
+      submissionId,
+      headSha: A,
+    });
+    expect(okRes.status).toBe(200);
+    const body = (await okRes.json()) as { status: string; links: Array<{ kind: string; url: string }>; activity: Array<{ body: string }> };
+    expect(body.status).toBe('done');
+    expect(body.links.some((l) => l.kind === 'pr' && l.url === 'https://github.com/akakaule/AgentFactory/pull/124')).toBe(true);
+    expect(body.activity.some((a) => a.body.includes(`branch moved to ${B.slice(0, 7)}`) && a.body.includes('Merged directly in PR #124'))).toBe(true);
+  });
+
+  it('POST /:key/mark-done rejects service tokens (403)', async () => {
+    const core = openCore(':memory:', { resolveOrigin: () => null, resolveRemoteHead: async () => ({ headSha: B, error: null }) });
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const svc = core.createApiToken({ label: 'worker', isService: true, isSupervisor: false });
+    const { key, submissionId } = submitted(core, A);
+
+    const res = await app.request(`/api/tasks/${key}/mark-done`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'Merged', submissionId, headSha: A }),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${svc.token}` },
+    });
+    expect(res.status).toBe(403);
+  });
+
   it('refuses (409) an approval naming a superseded submission', async () => {
     const { core, app } = boardWith(() => ({ headSha: A, error: null }));
     const { key, submissionId } = submitted(core, A);

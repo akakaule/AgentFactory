@@ -429,6 +429,9 @@ export function DetailPanel({ taskKey, tasks = [], workspaces = [], onOpenTask, 
             // approve exactly the submission shown; the board refuses it if it was superseded or pushed over
             ? api.approve(task.key, reason, { submissionId: task.submission.id, headSha: task.submission.headSha })
             : api.approve(task.key, reason)).then(afterMutation)}
+          onMarkDone={(reason, prUrl) => (task.submission
+            ? api.markDone(task.key, reason, prUrl, { submissionId: task.submission.id, headSha: task.submission.headSha })
+            : api.markDone(task.key, reason, prUrl)).then(afterMutation)}
           onRequestChanges={(fb) => api.requestChanges(task.key, fb).then(afterMutation)}
           onOpenChanges={() => setTab('changes')}
         />

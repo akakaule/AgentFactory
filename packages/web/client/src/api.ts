@@ -166,6 +166,9 @@ export const api = {
   // reason: required by the server when approving over must-fix issues or open decisions
   approve: (key: string, reason?: string, revision?: ApproveRevision) =>
     req<TaskDetail>(`/api/tasks/${key}/approve`, body({ ...(reason ? { reason } : {}), ...(revision ?? {}) })),
+  // deliberate human close for a stale implementation review (e.g. PR merged externally)
+  markDone: (key: string, reason: string, prUrl?: string, revision?: ApproveRevision) =>
+    req<TaskDetail>(`/api/tasks/${key}/mark-done`, body({ reason, ...(prUrl ? { prUrl } : {}), ...(revision ?? {}) })),
   markPrReviewed: (key: string, review: string) => req<TaskDetail>(`/api/tasks/${key}/pr-reviewed`, body({ review })),
   // answer a blocked task's question: a decision/v1 option id and/or free text; re-queues it
   answerBlock: (key: string, b: { optionId?: string; answer?: string }) => req<TaskDetail>(`/api/tasks/${key}/answer`, body(b)),

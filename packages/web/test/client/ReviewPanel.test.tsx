@@ -378,4 +378,34 @@ describe('ReviewPanel — next action and what changed (AF-181)', () => {
     await user.click(screen.getByRole('button', { name: /^Open changes/ }));
     expect(onOpenChanges).toHaveBeenCalledTimes(1);
   });
+
+  it('offers Mark done… only on a stale implementation review and submits reason + optional PR URL', async () => {
+    const onMarkDone = vi.fn(async () => ({}));
+    // Fresh review: Mark done… is hidden
+    const freshRender = render(
+      <ReviewPanel
+        task={task({ reviewBrief: v1Brief([]), aiReview: null, submission: { ...stale, freshness: 'current' } })}
+        willDeliver={true}
+        onApprove={vi.fn(async () => ({}))}
+        onMarkDone={onMarkDone}
+        onRequestChanges={vi.fn(async () => ({}))}
+        onOpenChanges={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Mark done…' })).toBeNull();
+    freshRender.unmount();
+
+    // Stale review: Mark done… opens dialog and requires a reason
+    const { user } = renderPanel({ reviewBrief: v1Brief([]), aiReview: null, submission: stale }, { onMarkDone });
+    await user.click(screen.getByRole('button', { name: 'Mark done…' }));
+    const confirmBtn = screen.getByRole('button', { name: 'Mark done' });
+    expect(confirmBtn).toBeDisabled();
+
+    await user.type(screen.getByPlaceholderText(/Merged directly/i), 'Merged in PR #124');
+    await user.type(screen.getByPlaceholderText(/https:\/\/github\.com/i), 'https://github.com/akakaule/AgentFactory/pull/124');
+    expect(confirmBtn).toBeEnabled();
+    await user.click(confirmBtn);
+
+    expect(onMarkDone).toHaveBeenCalledWith('Merged in PR #124', 'https://github.com/akakaule/AgentFactory/pull/124');
+  });
 });

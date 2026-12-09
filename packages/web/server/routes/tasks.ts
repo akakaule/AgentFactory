@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { validated } from '../validate.js';
 import type { Core } from '../types.js';
 import { NotFoundError, ValidationError, type UpdateTaskInput, type AddTaskMetricsInput } from '@agentfactory/core';
-import { createBody, updateBody, commentBody, statusBody, feedbackBody, answerBody, approveBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
+import { createBody, updateBody, commentBody, statusBody, feedbackBody, answerBody, approveBody, markDoneBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
 import { branchDiff } from '../git.js';
 import { refFromLabel, fetchRemoteRef, revisionDiff, parseRemoteUrl, pullRequestCreateUrl, type TaskDetail } from '@agentfactory/core';
 import { createOriginCache, type OriginUrlResolver, type SharedOriginCache } from '../originCache.js';
@@ -253,6 +253,21 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     const { reason, submissionId, headSha } = c.req.valid('json');
     await core.refreshRevision(key);
     return c.json(core.reviewApprove(key, actorUserIdOf(c), reason ?? null, submissionId === undefined ? null : { submissionId, headSha }, actorDelegateOf(c)));
+  });
+
+  // Deliberate human break-glass close for a stale implementation review (e.g. merged externally).
+  // Refreshes the branch head first so the audit log records the latest observed commit.
+  r.post('/:key/mark-done', rejectService, validated('json', markDoneBody), async (c) => {
+    const key = c.req.param('key');
+    const { reason, prUrl, submissionId, headSha } = c.req.valid('json');
+    await core.refreshRevision(key);
+    return c.json(core.reviewMarkDone(key, {
+      reason,
+      ...(prUrl !== undefined ? { prUrl } : {}),
+      expected: submissionId === undefined ? null : { submissionId, headSha },
+      actorUserId: actorUserIdOf(c),
+      actorDelegate: actorDelegateOf(c),
+    }));
   });
 
   r.post('/:key/request-changes', rejectService, validated('json', feedbackBody), (c) =>
