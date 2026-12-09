@@ -282,9 +282,9 @@ export function agentOpsRoutes(core: Core): Hono {
     return c.json({ prompt: core.resolveAgentPrompt(c.req.param('key') as Parameters<Core['resolveAgentPrompt']>[0], workspace) });
   });
 
-  // ── secrets (service-only + audited) ───────────────────────────────────────
-  // Workspace credentials leave the box here and nowhere else. Every read is logged with the
-  // calling principal; a durable audit sink (workspace-scoped activity) belongs to #39.
+  // ── secrets (service-only) ─────────────────────────────────────────────────
+  // Workspace credentials leave the box here and nowhere else. Direct workspace PAT reads are
+  // logged with the calling principal; git-auth reads are high-frequency and not logged.
   const audit = (c: { req: { path: string } }, what: string, workspace: string): void => {
     const p = principalOf(c as never);
     const label = p.kind === 'service' ? p.label : p.kind;
@@ -321,7 +321,6 @@ export function agentOpsRoutes(core: Core): Hono {
         throw deny();
       }
     }
-    audit(c, 'git-auth', name);
     return c.json(core.resolveGitAuth(name)); // GitAuth | null
   });
 
