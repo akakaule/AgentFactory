@@ -148,7 +148,6 @@ export interface DepsOverrides {
   tailFile?: (path: string, offset: number) => { chunk: string; offset: number } | null;
   readFile?: (path: string) => string | null;
   terminateProcessTree?: DispatcherDeps['terminateProcessTree'];
-  cleanupCheckout?: DispatcherDeps['cleanupCheckout'];
   host?: string | null;
 }
 
@@ -162,7 +161,6 @@ export function makeDeps(core: Core, spawn: SpawnFn, overrides: DepsOverrides = 
     openLog: () => noopLog(),
     writeMcp: overrides.writeMcp ?? (() => {}),
     removeFile: overrides.removeFile,
-    cleanupCheckout: overrides.cleanupCheckout,
     ...(overrides.host !== undefined ? { host: overrides.host } : {}),
     logDir: '/logs',
     now: overrides.now ?? (() => 0),

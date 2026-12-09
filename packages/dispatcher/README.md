@@ -51,7 +51,7 @@ sessions are killed.
 | `sessionIdleMinutes` | `15` | Board-heartbeat idle window. A session past `maxSessionMinutes` is kept while its worker called `report_progress` (locally or over HTTP) within this window. The supervisor's own liveness touches never count. `0` makes `maxSessionMinutes` a hard cap. |
 | `maxAttempts` | `2` | Attempts a task gets before it is skip-listed and left queued until it is restarted (by a human, or once by an agent through `restart_task`). |
 | `staleClaimMinutes` | `120` | DB-scan reaper threshold. Each tick, an `in_progress` claim with no live child (a dispatcher orphan left by a restart, or an abandoned interactive `/work-task` claim) is released back to `queued` once its staleness — now − (live heartbeat, else `claimed_at`) — exceeds this. A still-alive orphaned worker keeps heartbeating and is left alone. `0` disables it; keep it ≥ `maxSessionMinutes`. |
-| `cleanupCancelled` | `true` | Remove a cancelled task's worktree (`<repoPath>/.worktrees/<key>`) and local `feature/<key>-…` branch from this machine's clone — uncommitted and unpushed work included. The branch on origin and its PR are left alone. `false` leaves cancelled tasks' checkouts in place. |
+| `cleanupCancelled` | `true` | Remove a cancelled task's worktree (`<repoPath>/.worktrees/<key>`) from this machine's clone when nothing unpublished would be lost: clean, and its head on origin. The branch is kept, locally and on origin. `false` leaves cancelled tasks' worktrees in place. |
 
 See [`dispatcher.config.example.json`](./dispatcher.config.example.json).
 
@@ -187,14 +187,17 @@ prompt it cannot answer.
   `stale` `failure/v1` note. This recovers orphans left by a supervisor restart and abandoned
   interactive `/work-task` claims — the in-memory reap above only covers a child still running.
   A dispatcher-labelled orphan keeps its attempt budget; a foreign claim just returns to the queue.
-- **Cleans up cancelled tasks**: each tick it removes the worktree and local branch of every
-  cancelled task (archived ones too) in the workspaces it serves, on this machine's clone (`repoPathOverrides` apply).
-  A task whose worker is still running is cleaned once that worker is gone. The work is discarded
-  whether or not it was committed or pushed; what was removed, with the deleted branch's last
-  commit id, is noted on the task. Origin is never contacted, so a pushed branch and its PR stay,
-  and a reopened task's next claim restores the branch from origin. Tasks cancelled before the
-  dispatcher started are covered too. A cleanup git refuses is retried on the next ticks, then
-  reported on the task. `cleanupCancelled: false` turns this off.
+- **Cleans up cancelled tasks' worktrees** on its first tick and every 20th tick after it (ticks 1, 21, 41, …):
+  for each workspace it serves whose clone exists on this machine (`repoPathOverrides` apply), it
+  looks at the `AF-<n>` directories under `<repoPath>/.worktrees/`, reads each task, and acts only
+  when the task is `cancelled` (archived ones too) and none of this dispatcher's sessions owns it.
+  A merge in progress there is aborted (`git merge --abort`). The worktree is then removed with
+  `git worktree remove` (never `--force`) only if `git status --porcelain --untracked-files=all` is
+  empty and its HEAD is the last-fetched tip of `origin/<branch>` or is contained in the origin
+  default branch; git-ignored files (`node_modules`) go with it. Otherwise it is left and one line
+  per run names the key, path and reason (uncommitted changes / head not published). The branch is
+  never deleted, nothing is fetched or pushed, and a git failure for one worktree is logged without
+  stopping the pass or the tick. `cleanupCancelled: false` turns this off.
 - **Logs** every session to `logs/<key>-attempt-<n>.log` (stdout + stderr); the release
   comment quotes the tail.
 
