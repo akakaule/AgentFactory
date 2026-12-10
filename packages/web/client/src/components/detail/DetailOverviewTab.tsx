@@ -13,6 +13,7 @@ import { AiReviewChip } from '../AiReviewChip.js';
 import { FailureBanner } from '../FailureBanner.js';
 import { BlockedBanner } from '../BlockedBanner.js';
 import { AttentionPanel } from '../AttentionPanel.js';
+import { LiveSection } from '../LiveSection.js';
 import { StatusTrail } from '../StatusTrail.js';
 import { TaskForm } from '../TaskForm.js';
 import { Changes } from '../Changes.js';
@@ -152,6 +153,9 @@ export function DetailOverviewTab({
     <div className="af-dt-sheet">
       <div className="af-dt-col">
         <AttentionPanel key={`attention:${task.key}`} taskKey={task.key} />
+        {task.status === 'in_progress' && (
+          <LiveSection taskKey={task.key} claimedAt={task.claimedAt} claimedBy={task.claimedBy} />
+        )}
         {task.status === 'blocked' && (
           <BlockedBanner
             activity={task.activity}

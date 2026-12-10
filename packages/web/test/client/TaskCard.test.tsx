@@ -62,4 +62,63 @@ describe('TaskCard keyboard handling', () => {
     fireEvent.keyDown(prLink, { key: ' ' });
     expect(onOpen).not.toHaveBeenCalled();
   });
+
+  it('shows live phase and stale state directly on an in_progress card', () => {
+    const inProgress: Task = {
+      ...task,
+      status: 'in_progress',
+      claimedBy: 'agentfactory#AF-10-a1',
+      claimedAt: new Date(Date.now() - 120_000).toISOString(),
+      delivery: null,
+    };
+    const now = Date.now();
+    const { rerender } = render(
+      <TaskCard
+        task={inProgress}
+        onOpen={vi.fn()}
+        liveAgent={{
+          key: 'AF-10',
+          title: inProgress.title,
+          status: 'in_progress',
+          workspace: 'default',
+          stage: 'implementation',
+          label: 'agentfactory#AF-10-a1',
+          host: 'agentvm01',
+          phase: 'Running verify tests',
+          phaseAt: new Date(now - 5_000).toISOString(),
+          startedAt: new Date(now - 90_000).toISOString(),
+          heartbeatAt: new Date(now - 5_000).toISOString(),
+          tokensIn: null,
+          tokensOut: null,
+          recent: [],
+        }}
+      />,
+    );
+    expect(screen.getByText('Running verify tests')).toBeInTheDocument();
+
+    rerender(
+      <TaskCard
+        task={inProgress}
+        onOpen={vi.fn()}
+        liveAgent={{
+          key: 'AF-10',
+          title: inProgress.title,
+          status: 'in_progress',
+          workspace: 'default',
+          stage: 'implementation',
+          label: 'agentfactory#AF-10-a1',
+          host: 'agentvm01',
+          phase: 'Waiting on server',
+          phaseAt: new Date(now - 600_000).toISOString(),
+          startedAt: new Date(now - 900_000).toISOString(),
+          heartbeatAt: new Date(now - 600_000).toISOString(),
+          tokensIn: null,
+          tokensOut: null,
+          recent: [],
+        }}
+      />,
+    );
+    expect(screen.getByText('Waiting on server')).toBeInTheDocument();
+    expect(screen.getByText(/stale ·/)).toBeInTheDocument();
+  });
 });
