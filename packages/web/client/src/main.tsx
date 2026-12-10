@@ -1,7 +1,16 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import './index.css';
-import './board.css';
+import './styles/tokens.css';
+import './styles/shell.css';
+import './styles/board.css';
+import './styles/detail.css';
+import './styles/list.css';
+import './styles/live.css';
+import './styles/analytics.css';
+import './styles/intake.css';
+import './styles/review.css';
+import './styles/needs-you.css';
+import './styles/mobile.css';
 import { App } from './App.js';
 
 const rootEl = document.getElementById('root');

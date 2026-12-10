@@ -1,0 +1,113 @@
+/* ============================== MOBILE (≤768px) ============================== */
+@media (max-width: 768px) {
+  /* Header is two compact rows: brand + icon-only actions (Agents, Task Intelligence,
+     New task) on row 1, workspace filter + search on row 2. .af-sep is repurposed as the
+     row break. The views move to the bottom tab bar; the live ticker is dropped. */
+  .af-header {
+    height: auto; flex-wrap: wrap; gap: 8px; row-gap: 0;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
+             10px max(12px, env(safe-area-inset-left, 0px));
+  }
+  .af-views, .af-ticker, .af-spacer, .af-title .dim { display: none; }
+  .af-brand { order: 0; min-width: 0; gap: 9px; }
+  .af-mark { width: 28px; height: 28px; }
+  .af-title { display: block; font-size: 17px; white-space: nowrap; }
+  .af-hdr-act, .af-hdr-new { order: 1; }
+  .af-hdr-act:first-of-type { margin-left: auto; }
+  .af-hdr-act .lbl, .af-hdr-new .lbl { display: none; }
+  .af-hdr-act, .af-hdr-new { width: 40px; height: 40px; padding: 0; justify-content: center; flex: none; }
+  .af-hdr-act svg { width: 18px; height: 18px; }
+  .af-hdr-new svg { width: 19px; height: 19px; }
+  .af-sep { display: block; order: 2; flex-basis: 100%; width: auto; height: 10px; background: none; }
+  .af-ws { order: 3; flex: none; min-width: 0; }
+  .af-ws-btn { height: 40px; max-width: 46vw; }
+  .af-ws-name { overflow: hidden; text-overflow: ellipsis; }
+  .af-ws-repo { display: none; }
+  .af-search { order: 4; flex: 1; min-width: 0; }
+  .af-search input, .af-search input:focus { width: 100%; height: 40px; }
+
+  /* Full-screen sheets fill the safe-area-padded overlay instead of the raw viewport */
+  .af-rv-overlay.center { padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); }
+
+  /* Board → one-column-at-a-time horizontal carousel with scroll snapping (drag-drop
+     doesn't work on touch — moves happen via the drawer's status buttons instead). */
+  .af-board {
+    grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 88vw;
+    gap: 10px; padding: 12px; scroll-snap-type: x mandatory; scroll-padding-left: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .af-col { min-width: 0; scroll-snap-align: start; }
+
+  /* Bottom tab bar (replaces the header view switcher on phones) */
+  .af-tabbar {
+    flex: none; display: flex; z-index: 40; border-top: 1px solid var(--line);
+    background: linear-gradient(180deg, #16223A, #131D31);
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+  .af-tabbar button {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; height: 54px; border: none; background: transparent; color: var(--ink-3);
+    font-family: "Space Grotesk", sans-serif; font-size: 11px; font-weight: 600;
+  }
+  .af-tabbar button svg { width: 20px; height: 20px; }
+  .af-tabbar button.on { color: var(--accent-2); }
+
+  /* Drawer goes full-width; bump touch targets across the drawer + review actions.
+     min-height beats the inline height:30 on the approve button (different property). */
+  .af-mini, .af-btn-primary { min-height: 40px; }
+  .af-x { width: 40px; height: 40px; }
+  .af-dep-remove { width: 40px; min-height: 40px; }
+  .af-dep-open, .af-dep-candidate { min-height: 44px; grid-template-columns: minmax(0, 1fr) auto; }
+  .af-dep-open .af-wsbadge, .af-dep-candidate .af-wsbadge { display: none; }
+
+  /* Diff modal full-screen; collapse the two line-number columns to just the new one */
+  .af-detail-modal { width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
+  .af-ws-modal { width: 100%; max-height: 100%; border-radius: 0; }
+  .af-diff-line { grid-template-columns: 30px 1fr; }
+  .af-diff-line .ln:first-child { display: none; }
+
+  /* List view: tighter padding, let a wide table scroll horizontally rather than overflow */
+  /* List / Archive: each row becomes a stacked card (key · status · time, then the full
+     title, then workspace · owner · cost) instead of a table wider than the phone. */
+  .af-list-inner { padding: 8px 12px 24px; }
+  .lst, .lst tbody { display: block; }
+  .lst thead { display: none; }
+  .lst tr {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+    grid-template-areas: "key status time" "title title title" "ws owner cost";
+    column-gap: 12px; row-gap: 6px; padding: 12px 4px; border-bottom: 1px solid var(--line-soft);
+  }
+  .lst td { padding: 0; border: 0; min-width: 0; }
+  .lst tbody tr:hover td { background: none; }
+  .lst tbody tr:active { background: var(--card); }
+  .lst .c-key { grid-area: key; }
+  .lst .c-status { grid-area: status; }
+  .lst .c-time { grid-area: time; text-align: right; }
+  .lst .c-title { grid-area: title; font-size: 15px; line-height: 1.35; }
+  .lst .c-ws { grid-area: ws; }
+  .lst .c-owner { grid-area: owner; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lst .c-cost { grid-area: cost; }
+  .lst .c-sel { display: none; }
+
+  /* Analytics / Telemetry: phone gutters, two KPI tiles per row, panels never widen the page */
+  .an-wrap { padding: 14px 12px 32px; gap: 12px; }
+  .an-panel { min-width: 0; padding: 14px 12px 14px; }
+  .an-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .an-title { max-width: 55vw; }
+}
+
+.af-attention { margin: 12px 0; font-size: 13px; overflow-wrap: anywhere; }
+.af-cred-alerts { display: flex; flex-direction: column; gap: 6px; padding: 8px 20px 0; }
+.af-cred-alert { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; color: var(--ink); border: 1px solid; }
+.af-cred-alert.failing { border-color: color-mix(in srgb, var(--st-blocked) 50%, var(--line)); background: color-mix(in srgb, var(--st-blocked) 10%, var(--card)); }
+.af-cred-alert.expiring { border-color: color-mix(in srgb, var(--active) 45%, var(--line)); background: color-mix(in srgb, var(--active) 9%, var(--card)); }
+.af-cred-alert .grow { flex: 1; }
+.af-cred-badge { font-size: 11.5px; font-weight: 600; }
+.af-cred-badge.ok { color: var(--green); }
+.af-cred-badge.expiring { color: var(--active-2); }
+.af-cred-badge.failing { color: var(--st-blocked); }
+.af-cred-badge.unreachable { color: var(--ink-3); }
+.af-intake-chip.af-cred-chip { color: var(--st-blocked); border-color: color-mix(in srgb, var(--st-blocked) 35%, var(--line-soft)); }
+.af-attention-item { padding: 12px; margin: 6px 0; border: 1px solid currentColor; border-radius: 8px; }
+.af-attention-delivery { margin-top: 6px; opacity: .8; }
+.af-attention-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }

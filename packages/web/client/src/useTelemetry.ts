@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { api } from './api.js';
+import { usePolledQuery } from './useQuery.js';
 import type { TelemetryEvent } from './types.js';
 
 /**
@@ -8,14 +9,6 @@ import type { TelemetryEvent } from './types.js';
  * Pass active=false to pause (e.g. when the view isn't shown).
  */
 export function useTelemetry(active = true, intervalMs = 3000, limit = 200): TelemetryEvent[] {
-  const [events, setEvents] = useState<TelemetryEvent[]>([]);
-  useEffect(() => {
-    if (!active) return;
-    let alive = true;
-    const tick = () => { api.listTelemetry({ limit }).then((e) => { if (alive) setEvents(e); }).catch(() => {}); };
-    tick();
-    const id = setInterval(tick, intervalMs);
-    return () => { alive = false; clearInterval(id); };
-  }, [active, intervalMs, limit]);
-  return events;
+  const fetcher = useCallback(() => api.listTelemetry({ limit }), [limit]);
+  return usePolledQuery<TelemetryEvent[]>(fetcher, [], intervalMs, active).data;
 }

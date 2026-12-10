@@ -1,0 +1,209 @@
+/* ============================================================
+   AgentFactory board — component styles (from the design handoff)
+   ============================================================ */
+
+#app {
+  height: 100vh;
+  height: 100dvh; /* iOS Safari tab: 100vh includes the area under the collapsing toolbar */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(59,130,246,0.06), transparent 60%),
+    var(--bg);
+}
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* ============================== HEADER ============================== */
+.af-header {
+  flex: none; display: flex; align-items: center; gap: 14px;
+  padding: 0 20px; height: 58px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, #16223A, #131D31);
+  position: relative; z-index: 30;
+  /* The installed PWA draws under the iOS status bar (viewport-fit=cover +
+     black-translucent), so reserve the notch/status-bar insets; env() is 0 elsewhere. */
+  height: calc(58px + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: max(20px, env(safe-area-inset-left, 0px));
+  padding-right: max(20px, env(safe-area-inset-right, 0px));
+}
+.af-hdr-act { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.af-brand { display: flex; align-items: center; gap: 11px; }
+.af-mark { width: 30px; height: 30px; flex: none; }
+.af-title { font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 18px; letter-spacing: -0.01em; color: var(--ink); margin: 0; }
+.af-title .dim { color: var(--ink-3); font-weight: 500; }
+.af-sep { width: 1px; height: 26px; background: var(--line); }
+
+.af-ws { position: relative; }
+.af-ws-btn {
+  display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 11px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 9px;
+  color: var(--ink); font-size: 13px; transition: border-color .15s, background .15s;
+}
+.af-ws-btn:hover { border-color: #3A4D70; background: var(--card-hi); }
+.af-ws-dot { width: 8px; height: 8px; border-radius: 99px; flex: none; }
+.af-ws-name { font-weight: 600; white-space: nowrap; }
+.af-ws-repo { font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--ink-3); }
+.af-ws-menu {
+  position: absolute; top: 40px; left: 0; min-width: 280px; z-index: 40;
+  background: #16223A; border: 1px solid var(--line); border-radius: 11px;
+  box-shadow: 0 18px 50px rgba(0,0,0,0.5); padding: 6px; animation: af-rise .12s ease-out;
+}
+.af-ws-opt { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; cursor: pointer; background: none; border: none; width: 100%; text-align: left; color: var(--ink); }
+.af-ws-opt:hover { background: rgba(96,165,250,0.10); }
+.af-ws-opt.on { background: rgba(59,130,246,0.14); }
+.af-ws-opt .col { display: flex; flex-direction: column; gap: 1px; line-height: 1.2; }
+.af-ws-opt .nm { font-size: 13px; font-weight: 600; color: var(--ink); }
+.af-ws-opt .rp { font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--ink-3); }
+.af-ws-opt .cnt { margin-left: auto; font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--ink-2); background: var(--panel); padding: 2px 7px; border-radius: 99px; }
+.af-ws-new { border-top: 1px solid var(--line-soft); margin-top: 5px; padding-top: 9px; color: var(--accent-2); font-size: 13px; font-weight: 600; }
+/* A dropdown workspace row = filter button (flex) + an edit button that opens the editor. */
+.af-ws-optrow { display: flex; align-items: stretch; }
+.af-ws-optrow .af-ws-opt { flex: 1; width: auto; }
+/* Always visible (not hover-only) so the edit affordance is discoverable; brightens on hover. */
+.af-ws-editbtn { flex: none; display: inline-flex; align-items: center; padding: 0 10px; background: none; border: none; cursor: pointer; color: var(--ink-3); opacity: .65; border-radius: 8px; transition: opacity .12s, color .12s, background .12s; }
+.af-ws-optrow:hover .af-ws-editbtn, .af-ws-editbtn:focus-visible { opacity: 1; }
+.af-ws-editbtn:hover { color: var(--accent-2); background: rgba(96,165,250,0.10); opacity: 1; }
+
+.af-search { position: relative; display: flex; align-items: center; }
+.af-search svg { position: absolute; left: 10px; width: 15px; height: 15px; color: var(--ink-3); pointer-events: none; }
+.af-search input {
+  width: 210px; height: 34px; padding: 0 12px 0 31px;
+  background: var(--bg-deep); border: 1px solid var(--line); border-radius: 9px;
+  color: var(--ink); font-family: inherit; font-size: 13px; outline: none; transition: border-color .15s, width .2s;
+}
+.af-search input::placeholder { color: var(--ink-3); }
+.af-search input:focus { border-color: var(--accent); width: 240px; }
+
+.af-spacer { flex: 1; }
+
+.af-ticker {
+  display: flex; align-items: center; gap: 7px; max-width: 360px; overflow: hidden;
+  font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--green);
+  white-space: nowrap; text-overflow: ellipsis;
+}
+.af-ticker .ic { opacity: .8; }
+
+.af-views { display: flex; gap: 2px; background: var(--bg-deep); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
+.af-views button {
+  display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: none; background: transparent;
+  color: var(--ink-2); font-family: "Space Grotesk", sans-serif; font-size: 12.5px; font-weight: 600; border-radius: 7px; transition: all .14s; white-space: nowrap;
+}
+.af-views button svg { width: 14px; height: 14px; }
+.af-views button:hover { color: var(--ink); }
+.af-views button.on { background: var(--card-hi); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+
+.af-range { display: flex; gap: 3px; background: var(--bg-deep); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
+.af-range button { height: 28px; padding: 0 13px; border: none; background: transparent; color: var(--ink-2); font-family: "IBM Plex Mono", monospace; font-size: 12px; font-weight: 500; border-radius: 7px; transition: all .14s; }
+.af-range button:hover { color: var(--ink); }
+.af-range button.on { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-2); }
+
+.af-btn-primary {
+  display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; white-space: nowrap;
+  background: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 70%, white);
+  border-radius: 9px; color: #fff; font-size: 13px; font-weight: 600; transition: filter .15s;
+}
+.af-btn-primary:hover { filter: brightness(1.08); }
+
+.af-mini { height: 30px; padding: 0 11px; border-radius: 7px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--card); color: var(--ink-2); }
+.af-mini:hover { color: var(--ink); border-color: #3A4D70; }
+.af-mini.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+a.af-mini { display: inline-flex; align-items: center; text-decoration: none; }
+.af-mini.danger { color: var(--st-blocked); border-color: color-mix(in srgb, var(--st-blocked) 40%, var(--line)); }
+
+/* Narrower desktops / tablets / landscape phones: the full header needs ~1500px, so its
+   labels fold away in steps (titles keep them discoverable) instead of overflowing. */
+@media (max-width: 1560px) {
+  .af-title .dim { display: none; }
+  .af-hdr-act .lbl { display: none; }
+  .af-hdr-act { width: 30px; padding: 0; justify-content: center; }
+}
+@media (max-width: 1280px) {
+  .af-views .lbl { display: none; }
+  .af-views button { padding: 0 9px; }
+  .af-search input { width: 160px; }
+  .af-search input:focus { width: 200px; }
+}
+@media (max-width: 1080px) {
+  .af-header { gap: 10px; }
+  .af-hdr-new .lbl { display: none; }
+  .af-hdr-new { width: 34px; padding: 0; justify-content: center; }
+}
+@media (max-width: 960px) {
+  .af-title { display: none; }
+  .af-search input, .af-search input:focus { width: 140px; }
+}
+
+/* Bottom tab navigation — mobile only (the responsive block below reveals it; the
+   header view-switcher hides there). Rendered always so it needs no JS media query. */
+.af-tabbar { display: none; }
+
+
+/* ============================== MODALS (task form / workspaces) ============================== */
+.af-overlay {
+  position: fixed; inset: 0; background: rgba(8,12,22,0.55); z-index: 60;
+  display: flex; align-items: center; justify-content: center; animation: af-rise .15s;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+.af-modal {
+  background: #131D31; border: 1px solid var(--line); border-radius: 14px;
+  width: 560px; max-width: 95vw; max-height: 90vh; overflow-y: auto;
+  box-shadow: 0 24px 70px rgba(0,0,0,0.5);
+}
+.af-modal h3 { font-family: "Space Grotesk", sans-serif; color: var(--ink); }
+.af-modal label { color: var(--ink-2); font-size: 12.5px; }
+.af-modal input, .af-modal textarea, .af-modal select {
+  background: var(--bg-deep); border: 1px solid var(--line); border-radius: 9px;
+  color: var(--ink); outline: none;
+}
+.af-modal input:focus, .af-modal textarea:focus, .af-modal select:focus { border-color: var(--accent); }
+.af-modal .af-err { color: var(--st-blocked); }
+/* workspace editor: wider than the default modal so policy/prompt textareas have room */
+.af-ws-modal { width: min(960px, 96vw); max-height: 92vh; }
+
+/* ============================== AGENTS › MODELS (per-step engine/model/effort) ============================== */
+.af-tabs { display: flex; gap: 4px; margin: 10px 0 12px; border-bottom: 1px solid var(--line-soft); }
+.af-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; color: var(--ink-2); font-weight: 600; font-size: 13px; cursor: pointer; }
+.af-tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
+.af-seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.af-seg button { background: var(--bg-deep); border: 0; border-right: 1px solid var(--line-soft); color: var(--ink-2); font-size: 12px; font-weight: 600; padding: 0 10px; min-height: 30px; cursor: pointer; }
+.af-seg button:last-child { border-right: 0; }
+.af-seg button.on { background: color-mix(in srgb, var(--accent) 22%, var(--bg-deep)); color: var(--ink); }
+.af-mp { display: flex; flex-direction: column; gap: 8px; }
+.af-mp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.af-mp-k { min-width: 56px; font-size: 12px; color: var(--ink-3); }
+.af-mp-row select, .af-mp-row input { padding: 5px 8px; font-size: 12.5px; min-width: 0; max-width: 100%; }
+.af-mp-cmd { display: block; font-size: 11.5px; color: var(--ink-2); background: var(--bg-deep); border: 1px solid var(--line-soft); border-radius: 7px; padding: 6px 9px; overflow-x: auto; white-space: nowrap; }
+.af-models-cards { display: flex; flex-direction: column; gap: 12px; }
+.af-mcard { border: 1px solid var(--line-soft); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: color-mix(in srgb, var(--bg-deep) 50%, transparent); }
+.af-mcard header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.af-mcard h4 { margin: 0; font-size: 13.5px; color: var(--ink); display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+.af-mcard-n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 99px; background: var(--bg-deep); border: 1px solid var(--line); font-size: 11px; color: var(--ink-2); }
+.af-mcard .af-chip.on { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 50%, var(--line-soft)); }
+.af-mcard-reviewer { border-top: 1px solid var(--line-soft); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.af-mcard-reviewer-h { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.af-mcard-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.af-mcard-foot label { display: inline-flex; align-items: center; gap: 6px; }
+.af-mcard-warn { margin: 0; font-size: 12px; color: var(--st-progress); border: 1px solid color-mix(in srgb, var(--st-progress) 35%, transparent); background: color-mix(in srgb, var(--st-progress) 9%, transparent); border-radius: 7px; padding: 6px 9px; }
+.af-mcard-hint { margin: 0; font-size: 12px; color: var(--ink-3); }
+.af-mcard-more { display: flex; flex-direction: column; gap: 10px; }
+.af-mcard-more summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 10px; }
+.af-mcard-more[open] > .af-mcard { margin-bottom: 10px; }
+.af-models-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.af-models-count { margin-right: auto; font-size: 12px; color: var(--ink-3); }
+.af-models-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
+.af-prices { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.af-prices th { text-align: left; font-weight: 600; color: var(--ink-2); padding: 0 6px 6px 0; white-space: nowrap; }
+.af-prices td { padding: 3px 6px 3px 0; vertical-align: middle; }
+.af-prices td:last-child, .af-prices th:last-child { width: 1%; padding-right: 0; }
+.af-prices-unit { font-weight: 400; color: var(--ink-3); }
+@media (max-width: 640px) { .af-prices thead { display: none; } .af-prices tr { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; margin-bottom: 8px; } .af-prices td:first-child, .af-prices td:last-child { grid-column: 1 / -1; } }
+.af-wsm-row { border-top: 1px solid var(--line-soft); padding: 8px 0; display: flex; flex-direction: column; gap: 8px; }
+.af-wsm-row-h { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12.5px; }
+.af-wsm-row-h strong { min-width: 110px; color: var(--ink); }
+.af-wsm-uses { font-size: 12px; color: var(--ink-3); margin-right: auto; }

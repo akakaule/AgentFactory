@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from 'react';
 import type { TranscriptBlock, TranscriptEngine } from '../types.js';
-import { Modal } from './Modal.js';
 import { I } from '../icons.js';
 
 /** Initial render cap — only the last N blocks render until expanded (transcripts run to thousands). */
@@ -10,14 +9,14 @@ type BashBlock = Extract<TranscriptBlock, { kind: 'bash' }>;
 type ToolBlock = Extract<TranscriptBlock, { kind: 'tool' }>;
 type TxState = 'live' | 'final';
 
-export function fmtBytes(n: number | null): string {
+function fmtBytes(n: number | null): string {
   if (n == null) return '–';
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** The compact `engine · N blocks · size · state` line — shared by the drawer summary and the modal head. */
+/** Compact `engine · N blocks · size · state` line for the Logs tab. */
 export function TranscriptMeta({ engine, count, bytes, state }: { engine: TranscriptEngine | null; count: number; bytes: number | null; state: TxState }) {
   return (
     <div className="af-tx-meta">
@@ -97,18 +96,7 @@ function BlockView({ block }: { block: TranscriptBlock }) {
   );
 }
 
-interface Props {
-  blocks: TranscriptBlock[];
-  bytes: number | null;
-  engine: TranscriptEngine | null;
-  state: TxState;
-  onClose: () => void;
-}
-
-/** The full agent transcript in a modal — opened on demand from the drawer's compact summary.
- *  Clones DiffModal's overlay/escape/close mechanics; `blocks` is passed live so it keeps
- *  updating while an in_progress task streams. */
-/** The windowed block list — shared by the modal and the expanded detail's Logs tab. */
+/** Windowed transcript block list for the task detail Logs tab. */
 export function TranscriptBlocks({ blocks }: { blocks: TranscriptBlock[] }) {
   const [showAll, setShowAll] = useState(false);
   const shown = showAll ? blocks : blocks.slice(-WINDOW);
@@ -122,21 +110,5 @@ export function TranscriptBlocks({ blocks }: { blocks: TranscriptBlock[] }) {
         {shown.map((b) => <BlockView key={b.id} block={b} />)}
       </div>
     </>
-  );
-}
-
-export function TranscriptModal({ blocks, bytes, engine, state, onClose }: Props) {
-  return (
-    <Modal className="af-txmodal" ariaLabel="Agent transcript" onClose={onClose}>
-      <div className="af-txmodal-head">
-        {I.bot({})}
-        <span className="ref">Transcript</span>
-        <TranscriptMeta engine={engine} count={blocks.length} bytes={bytes} state={state} />
-        <button className="af-x" onClick={onClose} aria-label="Close">✕</button>
-      </div>
-      <div className="af-txmodal-body">
-        <TranscriptBlocks blocks={blocks} />
-      </div>
-    </Modal>
   );
 }

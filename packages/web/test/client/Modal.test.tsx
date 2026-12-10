@@ -3,16 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Modal } from '../../client/src/components/Modal.js';
-import { DiffModal } from '../../client/src/components/DiffModal.js';
-import { TranscriptModal } from '../../client/src/components/TranscriptModal.js';
-import { VisualizationModal } from '../../client/src/components/VisualizationModal.js';
 import { useEscapeToClose } from '../../client/src/useEscapeToClose.js';
-
-vi.mock('../../client/src/api.js', () => ({
-  api: {
-    getVisualizationHtml: vi.fn().mockResolvedValue('<p>viz</p>'),
-  },
-}));
 
 function UnderlyingDialog({ onClose }: { onClose: () => void }) {
   useEscapeToClose(onClose);
@@ -80,48 +71,20 @@ describe('Modal', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
   });
-});
 
-describe('Layered modals use useEscapeToClose stack', () => {
-  it('DiffModal closes on Escape without closing an underlying dialog', () => {
+  it('closes only the top-most layered modal on Escape', () => {
     const closeUnder = vi.fn();
-    const closeDiff = vi.fn();
+    const closeTop = vi.fn();
     render(
       <>
         <UnderlyingDialog onClose={closeUnder} />
-        <DiffModal branch="feature/AF-1" baseRef="main" parsed={{ files: [], adds: 0, dels: 0 }} onClose={closeDiff} />
+        <Modal ariaLabel="Top modal" onClose={closeTop}>
+          <button type="button">Top</button>
+        </Modal>
       </>,
     );
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(closeDiff).toHaveBeenCalledTimes(1);
-    expect(closeUnder).not.toHaveBeenCalled();
-  });
-
-  it('TranscriptModal closes on Escape without closing an underlying dialog', () => {
-    const closeUnder = vi.fn();
-    const closeTx = vi.fn();
-    render(
-      <>
-        <UnderlyingDialog onClose={closeUnder} />
-        <TranscriptModal blocks={[]} bytes={0} engine="claude" state="final" onClose={closeTx} />
-      </>,
-    );
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(closeTx).toHaveBeenCalledTimes(1);
-    expect(closeUnder).not.toHaveBeenCalled();
-  });
-
-  it('VisualizationModal closes on Escape without closing an underlying dialog', () => {
-    const closeUnder = vi.fn();
-    const closeViz = vi.fn();
-    render(
-      <>
-        <UnderlyingDialog onClose={closeUnder} />
-        <VisualizationModal taskKey="AF-1" generatedAt={null} onClose={closeViz} />
-      </>,
-    );
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(closeViz).toHaveBeenCalledTimes(1);
+    expect(closeTop).toHaveBeenCalledTimes(1);
     expect(closeUnder).not.toHaveBeenCalled();
   });
 });

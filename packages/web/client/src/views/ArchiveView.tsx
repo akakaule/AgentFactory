@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback } from 'react';
 import type { Task } from '../types.js';
 import { api } from '../api.js';
-import { useEventStream } from '../useEventStream.js';
+import { matchesTaskFilter, useEventQuery } from '../useQuery.js';
 import { shortTime } from '../time.js';
 import { STATUS_LABELS, STATUS_COLORS } from '../status.js';
 
@@ -13,25 +13,11 @@ interface Props {
 }
 
 export function ArchiveView({ wsFilter, query, multiWs, onOpen }: Props) {
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const gen = useRef(0);
-  const refetch = useCallback(() => {
-    const mine = ++gen.current;
-    api.listTasks({ archived: true })
-      .then((next) => { if (mine === gen.current) setTasks(next); })
-      .catch(() => {});
-  }, []);
-  useEffect(() => {
-    refetch();
-    return () => { gen.current += 1; };
-  }, [refetch]);
-  useEventStream(refetch);
+  const fetcher = useCallback(() => api.listTasks({ archived: true }), []);
+  const { data: tasks } = useEventQuery<Task[]>(fetcher, []);
 
-  const q = query.trim().toLowerCase();
   const rows = tasks
-    .filter((t) =>
-      (wsFilter === 'all' || t.workspace === wsFilter) &&
-      (!q || t.key.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.spec.toLowerCase().includes(q)))
+    .filter((t) => matchesTaskFilter(t, wsFilter, query))
     .sort((x, y) => Date.parse(y.archivedAt ?? y.updatedAt) - Date.parse(x.archivedAt ?? x.updatedAt));
 
   return (

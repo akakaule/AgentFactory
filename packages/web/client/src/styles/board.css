@@ -1,0 +1,171 @@
+/* ============================== BOARD ============================== */
+.af-board {
+  flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(var(--col-min-w), var(--col-w));
+  gap: 14px; padding: 16px 18px 18px; overflow-x: auto; overflow-y: hidden; align-items: stretch;
+}
+.af-col {
+  width: 100%; min-width: var(--col-min-w); display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border: 1px solid var(--line-soft); border-radius: 14px;
+  transition: border-color .15s, background .15s;
+}
+.af-col.dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+.af-col-head { flex: none; display: flex; align-items: center; gap: 9px; padding: 12px 13px 10px; }
+.af-col-rail { height: 3px; border-radius: 99px 99px 0 0; }
+.af-col-dot { width: 9px; height: 9px; border-radius: 99px; flex: none; }
+.af-col-name { font-family: "Space Grotesk", sans-serif; font-weight: 600; font-size: 13.5px; color: var(--ink); letter-spacing: .01em; white-space: nowrap; }
+.af-col-count { font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--ink-2); background: var(--bg-deep); padding: 1px 8px; border-radius: 99px; min-width: 22px; text-align: center; flex: none; margin-left: auto; }
+.af-col-body { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: var(--card-gap); padding: 2px 10px 10px; }
+/* keep cards at their natural height: without this they flex-shrink to fit (clipped by .af-card's
+   overflow:hidden) instead of overflowing — so a full column scrolls rather than squishing cards */
+.af-col-body > * { flex: none; }
+.af-col-empty { color: var(--ink-3); font-size: 12px; text-align: center; padding: 18px 8px; border: 1px dashed var(--line); border-radius: 10px; }
+.af-add {
+  flex: none; display: flex; align-items: center; gap: 7px; width: 100%;
+  padding: 9px 11px; margin-top: 2px; background: transparent; border: 1px dashed transparent;
+  border-radius: 9px; color: var(--ink-3); font-size: 12.5px; font-weight: 500; transition: all .15s;
+}
+.af-add:hover { color: var(--ink-2); background: rgba(255,255,255,0.025); border-color: var(--line); }
+.af-add svg { width: 14px; height: 14px; }
+
+/* ============================== CARD ============================== */
+.af-card {
+  position: relative; background: var(--card); border: 1px solid var(--line-soft);
+  border-radius: var(--r-card); padding: var(--card-pad); padding-left: calc(var(--card-pad) + 3px);
+  overflow: hidden; transition: border-color .14s, background .14s, transform .14s, box-shadow .14s;
+  animation: af-cardin .18s ease-out; cursor: pointer;
+}
+.af-card:hover { border-color: #3A4D70; background: var(--card-hi); transform: translateY(-1px); box-shadow: 0 8px 22px rgba(0,0,0,0.28); }
+.af-card:active { cursor: grabbing; }
+.af-card.dragging { opacity: .45; }
+.af-bar { position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 99px; }
+.af-card-top { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
+.af-key { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; font-weight: 600; color: var(--ink-2); letter-spacing: .02em; }
+.af-wsbadge { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--ink-2); }
+.af-hostbadge { color: var(--ink-3); border-style: dashed; }
+.af-card-title { font-family: "Space Grotesk", sans-serif; font-weight: 500; font-size: 14px; line-height: 1.32; color: var(--ink); margin-bottom: 6px; text-wrap: pretty; }
+.af-card-spec { font-size: 12px; line-height: 1.45; color: var(--ink-2); margin-bottom: 10px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.af-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.af-chip { display: inline-flex; align-items: center; gap: 5px; font-family: "IBM Plex Mono", monospace; font-size: 10.5px; color: var(--ink-2); background: var(--bg-deep); border: 1px solid var(--line-soft); padding: 2px 7px; border-radius: 6px; max-width: 100%; }
+.af-chip svg { width: 11px; height: 11px; opacity: .8; flex: none; }
+.af-chip .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-dep-wait-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; color: var(--active-2); background: color-mix(in srgb, var(--active) 14%, transparent); white-space: nowrap; }
+.af-dep-wait-chip svg { width: 11px; height: 11px; flex: none; }
+.af-meta-i { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--ink-3); }
+.af-meta-i svg { width: 12px; height: 12px; }
+.af-actor { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 11px; font-weight: 600; padding: 2px 8px 2px 6px; border-radius: 99px; }
+.af-actor.agent { color: var(--active-2); background: color-mix(in srgb, var(--active) 14%, transparent); }
+.af-actor.agent.run { background: color-mix(in srgb, var(--active) 20%, transparent); }
+.af-actor.human { color: var(--accent-2); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.af-actor .av { width: 16px; height: 16px; border-radius: 99px; display: grid; place-items: center; }
+.af-actor .av svg { width: 12px; height: 12px; }
+.af-runpip { width: 7px; height: 7px; border-radius: 99px; background: var(--active); animation: af-pulse 1.4s infinite; }
+.af-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; }
+.af-tag.review { color: var(--st-review); background: color-mix(in srgb, var(--st-review) 15%, transparent); }
+.af-tag svg { width: 12px; height: 12px; }
+
+/* AI-review verdict chip (in_review card + drawer) — amber for open findings, green for clean */
+.af-airev { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; color: var(--active-2); background: color-mix(in srgb, var(--active) 14%, transparent); max-width: 100%; }
+.af-airev svg { width: 11px; height: 11px; flex: none; }
+.af-airev .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-airev.clean { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.af-airev.pending { color: var(--ink-2); background: color-mix(in srgb, var(--ink-3) 16%, transparent); }
+.af-airev-row { margin: 6px 0 2px; }
+
+/* Delivery chip (card + drawer) — the watcher's last read of PR + checks for a 'delivering' task */
+.af-delivery { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; text-decoration: none; color: var(--st-delivering, #2DD4BF); background: color-mix(in srgb, var(--st-delivering, #2DD4BF) 15%, transparent); max-width: 100%; }
+.af-delivery svg { width: 11px; height: 11px; flex: none; }
+.af-delivery .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-delivery.ok { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.af-delivery.fail { color: var(--st-blocked); background: color-mix(in srgb, var(--st-blocked) 14%, transparent); }
+a.af-delivery:hover { background: color-mix(in srgb, var(--st-delivering, #2DD4BF) 26%, transparent); }
+a.af-delivery.ok:hover { background: color-mix(in srgb, var(--green) 24%, transparent); }
+a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%, transparent); }
+
+/* Delivery section (drawer) — chip, last-checked, failing checks list, and human overrides */
+.af-delivery-sec { border: 1px solid var(--line-soft); border-radius: 9px; background: var(--bg-deep); padding: 9px 11px; margin: 8px 0 4px; }
+.af-delivery-sec .hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.af-delivery-sec .checked { font-size: 11px; color: var(--ink-3); }
+.af-delivery-fails { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.af-delivery-fails li { font-size: 12px; }
+.af-delivery-fails a, .af-delivery-fails span { color: var(--st-blocked); }
+.af-delivery-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+.af-airev-warn span { min-width: 0; overflow-wrap: anywhere; }
+.af-airev-warn { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--active-2); background: color-mix(in srgb, var(--active) 9%, var(--bg-deep)); border: 1px solid color-mix(in srgb, var(--active) 30%, var(--line-soft)); border-radius: 8px; padding: 8px 11px; margin-bottom: 9px; }
+.af-airev-warn svg { width: 14px; height: 14px; flex: none; margin-top: 1px; color: var(--active-2); }
+.af-airev-warn strong { font-weight: 600; }
+
+/* AI-review findings checklist (drawer) — the human curates which ride back on Request changes */
+.af-airev-list { border: 1px solid var(--line-soft); border-radius: 9px; background: var(--bg-deep); padding: 8px 10px; margin-bottom: 9px; }
+.af-airev-list .hd { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
+.af-airev-list .hd svg { width: 13px; height: 13px; }
+.af-airev-list .it { display: flex; align-items: flex-start; gap: 8px; padding: 5px 4px; border-top: 1px solid var(--line-soft); cursor: pointer; }
+.af-airev-list .it:first-of-type { border-top: none; }
+.af-airev-list .it input { margin-top: 2px; flex: none; accent-color: var(--accent); }
+.af-airev-list .bd { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.af-airev-list .ti { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; font-size: 14px; font-weight: 600; color: var(--ink-1); }
+.af-airev-list .tx { min-width: 0; overflow-wrap: anywhere; }
+.af-airev-list .sev { width: 7px; height: 7px; border-radius: 99px; flex: none; background: var(--ink-3); }
+.af-airev-list .sev.info { background: var(--active); }
+.af-airev-list .sev.warning { background: #d8a23a; }
+.af-airev-list .sev.error { background: var(--st-blocked); }
+.af-airev-list .loc { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; color: var(--ink-3); min-width: 0; word-break: break-all; }
+.af-airev-list .dt { font-size: 13.5px; color: var(--ink-2); line-height: 1.55; overflow-wrap: anywhere; }
+.af-compose-hint { font-size: 11px; color: var(--ink-3); margin-bottom: 6px; }
+
+/* Supervisor-failure chip (card) — tells the operator WHY a task is stuck at a glance */
+.af-fail { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; color: var(--st-blocked); background: color-mix(in srgb, var(--st-blocked) 14%, transparent); max-width: 100%; }
+.af-fail svg { width: 11px; height: 11px; flex: none; }
+.af-fail .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-fail.stuck { color: #fff; background: color-mix(in srgb, var(--st-blocked) 70%, transparent); }
+
+/* Supervisor-failure banner (drawer) — reason, detail, attempts, and a log-tail expander */
+.af-failbanner { border: 1px solid color-mix(in srgb, var(--st-blocked) 34%, var(--line-soft)); background: color-mix(in srgb, var(--st-blocked) 9%, var(--bg-deep)); border-radius: 8px; padding: 9px 11px; margin: 8px 0 4px; }
+.af-failbanner.stuck { border-color: color-mix(in srgb, var(--st-blocked) 60%, var(--line-soft)); background: color-mix(in srgb, var(--st-blocked) 14%, var(--bg-deep)); }
+.af-failbanner-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13px; color: var(--st-blocked); }
+.af-failbanner-head svg { width: 14px; height: 14px; flex: none; }
+.af-failbanner-head strong { font-weight: 600; }
+.af-fail-stuck { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: #fff; background: var(--st-blocked); padding: 1px 6px; border-radius: 99px; }
+.af-failbanner-meta { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--ink-3); }
+.af-failbanner-detail { font-size: 12.5px; color: var(--ink-2); line-height: 1.45; margin-top: 5px; }
+.af-fail-toggle { display: inline-flex; align-items: center; gap: 4px; margin-top: 7px; padding: 0; background: none; border: none; cursor: pointer; font-size: 11.5px; font-weight: 600; color: var(--ink-2); }
+.af-fail-toggle svg { width: 12px; height: 12px; }
+.af-fail-log { margin: 7px 0 0; padding: 8px 10px; max-height: 280px; overflow: auto; background: var(--bg-deep); border: 1px solid var(--line-soft); border-radius: 7px; font-family: var(--mono, ui-monospace, monospace); font-size: 11px; line-height: 1.45; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+.af-triage { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--bg-deep); display: grid; gap: 4px; font-size: 12.5px; color: var(--ink-2); }
+.af-triage-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; line-height: 1.45; }
+.af-triage-row .k { flex: none; width: 84px; font-size: 11px; color: var(--ink-3); }
+.af-triage-row strong { color: var(--ink); font-weight: 600; }
+.af-triage-row .v { flex: 1; min-width: 0; }
+.af-triage.unclear .af-triage-row strong { color: var(--ink-2); font-weight: 500; }
+.af-triage-row.muted { color: var(--ink-3); }
+.af-triage-by { margin-left: auto; font-size: 11px; color: var(--ink-3); }
+.af-triage-match { min-width: 0; flex: 1; font-family: var(--mono, ui-monospace, monospace); font-size: 11px; color: var(--ink-2); overflow-wrap: anywhere; }
+.af-triage-note { font-size: 11.5px; color: var(--ink-3); }
+.af-triage-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 2px; }
+.af-triage-form { display: grid; gap: 4px; width: min(100%, 420px); margin-top: 2px; }
+.af-triage-form label { font-size: 11px; color: var(--ink-3); }
+.af-triage-form select, .af-triage-form textarea { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--card); color: var(--ink); font: inherit; font-size: 12px; }
+.af-triage-form textarea { resize: vertical; min-height: 48px; }
+.af-triage-form select:focus, .af-triage-form textarea:focus { border-color: var(--accent-2); outline: 2px solid color-mix(in srgb, var(--accent-2) 25%, transparent); }
+.af-triage-error { margin-top: 4px; font-size: 12px; color: var(--st-blocked); }
+.af-triage-history { margin: 4px 0 0; padding-left: 16px; font-size: 11.5px; color: var(--ink-3); display: grid; gap: 2px; }
+.af-fail-restart { margin-top: 9px; }
+
+/* Blocked-reason banner (drawer) — the agent's reason for the current block, focused above the fold */
+.af-blockbanner { border: 1px solid color-mix(in srgb, var(--st-blocked) 34%, var(--line-soft)); background: color-mix(in srgb, var(--st-blocked) 9%, var(--bg-deep)); border-radius: 8px; padding: 9px 11px; margin: 8px 0 4px; }
+.af-blockbanner-head { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--st-blocked); }
+.af-blockbanner-head svg { width: 14px; height: 14px; flex: none; }
+.af-blockbanner-head strong { font-weight: 600; }
+.af-blockbanner-meta { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--ink-3); }
+.af-blockbanner-detail { font-size: 12.5px; color: var(--ink); line-height: 1.45; margin-top: 5px; white-space: pre-wrap; }
+.af-blockbanner-detail.muted { color: var(--ink-3); font-style: italic; }
+.af-blockbanner .af-mini { margin-top: 9px; }
+
+/* Status journey trail (drawer) — the path a task has moved through, grouped one row per stage */
+.af-trail { display: flex; flex-direction: column; gap: 6px; }
+.af-trail-row { display: flex; align-items: baseline; gap: 8px; }
+.af-trail-stage { flex: none; min-width: 64px; font-family: "IBM Plex Mono", monospace; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 99px; text-align: center; }
+.af-trail-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 1px; }
+.af-trail-step { display: inline-flex; align-items: center; gap: 1px; }
+.af-trail-arrow { color: var(--ink-3); font-size: 11px; margin: 0 2px; }
+.af-trail-chip { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+.af-trail-chip.current { outline: 1.5px solid currentColor; outline-offset: -1.5px; }

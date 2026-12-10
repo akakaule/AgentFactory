@@ -1,21 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback } from 'react';
 import { api } from './api.js';
-import { useEventStream } from './useEventStream.js';
+import { useEventQuery } from './useQuery.js';
 import type { Task } from './types.js';
 
 export function useTasks(workspace?: string | null) {
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const gen = useRef(0);
-  const refetch = useCallback(() => {
-    const mine = ++gen.current;
-    api.listTasks(workspace ? { workspace } : {})
-      .then((next) => { if (mine === gen.current) setTasks(next); })
-      .catch(() => {});
-  }, [workspace]);
-  useEffect(() => {
-    refetch();
-    return () => { gen.current += 1; };
-  }, [refetch]);
-  useEventStream(refetch);
+  const fetcher = useCallback(() => api.listTasks(workspace ? { workspace } : {}), [workspace]);
+  const { data: tasks, refetch } = useEventQuery<Task[]>(fetcher, []);
   return { tasks, refetch };
 }

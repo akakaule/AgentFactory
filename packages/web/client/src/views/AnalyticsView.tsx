@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { api } from '../api.js';
-import { useEventStream } from '../useEventStream.js';
+import { errorMessage, useEventQuery } from '../useQuery.js';
 import type { Workspace } from '../types.js';
 import { wsColor } from '../wsColor.js';
 import { computeAnalytics, fmtDur, fmtNum, shortBranch, type AnalyticsData } from '../metrics.js';
@@ -45,27 +45,12 @@ const TASK_ROWS = 20;
 export function AnalyticsView({ ws, rangeDays, onRange, onOpen, workspaces = [] }: Props) {
   const cur = useDisplayCurrency();
   const money = (usd: number) => formatMoney(usd, cur);
-  const [data, setData] = useState<AnalyticsData | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const fetcher = useCallback(() => api.getAnalytics(), []);
+  const { data, error, setError, refetch } = useEventQuery<AnalyticsData | null>(fetcher, null, {
+    onError: (e) => setError(errorMessage(e, 'Could not load analytics.')),
+  });
   const [tokGroup, setTokGroup] = useState<TokGroup>('model');
   const [showAllTasks, setShowAllTasks] = useState(false);
-  // Surface a failed/timed-out load instead of swallowing it — otherwise `data` stays null
-  // and the view sits on "Loading…" forever (indistinguishable from a real load). A stale
-  // refetch failure keeps the data already on screen; the error UI only shows when empty.
-  const gen = useRef(0);
-  const refetch = useCallback(() => {
-    const mine = ++gen.current;
-    api.getAnalytics()
-      .then((d) => { if (mine === gen.current) { setData(d); setError(null); } })
-      .catch((e: unknown) => {
-        if (mine === gen.current) setError(e instanceof Error && e.message ? e.message : 'Could not load analytics.');
-      });
-  }, []);
-  useEffect(() => {
-    refetch();
-    return () => { gen.current += 1; };
-  }, [refetch]);
-  useEventStream(refetch);
 
   const a = useMemo(() => (data ? computeAnalytics(data, ws, rangeDays) : null), [data, ws, rangeDays]);
   const rangeLabel = rangeDays ? `last ${rangeDays} days` : 'all time';

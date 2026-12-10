@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import type { CredentialHealthView } from '../types.js';
-
-const clock = (iso: string) => new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-const day = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' });
+import { shortDate, shortDateTime } from '../time.js';
 
 /**
  * Board banner for workspace git credentials: a rejected PAT (its implementation work is held) or a
@@ -27,11 +25,11 @@ export function CredentialAlerts({ health, onUpdatePat, onCheck }: {
         <div key={h.workspace} className={`af-cred-alert ${h.state}`}>
           {h.state === 'failing' ? (
             <span title={h.error ?? undefined}>
-              <b>{h.workspace}</b>: the git host rejected the PAT since {clock(h.failingSince ?? h.checkedAt)}. Implementation tasks are held.
+              <b>{h.workspace}</b>: the git host rejected the PAT since {shortDateTime(h.failingSince ?? h.checkedAt)}. Implementation tasks are held.
             </span>
           ) : (
             <span>
-              <b>{h.workspace}</b>: the PAT expires in {h.expiresInDays} {h.expiresInDays === 1 ? 'day' : 'days'} ({day(h.expiresAt!)}).
+              <b>{h.workspace}</b>: the PAT expires in {h.expiresInDays} {h.expiresInDays === 1 ? 'day' : 'days'} ({shortDate(h.expiresAt!)}).
             </span>
           )}
           <span className="grow"></span>
