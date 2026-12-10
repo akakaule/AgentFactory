@@ -90,6 +90,10 @@ describe('buildWorkerPrompt', () => {
     expect(p).toMatch(/at most 8 acceptance criteria/i);
     expect(p).toMatch(/proportionate/i);
   });
+  it('tells workers to keep result summaries short and concise', () => {
+    const p = buildWorkerPrompt();
+    expect(p).toMatch(/short, concise summary/i);
+  });
 });
 
 describe('buildMcpConfig', () => {

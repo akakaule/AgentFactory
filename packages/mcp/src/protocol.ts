@@ -54,6 +54,11 @@ export type ProtocolInput =
 export const NO_HARD_WRAP =
   'Write prose as flowing text and do NOT hard-wrap it at a column width: a newline only ends a paragraph, a list item or a heading — the board wraps lines itself.';
 
+/** Keep result summaries scannable for the human reviewer; details already live in spec, diff,
+ *  per-criterion claims, and verification. */
+export const CONCISE_SUMMARY =
+  'Keep `summary` short and concise (2–4 sentences or brief bullets): state what changed and any caveat or action needed from the human; do not restate the full spec, diff, or per-criterion claims.';
+
 /** Spec writers tend to inflate a task: extra criteria for docs, evidence and polish nobody asked for
  *  make the implementation slower and the review stricter than the task warrants. */
 export const PROPORTIONATE_SPEC =
@@ -89,6 +94,7 @@ export function buildProtocol(input: ProtocolInput): Protocol {
         ...(input.existingCriteria ? [KEEP_EXISTING_CRITERIA] : []),
         NUMBERED_CRITERIA,
         NO_HARD_WRAP,
+        CONCISE_SUMMARY,
         'Do NOT touch the repository — no branch, no worktree, no code changes.',
         'Call submit_result with { summary, claimAt: the claimedAt value from this claim, spec, acceptanceCriteria }.',
       ],
@@ -104,6 +110,7 @@ export function buildProtocol(input: ProtocolInput): Protocol {
         `Read the workspace repository at ${fwd(input.repoPath)} (read-only) to ground the plan in the real code.`,
         'Write a step-by-step implementation plan: the files to change, the approach, and a test plan.',
         NO_HARD_WRAP,
+        CONCISE_SUMMARY,
         'Do NOT create a branch or worktree, and make no commits.',
         'Call submit_result with { summary, claimAt: the claimedAt value from this claim, plan }.',
       ],
@@ -185,7 +192,7 @@ export function buildProtocol(input: ProtocolInput): Protocol {
       verifyStep,
       input.managedGit ? 'Call task_git with { action: "push" } after verification passes.' : `git push -u origin ${branch}`,
       input.managedGit ? 'Return to the repository root, then call task_git with { action: "cleanup" } to remove the published task worktree.' : `git worktree remove ${wt} && git worktree prune`,
-      `Call submit_result with ${submitWith.slice(0, -1).join(', ')} and ${submitWith.at(-1)!}. Do not open a pull request: the board opens it after the implementation review is approved.`,
+      `Call submit_result with ${submitWith.slice(0, -1).join(', ')} and ${submitWith.at(-1)!}. ${CONCISE_SUMMARY} Do not open a pull request: the board opens it after the implementation review is approved.`,
     ],
     blocked: BLOCKED_PROTOCOL,
   };

@@ -314,4 +314,14 @@ describe('buildProtocol v10 managed-git verify', () => {
     expect(p.finish.at(-1)).toContain('the `verification` outcome');
     expect(steps).not.toContain('action: "verify"');
   });
+
+  it('every stage instructs workers to keep the result summary short and concise', () => {
+    for (const p of [
+      impl(true),
+      buildProtocol({ stage: 'description', repoPath: 'c:/Git/App', key: 'AF-9' }),
+      buildProtocol({ stage: 'plan', repoPath: 'c:/Git/App', key: 'AF-9' }),
+    ]) {
+      expect(p.finish.join('\n')).toMatch(/short and concise/i);
+    }
+  });
 });
