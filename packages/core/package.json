@@ -6,6 +6,7 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./needs-you": { "types": "./dist/needsYou.d.ts", "default": "./dist/needsYou.js" },
     "./antigravity-runner": "./dist/bin/antigravityRunner.js"
   },
   "scripts": { "build": "tsc -b", "test": "vitest run" },
