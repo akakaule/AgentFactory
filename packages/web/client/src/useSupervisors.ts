@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { api } from './api.js';
+import { usePolledQuery } from './useQuery.js';
 import type { SupervisorView } from './types.js';
 
 /**
@@ -7,14 +8,6 @@ import type { SupervisorView } from './types.js';
  * version (no board-refetch thrash), so this polls like useLiveAgents. Pass active=false to pause.
  */
 export function useSupervisors(active = true, intervalMs = 5000): SupervisorView[] {
-  const [supervisors, setSupervisors] = useState<SupervisorView[]>([]);
-  useEffect(() => {
-    if (!active) return;
-    let alive = true;
-    const tick = () => { api.listSupervisors().then((s) => { if (alive) setSupervisors(s); }).catch(() => {}); };
-    tick();
-    const id = setInterval(tick, intervalMs);
-    return () => { alive = false; clearInterval(id); };
-  }, [active, intervalMs]);
-  return supervisors;
+  const fetcher = useCallback(() => api.listSupervisors(), []);
+  return usePolledQuery<SupervisorView[]>(fetcher, [], intervalMs, active).data;
 }

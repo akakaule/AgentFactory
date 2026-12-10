@@ -112,6 +112,20 @@ export function parsePermissionDenials(stdout: string): string[] {
     .filter((n): n is string => typeof n === 'string' && n.length > 0);
 }
 
+/**
+ * Extract the worker's final human-readable `result` string from a `claude -p --output-format json`
+ * stdout envelope, trimmed and capped so it fits cleanly into a failure comment when a worker
+ * exits without submitting or blocking (e.g. during a board outage).
+ */
+export function parseCliResultText(stdout: string, maxChars = 2000): string | null {
+  const obj = extractJson(stdout);
+  const raw = obj?.['result'];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}\n…(truncated)` : trimmed;
+}
+
 /** True when the metrics carry at least one value worth recording. */
 export function hasMetrics(m: ParsedMetrics): boolean {
   return m.model !== undefined || m.tokensIn !== undefined || m.tokensOut !== undefined || m.costUsd !== undefined;

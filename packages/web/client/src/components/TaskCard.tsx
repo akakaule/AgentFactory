@@ -1,7 +1,8 @@
 import type { DragEvent } from 'react';
-import type { ReviewCriterionRow, Task } from '../types.js';
+import type { AgentSessionView, ReviewCriterionRow, Task } from '../types.js';
 import { STATUS_COLORS, STAGE_LABELS, STAGE_COLORS } from '../status.js';
-import { shortTime } from '../time.js';
+import { shortTime, timeAgo } from '../time.js';
+import { ALIVE_MS, elapsed } from '../liveFormat.js';
 import { taskBranch } from '../branch.js';
 import { AiReviewChip } from './AiReviewChip.js';
 import { FailureChip } from './FailureChip.js';
@@ -15,6 +16,7 @@ interface Props {
   onOpen: (key: string) => void;
   showWorkspace?: boolean | undefined;
   wsHue?: string | undefined;
+  liveAgent?: AgentSessionView | undefined;
   dragging?: boolean | undefined;
   onDragStart?: ((e: DragEvent, key: string) => void) | undefined;
   onDragEnd?: (() => void) | undefined;
@@ -38,7 +40,9 @@ function ActorChip({ task }: { task: Task }) {
   );
 }
 
-export function TaskCard({ task, onOpen, showWorkspace, wsHue, dragging, onDragStart, onDragEnd }: Props) {
+export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, dragging, onDragStart, onDragEnd }: Props) {
+  const now = Date.now();
+  const liveAlive = liveAgent ? now - new Date(liveAgent.heartbeatAt).getTime() < ALIVE_MS : false;
   return (
     <div
       className={'af-card' + (dragging ? ' dragging' : '')}
@@ -63,6 +67,13 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, dragging, onDragS
         <ActorChip task={task} />
       </div>
       <div className="af-card-title">{task.title}</div>
+      {task.status === 'in_progress' && liveAgent && (
+        <div className={'af-card-live' + (liveAlive ? '' : ' stale')} title={liveAgent.phase ?? 'working…'}>
+          <span className={'af-live-dot' + (liveAlive ? ' alive' : '')}></span>
+          <span className="ph">{liveAgent.phase ?? 'working…'}</span>
+          <span className="el">{liveAlive ? elapsed(liveAgent.startedAt, now) : `stale · ${timeAgo(liveAgent.heartbeatAt)}`}</span>
+        </div>
+      )}
       {task.spec && <div className="af-card-spec">{task.spec}</div>}
       <div className="af-card-meta">
         <span className="af-chip" style={{ color: STAGE_COLORS[task.stage] }}>{STAGE_LABELS[task.stage]}</span>

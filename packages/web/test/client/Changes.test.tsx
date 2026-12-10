@@ -33,18 +33,20 @@ describe('Changes', () => {
     expect(mocked.getDiff).toHaveBeenCalledWith('AF-7');
   });
 
-  it('opens the diff modal without refetching', async () => {
+  it('calls onViewDiff without refetching and renders inline diffs directly', async () => {
     const mocked = await getApiMock();
     mocked.getDiff.mockResolvedValue({ branch: 'task/AF-7', baseRef: 'main', diff: MODIFY_MULTI_HUNK, commits: 1 });
+    const onViewDiff = vi.fn();
     const user = userEvent.setup();
 
-    render(<Changes {...props} />);
+    const { rerender } = render(<Changes {...props} onViewDiff={onViewDiff} />);
 
     await user.click(await screen.findByRole('button', { name: 'View diff' }));
-    const dialog = screen.getByRole('dialog');
-    expect(dialog).toHaveAccessibleName('Changes on task/AF-7');
-    expect(screen.getByText('src/app.ts')).toBeInTheDocument();
+    expect(onViewDiff).toHaveBeenCalledTimes(1);
     expect(mocked.getDiff).toHaveBeenCalledTimes(1);
+
+    rerender(<Changes {...props} inline />);
+    expect(await screen.findByText('src/app.ts')).toBeInTheDocument();
   });
 
   it('shows "No changes" for an empty diff and offers no button', async () => {

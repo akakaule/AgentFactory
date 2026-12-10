@@ -60,6 +60,7 @@ export { boardSchema, repoPathOverridesSchema, xorDbBoard, resolveBoardToken, as
 export { restartTask } from './ops/restartTask.js';
 export { reserveRetry, settleRetry, reconcileRetry, reconcileAbandonedRetryReservations, recordRetryFailure, getRetryBudget, resetRetryBudget, type ReserveRetryInput, type SettleRetryInput, type ReconcileRetryInput, type RecordRetryFailureInput } from './ops/retry.js';
 export { reviewApprove } from './ops/reviewApprove.js';
+export { reviewMarkDone, type ReviewMarkDoneInput } from './ops/reviewMarkDone.js';
 export { reviewPrReviewed, PR_REVIEW_FEEDBACK_MARKER } from './ops/reviewPrReviewed.js';
 export { reviewRequestChanges } from './ops/reviewRequestChanges.js';
 export { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
@@ -128,6 +129,7 @@ import { executionById } from './repo/execution.js';
 import { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 import { applyFeedbackFix } from './ops/applyFeedbackFix.js';
 import { reviewApprove } from './ops/reviewApprove.js';
+import { reviewMarkDone, type ReviewMarkDoneInput } from './ops/reviewMarkDone.js';
 import { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
 import type { DeliveryObservation } from './repo/delivery.js';
 import { resolveOriginUrl } from './remote.js';
@@ -322,6 +324,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     addPrFeedback: (key: string, input: AddPrFeedbackInput) => addPrFeedback(db, key, input),
     applyFeedbackFix: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => applyFeedbackFix(db, key, actorUserId, nowIso, actorDelegate),
     reviewApprove: (key: string, actorUserId: number | null = null, overrideReason?: string | null, expected?: ExpectedRevision | null, actorDelegate: string | null = null) => reviewApprove(db, key, nowIso, actorUserId, resolveOrigin, overrideReason ?? null, expected ?? null, actorDelegate),
+    reviewMarkDone: (key: string, input: ReviewMarkDoneInput) => reviewMarkDone(db, key, input),
     observeRevision: (key: string, input: RevisionObservationInput) => observeRevision(db, key, input),
     /** The git adapter's approve-time refresh: observe the current implementation submission's
      *  branch head on origin (outside any transaction) and record it — a later push then reads

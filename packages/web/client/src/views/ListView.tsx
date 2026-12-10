@@ -1,19 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { Task } from '../types.js';
 import { STATUS_LABELS, STATUS_COLORS } from '../status.js';
 import { shortTime } from '../time.js';
 import { formatMoney, useDisplayCurrency } from '../currency.js';
 import { api } from '../api.js';
-import { cancelPlan, outcomeMessage, plural, queueAcknowledgment, queuePlan, runBulk, type Skipped } from '../bulkActions.js';
+import { cancelPlan, outcomeMessage, plural, queueAcknowledgment, queuePlan, runBulk } from '../bulkActions.js';
 import { hasOpenDialog } from '../useEscapeToClose.js';
+import { BulkMenu, SkipNotes } from '../components/BulkActionMenu.js';
 
 // active work first, archive last (per the design handoff)
 const ORDER: Record<Task['status'], number> = {
   in_progress: 0, in_review: 1, delivering: 2, blocked: 3, queued: 4, backlog: 5, done: 6, cancelled: 7,
 };
-
-/** Skip reasons listed in the menu before it summarizes the rest as "and N more". */
-const SKIP_LINES = 5;
 
 interface Props {
   tasks: Task[];
@@ -240,46 +238,6 @@ export function ListView({ tasks, multiWs, onOpen, onChanged }: Props) {
           <SkipNotes title="Not cancelled" skipped={cancel.skipped} />
         </BulkMenu>
       )}
-    </div>
-  );
-}
-
-function SkipNotes({ title, skipped }: { title: string; skipped: Skipped[] }) {
-  if (skipped.length === 0) return null;
-  const more = skipped.length - SKIP_LINES;
-  return (
-    <div className="af-ctx-skip">
-      <span>{title}:</span>
-      {skipped.slice(0, SKIP_LINES).map((s) => <span key={s.key}>{s.key}: {s.reason}</span>)}
-      {more > 0 && <span>and {more} more</span>}
-    </div>
-  );
-}
-
-/** A context menu at a viewport point, kept on screen; closes on an outside click, scroll or resize. */
-function BulkMenu({ at, onClose, children }: { at: { x: number; y: number }; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState(at);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    setPos({ x: Math.max(4, Math.min(at.x, window.innerWidth - width - 4)), y: Math.max(4, Math.min(at.y, window.innerHeight - height - 4)) });
-  }, [at.x, at.y]);
-  useEffect(() => {
-    const away = (e: Event) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    document.addEventListener('mousedown', away);
-    window.addEventListener('resize', onClose);
-    window.addEventListener('scroll', onClose, true);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      window.removeEventListener('resize', onClose);
-      window.removeEventListener('scroll', onClose, true);
-    };
-  }, [onClose]);
-  return (
-    <div ref={ref} className="af-ctx" role="menu" aria-label="Actions for the selected tasks" style={{ left: pos.x, top: pos.y }}>
-      {children}
     </div>
   );
 }

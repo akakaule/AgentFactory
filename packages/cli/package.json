@@ -1,0 +1,17 @@
+{
+  "name": "@agentfactory/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "af": "./dist/index.js",
+    "agentfactory": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentfactory/core": "*",
+    "zod": "^3.23.0"
+  }
+}

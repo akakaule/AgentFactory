@@ -5,7 +5,7 @@ import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY
 import type { DispatcherConfig, WorkerEngine } from './config.js';
 import type { DispatcherDeps, SpawnedChild, LogWriter, RetryReservationLike, ExecutionLike } from './types.js';
 import { buildWorkerPrompt, buildMcpConfig, buildSpawnArgs } from './claude.js';
-import { parseCliMetrics, hasMetrics, parsePermissionDenials, type ParsedMetrics } from './metrics.js';
+import { parseCliMetrics, parseCliResultText, hasMetrics, parsePermissionDenials, type ParsedMetrics } from './metrics.js';
 import { buildCodexArgs, parseCodexMetrics, codexFailed } from './codex.js';
 import { buildAgyRunnerConfig } from './antigravity.js';
 
@@ -72,8 +72,9 @@ export function sanitizeWorkerBaseEnv(
 
 const LOG_TAIL_CHARS = 4000;
 const COMMENT_TAIL_LINES = 40;
-/** Attempts (incl. the first) to land a claim release before deferring to the stale reaper. */
-const RELEASE_RETRIES = 5;
+/** Attempts (incl. the first) to land a claim release or reap before deferring to the stale reaper. */
+const RELEASE_RETRIES = 60;
+const REAP_RETRIES = 60;
 const RETRY_RESERVATION_GRACE_MS = 30_000;
 /** The cancelled-worktree cleanup runs in tick 1 and then every this many ticks (1, 21, 41, …). */
 const CANCEL_CLEANUP_EVERY_TICKS = 20;
@@ -123,6 +124,10 @@ export class Dispatcher {
   /** Releases that failed transiently (e.g. a board 503) — retried at the top of each tick so a
    *  claim is never stranded until the stale reaper's horizon just because one write failed. */
   private readonly pendingReleases: Array<{ key: string; opts: ReleaseOpts; tries: number }> = [];
+  /** Exited sessions whose reap failed transiently (e.g. board unreachable when the worker exited) —
+   *  retried on subsequent ticks so transcripts, failure summaries, and claim releases still land
+   *  once the board recovers instead of stranding tasks until staleClaimMinutes. */
+  private readonly pendingReaps: Array<{ session: Session; code: number | null; tries: number }> = [];
   private readonly prompt = buildWorkerPrompt();
   /** board-mode workspaces already warned about a missing repoPathOverride (once per run). */
   private readonly warnedNoOverride = new Set<string>();
@@ -205,6 +210,7 @@ export class Dispatcher {
     await this.refreshAgentModels();
     await this.reportModelDefaults();
     await this.reconcileAbandonedReservations();
+    await this.drainPendingReaps();
     await this.drainPendingReleases();
     await this.enforceTimeouts();
     // Timeout kills emit child exit synchronously on some platforms; finish that reap before
@@ -286,6 +292,28 @@ export class Dispatcher {
     const graceMs = Math.max(EXECUTION_LEASE_MS, 2 * this.config.pollSeconds * 1000);
     try { await this.deps.core.reconcileExecutions(graceMs); }
     catch (err) { this.console.warn(`[dispatcher] could not reconcile abandoned executions: ${(err as Error).message}`); }
+  }
+
+  /** Retry full session reaps that failed transiently (e.g. board down when worker exited). */
+  private async drainPendingReaps(): Promise<void> {
+    const pending = this.pendingReaps.splice(0);
+    for (const entry of pending) {
+      try {
+        await this.reapSettled(entry.session, entry.code);
+      } catch (err) {
+        if (entry.tries + 1 < REAP_RETRIES) {
+          this.pendingReaps.push({ ...entry, tries: entry.tries + 1 });
+          this.console.warn(
+            `[dispatcher] retry reap of ${entry.session.label} failed (${(err as Error).message}); ` +
+              `will retry next tick (${entry.tries + 1}/${REAP_RETRIES})`,
+          );
+        } else {
+          this.console.error(
+            `[dispatcher] reap of ${entry.session.label} failed after ${REAP_RETRIES} tries: ${(err as Error).message} — the stale-claim reaper is the fallback`,
+          );
+        }
+      }
+    }
   }
 
   /** Retry releases that failed transiently on a previous tick (bounded per entry). */
@@ -1014,7 +1042,20 @@ export class Dispatcher {
     session.settled = true;
     try {
       await session.marked;
-      await this.reapSettled(session, code);
+      session.logWriter.end();
+      try {
+        await this.reapSettled(session, code);
+      } catch (err) {
+        if (REAP_RETRIES > 1) {
+          this.pendingReaps.push({ session, code, tries: 1 });
+          this.console.warn(
+            `[dispatcher] reap of ${session.label} failed (${(err as Error).message}); ` +
+              `will retry next tick (1/${REAP_RETRIES})`,
+          );
+        } else {
+          throw err;
+        }
+      }
     } finally {
       this.removeTempFiles(session.tempConfigPaths);
       this.running.delete(session.label);
@@ -1022,7 +1063,6 @@ export class Dispatcher {
   }
 
   private async reapSettled(session: Session, code: number | null): Promise<void> {
-    session.logWriter.end();
 
     const claimed = await this.findClaimed(session);
     const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout)
@@ -1314,11 +1354,15 @@ export class Dispatcher {
     const detail = session.timedOut
       ? `session \`${session.label}\` timed out after ${this.config.maxSessionMinutes}m with the task still in progress`
       : `session \`${session.label}\` exited with code ${code ?? 'null'} with the task still in progress`;
+    const workerSummary = session.engine === 'claude' ? parseCliResultText(session.stdout) : null;
     const tail = this.commentTail(session.logTail);
+    const body = workerSummary
+      ? `Releasing the claim for retry.\n\nWorker summary:\n${workerSummary}\n\nLog tail:\n\`\`\`\n${tail}\n\`\`\``
+      : `Releasing the claim for retry.\n\nLog tail:\n\`\`\`\n${tail}\n\`\`\``;
     await this.releaseClaim(key, {
       reason: reasonCode,
       detail,
-      body: `Releasing the claim for retry.\n\nLog tail:\n\`\`\`\n${tail}\n\`\`\``,
+      body,
       attempt: session.attempt,
       maxAttempts: session.maxAttempts,
       reservationId: session.reservationId,

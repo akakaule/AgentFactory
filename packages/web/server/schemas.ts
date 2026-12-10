@@ -67,6 +67,14 @@ export const approveBody = z.object({
   submissionId: z.number().int().positive().optional(),
   headSha: FullSha.nullable().optional(),
 });
+// Deliberate human break-glass close for an implementation review whose work landed externally
+// (e.g. a branch moved and was merged directly on GitHub/ADO, leaving the board submission stale).
+export const markDoneBody = z.object({
+  reason: z.string().max(2000, 'reason must be at most 2000 characters').transform((s) => s.trim()),
+  prUrl: z.string().max(2000).transform((s) => s.trim() || undefined).optional(),
+  submissionId: z.number().int().positive().optional(),
+  headSha: FullSha.nullable().optional(),
+});
 // "Mark reviewed" for a pr-review: an optional review body captured for the PR (empty = closed with no comment).
 export const prReviewedBody = z.object({ review: z.string().optional() });
 // A human's PR-review comment forwarded onto a delivering task for critical evaluation.

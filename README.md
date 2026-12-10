@@ -4,7 +4,7 @@ AgentFactory: a single-user local task board that is the persistent state store 
 
 ## Stack
 
-TypeScript monorepo (npm workspaces) with seven packages:
+TypeScript monorepo (npm workspaces) with eight packages:
 
 - **`core`** — `node:sqlite` + lifecycle rules (shared business logic, archiving, supervisor runtime helpers, and DB layer)
 - **`mcp`** — stdio MCP server (exposes task board operations to agent loops)
@@ -13,6 +13,7 @@ TypeScript monorepo (npm workspaces) with seven packages:
 - **`reviewer`** — headless review supervisor (spawns a codex/claude/agy session per `in_review` task to post an `ai-review/v1` verdict)
 - **`watcher`** — headless delivery & Azure DevOps sync supervisor (opens/merges PRs, tracks CI and post-merge checks, and imports ADO work items over REST)
 - **`intake`** — headless Task Intelligence supervisor (scores task readiness, complexity, and risk before workers claim them)
+- **`cli`** — cross-platform unified CLI (`af` / `npm run af`) for guided setup (`init`), preflight checks (`doctor`), and starting/stopping/monitoring the board and supervisors together
 
 **Requires Node >= 26.**
 
@@ -24,7 +25,31 @@ TypeScript monorepo (npm workspaces) with seven packages:
 npm install
 ```
 
-### Run web UI (dev mode)
+### Quick start (unified CLI — Linux, macOS, and Windows)
+
+The built-in CLI (`npm run af -- <command>`, or shortcuts like `npm run init`, `npm start`, `npm run status`) handles first-time setup, `.env` loading, auto-building missing `dist/` output, waiting for `/health`, and managing the board + enabled supervisors together:
+
+```bash
+# 1. Guided setup: creates agentfactory.json, starter supervisor configs, .env, and optional login token
+npm run init
+
+# 2. Verify prerequisites (Node >= 26, git, agent CLIs, build output, DB, port, configs, credentials)
+npm run doctor
+
+# 3. Run in the foreground (one terminal, colour-tagged output, Ctrl+C stops everything cleanly)
+npm start
+
+# — OR run detached in the background ("set it and forget it") —
+npm run af -- start            # starts web + enabled supervisors in background
+npm run status                 # shows PID, uptime, /health, and supervisor heartbeats
+npm run logs -- -f             # follow combined logs (or pass a service name: npm run logs -- web -f)
+npm run af -- restart --build  # rebuild dist/ after code changes and restart running services
+npm run stop                   # stop all background services
+```
+
+Useful flags: `--dev` (run via `tsx` + Vite dev server without building), `--only web,dispatcher`, `--skip watcher`, `--port 8788`, `--db ./my.db`, `--auth token`. See `packages/cli/README.md` for full reference.
+
+### Run web UI manually (dev mode)
 
 Dev mode needs two processes: the API server and the Vite client (which proxies `/api` and `/events` to it).
 

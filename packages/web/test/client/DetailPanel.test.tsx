@@ -625,7 +625,7 @@ describe('DetailPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Approve anyway…' }));
     // Esc closes the dialog, not the drawer
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Approve with open issues?' })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Approve anyway…' }));
     await user.type(screen.getByLabelText(/Why is it OK to ship this\?/), 'Tracked in AF-12.');

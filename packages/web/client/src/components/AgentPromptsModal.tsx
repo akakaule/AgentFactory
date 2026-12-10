@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AgentPrompts, EngineSettings, AgentEngine } from '../types.js';
 import { api } from '../api.js';
-import { useEscapeToClose } from '../useEscapeToClose.js';
+import { Modal } from './Modal.js';
 import { AGENT_PROMPT_FIELDS } from '../agentPromptMeta.js';
 import { AgentModelsPanel } from './AgentModelsPanel.js';
 import { ModelPricesPanel } from './ModelPricesPanel.js';
@@ -17,7 +17,6 @@ const ENGINE_TOGGLES: ReadonlyArray<{ key: AgentEngine; label: string }> = [
  *  (Workspaces modal). Effective prompt an agent runs with = workspace override ?? global ?? ''.
  *  Prices: USD per 1M tokens for pricing Codex and Antigravity usage, which report no cost of their own. */
 export function AgentPromptsModal({ onClose }: { onClose: () => void }) {
-  useEscapeToClose(onClose);
   const [tab, setTab] = useState<'models' | 'prompts' | 'prices'>('models');
   const [values, setValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -58,8 +57,12 @@ export function AgentPromptsModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="af-overlay">
-      <div className="af-modal" style={{ padding: '18px 20px', width: 'min(94vw, 1180px)', maxWidth: '1180px' }}>
+    <Modal
+      ariaLabel="Agents"
+      closeOnBackdropClick={false}
+      onClose={onClose}
+      style={{ padding: '18px 20px', width: 'min(94vw, 1180px)', maxWidth: '1180px' }}
+    >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <h3 style={{ margin: 0 }}>Agents</h3>
           <button className="af-x" onClick={onClose}>✕</button>
@@ -138,7 +141,6 @@ export function AgentPromptsModal({ onClose }: { onClose: () => void }) {
         </div>
         </>}
         {err && <div className="af-err" style={{ marginTop: '8px' }}>{err}</div>}
-      </div>
-    </div>
+    </Modal>
   );
 }

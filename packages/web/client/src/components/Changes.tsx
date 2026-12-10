@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { parseUnifiedDiff } from '../diff.js';
 import type { LoadedDiff, TaskDiffState } from '../useTaskDiff.js';
-import { DiffModal } from './DiffModal.js';
 import { DiffView } from './DiffView.js';
 
 interface Props {
@@ -22,7 +21,6 @@ interface Props {
 export function Changes({ taskKey, branchLabel, updatedAt, inline = false, onViewDiff, submitted = null, sharedDiff }: Props) {
   const [localLoaded, setLocalLoaded] = useState<LoadedDiff | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
   const [atSubmission, setAtSubmission] = useState(false);
 
   const useShared = !atSubmission && sharedDiff !== undefined;
@@ -74,13 +72,10 @@ export function Changes({ taskKey, branchLabel, updatedAt, inline = false, onVie
           </span>
           {inline
             ? <span className="af-diffstat">{loaded.branch} vs {loaded.baseRef}</span>
-            : <button className="af-mini" onClick={onViewDiff ?? (() => setOpen(true))}>View diff</button>}
+            : onViewDiff && <button className="af-mini" onClick={onViewDiff}>View diff</button>}
         </div>
       )}
       {inline && loaded && loaded.parsed.files.length > 0 && <DiffView parsed={loaded.parsed} />}
-      {open && loaded && (
-        <DiffModal branch={loaded.branch} baseRef={loaded.baseRef} parsed={loaded.parsed} onClose={() => setOpen(false)} />
-      )}
     </>
   );
 }

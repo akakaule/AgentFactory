@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
 import { useWorkspaces } from './useWorkspaces.js';
+import { errorMessage, matchesTaskFilter } from './useQuery.js';
 import { setEventStreamPaused } from './useEventStream.js';
 import { api, getToken, setToken, setUnauthorizedHandler } from './api.js';
 import { setDisplayCurrencyState } from './currency.js';
@@ -28,6 +29,16 @@ import { queueBlockMessage } from './queueGate.js';
 import { Mark, I } from './icons.js';
 
 type View = 'needs' | 'board' | 'list' | 'archive' | 'analytics' | 'live' | 'telemetry';
+
+const NAV_VIEWS: ReadonlyArray<{ id: View; label: string; icon: () => ReactElement }> = [
+  { id: 'needs', label: 'Needs you', icon: () => I.person({}) },
+  { id: 'board', label: 'Board', icon: () => I.board({}) },
+  { id: 'list', label: 'List', icon: () => I.list({}) },
+  { id: 'archive', label: 'Archive', icon: () => I.folder({}) },
+  { id: 'analytics', label: 'Analytics', icon: () => I.chart({}) },
+  { id: 'live', label: 'Live', icon: () => I.bot({}) },
+  { id: 'telemetry', label: 'Telemetry', icon: () => I.clock({}) },
+];
 
 /** ticker line derived from real board changes between SSE refetches */
 function useChangeTicker(tasks: Task[]): string | null {
@@ -118,12 +129,10 @@ export function App() {
     return c;
   }, [tasks, workspaces]);
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return tasks.filter((t) =>
-      (wsFilter === 'all' || t.workspace === wsFilter) &&
-      (!q || t.key.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.spec.toLowerCase().includes(q)));
-  }, [tasks, wsFilter, query]);
+  const visible = useMemo(
+    () => tasks.filter((t) => matchesTaskFilter(t, wsFilter, query)),
+    [tasks, wsFilter, query],
+  );
 
   const moveTask = (key: string, to: Status) => {
     setActionError(null);
@@ -136,13 +145,13 @@ export function App() {
       if (!confirmed) return;
       api.setStatus(key, to, undefined, { expectedRevision: task.intake.assessment.sourceRevision })
         .then(refetch)
-        .catch((e: unknown) => setActionError(e instanceof Error && e.message ? e.message : 'Could not move task.'));
+        .catch((e: unknown) => setActionError(errorMessage(e, 'Could not move task.')));
       return;
     }
     const revision = task ? reviewCloseRevision(task, to) : undefined;
     api.setStatus(key, to, undefined, undefined, revision)
       .then(refetch)
-      .catch((e: unknown) => setActionError(e instanceof Error && e.message ? e.message : 'Could not move task.'));
+      .catch((e: unknown) => setActionError(errorMessage(e, 'Could not move task.')));
   };
 
   const openTask = (key: string) => { setSelectedKey(key); writeTaskHash(key); };
@@ -184,13 +193,11 @@ export function App() {
         </div>
         <span className="af-sep"></span>
         <div className="af-views">
-          <button className={view === 'needs' ? 'on' : ''} title="Needs you" onClick={() => switchView('needs')}>{I.person({})}<span className="lbl">Needs you</span>{needBadge}</button>
-          <button className={view === 'board' ? 'on' : ''} title="Board" onClick={() => switchView('board')}>{I.board({})}<span className="lbl">Board</span></button>
-          <button className={view === 'list' ? 'on' : ''} title="List" onClick={() => switchView('list')}>{I.list({})}<span className="lbl">List</span></button>
-          <button className={view === 'archive' ? 'on' : ''} title="Archive" onClick={() => switchView('archive')}>{I.folder({})}<span className="lbl">Archive</span></button>
-          <button className={view === 'analytics' ? 'on' : ''} title="Analytics" onClick={() => switchView('analytics')}>{I.chart({})}<span className="lbl">Analytics</span></button>
-          <button className={view === 'live' ? 'on' : ''} title="Live" onClick={() => switchView('live')}>{I.bot({})}<span className="lbl">Live</span></button>
-          <button className={view === 'telemetry' ? 'on' : ''} title="Telemetry" onClick={() => switchView('telemetry')}>{I.clock({})}<span className="lbl">Telemetry</span></button>
+          {NAV_VIEWS.map((v) => (
+            <button key={v.id} className={view === v.id ? 'on' : ''} title={v.label} onClick={() => switchView(v.id)}>
+              {v.icon()}<span className="lbl">{v.label}</span>{v.id === 'needs' && needBadge}
+            </button>
+          ))}
         </div>
         <WorkspaceSwitcher
           workspaces={workspaces}
@@ -253,7 +260,7 @@ export function App() {
             setActionError(null);
             api.archiveDone(wsFilter !== 'all' ? { workspace: wsFilter } : {})
               .then(refetch)
-              .catch((e: unknown) => setActionError(e instanceof Error && e.message ? e.message : 'Could not archive completed tasks.'));
+              .catch((e: unknown) => setActionError(errorMessage(e, 'Could not archive completed tasks.')));
           }}
         />
       )}
@@ -266,13 +273,11 @@ export function App() {
 
       {/* Bottom tab bar — shown only on phones (CSS); the header switcher hides there */}
       <nav className="af-tabbar" aria-label="Views">
-        <button className={view === 'needs' ? 'on' : ''} onClick={() => switchView('needs')}>{I.person({})}<span>Needs you{needBadge}</span></button>
-        <button className={view === 'board' ? 'on' : ''} onClick={() => switchView('board')}>{I.board({})}<span>Board</span></button>
-        <button className={view === 'list' ? 'on' : ''} onClick={() => switchView('list')}>{I.list({})}<span>List</span></button>
-        <button className={view === 'archive' ? 'on' : ''} onClick={() => switchView('archive')}>{I.folder({})}<span>Archive</span></button>
-        <button className={view === 'analytics' ? 'on' : ''} onClick={() => switchView('analytics')}>{I.chart({})}<span>Analytics</span></button>
-        <button className={view === 'live' ? 'on' : ''} onClick={() => switchView('live')}>{I.bot({})}<span>Live</span></button>
-        <button className={view === 'telemetry' ? 'on' : ''} onClick={() => switchView('telemetry')}>{I.clock({})}<span>Telemetry</span></button>
+        {NAV_VIEWS.map((v) => (
+          <button key={v.id} className={view === v.id ? 'on' : ''} onClick={() => switchView(v.id)}>
+            {v.icon()}<span>{v.label}{v.id === 'needs' && needBadge}</span>
+          </button>
+        ))}
       </nav>
 
       {selectedKey && (

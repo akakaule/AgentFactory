@@ -11,4 +11,5 @@ export default defineWorkspace([
   'packages/reviewer/vitest.config.ts',
   'packages/watcher/vitest.config.ts',
   'packages/intake/vitest.config.ts',
+  'packages/cli/vitest.config.ts',
 ]);

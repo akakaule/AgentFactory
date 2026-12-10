@@ -1,5 +1,5 @@
 import type { DragEvent } from 'react';
-import type { Task, Status, Workspace } from '../types.js';
+import type { AgentSessionView, Task, Status, Workspace } from '../types.js';
 import { STATUS_LABELS, STATUS_COLORS } from '../status.js';
 import { TaskCard } from './TaskCard.js';
 import { wsColor } from '../wsColor.js';
@@ -11,6 +11,7 @@ interface Props {
   onSelect: (key: string) => void;
   showWorkspaceBadges?: boolean | undefined;
   workspaces?: Workspace[] | undefined;
+  liveByKey?: ReadonlyMap<string, AgentSessionView> | undefined;
   dragOver?: boolean | undefined;
   draggingKey?: string | null | undefined;
   onDragStart?: ((e: DragEvent, key: string) => void) | undefined;
@@ -22,7 +23,7 @@ interface Props {
 }
 
 export function StatusColumn({
-  status, tasks, onSelect, showWorkspaceBadges, workspaces = [],
+  status, tasks, onSelect, showWorkspaceBadges, workspaces = [], liveByKey,
   dragOver, draggingKey, onDragStart, onDragEnd, onDragOver, onDrop, onAddTask, onArchiveAll,
 }: Props) {
   const hue = STATUS_COLORS[status];
@@ -48,6 +49,7 @@ export function StatusColumn({
             onOpen={onSelect}
             showWorkspace={showWorkspaceBadges}
             wsHue={wsColor(workspaces, task.workspace)}
+            liveAgent={liveByKey?.get(task.key)}
             dragging={draggingKey === task.key}
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}

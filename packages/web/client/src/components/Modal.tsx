@@ -17,18 +17,26 @@ function focusablesIn(root: HTMLElement): HTMLElement[] {
 }
 
 export interface ModalProps {
-  onClose: () => void;
+  onClose?: (() => void) | undefined;
   children: ReactNode;
-  /** Extra classes appended to `.af-modal`. */
+  /** Extra classes appended to `.af-modal` (or the sole dialog class when `unstyled` is true). */
   className?: string | undefined;
-  /** Extra classes appended to `.af-overlay`. */
+  /** Extra classes appended to `.af-overlay` (or the sole overlay class when `unstyled` is true). */
   overlayClassName?: string | undefined;
+  /** When true, omit the default `.af-overlay` / `.af-modal` base classes. */
+  unstyled?: boolean | undefined;
   style?: CSSProperties | undefined;
   ariaLabel?: string | undefined;
   ariaLabelledBy?: string | undefined;
   /** Close when clicking the backdrop outside the dialog (default true). */
   closeOnBackdropClick?: boolean | undefined;
+  /** Close when pressing Escape (default true). */
+  closeOnEscape?: boolean | undefined;
+  /** Focus the first input/textarea inside the dialog on mount instead of the dialog container. */
+  autoFocusField?: boolean | undefined;
 }
+
+const NOOP = () => {};
 
 /**
  * Reusable modal dialog primitive: handles stacked Escape-to-close via `useEscapeToClose`,
@@ -40,24 +48,28 @@ export function Modal({
   children,
   className,
   overlayClassName,
+  unstyled = false,
   style,
   ariaLabel,
   ariaLabelledBy,
   closeOnBackdropClick = true,
+  closeOnEscape = true,
+  autoFocusField = false,
 }: ModalProps) {
-  useEscapeToClose(onClose);
+  useEscapeToClose(closeOnEscape && onClose ? onClose : NOOP);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     if (dialog && !dialog.contains(document.activeElement)) {
-      dialog.focus();
+      const target = autoFocusField ? dialog.querySelector<HTMLElement>('textarea, input') : null;
+      (target ?? dialog).focus();
     }
     return () => {
       if (opener && opener.isConnected) opener.focus();
     };
-  }, []);
+  }, [autoFocusField]);
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Tab') return;
@@ -83,16 +95,23 @@ export function Modal({
     }
   };
 
+  const overlayCls = unstyled
+    ? (overlayClassName ?? '')
+    : (overlayClassName ? `af-overlay ${overlayClassName}` : 'af-overlay');
+  const dialogCls = unstyled
+    ? (className ?? '')
+    : (className ? `af-modal ${className}` : 'af-modal');
+
   return (
     <div
-      className={overlayClassName ? `af-overlay ${overlayClassName}` : 'af-overlay'}
+      className={overlayCls}
       onClick={(e) => {
-        if (closeOnBackdropClick && e.target === e.currentTarget) onClose();
+        if (closeOnBackdropClick && onClose && e.target === e.currentTarget) onClose();
       }}
     >
       <div
         ref={dialogRef}
-        className={className ? `af-modal ${className}` : 'af-modal'}
+        className={dialogCls}
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}

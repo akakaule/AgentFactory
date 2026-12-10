@@ -9,6 +9,7 @@ import { ReviewEvidence } from './ReviewEvidence.js';
 import { ReviewEvidenceSection } from './ReviewEvidenceSection.js';
 import { ReviewSendBack } from './ReviewSendBack.js';
 import { ReviewApprove } from './ReviewApprove.js';
+import { ReviewMarkDone } from './ReviewMarkDone.js';
 import { ConsensusDiscussion } from './ConsensusDiscussion.js';
 import { approveLabel, cardConcerns, nextActionHint, revisionLines } from '../reviewConcerns.js';
 import { NextAction } from './NextAction.js';
@@ -20,6 +21,8 @@ interface Props {
   willDeliver: boolean;
   /** Resolves when approved; rejects with the server's message (shown in the approve dialog). */
   onApprove: (reason?: string) => Promise<unknown>;
+  /** Deliberate human close for a stale implementation review (e.g. merged externally). */
+  onMarkDone?: (reason: string, prUrl?: string) => Promise<unknown>;
   onRequestChanges: (body: string) => Promise<unknown>;
   /** Switch the drawer to its Changes tab. */
   onOpenChanges: () => void;
@@ -39,7 +42,7 @@ const GROUP_SUB: Record<ReviewGroup, string> = {
 const DECIDED: Record<ReviewDecisions[string] & string | 'none', string> = { none: 'Undecided', must: 'Must fix', should: 'Should fix', dismiss: 'Dismissed' };
 
 type Filter = { kind: 'group'; group: ReviewGroup } | { kind: 'criterion'; id: string } | null;
-type Overlay = { kind: 'evidence'; issueId: string } | { kind: 'sendback' } | { kind: 'approve' } | null;
+type Overlay = { kind: 'evidence'; issueId: string } | { kind: 'sendback' } | { kind: 'approve' } | { kind: 'markdone' } | null;
 
 /** A review's identity: a new review (or a newer result) resets the human's decisions — also one
  *  that reuses the same issue ids, so a decision never carries over to a different finding. */
@@ -51,7 +54,7 @@ const signatureOf = (brief: ReviewBrief | null) =>
  * a verdict card, the criteria next to the worker's claims, each distinct issue with a decision, and
  * the dialogs that send the decided issues back or approve over them with a reason.
  */
-export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, onOpenChanges, sharedDiff }: Props) {
+export function ReviewPanel({ task, willDeliver, onApprove, onMarkDone, onRequestChanges, onOpenChanges, sharedDiff }: Props) {
   const brief = task.reviewBrief ?? null;
   const signature = signatureOf(brief);
   const [decisions, setDecisions] = useState<ReviewDecisions>(() => defaultDecisions(brief));
@@ -174,6 +177,16 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
         {task.evidence && <ReviewEvidenceSection evidence={task.evidence} />}
         <div className="actions">
           {blocking ? <>{requestButton}{approveButton}</> : <>{approveButton}{requestButton}</>}
+          {approveBlocked && onMarkDone && (
+            <button
+              type="button"
+              className="af-mini"
+              onClick={() => setOverlay({ kind: 'markdone' })}
+              title="PR already merged outside the board? Close this stale review directly as done with a reason."
+            >
+              Mark done…
+            </button>
+          )}
           <button type="button" className="af-rv-link open" onClick={onOpenChanges}>
             {fileCount !== null ? `Open changes · ${fileCount} ${fileCount === 1 ? 'file' : 'files'}` : 'Open changes'}
           </button>
@@ -230,6 +243,9 @@ export function ReviewPanel({ task, willDeliver, onApprove, onRequestChanges, on
       )}
       {overlay?.kind === 'approve' && brief && (
         <ReviewApprove brief={brief} confirmLabel={label.replace('Approve', 'Approve anyway')} onApprove={(reason) => onApprove(reason)} onClose={() => setOverlay(null)} />
+      )}
+      {overlay?.kind === 'markdone' && onMarkDone && (
+        <ReviewMarkDone submission={task.submission ?? null} onMarkDone={onMarkDone} onClose={() => setOverlay(null)} />
       )}
     </div>
   );

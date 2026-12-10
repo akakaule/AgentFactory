@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { api } from './api.js';
+import { usePolledQuery } from './useQuery.js';
 import type { CredentialHealthView } from './types.js';
 
 /**
@@ -7,13 +8,8 @@ import type { CredentialHealthView } from './types.js';
  * `check` probes one workspace now and refreshes the list.
  */
 export function useCredentialHealth(intervalMs = 30_000): { health: CredentialHealthView[]; check: (workspace: string) => Promise<void> } {
-  const [health, setHealth] = useState<CredentialHealthView[]>([]);
-  const refresh = useCallback(() => api.getCredentialHealth().then(setHealth).catch(() => {}), []);
-  useEffect(() => {
-    void refresh();
-    const id = setInterval(() => void refresh(), intervalMs);
-    return () => clearInterval(id);
-  }, [refresh, intervalMs]);
+  const fetcher = useCallback(() => api.getCredentialHealth(), []);
+  const { data: health, refresh } = usePolledQuery<CredentialHealthView[]>(fetcher, [], intervalMs, true);
   const check = useCallback(async (workspace: string) => {
     await api.checkCredential(workspace);
     await refresh();
