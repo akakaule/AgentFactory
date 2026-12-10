@@ -334,7 +334,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       return capExcerpts(messages);
     },
 
-    async openPullRequest(remote, { branch, base: baseBranch, title, body }): Promise<PrObservation | null> {
+    async openPullRequest(remote, { branch, base: baseBranch, title, body, workItemIds }): Promise<PrObservation | null> {
       if (remote.provider !== 'azdo') throw new Error('azdo provider got a non-azdo remote');
       const base = repoBase(remote);
       let targetRefName = baseBranch ? `refs/heads/${baseBranch}` : null;
@@ -344,14 +344,18 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         targetRefName = info.defaultBranch;
       }
       const url = `${base}/pullrequests?api-version=${apiVersion}`;
+      const payload: Record<string, unknown> = {
+        sourceRefName: `refs/heads/${branch}`,
+        targetRefName,
+        title,
+        description: fitBody(body, MAX_DESCRIPTION),
+      };
+      if (workItemIds && workItemIds.length > 0) {
+        payload.workItemRefs = workItemIds.map((id) => ({ id: String(id) }));
+      }
       const res = await fetchJson(url, {
         headers, method: 'POST',
-        body: JSON.stringify({
-          sourceRefName: `refs/heads/${branch}`,
-          targetRefName,
-          title,
-          description: fitBody(body, MAX_DESCRIPTION),
-        }),
+        body: JSON.stringify(payload),
       });
       // TF401179: an active PR for this source/target pair already exists — the search finds it next tick.
       if (res.status === 409) return null;

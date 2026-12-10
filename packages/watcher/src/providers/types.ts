@@ -81,6 +81,8 @@ export interface OpenPullRequest {
   base?: string | null | undefined;
   title: string;
   body: string;
+  /** Azure DevOps work item IDs to attach via `workItemRefs` when creating the PR. */
+  workItemIds?: number[] | undefined;
 }
 
 /**

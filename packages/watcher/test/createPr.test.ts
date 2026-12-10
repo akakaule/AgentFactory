@@ -209,8 +209,58 @@ describe('watcher opens the PR after approval', () => {
       expect(posts(fetchJson)[0]!.body).toMatchObject({
         sourceRefName: `refs/heads/${branch}`, targetRefName: 'refs/heads/main', title: `${key}: Ship it`,
       });
+      expect(posts(fetchJson)[0]!.body).not.toHaveProperty('workItemRefs');
       expect(core.getTask(key).delivery).toMatchObject({
         prState: 'open', prId: '!77', prUrl: 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/77',
+      });
+    });
+
+    it('links the Azure DevOps work item via workItemRefs for an imported AB#<id> task (deduplicated with link)', async () => {
+      const core = makeCore(ADO_ORIGIN);
+      const { task } = core.importTask({
+        workspace: 'default',
+        title: 'AB#19390: Nyt importfelt',
+        spec: 'ADO Work Item: AB#19390',
+        acceptanceCriteria: 'AC1',
+        stage: 'implementation',
+        links: [{ kind: 'url', label: 'AB#19390', url: 'https://dev.azure.com/acme/Widgets/_workitems/edit/19390' }],
+        dedupPrefix: 'AB#19390:',
+        note: 'Imported from Azure DevOps work item AB#19390.',
+        queue: true,
+      });
+      core.claimNextTask({ claimedBy: 'w' });
+      core.submitResult(task.key, { summary: 'done' });
+      core.reviewApprove(task.key, undefined, undefined, expectedRevisionOf(core.getTask(task.key)));
+      const fetchJson = ado([]);
+
+      await new Watcher(makeConfig(), adoDeps(core, fetchJson)).tick();
+
+      expect(posts(fetchJson)).toHaveLength(1);
+      expect(posts(fetchJson)[0]!.body).toMatchObject({
+        title: `${task.key}: AB#19390: Nyt importfelt`,
+        workItemRefs: [{ id: '19390' }],
+      });
+    });
+
+    it('links Azure DevOps work items referenced via work-item URL links even without an AB# title prefix', async () => {
+      const core = makeCore(ADO_ORIGIN);
+      const t = core.createTask({
+        title: 'Follow-up fix',
+        spec: 's',
+        acceptanceCriteria: 'a',
+        links: [{ kind: 'url', label: 'Work item', url: 'https://dev.azure.com/acme/Widgets/_workitems/edit/4242' }],
+      });
+      core.updateStatus(t.key, 'queued', 'human');
+      core.claimNextTask({ claimedBy: 'w' });
+      core.submitResult(t.key, { summary: 'done' });
+      core.reviewApprove(t.key, undefined, undefined, expectedRevisionOf(core.getTask(t.key)));
+      const fetchJson = ado([]);
+
+      await new Watcher(makeConfig(), adoDeps(core, fetchJson)).tick();
+
+      expect(posts(fetchJson)).toHaveLength(1);
+      expect(posts(fetchJson)[0]!.body).toMatchObject({
+        workItemRefs: [{ id: '4242' }],
       });
     });
 

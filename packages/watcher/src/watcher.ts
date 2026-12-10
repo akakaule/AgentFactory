@@ -1,4 +1,4 @@
-import { InvalidTransitionError, awaitingPostMergeChecks, resolveHost, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
+import { InvalidTransitionError, adoIdFromTitle, awaitingPostMergeChecks, resolveHost, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
 import type { WatcherConfig } from './config.js';
 import type { WatcherDeps } from './types.js';
 import { makeGitHubProvider } from './providers/github.js';
@@ -11,6 +11,29 @@ import { escapeMarkers, renderSection, syncedBody, withSection } from './prBody.
 import { judgeChecks } from './requiredChecks.js';
 
 const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const ADO_WORKITEM_URL = /\/_workitems\/edit\/(\d+)(?:[/?#]|$)/i;
+const ADO_WORKITEM_LABEL = /^AB#(\d+)$/i;
+
+/** Azure DevOps work item IDs associated with a task (from its `AB#<id>:` title prefix and/or
+ *  recorded work-item URL links), deduplicated in discovery order. */
+export function extractAdoWorkItemIds(detail: {
+  title: string;
+  links?: ReadonlyArray<{ kind: string; label: string; url: string | null }> | undefined;
+}): number[] {
+  const seen = new Set<number>();
+  const add = (id: number | null) => {
+    if (id !== null && Number.isInteger(id) && id > 0) seen.add(id);
+  };
+  add(adoIdFromTitle(detail.title));
+  for (const link of detail.links ?? []) {
+    if (link.kind !== 'url') continue;
+    const byUrl = link.url ? ADO_WORKITEM_URL.exec(link.url) : null;
+    if (byUrl) add(Number(byUrl[1]));
+    const byLabel = ADO_WORKITEM_LABEL.exec(link.label.trim());
+    if (byLabel) add(Number(byLabel[1]));
+  }
+  return [...seen];
+}
 
 /** Both heads known and different: a check verdict on `observed` says nothing about the approved commit. */
 function isOtherHead(observed: string | null | undefined, approved: string | null | undefined): boolean {
@@ -459,7 +482,7 @@ export class Watcher {
    */
   private async openPr(
     key: string,
-    detail: Parameters<typeof renderSection>[0],
+    detail: Parameters<typeof renderSection>[0] & { links?: ReadonlyArray<{ kind: string; label: string; url: string | null }> },
     workspace: string,
     provider: DeliveryProviderApi,
     remote: RemoteRef,
@@ -471,11 +494,13 @@ export class Watcher {
       // the workspace's configured base branch (AF-151); unset = the provider looks up the host default
       const ws = (await this.deps.core.listWorkspaces()).find((w) => w.name === workspace);
       const base = ws ? effectiveWorkspaceProfile(ws, null).baseBranch.value : null;
+      const workItemIds = remote.provider === 'azdo' ? extractAdoWorkItemIds(detail) : [];
       const opened = await provider.openPullRequest(remote, {
         branch,
         base,
         title: `${key}: ${detail.title}`,
         body: withSection(`${summary}\n\n---\nOpened by AgentFactory for ${key} after its implementation review was approved.`, renderSection(detail) ?? ''),
+        ...(workItemIds.length > 0 ? { workItemIds } : {}),
       });
       this.deps.console.log(opened
         ? `[watcher] ${key}: opened PR ${opened.id} (${opened.url})`
