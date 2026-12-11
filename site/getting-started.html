@@ -1,271 +1,231 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentFactory — Getting started</title>
+<meta name="description" content="Install AgentFactory, start the board and its supervisors, add your repo and run a first task from idea to merged pull request.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
 <style>
-  :root {
-    --bg: #0f172a;
-    --panel: #1e293b;
-    --panel-2: #283548;
-    --border: #334155;
-    --text: #e2e8f0;
-    --muted: #94a3b8;
-    --human: #60a5fa;
-    --agent: #fbbf24;
-    --db: #34d399;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 32px 24px 64px;
-    background: var(--bg); color: var(--text);
-    font: 15px/1.55 "Segoe UI", system-ui, sans-serif;
-  }
-  .wrap { max-width: 1180px; margin: 0 auto; }
-  h1 { font-size: 26px; margin: 0 0 4px; }
-  h2 { font-size: 18px; margin: 36px 0 12px; color: var(--text); }
-  .sub { color: var(--muted); margin: 0 0 28px; }
-  .sub a { color: var(--human); }
-  code { background: #0b1222; border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; font-size: 13px; color: #93c5fd; }
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .need { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+  .need div { background:var(--card); border:1px solid var(--line-soft); border-radius:10px; padding:13px 15px; font-size:13px; color:var(--ink-2); }
+  .need b { display:block; color:var(--ink); font-weight:600; margin-bottom:3px; }
 
-  /* ── architecture strip ─────────────────────────── */
-  .arch { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding: 8px 0; }
-  .comp {
-    flex: 1 1 0; min-width: 128px; text-align: center;
-    background: var(--panel-2); border: 2px solid var(--border); border-radius: 10px;
-    padding: 14px 10px; transition: border-color .3s, box-shadow .3s, transform .3s;
-  }
-  .comp .ico { font-size: 26px; display: block; margin-bottom: 6px; }
-  .comp .nm { font-weight: 600; font-size: 14px; }
-  .comp .dt { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
-  .comp.side-h { border-bottom: 3px solid color-mix(in srgb, var(--human) 45%, transparent); }
-  .comp.side-a { border-bottom: 3px solid color-mix(in srgb, var(--agent) 45%, transparent); }
-  .comp.side-d { border-bottom: 3px solid color-mix(in srgb, var(--db) 45%, transparent); }
-  .comp.active { border-color: var(--db); box-shadow: 0 0 18px rgba(52, 211, 153, .25); transform: translateY(-2px); }
-  .comp.active.h-act { border-color: var(--human); box-shadow: 0 0 18px rgba(96, 165, 250, .3); }
-  .comp.active.a-act { border-color: var(--agent); box-shadow: 0 0 18px rgba(251, 191, 36, .3); }
-  .link {
-    flex: 0 0 56px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    color: var(--muted); font-size: 10.5px; gap: 2px;
-  }
-  .link .ar { font-size: 18px; letter-spacing: -2px; color: #475569; }
-  .dbnote { text-align: center; color: var(--muted); font-size: 13px; margin-top: 14px; }
-  .dbnote b { color: var(--db); }
+  .steps { list-style:none; margin:0; padding:0; counter-reset:step; display:flex; flex-direction:column; gap:12px; }
+  .steps > li { counter-increment:step; background:var(--panel); border:1px solid var(--line-soft); border-left:3px solid var(--c);
+                border-radius:12px; padding:18px 22px 18px 64px; position:relative; min-width:0; }
+  .steps > li::before { content:counter(step); position:absolute; left:20px; top:18px; width:28px; height:28px; border-radius:99px;
+                display:grid; place-items:center; font-family:var(--mono); font-size:13px; font-weight:500;
+                color:var(--c); background:color-mix(in srgb,var(--c) 16%,transparent); }
+  .steps .where { font-family:var(--mono); font-size:10.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--c); }
+  .steps h3 { font-family:var(--display); font-size:17px; margin:2px 0 6px; }
+  .steps p { margin:0 0 8px; color:var(--ink-2); font-size:14px; max-width:78ch; }
+  .steps p b { color:var(--ink); font-weight:600; }
+  .steps p:last-child { margin-bottom:0; }
+  .steps .tip { font-size:12.5px; color:var(--ink-3); border-left:2px solid var(--line); padding-left:10px; margin-top:10px; }
+  .cfgwrap { position:relative; margin:10px 0; }
+  .cfgwrap pre.cfg { margin:0; padding-right:70px; }
+  .copy { position:absolute; top:8px; right:8px; background:var(--card); color:var(--ink-2); border:1px solid var(--line);
+          border-radius:6px; padding:3px 10px; font:11.5px var(--mono); cursor:pointer; }
+  .copy:hover { color:var(--ink); border-color:var(--accent); }
 
-  /* ── stepper ────────────────────────────────────── */
-  .grid { display: grid; grid-template-columns: 1fr 1.55fr; gap: 20px; align-items: start; }
-  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
-  .controls { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
-  .controls button {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 7px 16px; font-size: 14px; cursor: pointer;
-  }
-  .controls button:hover { border-color: var(--human); }
-  .controls .pos { margin-left: auto; color: var(--muted); font-size: 12.5px; }
-  .steps { list-style: none; margin: 0; padding: 0; counter-reset: step; }
-  .steps li {
-    padding: 10px 12px; border-left: 3px solid var(--border); margin-bottom: 4px;
-    cursor: pointer; border-radius: 0 8px 8px 0; font-size: 13.5px; color: var(--muted);
-    transition: background .25s, border-color .25s;
-  }
-  .steps li::before { counter-increment: step; content: counter(step) " · "; color: #475569; font-weight: 700; }
-  .steps li:hover { background: var(--panel-2); }
-  .steps li.on { background: var(--panel-2); color: var(--text); }
-  .steps li.on.act-h { border-left-color: var(--human); }
-  .steps li.on.act-a { border-left-color: var(--agent); }
-  .steps li.done { color: #64748b; }
-  .steps li.done::after { content: " ✓"; color: var(--db); }
+  .check { list-style:none; margin:0; padding:0; font-size:14px; }
+  .check li { display:flex; gap:10px; padding:8px 0; border-top:1px solid var(--line-soft); color:var(--ink-2); }
+  .check li:first-child { border-top:0; padding-top:0; }
+  .check li:last-child { padding-bottom:0; }
+  .check li::before { content:"✓"; color:var(--auto); flex:none; }
+  .check.arrow li::before { content:"→"; color:var(--accent-2); }
+  .check b { color:var(--ink); font-weight:600; }
 
-  .who { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-  .who.h { color: var(--human); } .who.a { color: var(--agent); }
-  .stepbody h3 { margin: 4px 0 10px; font-size: 17px; }
-  .stepbody p { margin: 0 0 12px; font-size: 14px; }
-  .note { font-size: 12.5px; color: var(--muted); border-left: 3px solid var(--border); padding: 6px 10px; margin: 12px 0 0; }
-  .logline { font-family: Consolas, monospace; font-size: 12.5px; color: var(--db); margin-top: 12px; }
-
-  .cfgwrap { position: relative; margin: 6px 0; }
-  .cfg {
-    background: #0b1222; border: 1px solid var(--border); border-radius: 8px;
-    padding: 14px 16px; font-family: Consolas, monospace; font-size: 13px;
-    color: #cbd5e1; overflow-x: auto; white-space: pre; margin: 0;
+  @media (max-width:1000px) { .need { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width:700px) {
+    .need { grid-template-columns:1fr; }
+    .steps > li { padding:54px 16px 16px; }
+    .steps > li::before { left:16px; top:14px; }
   }
-  .cfg .cm { color: #475569; }
-  .cfg .hl { color: #93c5fd; }
-  .copy {
-    position: absolute; top: 8px; right: 8px;
-    background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
-    border-radius: 6px; padding: 3px 10px; font-size: 11.5px; cursor: pointer;
-  }
-  .copy:hover { color: var(--text); border-color: var(--human); }
-
-  /* checklist */
-  .check { list-style: none; margin: 0; padding: 0; font-size: 14px; }
-  .check li { padding: 7px 0; border-bottom: 1px solid var(--border); color: var(--muted); }
-  .check li:last-child { border-bottom: none; }
-  .check b { color: var(--text); font-weight: 600; }
-  .check .ok { color: var(--db); margin-right: 8px; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>AgentFactory <span style="color:#475569">·</span> <span style="font-weight:400">getting started</span></h1>
-  <p class="sub">From zero to a working agent loop in six steps: start the board, create a workspace, queue a task, pin an agent to the repo, run the loop, review.
-  For how the loop behaves once it's running, see <a href="agent-flow.html">agent-flow.html</a>.</p>
 
-  <h2>What you're setting up</h2>
-  <div class="panel">
-    <div class="arch">
-      <div class="comp side-h" id="g-you"><span class="ico">👤</span><span class="nm">You</span><div class="dt">create &amp; review<br>in the browser</div></div>
-      <div class="link"><span class="ar">⇄</span><span>browser</span></div>
-      <div class="comp side-h" id="g-board"><span class="ico">🖥️</span><span class="nm">Board</span><div class="dt">web UI + API<br>localhost:8787</div></div>
-      <div class="link"><span class="ar">⇄</span><span>core</span></div>
-      <div class="comp side-d" id="g-db"><span class="ico">🗄️</span><span class="nm">agentfactory.db</span><div class="dt">SQLite · the only<br>channel between sides</div></div>
-      <div class="link"><span class="ar">⇄</span><span>core</span></div>
-      <div class="comp side-a" id="g-mcp"><span class="ico">🛰️</span><span class="nm">MCP server</span><div class="dt">pinned to one<br>workspace</div></div>
-      <div class="link"><span class="ar">⇄</span><span>stdio</span></div>
-      <div class="comp side-a" id="g-agent"><span class="ico">🤖</span><span class="nm">Agent</span><div class="dt">Claude Code in<br>the target repo</div></div>
-      <div class="link"><span class="ar">⇄</span><span>worktrees</span></div>
-      <div class="comp side-a" id="g-repo"><span class="ico">📁</span><span class="nm">Target repo</span><div class="dt">c:\Git\Shopfloor<br>.worktrees/&lt;key&gt;</div></div>
-    </div>
-    <div class="dbnote">A <b>workspace</b> binds tasks to a repo. Pinning the MCP server via <code>AGENTFACTORY_WORKSPACE</code> makes the agent a worker for exactly that repo — it can never claim another repo's tasks.</div>
-  </div>
+<nav class="top" aria-label="Site">
+  <a class="brand" href="index.html">AgentFactory</a>
+  <a href="index.html">Overview</a>
+  <a href="getting-started.html" aria-current="page">Getting started</a>
+  <a href="agent-flow.html">Workflow</a>
+  <a href="system-overview.html">Architecture</a>
+  <a href="https://github.com/akakaule/AgentFactory">GitHub</a>
+</nav>
 
-  <h2>Six steps, click through</h2>
-  <div class="grid">
-    <div class="panel">
-      <div class="controls">
-        <button id="prev">‹ Prev</button>
-        <button id="next">Next ›</button>
-        <span class="pos" id="pos"></span>
-      </div>
-      <ol class="steps" id="steps"></ol>
-    </div>
-    <div class="panel">
-      <div class="stepbody" id="stepbody"></div>
-    </div>
-  </div>
+<header class="page">
+  <h1>Getting started <span>· from zero to a merged pull request</span></h1>
+  <p>Six steps: install, set up, start, add your repo, queue a task, approve it.
+     The board and the supervisors all run on your own machine. For what happens between the steps, see the
+     <a href="agent-flow.html">workflow page</a>.</p>
+</header>
 
-  <h2>You're running when…</h2>
-  <div class="panel">
-    <ul class="check">
-      <li><span class="ok">✓</span><b>http://localhost:8787</b> shows the board, and the <b>Workspaces</b> button lists your workspace next to <code>default</code>.</li>
-      <li><span class="ok">✓</span>The MCP server logs <code>connected over stdio (db: …, workspace: shopfloor)</code> when the agent session starts.</li>
-      <li><span class="ok">✓</span>A queued task disappears from <b>Queued</b> and reappears under <b>In Progress</b> the moment the agent calls <code>get_next_task</code> — live, no refresh.</li>
-      <li><span class="ok">✓</span>The target repo gains <code>.worktrees/AF-1/</code> on branch <code>feature/AF-1-…</code> (named by the server) while the agent works — and the worktree is gone again by the time the task reaches review.</li>
-      <li><span class="ok">✓</span>The task reaches <b>In Review</b> with a result summary and a branch link — pushed to origin and verified by submit guardrails. Your turn: <b>Approve</b> or <b>Request changes</b>.</li>
-    </ul>
-  </div>
+<h2 class="sl">What you need</h2>
+<div class="need">
+  <div><b>Node 26 or newer</b>The board uses the SQLite that ships with Node, so there is no database to install.</div>
+  <div><b>Git, and a repo to work in</b>A clone of the repo you want agents to change, with <span class="mono">origin</span> on GitHub or Azure DevOps.</div>
+  <div><b>An agent CLI, signed in</b>Claude Code for the workers. Codex for the default reviewer, or point the reviewer at Claude Code too.</div>
+  <div><b>A token for your git host</b>So the watcher can open and merge pull requests. A GitHub or Azure DevOps personal access token, kept in a local <span class="mono">.env</span> file or saved per repo on the board.</div>
+</div>
 
-  <h2>Run it from another machine (board mode)</h2>
-  <div class="panel">
-    <ul class="check">
-      <li><span class="ok">→</span>Start the board with <code>AUTH_MODE=token</code> and mint tokens: <code>npm run token -- --label dispatcher --supervisor</code> (dispatcher &amp; watcher need <code>--supervisor</code>; reviewer and workers take a plain <code>--service</code> token).</li>
-      <li><span class="ok">→</span>In any supervisor config, replace <code>"db"</code> with <code>"board": { "url": "http://boardhost:8787", "tokenEnv": "AF_DISPATCHER_TOKEN" }</code> — the loop is unchanged, every board call now rides authenticated HTTP, and the token's capability is checked at startup, not mid-tick.</li>
-      <li><span class="ok">→</span>Add <code>"repoPathOverrides": { "shopfloor": "D:\\clones\\Shopfloor" }</code> so spawn cwd, worktree paths, diffs, and origin checks use <em>that machine's</em> clone (same HTTPS origin URL as the board's). Workers inherit the board URL + a least-privilege token automatically — no <code>.mcp.json</code> edits.</li>
-    </ul>
+<h2 class="sl">Six steps</h2>
+<ol class="steps">
+  <li class="c-you">
+    <span class="where">terminal</span>
+    <h3>Install</h3>
+    <p>Clone AgentFactory and install its packages.</p>
+    <div class="cfgwrap"><button class="copy" type="button">copy</button><pre class="cfg">git clone https://github.com/akakaule/AgentFactory.git
+cd AgentFactory
+npm install</pre></div>
+  </li>
+
+  <li class="c-you">
+    <span class="where">terminal</span>
+    <h3>Set up</h3>
+    <p>A guided setup asks a few questions and writes the config files: one starter config per supervisor, matched to the agent CLIs it finds
+       on your machine, and a <span class="mono">.env</span> file for your git host token. Then a check tells you what is still missing.</p>
+    <div class="cfgwrap"><button class="copy" type="button">copy</button><pre class="cfg">npm run init       <span class="cm"># guided setup, writes the config files</span>
+npm run doctor     <span class="cm"># checks Node, git, the agent CLIs, the configs and your tokens</span></pre></div>
+  </li>
+
+  <li class="c-board">
+    <span class="where">terminal · keep it open</span>
+    <h3>Start everything</h3>
+    <p>One command builds what is missing, starts the board, waits until it answers, and then starts the supervisors.
+       Their output shares the terminal, and Ctrl+C stops them all. Open <b>http://localhost:8787</b>.</p>
+    <div class="cfgwrap"><button class="copy" type="button">copy</button><pre class="cfg">npm start</pre></div>
+    <p class="tip">To leave it running in the background instead: <span class="mono">npm run af -- start</span>,
+       then <span class="mono">npm run status</span>, <span class="mono">npm run logs -- -f</span> and <span class="mono">npm run stop</span>.
+       Task Intelligence, the fourth supervisor, is optional and can be added later.</p>
+  </li>
+
+  <li class="c-you">
+    <span class="where">browser</span>
+    <h3>Add your repo as a workspace</h3>
+    <p>A <b>workspace</b> is a name for one repo. Click <b>Workspaces</b>, enter a short name and the absolute path of your clone, and create it.
+       Tasks you create in that workspace are worked in that repo.</p>
+    <p>Then add <span class="mono">.worktrees/</span> to that repo's <span class="mono">.gitignore</span>. Each task is built in
+       <span class="mono">.worktrees/&lt;key&gt;</span> inside your clone, and that folder should never be committed.</p>
+    <p class="tip">While you are in the workspace editor, you can paste a git host token there. The watcher and the workers then use it for that repo only.
+       Every supervisor picks up a new workspace by itself, without a restart.</p>
+  </li>
+
+  <li class="c-you">
+    <span class="where">browser</span>
+    <h3>Queue your first task</h3>
+    <p>Click <b>New task</b>, pick your workspace, and write a title and a few sentences about what you want. You do not need to write a spec:
+       that is the first agent's job. The task lands in <b>Backlog</b>. Open it and send it to the queue.</p>
+    <p class="tip">Start small. A one-file change with an obvious test is the fastest way to see every stop work.</p>
+  </li>
+
+  <li class="c-you">
+    <span class="where">browser</span>
+    <h3>Watch it run, then approve</h3>
+    <p>The card moves by itself: a spec writer picks it up, the reviewer checks the spec, a builder writes the change, the reviewer checks the code.
+       The <b>Live</b> view shows what each agent is doing right now.</p>
+    <p>When the card shows up under <b>Needs you</b>, open it. Read the diff and the review, then <b>Approve</b> or <b>Request changes</b>.
+       After you approve, the watcher opens the pull request and merges it when the checks pass. The card moves to <b>Done</b>.</p>
+  </li>
+</ol>
+
+<h2 class="sl">You're running when…</h2>
+<div class="box">
+  <ul class="check">
+    <li><span><b>http://localhost:8787</b> shows the board, and <b>Workspaces</b> lists your repo.</span></li>
+    <li><span>The <b>Live</b> view shows a green dot for each supervisor you started.</span></li>
+    <li><span>A queued task moves to <b>In Progress</b> within a few seconds, comes back with a spec and acceptance criteria, and moves on to the build by itself.</span></li>
+    <li><span>Your repo gains <span class="mono">.worktrees/AF-1/</span> on branch <span class="mono">feature/AF-1-…</span> while the builder works. The folder is gone again when the task reaches review.</span></li>
+    <li><span>The task reaches <b>In Review</b> with a summary, a diff and an AI review verdict.</span></li>
+    <li><span>After you approve, a pull request appears on your git host and the card ends in <b>Done</b> once it is merged.</span></li>
+  </ul>
+</div>
+
+<h2 class="sl">If something does not move</h2>
+<div class="box">
+  <div class="scroll">
+  <table>
+    <thead><tr><th>What you see</th><th>Where to look</th></tr></thead>
+    <tbody>
+      <tr><td>Nothing moves at all</td><td><code>npm run status</code> shows which services are running. <code>npm run doctor</code> names what is missing.</td></tr>
+      <tr><td>The task stays in Queued</td><td>Is the dispatcher running, and is its dot green in the Live view? A task that failed twice is skip-listed: open it, read the failure note, and press <b>Restart task</b>.</td></tr>
+      <tr><td>The task stays in Backlog with a warning</td><td>Task Intelligence found it unclear. Improve the description and it is checked again.</td></tr>
+      <tr><td>In Review, but no AI review appears</td><td>Is the reviewer running, and is its CLI signed in? You can still review and approve without it.</td></tr>
+      <tr><td>Approved, but no pull request</td><td>The watcher needs a token that may write pull requests. A banner on the board tells you when a saved token is rejected.</td></tr>
+      <tr><td>The pull request is open but never merges</td><td>Automatic merge is GitHub only, and only on the commit you approved. Branch protection or a moved branch leaves the merge to you.</td></tr>
+    </tbody>
+  </table>
   </div>
 </div>
 
+<h2 class="sl">Run supervisors on another machine</h2>
+<p class="lead">A supervisor does not have to sit next to the board. In its config file, give it the board's address and a token instead of the database file,
+and start it on that machine by itself, for example with <code>npm run dispatcher</code>.</p>
+<div class="even">
+  <div class="box">
+    <ul class="check arrow">
+      <li><span>Start the board with <code>AUTH_MODE=token</code> and create a token per supervisor. The dispatcher and the watcher need a supervisor token. The reviewer, Task Intelligence and the workers take a plain service token.</span></li>
+      <li><span>In the supervisor's config, replace <code>"db"</code> with <code>"board"</code>. A config has one or the other, never both.</span></li>
+      <li><span>Add <code>"repoPathOverrides"</code> so the supervisor uses <em>that machine's</em> clone of each repo. The clone must have the same HTTPS origin as the board's.</span></li>
+      <li><span>Each supervisor checks its token at startup and stops with a clear error if the token cannot do its job.</span></li>
+    </ul>
+  </div>
+  <div class="box">
+    <pre class="cfg" style="margin:0"><span class="cm"># on the board machine</span>
+npm run token -- --label dispatcher --service --supervisor
+npm run token -- --label worker --service
+
+<span class="cm"># dispatcher.config.json on the other machine</span>
+{
+  "board": {
+    "url": "http://boardhost:8787",
+    "tokenEnv": "AF_DISPATCHER_TOKEN",
+    "workerTokenEnv": "AF_WORKER_TOKEN"
+  },
+  "repoPathOverrides": {
+    "my-repo": "/home/me/clones/my-repo"
+  }
+}</pre>
+  </div>
+</div>
+
+<h2 class="sl">Work a task by hand</h2>
+<p class="lead">You do not need the dispatcher to try the board. Any MCP client can be a worker: connect it to the board's MCP server,
+ask it to claim the next task, and it receives the same brief and the same finish steps a dispatched worker gets.
+Put this in <span class="mono">.mcp.json</span> in your repo, with your own paths.</p>
+<pre class="cfg">{
+  "mcpServers": {
+    "agentfactory": {
+      "command": "node",
+      "args": ["/path/to/AgentFactory/packages/mcp/dist/index.js"],
+      "env": {
+        "AGENTFACTORY_DB": "/path/to/AgentFactory/agentfactory.db",
+        "AGENTFACTORY_WORKSPACE": "my-repo"
+      }
+    }
+  }
+}</pre>
+
+<footer>AgentFactory · getting started · updated 2026-12-11</footer>
+</div>
+
 <script>
-const STEPS = [
-  { actor:"h", who:"You · terminal", title:"Start the board",
-    desc:"Build once, point <code>AGENTFACTORY_DB</code> at an <b>absolute path</b>, start the server. It creates and migrates the DB on first start and serves UI + API together. The absolute path matters: every agent's MCP server must point at the <b>same file</b>.",
-    cfg:"cd c:\\Git\\AgentFactory\nnpm run build\n$env:AGENTFACTORY_DB = \"c:\\Git\\AgentFactory\\agentfactory.db\"\nnpm run web",
-    log:"[agentfactory-web] http://localhost:8787  (db: c:\\Git\\AgentFactory\\agentfactory.db)",
-    comps:["g-board","g-db"],
-    note:"Dev mode instead: npm run web:dev:server + npm run web:dev (UI on 5173)." },
-
-  { actor:"h", who:"You · browser", title:"Create your first workspace",
-    desc:"Open <b>http://localhost:8787</b>, click <b>Workspaces</b>, enter a slug and the absolute path of the repo the agent should work in, hit <b>Create workspace</b>.",
-    cfg:"Workspaces ▸\n  name       shopfloor\n  repoPath   c:\\Git\\Shopfloor",
-    log:"POST /api/workspaces → 'shopfloor' created",
-    comps:["g-you","g-board","g-db"],
-    note:"Single repo? Skip this step — the seeded 'default' workspace (repoPath \".\") is exactly the zero-config behavior, and the UI hides all workspace chrome until a second one exists." },
-
-  { actor:"h", who:"You · browser", title:"Create &amp; queue a task",
-    desc:"Click <b>New task</b> — a <b>Workspace</b> picker is now visible. Choose <code>shopfloor</code>, write the title, spec and acceptance criteria. The task lands in <b>Backlog</b>; open it and press <b>Release to Queued</b>. Only queued tasks are claimable — Backlog is your staging area.",
-    cfg:"New task ▸\n  workspace  shopfloor\n  title      Fix crash on null input\n  spec       The widget crashes when …\n  accept     Widget handles null without throwing",
-    log:"AF-1 created (backlog) → released (queued)",
-    comps:["g-you","g-board","g-db"],
-    note:null },
-
-  { actor:"h", who:"You · target repo", title:"Connect the agent (pin it to the workspace)",
-    desc:"In the <b>target repo</b> (c:\\Git\\Shopfloor) create <code>.mcp.json</code>. <code>AGENTFACTORY_WORKSPACE</code> is the pin: this agent's <code>get_next_task</code> defaults to the shopfloor queue and can never claim another repo's work. Also add <code>.worktrees/</code> to that repo's .gitignore.",
-    cfg:"{\n  \"mcpServers\": {\n    \"agentfactory\": {\n      \"command\": \"npx\",\n      \"args\": [\"tsx\", \"c:\\\\Git\\\\AgentFactory\\\\packages\\\\mcp\\\\src\\\\index.ts\"],\n      \"env\": {\n        \"AGENTFACTORY_DB\": \"c:\\\\Git\\\\AgentFactory\\\\agentfactory.db\",\n        \"AGENTFACTORY_WORKSPACE\": \"shopfloor\"\n      }\n    }\n  }\n}",
-    log:"[agentfactory-mcp] connected over stdio (db: …, workspace: shopfloor)",
-    comps:["g-repo","g-mcp","g-db"],
-    note:null },
-
-  { actor:"a", who:"Agent · Claude Code", title:"Run the loop",
-    desc:"Open Claude Code in c:\\Git\\Shopfloor (approve the MCP server when prompted) and hand it the queue. The claim payload carries a <b>protocol block</b> — the server names the branch and lists the finish steps — so the agent claims, creates <code>.worktrees/AF-1</code> on branch <code>feature/AF-1-fix-crash-on-null-input</code>, works, narrates with <code>add_comment</code>, pushes &amp; cleans up, and delivers with <code>submit_result</code>.",
-    cfg:"Work the AgentFactory queue: call get_next_task. If a task\ncomes back, follow its protocol block — create the worktree,\ndo the work against the spec and acceptance criteria, narrate\nprogress with add_comment, run the finish steps (push the\nbranch, remove the worktree), and deliver with submit_result\nincluding the branch link. Repeat until the queue is empty.",
-    log:"get_next_task → AF-1 · worktree .worktrees/AF-1 · submit_result → in_review",
-    comps:["g-agent","g-mcp","g-db","g-repo"],
-    note:"Make it a standing worker by running that prompt on an interval (e.g. /loop in Claude Code) — or go fully unattended with the <b>dispatcher</b> (<code>npm run dispatcher</code>): it polls the queue and spawns one fresh headless session per task. See packages/dispatcher/README.md." },
-
-  { actor:"h", who:"You · browser", title:"Review &amp; close the loop",
-    desc:"The board updates live (SSE) — watch the card move. At <b>In Review</b>, open it: <b>Approve</b>, or <b>Request changes</b> with feedback → the task re-queues and the agent sees your feedback in its activity on the next claim. On a GitHub/ADO-origin workspace, Approve parks the task in <b>Delivering</b> — the PR was already opened at finish — and the <b>watcher</b> supervisor marks it done when the PR merges and the checks come up green (a red build bounces it back to Queued with the errors captured). No recognizable git host? Approve goes straight to done.",
-    cfg:"AF-1 · In Review\n  result   patched the null check\n  links    branch feature/AF-1-fix-crash-on-null-input ⇡ origin · PR #12\n\n  [ Approve ]   [ Request changes… ]",
-    log:"AF-1: in_review → delivering → done ✓ (PR merged · checks green)",
-    comps:["g-you","g-board","g-db"],
-    note:"Want a first-pass AI review before you read the diff? Run the <b>reviewer</b> (npm run reviewer) — it posts an ai-review/v1 verdict (chip + findings) on each in_review task, and a clean description/plan verdict even auto-advances. Going unattended? <b>npm run supervisors</b> starts dispatcher + reviewer + watcher together (the watcher needs GITHUB_TOKEN / AZDO_PAT). Second repo later? Create another workspace and launch another pinned worker — parallel workers are safe (atomic claims, isolated worktrees)." },
-];
-
-const ALL_COMPS = ["g-you","g-board","g-db","g-mcp","g-agent","g-repo"];
-const $ = (id) => document.getElementById(id);
-let cur = 0;
-
-const list = $("steps");
-STEPS.forEach((s, i) => {
-  const li = document.createElement("li");
-  li.innerHTML = s.title;
-  li.onclick = () => go(i);
-  list.appendChild(li);
-});
-
-function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
-
-function render() {
-  const s = STEPS[cur];
-  list.querySelectorAll("li").forEach((li, i) => {
-    li.className = i === cur ? `on act-${s.actor}` : (i < cur ? "done" : "");
+  document.querySelectorAll(".copy").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.nextElementSibling.textContent.split("\n")
+        .map(function (l) { return l.replace(/\s+#.*$/, ""); })
+        .filter(function (l) { return l.trim() && !/^\s*#/.test(l); }).join("\n");
+      navigator.clipboard.writeText(text).then(function () {
+        btn.textContent = "copied";
+        setTimeout(function () { btn.textContent = "copy"; }, 1200);
+      }).catch(function () { btn.textContent = "select and copy"; });
+    });
   });
-  $("pos").textContent = `step ${cur + 1} of ${STEPS.length}`;
-
-  $("stepbody").innerHTML =
-    `<span class="who ${s.actor}">${s.who}</span>` +
-    `<h3>${s.title}</h3>` +
-    `<p>${s.desc}</p>` +
-    `<div class="cfgwrap"><button class="copy" onclick="copyCfg(this)">copy</button><pre class="cfg">${esc(s.cfg)}</pre></div>` +
-    (s.note ? `<div class="note">${s.note}</div>` : "") +
-    `<div class="logline">› ${esc(s.log)}</div>`;
-
-  ALL_COMPS.forEach((id) => {
-    const el = $(id);
-    el.classList.toggle("active", s.comps.includes(id));
-    el.classList.toggle("h-act", s.comps.includes(id) && s.actor === "h");
-    el.classList.toggle("a-act", s.comps.includes(id) && s.actor === "a");
-  });
-}
-
-function copyCfg(btn) {
-  navigator.clipboard.writeText(btn.nextElementSibling.textContent).then(() => {
-    btn.textContent = "copied ✓";
-    setTimeout(() => { btn.textContent = "copy"; }, 1200);
-  });
-}
-
-function go(i) { cur = Math.max(0, Math.min(STEPS.length - 1, i)); render(); }
-$("prev").onclick = () => go(cur - 1);
-$("next").onclick = () => go(cur + 1);
-document.addEventListener("keydown", (e) => {
-  if (e.key === "ArrowRight") go(cur + 1);
-  if (e.key === "ArrowLeft") go(cur - 1);
-});
-
-render();
 </script>
 </body>
 </html>

@@ -1,541 +1,419 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AgentFactory — How the loop works: backlog → board → back</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentFactory — The workflow in detail</title>
+<meta name="description" content="How a task moves through AgentFactory: every status and who may change it, the spec and build stages, what an agent receives when it claims a task, and each recovery path.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
 <style>
-  :root {
-    --bg: #0f172a;
-    --panel: #1e293b;
-    --panel-2: #283548;
-    --border: #334155;
-    --text: #e2e8f0;
-    --muted: #94a3b8;
-    --human: #60a5fa;
-    --agent: #fbbf24;
-    --bridge: #34d399;
-    --db: #34d399;
-    --done: #34d399;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 32px 24px 64px;
-    background: var(--bg); color: var(--text);
-    font: 15px/1.55 "Segoe UI", system-ui, sans-serif;
-  }
-  .wrap { max-width: 1180px; margin: 0 auto; }
-  h1 { font-size: 26px; margin: 0 0 4px; }
-  h2 { font-size: 18px; margin: 36px 0 12px; color: var(--text); }
-  .part { margin: 52px 0 0; padding-top: 22px; border-top: 1px solid var(--border); }
-  .part .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
-  .part h2 { margin-top: 6px; }
-  .sub { color: var(--muted); margin: 0 0 28px; }
-  .sub a, p a { color: var(--human); }
-  code { background: #0b1222; border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; font-size: 13px; color: #93c5fd; }
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  /* state machine + stepper */
+  .machine svg { width:100%; height:auto; display:block; }
+  .machine svg text { font-family:var(--body); }
+  .node rect { fill:var(--card); stroke:var(--line); stroke-width:1.5; transition:stroke .3s, fill .3s; }
+  .node text { fill:var(--ink); font-size:13px; font-weight:600; }
+  .node.current rect { stroke:#fff; stroke-width:2.5; fill:#31415C; }
+  .node.is-done rect { stroke:var(--auto); fill:#103A2D; }
+  .node.side rect { stroke-dasharray:4 3; }
+  .edge { fill:none; stroke-width:2; opacity:.75; transition:opacity .3s; }
+  .edge.h { stroke:var(--you); } .edge.a { stroke:var(--agent); } .edge.w { stroke:var(--auto); }
+  .edge.pulse { stroke-width:3.5; opacity:1; stroke-dasharray:7 5; animation:dash .7s linear infinite; }
+  @keyframes dash { to { stroke-dashoffset:-12; } }
+  .elabel { font-size:10px; fill:var(--ink-3); }
+  .stepdesc { margin-top:14px; min-height:118px; max-width:90ch; font-size:14px; color:var(--ink-2); border-top:1px solid var(--line-soft); padding-top:14px; }
+  .stepdesc b { color:var(--ink); }
+  .who { font-family:var(--mono); font-size:11px; letter-spacing:.06em; text-transform:uppercase; }
+  .who.h { color:var(--you); } .who.a { color:var(--agent); } .who.w { color:var(--auto); }
+  .logline { font-family:var(--mono); font-size:12px; color:var(--auto); margin-top:10px; overflow-wrap:anywhere; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
+  .controls button { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:6px 14px;
+                     font:13.5px var(--body); cursor:pointer; }
+  .controls button:hover { border-color:var(--accent); }
+  .controls button.primary { background:#1D4ED8; border-color:#1D4ED8; }
+  .steplist { list-style:none; margin:14px 0 0; padding:14px 0 0; border-top:1px solid var(--line-soft); columns:3; column-gap:16px; }
+  .steplist li { break-inside:avoid; padding:7px 12px; border-left:3px solid var(--line); margin-bottom:3px; cursor:pointer; border-radius:0 8px 8px 0;
+                 font-size:13px; color:var(--ink-2); transition:background .25s, border-color .25s; }
+  .steplist li:hover { background:var(--card); }
+  .steplist li.on { background:var(--card); color:var(--ink); }
+  .steplist li.on.act-h { border-left-color:var(--you); }
+  .steplist li.on.act-a { border-left-color:var(--agent); }
+  .steplist li.on.act-w { border-left-color:var(--auto); }
+  .steplist li.past { color:var(--ink-3); }
+  .steplist li b { font-family:var(--mono); font-weight:500; margin-right:6px; }
 
-  /* ── architecture rows ──────────────────────────── */
-  .arch { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding: 8px 0; }
-  .comp {
-    flex: 1 1 0; min-width: 126px; text-align: center;
-    background: var(--panel-2); border: 2px solid var(--border); border-radius: 10px;
-    padding: 14px 10px; transition: border-color .3s, box-shadow .3s, transform .3s;
-  }
-  .comp .ico { font-size: 26px; display: block; margin-bottom: 6px; }
-  .comp .nm { font-weight: 600; font-size: 14px; }
-  .comp .dt { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
-  .comp.side-h { border-bottom: 3px solid color-mix(in srgb, var(--human) 45%, transparent); }
-  .comp.side-a { border-bottom: 3px solid color-mix(in srgb, var(--agent) 45%, transparent); }
-  .comp.side-d { border-bottom: 3px solid color-mix(in srgb, var(--db) 45%, transparent); }
-  .comp.side-b { border-bottom: 3px solid color-mix(in srgb, var(--bridge) 45%, transparent); }
-  .comp.active { border-color: var(--db); box-shadow: 0 0 18px rgba(52, 211, 153, .25); transform: translateY(-2px); }
-  .comp.active.h-act { border-color: var(--human); box-shadow: 0 0 18px rgba(96, 165, 250, .3); }
-  .comp.active.a-act { border-color: var(--agent); box-shadow: 0 0 18px rgba(251, 191, 36, .3); }
-  .link {
-    flex: 0 0 62px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    color: var(--muted); font-size: 10.5px; gap: 2px;
-  }
-  .link .ar { font-size: 18px; letter-spacing: -2px; color: #475569; }
-  .dbnote { text-align: center; color: var(--muted); font-size: 13px; margin-top: 14px; }
-  .dbnote b { color: var(--db); }
+  .moves td:nth-child(2) { white-space:nowrap; font-family:var(--mono); font-size:12px; }
+  .pill { display:inline-block; font-family:var(--mono); font-size:10.5px; border-radius:999px; padding:1px 8px; white-space:nowrap;
+          color:var(--c); background:color-mix(in srgb,var(--c) 14%,transparent); }
+  .tools td:first-child { white-space:nowrap; }
+  .tools td:last-child { white-space:nowrap; }
 
-  /* ── state machine + sims ───────────────────────── */
-  .grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 20px; align-items: start; }
-  .grid.prod { grid-template-columns: 1fr 1.55fr; }
-  @media (max-width: 900px) { .grid, .grid.prod { grid-template-columns: 1fr; } }
-  svg text { font-family: "Segoe UI", system-ui, sans-serif; }
-  .node rect { fill: var(--panel-2); stroke: var(--border); stroke-width: 1.5; rx: 9; transition: stroke .3s, fill .3s; }
-  .node text { fill: var(--text); font-size: 13px; font-weight: 600; }
-  .node.current rect { stroke: #fff; stroke-width: 2.5; fill: #31415c; }
-  .node.is-done rect { stroke: var(--done); fill: #103a2d; }
-  .edge { fill: none; stroke-width: 2; opacity: .8; transition: opacity .3s; }
-  .edge.h { stroke: var(--human); }
-  .edge.a { stroke: var(--agent); }
-  .edge.pulse { stroke-width: 3.5; opacity: 1; stroke-dasharray: 7 5; animation: dash 0.7s linear infinite; }
-  @keyframes dash { to { stroke-dashoffset: -12; } }
-  .elabel { font-size: 10px; fill: var(--muted); }
-  .legend { display: flex; gap: 22px; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
-  .chip { display: inline-block; width: 22px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 7px; }
-
-  /* steppers */
-  .controls { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
-  .controls button {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 7px 16px; font-size: 14px; cursor: pointer;
-  }
-  .controls button:hover { border-color: var(--human); }
-  .controls button.primary { background: #1d4ed8; border-color: #1d4ed8; }
-  .controls .pos { margin-left: auto; color: var(--muted); font-size: 12.5px; }
-  .steps { list-style: none; margin: 0; padding: 0; }
-  .steps.prod { counter-reset: step; }
-  .steps li {
-    padding: 9px 12px; border-left: 3px solid var(--border); margin-bottom: 4px;
-    cursor: pointer; border-radius: 0 8px 8px 0; font-size: 13.5px; color: var(--muted);
-    transition: background .25s, border-color .25s;
-  }
-  .steps.prod li::before { counter-increment: step; content: counter(step) " · "; color: #475569; font-weight: 700; }
-  .steps li:hover { background: var(--panel-2); }
-  .steps li.on { background: var(--panel-2); color: var(--text); }
-  .steps li.on.act-h { border-left-color: var(--human); }
-  .steps li.on.act-a { border-left-color: var(--agent); }
-  .steps li.on.act-b { border-left-color: var(--bridge); }
-  .steps li.past { color: #64748b; }
-  .steps li.done { color: #64748b; }
-  .steps li.done::after { content: " ✓"; color: var(--done); }
-  .stepdesc { margin-top: 14px; min-height: 84px; font-size: 14px; color: var(--text); }
-  .who { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-  .who.h { color: var(--human); } .who.a { color: var(--agent); } .who.b { color: var(--bridge); }
-  .stepbody h3 { margin: 4px 0 10px; font-size: 17px; }
-  .stepbody p { margin: 0 0 12px; font-size: 14px; }
-  .logline { font-family: Consolas, monospace; font-size: 12.5px; color: var(--db); margin-top: 10px; }
-
-  /* tools table */
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; font-size: 12.5px; text-transform: uppercase; letter-spacing: .05em; }
-  td code { white-space: nowrap; }
-  .cfg { background: #0b1222; border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; font-family: Consolas, monospace; font-size: 13px; color: #cbd5e1; overflow-x: auto; white-space: pre; }
-  .stepbody .cfg { margin: 6px 0; }
-
-  /* invariants + sources */
-  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
-  @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
-  .inv { display: flex; gap: 11px; margin-bottom: 12px; font-size: 13.5px; color: var(--muted); }
-  .inv:last-child { margin-bottom: 0; }
-  .inv i { flex: none; font-style: normal; margin-top: -1px; }
-  .inv b { color: var(--text); }
-  .srcs { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
-  .src { font-family: Consolas, monospace; font-size: 12px; border: 1px solid var(--border); border-radius: 999px;
-         padding: 4px 12px; color: var(--muted); }
-  .src.live { color: var(--bridge); border-color: color-mix(in srgb, var(--bridge) 50%, transparent);
-              background: color-mix(in srgb, var(--bridge) 10%, transparent); }
+  @media (max-width:1000px) { .steplist { columns:2; } }
+  @media (max-width:700px) { .steplist { columns:1; } .machine { overflow-x:auto; } .machine svg { min-width:640px; } }
+  @media (prefers-reduced-motion:reduce) { .edge.pulse { animation:none; } }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>AgentFactory <span style="color:#475569">·</span> <span style="font-weight:400">how the loop works — backlog → board → back</span></h1>
-  <p class="sub">A single-user local task board: humans create &amp; review work in the web UI, an external agent (Claude&nbsp;Code or any MCP client) consumes and progresses it. The two sides never talk directly — a shared SQLite file is the only channel.
-  This page covers both halves: first the <b>consumer</b> loop (how an agent claims, works and submits a task), then the <a href="#producers">producer</a> side — where tasks come from when they aren't hand-written on the board.</p>
 
-  <h2>1 · Architecture</h2>
-  <div class="panel">
-    <div class="arch" id="arch-loop">
-      <div class="comp side-h" id="c-human"><span class="ico">👤</span><span class="nm">Human</span><div class="dt">creates &amp; reviews tasks</div></div>
-      <div class="link"><span class="ar">⇄</span><span>browser</span></div>
-      <div class="comp side-h" id="c-web"><span class="ico">🖥️</span><span class="nm">Web UI</span><div class="dt">React + Vite<br>packages/web</div></div>
-      <div class="link"><span class="ar">⇄</span><span>REST + SSE</span></div>
-      <div class="comp side-h" id="c-api"><span class="ico">🔌</span><span class="nm">Hono API</span><div class="dt">server + live events<br>packages/web/server</div></div>
-      <div class="link"><span class="ar">⇄</span><span>core</span></div>
-      <div class="comp side-d" id="c-db"><span class="ico">🗄️</span><span class="nm">agentfactory.db</span><div class="dt">SQLite · single<br>source of truth</div></div>
-      <div class="link"><span class="ar">⇄</span><span>core</span></div>
-      <div class="comp side-a" id="c-mcp"><span class="ico">🛰️</span><span class="nm">MCP server</span><div class="dt">stdio · 8 tools<br>packages/mcp</div></div>
-      <div class="link"><span class="ar">⇄</span><span>MCP / stdio</span></div>
-      <div class="comp side-a" id="c-agent"><span class="ico">🤖</span><span class="nm">Agent</span><div class="dt">Claude Code or any<br>MCP client</div></div>
+<nav class="top" aria-label="Site">
+  <a class="brand" href="index.html">AgentFactory</a>
+  <a href="index.html">Overview</a>
+  <a href="getting-started.html">Getting started</a>
+  <a href="agent-flow.html" aria-current="page">Workflow</a>
+  <a href="system-overview.html">Architecture</a>
+  <a href="https://github.com/akakaule/AgentFactory">GitHub</a>
+</nav>
+
+<header class="page">
+  <h1>The workflow in detail <span>· one task, every step</span></h1>
+  <p>The <a href="index.html#journey">overview</a> shows six stops. This page shows what happens inside them:
+     the statuses a task can have and who may change them, the two stages of work, what an agent is given and what it may call,
+     which tasks pass without you, and what the system does when something goes wrong.</p>
+</header>
+
+<h2 class="sl" id="lifecycle">1 · Follow one task through</h2>
+<p class="lead">A task has one <b>status</b> at a time. Press Play, or click a step, to walk a task from idea to merged pull request.</p>
+<div class="legend">
+  <span class="c-you">you</span><span class="c-agent">an AI agent</span><span class="c-auto">automatic: the watcher or a board rule</span>
+</div>
+<div class="box machine">
+    <div class="controls">
+      <button id="btn-prev" type="button">‹ Prev</button>
+      <button id="btn-play" type="button" class="primary">▶ Play</button>
+      <button id="btn-next" type="button">Next ›</button>
+      <button id="btn-reset" type="button">Reset</button>
     </div>
-    <div class="dbnote">Both processes load <b>@agentfactory/core</b> (lifecycle rules + DB layer) and point <code>AGENTFACTORY_DB</code> at the <b>same file</b> — the DB is the contract.</div>
+    <svg viewBox="0 0 820 270" role="img" aria-label="Task status diagram: backlog, queued, in progress, in review, delivering, done, with blocked and cancelled to the side">
+      <defs>
+        <marker id="mh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#A78BFA"/></marker>
+        <marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#FBBF24"/></marker>
+        <marker id="mw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4ADE80"/></marker>
+      </defs>
+
+      <path id="e-bq" class="edge h" d="M 110 80 L 138 80" marker-end="url(#mh)"/>
+      <path id="e-qi" class="edge a" d="M 230 80 L 258 80" marker-end="url(#ma)"/>
+      <path id="e-ir" class="edge a" d="M 370 80 L 398 80" marker-end="url(#ma)"/>
+      <path id="e-id" class="edge h" d="M 500 80 L 528 80" marker-end="url(#mh)"/>
+      <path id="e-dd" class="edge w" d="M 635 80 L 663 80" marker-end="url(#mw)"/>
+      <path id="e-rw" class="edge h" d="M 450 58 C 400 8, 245 8, 195 56" marker-end="url(#mh)"/>
+      <path id="e-dq" class="edge w" d="M 570 102 C 570 285, 205 285, 195 104" marker-end="url(#mw)"/>
+      <path id="e-ib" class="edge a" d="M 330 102 L 330 177" marker-end="url(#ma)"/>
+      <path id="e-bq2" class="edge h" d="M 292 192 C 235 180, 210 145, 197 104" marker-end="url(#mh)"/>
+
+      <text class="elabel" x="125" y="50" text-anchor="middle">queue</text>
+      <text class="elabel" x="245" y="50" text-anchor="middle">claim</text>
+      <text class="elabel" x="385" y="50" text-anchor="middle">hand in</text>
+      <text class="elabel" x="515" y="50" text-anchor="middle">approve</text>
+      <text class="elabel" x="650" y="50" text-anchor="middle">merged</text>
+      <text class="elabel" x="322" y="11" text-anchor="middle">request changes · or a clean spec review moves on to the build</text>
+      <text class="elabel" x="318" y="258">a check failed or the pull request was closed</text>
+      <text class="elabel" x="338" y="145">needs a decision</text>
+      <text class="elabel" x="158" y="166">you answer</text>
+      <text class="elabel" x="596" y="236" text-anchor="middle">you, from any status</text>
+
+      <g class="node" id="n-backlog"><rect x="20" y="60" width="90" height="40" rx="9"/><text x="65" y="85" text-anchor="middle">backlog</text></g>
+      <g class="node" id="n-queued"><rect x="140" y="60" width="90" height="40" rx="9"/><text x="185" y="85" text-anchor="middle">queued</text></g>
+      <g class="node" id="n-in_progress"><rect x="260" y="60" width="110" height="40" rx="9"/><text x="315" y="85" text-anchor="middle">in_progress</text></g>
+      <g class="node" id="n-in_review"><rect x="400" y="60" width="100" height="40" rx="9"/><text x="450" y="85" text-anchor="middle">in_review</text></g>
+      <g class="node" id="n-delivering"><rect x="530" y="60" width="105" height="40" rx="9"/><text x="582" y="85" text-anchor="middle">delivering</text></g>
+      <g class="node" id="n-done"><rect x="665" y="60" width="75" height="40" rx="9"/><text x="702" y="85" text-anchor="middle">done ✓</text></g>
+      <g class="node" id="n-blocked"><rect x="290" y="180" width="100" height="40" rx="9"/><text x="340" y="205" text-anchor="middle">blocked</text></g>
+      <g class="node side" id="n-cancelled"><rect x="546" y="180" width="100" height="40" rx="9"/><text x="596" y="205" text-anchor="middle">cancelled</text></g>
+    </svg>
+    <div class="stepdesc" id="stepdesc"></div>
+    <ol class="steplist" id="steps"></ol>
+</div>
+
+<h2 class="sl" id="moves">2 · Who may move a task</h2>
+<p class="lead">One table in the code lists every allowed move and who may make it. Anything not in the table is refused, whoever asks.</p>
+<div class="box"><div class="scroll wide">
+<table class="moves">
+  <thead><tr><th>Move</th><th>Status change</th><th>Who</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td>Queue</td><td>backlog → queued</td><td><span class="pill c-you">you</span> <span class="pill c-agent">agent</span></td><td>An agent may queue a task only when a person asked it to, must say why, and cannot override the unclear-task gate.</td></tr>
+    <tr><td>Claim</td><td>queued → in_progress</td><td><span class="pill c-agent">agent</span></td><td>One claim wins. A task with unfinished dependencies cannot be claimed.</td></tr>
+    <tr><td>Hand in</td><td>in_progress → in_review</td><td><span class="pill c-agent">agent</span></td><td>Refused for a build whose branch is not on the remote.</td></tr>
+    <tr><td>Ask</td><td>in_progress → blocked</td><td><span class="pill c-agent">agent</span></td><td>With a reason, and optionally a question with options.</td></tr>
+    <tr><td>Answer</td><td>blocked → queued</td><td><span class="pill c-you">you</span></td><td>Your answer is recorded as binding feedback for the next session.</td></tr>
+    <tr><td>Spec passes</td><td>in_review → queued</td><td><span class="pill c-auto">board rule</span></td><td>A clean AI review of a spec advances the task to the build. A raw status move by an agent is refused.</td></tr>
+    <tr><td>Request changes</td><td>in_review → queued</td><td><span class="pill c-you">you</span></td><td>With the findings you ticked and your own note.</td></tr>
+    <tr><td>Approve</td><td>in_review → delivering</td><td><span class="pill c-you">you</span></td><td>Names the hand-in and its commit. With auto-approve switched on for a repo, a board rule may do this for low-risk changes.</td></tr>
+    <tr><td>Delivered</td><td>delivering → done</td><td><span class="pill c-auto">watcher</span></td><td>Only after it saw the approved pull request merged.</td></tr>
+    <tr><td>Bounce</td><td>delivering → queued</td><td><span class="pill c-auto">watcher</span></td><td>A check failed or the pull request was closed without merging.</td></tr>
+    <tr><td>Release</td><td>in_progress → queued</td><td><span class="pill c-you">you</span> <span class="pill c-auto">dispatcher</span></td><td>For a task whose session died. The dispatcher does it for its own sessions and for stale claims.</td></tr>
+    <tr><td>Reopen</td><td>done → queued</td><td><span class="pill c-you">you</span></td><td>The next session continues on the same branch.</td></tr>
+    <tr><td>Cancel</td><td>any → cancelled</td><td><span class="pill c-you">you</span></td><td>An agent may cancel only work that never started, and must say why. Only you can reopen it.</td></tr>
+  </tbody>
+</table>
+</div></div>
+<div class="aside">
+  <b>No git host?</b> When a repo's origin is not on GitHub or Azure DevOps there is no pull request to watch,
+  so approving sends the task straight to done. You can also complete a delivering task by hand, or pull it back for rework.
+</div>
+
+<h2 class="sl" id="stages">3 · Two stages of work</h2>
+<p class="lead">A task passes through the statuses once per <b>stage</b>. New tasks start at the spec stage and move on to the build.</p>
+<div class="box"><div class="scroll wide">
+<table>
+  <thead><tr><th>Stage</th><th>The agent may</th><th>It hands in</th><th>What moves it on</th></tr></thead>
+  <tbody>
+    <tr><td><b>Spec</b></td><td>Read the request and its images. It does no repository work: no branch, no commits.</td><td>The rewritten spec and numbered acceptance criteria.</td><td>A clean AI review, automatically. Findings wait for you.</td></tr>
+    <tr><td><b>Build</b></td><td>Edit code in its own worktree on the branch the board named.</td><td>A summary, the pushed branch, and one sentence per acceptance criterion saying how the change meets it.</td><td>Your approval, or the <a href="#fast-lane">fast lane</a> for low-risk changes if you opened it for that repo.</td></tr>
+  </tbody>
+</table>
+</div></div>
+<div class="aside">
+  <b>Skipping the spec.</b> With Task Intelligence running and the setting switched on, a task rated simple goes straight to the build.
+  The builder then writes the acceptance criteria itself and hands them in with its result.
+  An older <b>plan</b> stage between spec and build still works for tasks that are in it, but no new task is sent there.
+</div>
+
+<h2 class="sl" id="brief">4 · What an agent is given</h2>
+<p class="lead">A session starts with nothing but its task. Everything it needs arrives in the answer to its claim, computed fresh each time.</p>
+<div class="even">
+  <div class="box">
+    <h3>The brief</h3>
+    <div class="gx"><i>01</i><span><b>The task.</b> Title, spec, acceptance criteria, and any screenshots you pasted, as real images.</span></div>
+    <div class="gx"><i>02</i><span><b>The history.</b> Earlier attempts and the feedback you chose to send back. Raw AI review findings are left out.</span></div>
+    <div class="gx"><i>03</i><span><b>Where to work.</b> The repo path, the branch name and the worktree path. The board picks these, not the agent.</span></div>
+    <div class="gx"><i>04</i><span><b>How to start and finish.</b> The exact setup steps, and the steps to run before handing in.</span></div>
+    <div class="gx"><i>05</i><span><b>Your house rules.</b> Each repo can add its own instructions and a command that must pass before the push.</span></div>
   </div>
-
-  <h2>2 · Task lifecycle &amp; a full loop, step by step</h2>
-  <div class="grid">
-    <div class="panel">
-      <svg viewBox="0 0 820 270" width="100%" aria-label="Task lifecycle state machine">
-        <defs>
-          <marker id="mh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 0 L 10 5 L 0 10 z" fill="#60a5fa"/>
-          </marker>
-          <marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24"/>
-          </marker>
-        </defs>
-
-        <!-- edges -->
-        <path id="e-bq" class="edge h" d="M 110 80 L 138 80" marker-end="url(#mh)"/>
-        <path id="e-qi" class="edge a" d="M 230 80 L 258 80" marker-end="url(#ma)"/>
-        <path id="e-ir" class="edge a" d="M 370 80 L 398 80" marker-end="url(#ma)"/>
-        <path id="e-id" class="edge h" d="M 500 80 L 528 80" marker-end="url(#mh)"/>
-        <path id="e-dd" class="edge a" d="M 635 80 L 663 80" marker-end="url(#ma)"/>
-        <path id="e-rw" class="edge h" d="M 450 58 C 400 8, 245 8, 195 56" marker-end="url(#mh)"/>
-        <path id="e-dq" class="edge a" d="M 570 102 C 570 285, 205 285, 195 104" marker-end="url(#ma)"/>
-        <path id="e-ib" class="edge a" d="M 315 102 L 315 177" marker-end="url(#ma)"/>
-        <path id="e-bi" class="edge a" d="M 345 178 L 345 103" marker-end="url(#ma)"/>
-        <path id="e-bq2" class="edge h" d="M 292 192 C 235 180, 210 145, 197 104" marker-end="url(#mh)"/>
-
-        <text class="elabel" x="106" y="70">human</text>
-        <text class="elabel" x="228" y="70">agent</text>
-        <text class="elabel" x="366" y="70">agent</text>
-        <text class="elabel" x="488" y="70">approve</text>
-        <text class="elabel" x="626" y="70">watcher</text>
-        <text class="elabel" x="255" y="22">human · request changes (rework)</text>
-        <text class="elabel" x="330" y="258">watcher · CI failed / PR closed → re-queued</text>
-        <text class="elabel" x="276" y="145">agent</text>
-        <text class="elabel" x="352" y="145">agent</text>
-        <text class="elabel" x="200" y="160">human</text>
-
-        <!-- nodes -->
-        <g class="node" id="n-backlog"><rect x="20" y="60" width="90" height="40"/><text x="65" y="85" text-anchor="middle">backlog</text></g>
-        <g class="node" id="n-queued"><rect x="140" y="60" width="90" height="40"/><text x="185" y="85" text-anchor="middle">queued</text></g>
-        <g class="node" id="n-in_progress"><rect x="260" y="60" width="110" height="40"/><text x="315" y="85" text-anchor="middle">in_progress</text></g>
-        <g class="node" id="n-in_review"><rect x="400" y="60" width="100" height="40"/><text x="450" y="85" text-anchor="middle">in_review</text></g>
-        <g class="node" id="n-delivering"><rect x="530" y="60" width="105" height="40"/><text x="582" y="85" text-anchor="middle">delivering</text></g>
-        <g class="node" id="n-done"><rect x="665" y="60" width="75" height="40"/><text x="702" y="85" text-anchor="middle">done ✓</text></g>
-        <g class="node" id="n-blocked"><rect x="290" y="180" width="100" height="40"/><text x="340" y="205" text-anchor="middle">blocked</text></g>
-      </svg>
-      <div class="legend">
-        <span><span class="chip" style="background:var(--human)"></span>human-only transition</span>
-        <span><span class="chip" style="background:var(--agent)"></span>agent transition (the watcher acts as an agent)</span>
-        <span style="margin-left:auto">enforced by <code>core/transitions.ts</code> — anything else is rejected</span>
-      </div>
-      <div class="stepdesc" id="stepdesc"></div>
-    </div>
-
-    <div class="panel">
-      <div class="controls">
-        <button id="btn-prev">‹ Prev</button>
-        <button id="btn-play" class="primary">▶ Play</button>
-        <button id="btn-next">Next ›</button>
-        <button id="btn-reset">Reset</button>
-      </div>
-      <ol class="steps" id="steps"></ol>
-    </div>
-  </div>
-
-  <h2>3 · The 8 MCP tools the agent gets</h2>
-  <div class="panel">
-    <table>
-      <tr><th>Tool</th><th>What it does</th><th>Loop role</th></tr>
-      <tr><td><code>get_next_task</code></td><td>Atomically claim the oldest <code>queued</code> task (optionally scoped to a workspace) → <code>in_progress</code>; the payload includes a <b>protocol block</b> — server-named feature branch, worktree path, finish steps — the agent follows</td><td>start of every iteration</td></tr>
-      <tr><td><code>get_task</code></td><td>Fetch one task by key (spec, criteria, activity, links)</td><td>read the full brief</td></tr>
-      <tr><td><code>list_tasks</code></td><td>List tasks, optionally filtered by status</td><td>situational awareness</td></tr>
-      <tr><td><code>add_comment</code></td><td>Append a comment to the task's activity feed</td><td>narrate progress (human sees it live via SSE)</td></tr>
-      <tr><td><code>report_progress</code></td><td>Post a short, live progress milestone (and optional so-far token counts) for the task you're working on</td><td>live status on the Live view (ephemeral; distinct from add_comment)</td></tr>
-      <tr><td><code>submit_result</code></td><td>Verify the finish protocol ran (branch pushed to origin, worktree removed), then store summary + links and move the task to <code>in_review</code></td><td>deliver the work</td></tr>
-      <tr><td><code>update_status</code></td><td>Transition the task (only agent-legal moves allowed)</td><td>flag blocked / resume work</td></tr>
-      <tr><td><code>create_task</code></td><td>File follow-up work the agent discovers (a bug, a refactor) — into <b>backlog only</b>, never queued</td><td>propose, don't self-assign</td></tr>
-    </table>
-    <p style="color:var(--muted); font-size:13.5px; margin-bottom:0">Agents can <b>propose</b> work with <code>create_task</code>, but everything lands in <b>backlog</b>: nothing runs until a human triages and queues it. Agents still can never approve, and only the watcher's verified delivery (or a human) reaches <code>done</code>.</p>
-  </div>
-
-  <div class="part" id="producers">
-    <span class="kicker">the other half — where tasks come from</span>
-    <h2>4 · Producers: the round trip</h2>
-    <p class="sub" style="margin:0 0 16px">Tasks don't have to be hand-written on the board. A <b>producer</b> is an agent that watches a source of work —
-    here Azure DevOps, via <code>ado-bridge</code> — claims items, turns them into implementable specs with <code>claude&nbsp;-p</code>,
-    queues them as AgentFactory tasks, and reflects every status change back to the source.</p>
-    <div class="panel">
-      <div class="arch">
-        <div class="comp side-h" id="p-ado"><span class="ico">📋</span><span class="nm">ADO backlog</span><div class="dt">User Stories<br>dev.azure.com</div></div>
-        <div class="link"><span class="ar">⇄</span><span>REST + PAT</span></div>
-        <div class="comp side-b" id="p-bridge"><span class="ico">🌉</span><span class="nm">ado-bridge</span><div class="dt">Run-AdoBridgeLoop<br>1 pass / minute</div></div>
-        <div class="link"><span class="ar">⇄</span><span>claude -p</span></div>
-        <div class="comp side-b" id="p-design"><span class="ico">✍️</span><span class="nm">Designer</span><div class="dt">work item →<br>spec + acceptance</div></div>
-        <div class="link"><span class="ar">⇄</span><span>HTTP</span></div>
-        <div class="comp side-h" id="p-board"><span class="ico">🖥️</span><span class="nm">Board</span><div class="dt">queued task<br>AB#123: …</div></div>
-        <div class="link"><span class="ar">⇄</span><span>MCP</span></div>
-        <div class="comp side-a" id="p-worker"><span class="ico">🤖</span><span class="nm">Worker</span><div class="dt">worktree · branch<br>push · submit</div></div>
-        <div class="link"><span class="ar">⇄</span><span>git</span></div>
-        <div class="comp side-a" id="p-repo"><span class="ico">📁</span><span class="nm">Repo + PR</span><div class="dt">feature/&lt;key&gt;-… on<br>origin · PR · CI</div></div>
-      </div>
-      <div class="dbnote">Two independent loops meet at the board: the <b>bridge</b> produces queued tasks from the backlog;
-      the worker (sections 1–3 above) consumes them. Each repo gets its own bridge, config, workspace and workspace-scoped PAT — parallel pairs never interfere.</div>
-    </div>
-  </div>
-
-  <h2>5 · One work item, end to end</h2>
-  <div class="grid prod">
-    <div class="panel">
-      <div class="controls">
-        <button id="prev">‹ Prev</button>
-        <button id="next">Next ›</button>
-        <span class="pos" id="pos"></span>
-      </div>
-      <ol class="steps prod" id="p-steps"></ol>
-    </div>
-    <div class="panel">
-      <div class="stepbody" id="stepbody"></div>
-    </div>
-  </div>
-
-  <h2>6 · Marker-driven &amp; self-healing</h2>
-  <div class="two">
-    <div class="panel">
-      <div class="inv"><i>🔑</i><span><b>The title is the dedup key.</b> Tasks are titled <code>AB#123: …</code>; before creating anything the bridge checks the board for that prefix. Re-running a pass can never duplicate work.</span></div>
-      <div class="inv"><i>🏷️</i><span><b>Tag last, recover first.</b> The ADO item gets <code>agentfactory · AF:&lt;key&gt;</code> as the <em>final</em> inbound step. An item claimed but not yet tagged (crash mid-pass) is re-selected by a recovery clause and resumed — no state file anywhere.</span></div>
-      <div class="inv"><i>🤝</i><span><b>Rev-safe claims.</b> The assignment PATCH carries a <code>test</code> op on the item's <code>rev</code> — if a human touched the item concurrently, the human wins and the bridge skips it.</span></div>
-      <div class="inv"><i>♻️</i><span><b>Idempotent outbound.</b> The bridge only moves items whose state it set itself, and skips items already in the target state. Manually moved items are left alone; closing twice is a no-op.</span></div>
-    </div>
-    <div class="panel">
-      <div class="inv"><i>⚙️</i><span><b>Per-repo onboarding in one command.</b> <code>Run-AdoBridgeLoop -Init</code> scaffolds the config, the worker wiring, the gitignore entries, and registers the workspace on the board.</span></div>
-      <div class="cfg">cd c:\git\your-repo
-Run-AdoBridgeLoop -Init        # scaffold + register workspace
-Run-AdoBridgeLoop -StorePat    # PAT → Credential Manager
-Run-AdoBridgeLoop -DryRun      # sanity check, mutates nothing
-
-# daily use — the three ado-bridge loops:
-Run-AdoBridgeLoop                  # A: producer
-Run-AgentFactoryLoop               # B: consumer
-Run-ReviewerLoop -Reviewer claude  # C: reviewer (or codex)
-# (or AgentFactory's dispatcher as the consumer:
-#  one fresh headless session per task)</div>
-      <div class="inv"><i>🎚️</i><span><b>Process templates are config.</b> Agile (<code>New → Active → Resolved → Closed</code>) out of the box; Scrum or custom flows are a few state names in <code>ado-bridge.config.json</code>. <code>requiredTag</code> makes import opt-in per item (e.g. <code>#ai-agent</code>).</span></div>
-    </div>
-  </div>
-
-  <h2>7 · Any source can be a producer</h2>
-  <div class="panel">
-    <p style="margin:0 0 6px; color:var(--muted); font-size:14px">
-      ADO is the first adapter, not the design. A producer is <b style="color:var(--text)">any agent</b> that can honour the contract:</p>
-    <div class="inv" style="margin-top:12px"><i>1.</i><span><b>Stable dedup key</b> in the task title (<code>AB#123:</code>, <code>GH#456:</code>, <code>JIRA-789:</code> …) so passes are idempotent.</span></div>
-    <div class="inv"><i>2.</i><span><b>A design pass</b> — raw items become implementable briefs (spec + acceptance criteria) before they're queued; the producer is an agent, so this is where it earns its keep.</span></div>
-    <div class="inv"><i>3.</i><span><b>Queued task via the HTTP API</b> — the board stays the single human checkpoint regardless of where work originates.</span></div>
-    <div class="inv"><i>4.</i><span><b>Status reflected back</b> — review and done flow to the source (comment + close in ADO today). The PR itself needs no producer step: the worker's <b>finish protocol opens it automatically</b> from the pushed branch, and the board's <b>watcher</b> closes the task when it merges with green checks.</span></div>
-    <div class="srcs">
-      <span class="src live">Azure DevOps Boards · shipped</span>
-      <span class="src">GitHub Issues</span>
-      <span class="src">Jira</span>
-      <span class="src">ServiceNow</span>
-      <span class="src">support mailbox</span>
-      <span class="src">monitoring alerts</span>
-    </div>
-    <p style="margin:0 0 6px; color:var(--muted); font-size:13px">The board also accepts a second intake shape today: <b style="color:var(--text)">pr-review tasks</b> — a teammate's GitHub or Azure DevOps pull request imported as a task that is <em>reviewed, never implemented</em> (born straight into In Review; "Mark reviewed" closes it and copies your verdict as clean markdown for the PR).</p>
-    <p style="margin:0; color:var(--muted); font-size:13px">Same board, same review gate, same worker loop — only the intake adapter changes.
-    See the <a href="system-overview.html">system overview</a> for how multiple bridges and workspaces compose.</p>
-  </div>
-
-  <h2>8 · Wiring it up</h2>
-  <div class="panel">
-    <div class="cfg">// terminal 1 — web UI (humans):      npm run web:dev
-// agent side — MCP client config (.mcp.json in the target repo):
-{
-  "mcpServers": {
-    "agentfactory": {
-      "command": "npx",
-      "args": ["tsx", "c:\\Git\\AgentFactory\\packages\\mcp\\src\\index.ts"],
-      "env": { "AGENTFACTORY_DB": "c:\\Git\\AgentFactory\\agentfactory.db" }
-    }
+  <div class="box">
+    <h3>A build claim, shortened</h3>
+    <pre class="cfg" style="margin:0">{
+  "task": { "key": "AF-7", "title": "Export the report as CSV",
+            "spec": "…", "acceptanceCriteria": "AC1 … AC2 …" },
+  "repoPath": "/repos/my-repo",
+  "protocol": {
+    "stage": "implementation",
+    "branch": "feature/AF-7-export-the-report-as-csv",
+    "worktree": "/repos/my-repo/.worktrees/AF-7",
+    "setup":  [ "create the worktree on that branch", "install dependencies" ],
+    "finish": [ "commit", "run the checks", "push the branch",
+                "remove the worktree", "hand in with a claim per criterion" ]
   }
-}</div>
-    <p style="color:var(--muted); font-size:13.5px; margin-bottom:0">The MCP server isn't started by hand — the agent client launches it over stdio. The one rule: both sides must point <code>AGENTFACTORY_DB</code> at the same absolute path.</p>
+}</pre>
   </div>
 </div>
 
+<h2 class="sl" id="tools">5 · What an agent may call</h2>
+<p class="lead">Agents reach the board through a small set of tools, over MCP. There is no tool to approve, merge, delete or mark a task done.</p>
+<div class="box"><div class="scroll wide">
+<table class="tools">
+  <thead><tr><th>Tool</th><th>What it does</th><th>Used for</th></tr></thead>
+  <tbody>
+    <tr><td><code>get_next_task</code></td><td>Claims the next queued task and returns the brief described above.</td><td>starting</td></tr>
+    <tr><td><code>get_task</code></td><td>Reads one task with its history and links.</td><td>reading</td></tr>
+    <tr><td><code>list_tasks</code></td><td>Lists tasks, filtered by status or workspace.</td><td>reading</td></tr>
+    <tr><td><code>report_progress</code></td><td>Posts a short live status line, shown in the Live view while the agent works.</td><td>live status</td></tr>
+    <tr><td><code>add_comment</code></td><td>Adds a lasting note to the task's history.</td><td>notes</td></tr>
+    <tr><td><code>task_git</code></td><td>Where it is switched on, does the git writes for the agent's own task: prepare the worktree, commit, run the checks, push, clean up. It cannot touch another branch and cannot force-push.</td><td>building</td></tr>
+    <tr><td><code>submit_result</code></td><td>Hands the work in and moves the task to review. Checks the stage, the pushed branch and the claims per criterion first.</td><td>finishing</td></tr>
+    <tr><td><code>update_status</code></td><td>Blocks a task with a reason, or with a question and options for you. Can also queue a backlog task a person asked for.</td><td>asking</td></tr>
+    <tr><td><code>create_task</code></td><td>Files follow-up work in the backlog. It does not start until someone queues it.</td><td>proposing</td></tr>
+    <tr><td><code>cancel_task</code></td><td>Drops a task that never started, such as a duplicate. A reason is required.</td><td>tidying</td></tr>
+    <tr><td><code>restart_task</code></td><td>Gives a task that ran out of attempts a fresh set, once per task. After that only you can restart it.</td><td>recovering</td></tr>
+  </tbody>
+</table>
+</div></div>
+
+<h2 class="sl" id="review">6 · How review stays honest</h2>
+<div class="even">
+  <div class="box">
+    <h3>Every hand-in is a numbered submission</h3>
+    <div class="gx"><i>01</i><span><b>The board records the commit.</b> Each hand-in stores the exact commit that was pushed.</span></div>
+    <div class="gx"><i>02</i><span><b>The review names it.</b> The AI review says which submission and commit it read. If the branch moves, the review shows as stale and stops counting.</span></div>
+    <div class="gx"><i>03</i><span><b>Your approval names it too.</b> Before it accepts an approval, the board checks the branch on the remote. A changed branch is refused.</span></div>
+    <div class="gx"><i>04</i><span><b>The merge names it.</b> The watcher asks the git host to merge that commit and no other.</span></div>
+  </div>
+  <div class="box">
+    <h3>What you see on a review</h3>
+    <div class="gx"><i>→</i><span><b>A verdict chip.</b> Clean, a number of findings, or pending after a new hand-in.</span></div>
+    <div class="gx"><i>→</i><span><b>A findings checklist.</b> Tick the ones you agree with. Request changes sends only those, plus your own note.</span></div>
+    <div class="gx"><i>→</i><span><b>The criteria.</b> Each acceptance criterion next to the builder's claim about it.</span></div>
+    <div class="gx"><i>→</i><span><b>A picture of the change.</b> A diagram and a file map the reviewer draws before it reviews.</span></div>
+    <div class="gx"><i>→</i><span><b>The diff.</b> Against the point where the branch left the main branch. Approving past open findings is allowed and logged.</span></div>
+  </div>
+</div>
+
+<h2 class="sl" id="fast-lane">7 · Tasks that do not wait for you</h2>
+<p class="lead">Three points in the workflow can pass without a person. One is always on. The other two are settings you switch on, and both need Task Intelligence.</p>
+<div class="box"><div class="scroll wide">
+<table>
+  <thead><tr><th>What passes</th><th>When</th><th>Switched on</th></tr></thead>
+  <tbody>
+    <tr><td><b>A spec moves on to the build</b></td><td>Its AI review is clean. A spec with findings waits for you.</td><td>Always</td></tr>
+    <tr><td><b>A task skips the spec stage</b></td><td>Task Intelligence rated it simple. The builder writes the acceptance criteria and hands them in with its result.</td><td>By you, as a setting</td></tr>
+    <tr><td><b>A build is approved automatically</b></td><td>Every condition in the list below holds.</td><td>By you, per repo</td></tr>
+  </tbody>
+</table>
+</div></div>
+<div class="even" style="margin-top:12px">
+  <div class="box">
+    <h3>When a build approves itself</h3>
+    <div class="gx"><i>01</i><span><b>The repo is on your auto-approve list</b> and Task Intelligence assesses that repo.</span></div>
+    <div class="gx"><i>02</i><span><b>It is a code task in review at the build stage</b>, with a branch. Specs and pull-request reviews never use this path.</span></div>
+    <div class="gx"><i>03</i><span><b>The AI review is clean</b>, names the current submission, and that submission recorded a pushed commit. If several reviewers ran, they agree.</span></div>
+    <div class="gx"><i>04</i><span><b>The review left nothing open</b>: no must-fix item, no question for you, and every acceptance criterion reads as met.</span></div>
+    <div class="gx"><i>05</i><span><b>The assessment is current</b>, did not flag the task, and rates risk and complexity at or under your limits.</span></div>
+    <div class="gx"><i>06</i><span><b>The origin is a git host</b>, so the approval opens a pull request and its checks gate the merge.</span></div>
+  </div>
+  <div class="box">
+    <h3>The limits, and what happens next</h3>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>Score</th><th>Scale</th><th>Highest limit you can set</th></tr></thead>
+      <tbody>
+        <tr><td>Risk</td><td>low · medium · high · critical</td><td>medium</td></tr>
+        <tr><td>Complexity</td><td>trivial · small · medium · large · architectural</td><td>medium</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="gx" style="margin-top:14px"><i>→</i><span>The board moves the task to delivering and records the approval as automatic, with the scores that allowed it.</span></div>
+    <div class="gx"><i>→</i><span>From there it is an ordinary delivery: the watcher opens the pull request and, on GitHub, merges it when the checks pass.</span></div>
+    <div class="gx"><i>→</i><span>If any condition fails, nothing special happens. The review waits for you like any other.</span></div>
+    <div class="gx"><i>→</i><span>An agent cannot trigger this by moving the task itself. That move is refused.</span></div>
+  </div>
+</div>
+
+<h2 class="sl" id="recovery">8 · When something goes wrong</h2>
+<p class="lead">Each failure has one defined path. Most end without you; the rest land in the Needs you view.</p>
+<div class="box"><div class="scroll wide">
+<table>
+  <thead><tr><th>What went wrong</th><th>What the system does</th><th>What you do</th></tr></thead>
+  <tbody>
+    <tr><td>An agent session crashes or runs too long</td><td>The dispatcher puts the task back in the queue with the end of the log attached, and starts a fresh session.</td><td>Nothing</td></tr>
+    <tr><td>The same task fails twice</td><td>It is skip-listed with a failure note that names the reason. No more sessions start.</td><td>Fix the cause, press <b>Restart task</b></td></tr>
+    <tr><td>A claim is left with no live session</td><td>After two hours without a heartbeat the claim is released.</td><td>Nothing, or release it yourself sooner</td></tr>
+    <tr><td>An agent cannot decide something</td><td>It blocks the task with a question, two to four options and a recommendation.</td><td>Pick an option</td></tr>
+    <tr><td>The review found real problems</td><td>The task waits in review.</td><td>Tick findings, <b>Request changes</b></td></tr>
+    <tr><td>The branch changed after the review</td><td>The review reads as stale and approval is refused until the new commit is reviewed.</td><td>Nothing</td></tr>
+    <tr><td>A check fails on the pull request</td><td>The watcher sends the task back to a builder with the failing checks and the build errors. It does this twice per approval.</td><td>Nothing, unless both repairs fail</td></tr>
+    <tr><td>The pull request cannot be merged automatically</td><td>The task stays in delivering and is flagged. Branch protection, a moved branch and Azure DevOps all leave the merge to a person.</td><td>Merge it on the git host</td></tr>
+    <tr><td>A check fails after the merge</td><td>One follow-up task is created in the backlog, linked to the original.</td><td>Queue it</td></tr>
+    <tr><td>The saved git token stops working</td><td>A banner appears and builds in that repo are held, so no session is wasted on a push that will fail.</td><td>Replace the token</td></tr>
+    <tr><td>The task is no longer wanted</td><td>Cancel stops the session, and its worktree is removed once nothing unpublished would be lost. The branch and any pull request are kept.</td><td><b>Cancel</b>, reopen later if needed</td></tr>
+  </tbody>
+</table>
+</div></div>
+
+<h2 class="sl" id="producers">9 · Where tasks come from</h2>
+<div class="even">
+  <div class="box">
+    <h3>Four ways in</h3>
+    <div class="gx"><i>01</i><span><b>The board.</b> New task, a title, a few sentences. Screenshots can be pasted in and are frozen once the task is queued.</span></div>
+    <div class="gx"><i>02</i><span><b>An agent.</b> <code>create_task</code> files follow-up work in the backlog. It waits there for you.</span></div>
+    <div class="gx"><i>03</i><span><b>Azure DevOps work items.</b> Switched on per workspace, with your own filter. See the box on the right.</span></div>
+    <div class="gx"><i>04</i><span><b>Pull requests to review.</b> A teammate's pull request becomes a review task. It is never built: it starts in review, and <b>Mark reviewed</b> closes it and copies your verdict as text for the pull request.</span></div>
+  </div>
+  <div class="box">
+    <h3>The Azure DevOps round trip</h3>
+    <div class="gx"><i>01</i><span><b>Claim.</b> On each pass the watcher finds work items that match the workspace's filter, assigns them and moves them to your chosen state.</span></div>
+    <div class="gx"><i>02</i><span><b>Import.</b> Each becomes a task titled <code>AB#&lt;id&gt;: …</code>, queued at the spec stage unless you chose another. That title prefix is how a second pass knows the item is already imported.</span></div>
+    <div class="gx"><i>03</i><span><b>Tag.</b> The work item is tagged with the task key, so each side points at the other.</span></div>
+    <div class="gx"><i>04</i><span><b>Write back.</b> When the task reaches review, and again when it is done, the work item's state is updated.</span></div>
+  </div>
+</div>
+
+<footer>AgentFactory · workflow · updated 2026-12-11</footer>
+</div>
+
 <script>
-// ── part one: the consumer loop ───────────────────────────────────
 (function () {
-const STEPS = [
-  { actor:"human", title:"Human creates a task",
-    desc:"In the web UI the human writes a title, spec and acceptance criteria, and picks the <b>workspace</b> &mdash; the repo the task targets. <code>POST /api/tasks</code> &rarr; core inserts <b>AF-7</b> in <b>backlog</b>.",
-    comps:["c-human","c-web","c-api","c-db"], status:"backlog", edge:null,
-    log:"POST /api/tasks → AF-7 created (backlog)" },
-  { actor:"human", title:"Human queues it",
-    desc:"Moving the card to <b>Queued</b> marks it ready for pickup. <code>backlog &rarr; queued</code> is a human-only transition.",
-    comps:["c-human","c-web","c-api","c-db"], status:"queued", edge:"e-bq",
-    log:"AF-7: backlog → queued (human)" },
-  { actor:"agent", title:"Agent claims the task",
-    desc:"The agent loop calls <code>get_next_task</code>, scoped to its pinned workspace (a repo-A worker can never claim repo-B work). The oldest queued task is atomically claimed: <code>queued &rarr; in_progress</code>. No double-claiming possible. The payload carries the workspace&rsquo;s <code>repoPath</code> and a <b>protocol block</b> &mdash; the server-named branch, the worktree path, and the finish steps &mdash; so the agent creates its isolated checkout exactly as instructed: <code>git worktree add &lt;repoPath&gt;/.worktrees/AF-7 -b feature/AF-7-&lt;kebab-title&gt;</code> — one task, one worktree, one branch.",
-    comps:["c-agent","c-mcp","c-db"], status:"in_progress", edge:"e-qi",
-    log:"get_next_task(workspace) → AF-7 · protocol: feature/AF-7-… · worktree .worktrees/AF-7" },
-  { actor:"agent", title:"Agent works &amp; narrates",
-    desc:"While coding, the agent posts progress with <code>add_comment</code> and live milestones with <code>report_progress</code> (the Live view shows the current phase and so-far token counts). The web server pushes every activity over <b>SSE</b> &mdash; the human watches live in the browser.",
-    comps:["c-agent","c-mcp","c-db","c-api","c-web","c-human"], status:"in_progress", edge:null,
-    log:"add_comment ×3 → SSE → browser (live)" },
-  { actor:"agent", title:"Stuck &rarr; blocked",
-    desc:"The spec is ambiguous and the agent can&rsquo;t resolve it alone: <code>update_status</code> to <b>blocked</b>, with a comment explaining exactly what it needs.",
-    comps:["c-agent","c-mcp","c-db"], status:"blocked", edge:"e-ib",
-    log:"update_status → blocked (“which OAuth flow?”)" },
-  { actor:"agent", title:"Unblocked, work resumes",
-    desc:"The human answers in a comment; the agent resumes: <code>blocked &rarr; in_progress</code>. (Alternatively the human re-queues it: <code>blocked &rarr; queued</code>.)",
-    comps:["c-human","c-web","c-api","c-db","c-mcp","c-agent"], status:"in_progress", edge:"e-bi",
-    log:"human comment → blocked → in_progress (agent)" },
-  { actor:"agent", title:"Finish protocol: push, open the PR &amp; clean",
-    desc:"Work done: the agent commits everything in the worktree, pushes the branch &mdash; <code>git push -u origin feature/AF-7-…</code> &mdash; <b>opens (or reuses) the GitHub PR</b>, and removes the worktree. The pushed branch is the durable record; the board&rsquo;s diff view reads it directly.",
-    comps:["c-agent"], status:"in_progress", edge:null,
-    log:"git push -u origin feature/AF-7-… · PR #12 opened · worktree removed" },
-  { actor:"agent", title:"Agent submits &rarr; review",
-    desc:"<code>submit_result</code> delivers the summary + links and moves the task <code>in_progress &rarr; in_review</code> &mdash; after <b>guardrails</b> verify the branch exists on origin, is fully pushed, and the worktree is gone. Unpushed work is refused with the exact commands to fix it. The agent&rsquo;s job ends here &mdash; only a human can move the task further.",
-    comps:["c-agent","c-mcp","c-db","c-api","c-web","c-human"], status:"in_review", edge:"e-ir",
-    log:"submit_result · guardrails: pushed ✓ clean ✓ → in_review" },
-  { actor:"human", title:"Human reviews &rarr; delivering (or rework)",
-    desc:"The human checks the result in the UI &mdash; an <b>AI first-pass review</b> may already have posted its verdict (<code>ai-review/v1</code> chip + findings checklist), produced by the in-repo <b>reviewer</b> supervisor (<code>npm run reviewer</code>, default codex); uncurated findings never reach the agent. Approve: with a GitHub/ADO origin the task routes to <code>delivering</code> &mdash; the PR is already open (past open findings = logged override; no recognizable git host &rarr; straight to done). Request changes: <code>in_review &rarr; queued</code> with curated feedback &mdash; and the loop restarts at step 3.",
-    comps:["c-human","c-web","c-api","c-db"], status:"delivering", edge:"e-id", altEdge:"e-rw",
-    log:"review approved → delivering (PR #12 open, checks running)" },
-  { actor:"agent", title:"Watcher verifies delivery &rarr; done",
-    desc:"The <b>watcher</b> supervisor (<code>npm run watcher</code> &mdash; or <code>npm run supervisors</code> for all three) polls the PR and pipeline over plain REST &mdash; no LLM. Merged + green checks: <code>delivering &rarr; done</code> ✓ &mdash; <b>done means delivered</b>. Red CI, merge conflict, or PR closed unmerged: bounced back to <code>queued</code> with a <code>failure/v1</code> note carrying the failing checks <em>and the captured build errors</em>, so the next worker fixes with the concrete error in hand. Humans keep overrides: force-complete or pull back for rework.",
-    comps:["c-db","c-api","c-web"], status:"done", edge:"e-dd", altEdge:"e-dq",
-    log:"watcher: PR #12 merged · checks green → done ✓" },
-];
+  var STEPS = [
+    { actor:"h", who:"you", title:"You write the idea",
+      desc:"On the board you give the task a title and a few sentences, and pick the repo it belongs to. It starts in <b>backlog</b>, at the spec stage. Nothing runs yet.",
+      status:"backlog", edge:null, log:"AF-7 created · backlog · stage: spec" },
+    { actor:"h", who:"you", title:"You queue it",
+      desc:"Queued means ready to start. If Task Intelligence is running, it scores the task first, and one it finds unclear is refused until you improve the text.",
+      status:"queued", edge:"e-bq", log:"AF-7: backlog → queued" },
+    { actor:"a", who:"spec writer", title:"A spec writer claims it",
+      desc:"The dispatcher sees a queued task and starts one fresh session for it. The session claims the task. Claims are atomic, so two sessions can never get the same task.",
+      status:"in_progress", edge:"e-qi", log:"get_next_task → AF-7 · stage: spec · no branch" },
+    { actor:"a", who:"spec writer", title:"It hands in the spec",
+      desc:"The session writes the spec and numbered acceptance criteria and hands them in. It touched no code. The task waits in review.",
+      status:"in_review", edge:"e-ir", log:"submit_result { spec, acceptanceCriteria } → in_review" },
+    { actor:"w", who:"reviewer + board rule", title:"A clean review moves it on",
+      desc:"The reviewer reads the spec and posts a verdict. Clean: the board advances the task to the build stage and queues it again, without waiting for you. Findings: it waits for you instead.",
+      status:"queued", edge:"e-rw", log:"ai-review: clean → stage: implementation · queued" },
+    { actor:"a", who:"builder", title:"A builder claims it",
+      desc:"A new session, this time for the build. Its brief names the branch and the worktree, and it creates <b>.worktrees/AF-7</b> on <b>feature/AF-7-…</b> from the latest main branch.",
+      status:"in_progress", edge:"e-qi", log:"get_next_task → AF-7 · feature/AF-7-… · .worktrees/AF-7" },
+    { actor:"a", who:"builder", title:"It gets stuck and asks",
+      desc:"The spec allows two readings. Instead of guessing, the builder blocks the task with a question, the options it sees, and the one it recommends. The task shows up under <b>Needs you</b>.",
+      status:"blocked", edge:"e-ib", log:"update_status → blocked · decision: 2 options, 1 recommended" },
+    { actor:"h", who:"you", title:"You answer",
+      desc:"You pick an option. The answer is stored as binding feedback and the task goes back to the queue in the same step. A fresh session claims it and continues on the same branch.",
+      status:"queued", edge:"e-bq2", log:"answer recorded → blocked → queued" },
+    { actor:"a", who:"builder", title:"It builds and reports",
+      desc:"The builder writes the change and reports short milestones as it goes. You can follow it in the Live view. Then it commits, runs the repo's checks, pushes the branch and removes the worktree.",
+      status:"in_progress", edge:"e-qi", log:"report_progress ×5 · task_git commit · verify · push · cleanup" },
+    { actor:"a", who:"builder", title:"It hands in the build",
+      desc:"The board checks that the branch is on the remote and fully pushed, and records the exact commit as a numbered submission. Unpushed work is refused with instructions to fix it.",
+      status:"in_review", edge:"e-ir", log:"submit_result → submission #1 @ 3f9c2ab → in_review" },
+    { actor:"a", who:"reviewer", title:"The reviewer reads the change",
+      desc:"A separate session, read-only, and by default on a different engine from the builder. It draws an overview of the change, reads the diff of that submission, and posts a verdict with findings. The task stays in review either way.",
+      status:"in_review", edge:null, log:"ai-review: 1 finding · submission #1 @ 3f9c2ab" },
+    { actor:"h", who:"you", title:"You approve, or send it back",
+      desc:"<b>Approve</b> names the submission and commit you looked at and moves the task to delivering. <b>Request changes</b> sends the findings you ticked back to a builder, and the task takes the upper path to the queue again. In a repo where you opened the fast lane, a low-risk build with a clean review takes this step without you.",
+      status:"delivering", edge:"e-id", altEdge:"e-rw", log:"approved submission #1 @ 3f9c2ab → delivering" },
+    { actor:"w", who:"watcher", title:"The watcher delivers",
+      desc:"No AI here. The watcher opens the pull request, follows its checks, and on GitHub merges it once they pass on the approved commit. A failed check sends the task back to a builder with the build errors, along the lower path.",
+      status:"delivering", edge:null, altEdge:"e-dq", log:"PR #12 opened · checks running" },
+    { actor:"w", who:"watcher", title:"Merged means done",
+      desc:"The watcher sees the pull request merged and closes the task. Nothing else can mark a delivering task done except you, by hand.",
+      status:"done", edge:"e-dd", log:"PR #12 merged @ 3f9c2ab → done ✓" }
+  ];
 
-let cur = -1, timer = null;
-const $ = id => document.getElementById(id);
-
-const list = $("steps");
-STEPS.forEach((s, i) => {
-  const li = document.createElement("li");
-  li.innerHTML = "<b>" + (i + 1) + "</b> · " + s.title;
-  li.className = "act-" + (s.actor === "human" ? "h" : "a");
-  li.onclick = () => { stopPlay(); go(i); };
-  list.appendChild(li);
-});
-
-function render() {
-  document.querySelectorAll("#arch-loop .comp").forEach(c => c.classList.remove("active", "h-act", "a-act"));
-  document.querySelectorAll(".node").forEach(n => n.classList.remove("current", "is-done"));
-  document.querySelectorAll(".edge").forEach(e => e.classList.remove("pulse"));
-  list.querySelectorAll("li").forEach((li, i) => {
-    li.classList.toggle("on", i === cur);
-    li.classList.toggle("past", i < cur);
+  var cur = -1, timer = null;
+  function $(id) { return document.getElementById(id); }
+  var list = $("steps");
+  STEPS.forEach(function (s, i) {
+    var li = document.createElement("li");
+    li.innerHTML = "<b>" + (i + 1) + "</b>" + s.title;
+    li.dataset.act = s.actor;
+    li.onclick = function () { stopPlay(); go(i); };
+    list.appendChild(li);
   });
-  const d = $("stepdesc");
-  if (cur < 0) {
-    d.innerHTML = '<span style="color:var(--muted)">Press <b>▶ Play</b> (or click a step) to walk one task through the full loop.</span>';
-    return;
+
+  function render() {
+    document.querySelectorAll(".node").forEach(function (n) { n.classList.remove("current", "is-done"); });
+    document.querySelectorAll(".edge").forEach(function (e) { e.classList.remove("pulse"); });
+    list.querySelectorAll("li").forEach(function (li, i) {
+      li.className = i === cur ? "on act-" + li.dataset.act : (i < cur ? "past" : "");
+    });
+    var d = $("stepdesc");
+    if (cur < 0) {
+      d.innerHTML = "Press <b>▶ Play</b> or click a step to walk one task through every status.";
+      return;
+    }
+    var s = STEPS[cur];
+    $("n-" + s.status).classList.add(s.status === "done" ? "is-done" : "current");
+    if (s.edge) $(s.edge).classList.add("pulse");
+    if (s.altEdge) $(s.altEdge).classList.add("pulse");
+    d.innerHTML = '<span class="who ' + s.actor + '">' + s.who + "</span><br><b>" + (cur + 1) + " · " + s.title + "</b><br>" +
+      s.desc + '<div class="logline">&gt; ' + s.log.replace(/</g, "&lt;") + "</div>";
   }
-  const s = STEPS[cur];
-  const cls = s.actor === "human" ? "h-act" : "a-act";
-  s.comps.forEach(id => $(id).classList.add("active", cls));
-  const node = $("n-" + s.status);
-  node.classList.add(s.status === "done" ? "is-done" : "current");
-  if (s.edge) $(s.edge).classList.add("pulse");
-  if (s.altEdge) $(s.altEdge).classList.add("pulse");
-  d.innerHTML =
-    '<span class="who ' + (s.actor === "human" ? "h" : "a") + '">' + s.actor + "</span> &nbsp; <b>" +
-    (cur + 1) + " · " + s.title + "</b><br>" + s.desc +
-    '<div class="logline">&gt; ' + s.log + "</div>";
-}
+  function go(i) { cur = Math.max(-1, Math.min(STEPS.length - 1, i)); render(); }
+  function stopPlay() { if (timer) { clearInterval(timer); timer = null; $("btn-play").textContent = "▶ Play"; } }
 
-function go(i) { cur = Math.max(-1, Math.min(STEPS.length - 1, i)); render(); }
-function stopPlay() { if (timer) { clearInterval(timer); timer = null; $("btn-play").textContent = "▶ Play"; } }
-
-$("btn-next").onclick = () => { stopPlay(); go(cur + 1); };
-$("btn-prev").onclick = () => { stopPlay(); go(cur - 1); };
-$("btn-reset").onclick = () => { stopPlay(); go(-1); };
-$("btn-play").onclick = () => {
-  if (timer) { stopPlay(); return; }
-  if (cur >= STEPS.length - 1) cur = -1;
-  $("btn-play").textContent = "⏸ Pause";
-  go(cur + 1);
-  timer = setInterval(() => {
-    if (cur >= STEPS.length - 1) { stopPlay(); return; }
+  $("btn-next").onclick = function () { stopPlay(); go(cur + 1); };
+  $("btn-prev").onclick = function () { stopPlay(); go(cur - 1); };
+  $("btn-reset").onclick = function () { stopPlay(); go(-1); };
+  $("btn-play").onclick = function () {
+    if (timer) { stopPlay(); return; }
+    if (cur >= STEPS.length - 1) cur = -1;
+    $("btn-play").textContent = "⏸ Pause";
     go(cur + 1);
-  }, 3200);
-};
-
-render();
-})();
-
-// ── part two: the producer round trip ─────────────────────────────
-(function () {
-const STEPS = [
-  { actor:"h", who:"Team · Azure DevOps", title:"Work waits in the backlog",
-    desc:"A User Story sits in <b>New</b>, unassigned — or carrying the opt-in tag (e.g. <code>#ai-agent</code>) if the repo's config gates imports. The backlog itself is the queue: nobody re-enters work anywhere else, and backlog priority order is preserved end-to-end.",
-    cfg:"AB#123 · User Story · New · unassigned\n  \"Export member participation as Excel\"\n  StackRank 12 — next in backlog order",
-    log:"WIQL: type=User Story · state IN (New) · unassigned OR tag",
-    comps:["p-ado"] },
-
-  { actor:"b", who:"Bridge · inbound pass", title:"Rev-safe claim",
-    desc:"The bridge selects the top item and assigns it to its <code>agentIdentity</code> — with a JSON-Patch <code>test</code> op on the item's <code>rev</code>. If a human edited the item concurrently, the test fails, the human wins, and the bridge simply skips. The item moves to the claim state (<b>Active</b>).",
-    cfg:"PATCH workitems/123\n  [ { op: test,    path: /rev,                value: 4 },\n    { op: add,     path: /fields/AssignedTo,  value: agent@org },\n    { op: add,     path: /fields/State,       value: Active } ]",
-    log:"AB#123 claimed (rev 4 → 5) · assigned to agent identity",
-    comps:["p-ado","p-bridge"] },
-
-  { actor:"b", who:"Bridge · claude -p", title:"An agent writes the brief",
-    desc:"The work item's title + description go through a headless <code>claude&nbsp;-p</code> design pass that produces a <b>spec</b> and <b>acceptance criteria</b> — an implementable brief, not a raw backlog note. This is the producer's real value: by the time a worker claims the task, the thinking about <em>what</em> and <em>when it's done</em> is already on the card.",
-    cfg:"claude -p \"Design a feature from this work item…\"\n  → ## Goal / ## Context / ## Steps / ## Edge cases\n  → acceptance criteria (testable, enumerated)",
-    log:"design generated (model: from config · timeout guarded)",
-    comps:["p-bridge","p-design"] },
-
-  { actor:"b", who:"Bridge · board API", title:"Task queued, item tagged",
-    desc:"The bridge creates the AgentFactory task — titled <code>AB#123: …</code> (the <b>dedup key</b>), spec first line linking back to ADO — directly into <b>queued</b> in this repo's workspace. Then, as the <em>last</em> inbound step, it tags the ADO item <code>agentfactory · AF:AF-12</code>. Tag-last means a crash anywhere mid-pass is resumed next minute; the dedup key means resumption can't duplicate.",
-    cfg:"POST /api/tasks  → AF-12 \"AB#123: Export member…\" (queued)\nPATCH workitems/123 → tags: agentfactory; AF:AF-12",
-    log:"AF-12 queued (workspace: pmd) · AB#123 marked",
-    comps:["p-bridge","p-board","p-ado"] },
-
-  { actor:"a", who:"Worker · separate loop", title:"The consumer half runs",
-    desc:"A pinned worker claims AF-12 over MCP, gets the <b>protocol block</b> (server-named branch, worktree path, finish steps), implements in <code>.worktrees/AF-12</code>, pushes <code>feature/AF-12-…</code>, removes the worktree, and submits — guardrails verify pushed &amp; clean. The whole consumer story is sections <b>1–3</b> at the top of this page.",
-    cfg:"get_next_task → AF-12 · protocol: feature/AF-12-…\n…work…\ngit push -u origin feature/AF-12-… · submit_result → in_review",
-    log:"AF-12: queued → in_progress → in_review",
-    comps:["p-board","p-worker","p-repo"] },
-
-  { actor:"b", who:"Bridge · outbound pass", title:"Review state reflected back",
-    desc:"The next bridge pass sees AF-12 in <b>in_review</b> and moves AB#123 to the configured review state (<b>Resolved</b>) — the backlog mirrors the board, so anyone living in ADO sees exactly where things stand without opening the board. (Configurable; set <code>reviewState: \"\"</code> to skip.)",
-    cfg:"AF-12 in_review → PATCH workitems/123 State: Resolved",
-    log:"AB#123 → Resolved (only because the bridge set Active itself)",
-    comps:["p-bridge","p-ado","p-board"] },
-
-  { actor:"h", who:"You · the board", title:"Human checkpoint → delivering",
-    desc:"You review the diff on the board — the branch is on origin, the <b>PR is already open</b> (the finish protocol opened it), CI may already be running, and an <b>AI first-pass verdict</b> (<code>ai-review/v1</code>) may already sit on the card. <b>Approve</b> → the task enters <b>delivering</b>; the board's <b>watcher</b> supervisor closes it when the PR merges with green checks, and bounces a red build back to queued with the errors captured. <b>Request changes</b> → re-queued with your curated feedback; the next claim continues on the same branch.",
-    cfg:"AF-12 · In Review · AI review: 2 findings\n  diff: feature/AF-12-… vs main · 19 files +724/−20\n  PR !8968 open · checks running\n  [ Approve ]   [ Request changes… ]",
-    log:"AF-12: in_review → delivering → done ✓ (PR merged · checks green)",
-    comps:["p-board"] },
-
-  { actor:"b", who:"Bridge · outbound pass", title:"The circle closes",
-    desc:"Task done → the bridge posts the <b>result summary as a comment</b> on AB#123 and moves it to the close state (<b>Closed</b>). Outbound is idempotent: it only touches items whose state the bridge itself set, skips items already in the target state, and leaves manually-moved items alone. The work item now tells the whole story — who asked, what was built, where the branch is.",
-    cfg:"POST workitems/123/comments  ← result summary (from AF-12)\nPATCH workitems/123 State: Closed",
-    log:"AB#123 closed · result comment posted · loop complete",
-    comps:["p-bridge","p-ado"] },
-];
-
-const ALL_COMPS = ["p-ado","p-bridge","p-design","p-board","p-worker","p-repo"];
-const $ = (id) => document.getElementById(id);
-let cur = 0;
-
-const list = $("p-steps");
-STEPS.forEach((s, i) => {
-  const li = document.createElement("li");
-  li.innerHTML = s.title;
-  li.onclick = () => go(i);
-  list.appendChild(li);
-});
-
-function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
-
-function render() {
-  const s = STEPS[cur];
-  list.querySelectorAll("li").forEach((li, i) => {
-    li.className = i === cur ? `on act-${s.actor}` : (i < cur ? "done" : "");
-  });
-  $("pos").textContent = `step ${cur + 1} of ${STEPS.length}`;
-
-  $("stepbody").innerHTML =
-    `<span class="who ${s.actor}">${s.who}</span>` +
-    `<h3>${s.title}</h3>` +
-    `<p>${s.desc}</p>` +
-    `<pre class="cfg">${esc(s.cfg)}</pre>` +
-    `<div class="logline">› ${esc(s.log)}</div>`;
-
-  ALL_COMPS.forEach((id) => {
-    const el = $(id);
-    el.classList.toggle("active", s.comps.includes(id));
-    el.classList.toggle("h-act", s.comps.includes(id) && s.actor === "h");
-    el.classList.toggle("a-act", s.comps.includes(id) && s.actor === "a");
-  });
-}
-
-function go(i) { cur = Math.max(0, Math.min(STEPS.length - 1, i)); render(); }
-$("prev").onclick = () => go(cur - 1);
-$("next").onclick = () => go(cur + 1);
-
-render();
+    timer = setInterval(function () {
+      if (cur >= STEPS.length - 1) { stopPlay(); return; }
+      go(cur + 1);
+    }, 3600);
+  };
+  render();
 })();
 </script>
 </body>
