@@ -93,6 +93,22 @@ describe('TaskMetrics', () => {
     expect(screen.getByText(/\$0\.92/)).toBeInTheDocument();
   });
 
+  it('totals the time across every stage in the legend', () => {
+    render(<TaskMetrics metrics={{ ...base, blockedMin: 4, deliveringMin: 60 }} />);
+    expect(screen.getByText('total').textContent).toBe('total 3h');
+  });
+
+  it('labels the total cost, with one model or several', () => {
+    const { unmount } = render(<TaskMetrics metrics={{ ...base, model: 'claude-fable-5', tokensIn: 41000, tokensOut: 9000, costUsd: 0.92 }} />);
+    expect(screen.getByText('Total').parentElement!.textContent).toBe('Total $0.92 · claude-fable-5');
+    unmount();
+    render(<TaskMetrics metrics={{ ...base, tokensIn: 100, tokensOut: 10, costUsd: 5.14, costByModel: [
+      { model: 'claude-opus-5-5', costUsd: 4.75, estimated: false },
+      { model: 'gpt-6.1-sol', costUsd: 0.39, estimated: false },
+    ] }} />);
+    expect(screen.getByText('Total').parentElement!.textContent).toBe('Total $5.14');
+  });
+
   it('renders dashed n/a chips when nothing was reported', () => {
     render(<TaskMetrics metrics={base} />);
     expect(screen.getByText('tokens n/a')).toBeInTheDocument();
