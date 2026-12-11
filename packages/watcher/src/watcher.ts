@@ -1,9 +1,9 @@
-import { InvalidTransitionError, adoIdFromTitle, awaitingPostMergeChecks, resolveHost, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
+import { InvalidTransitionError, LOCAL_CI_STATUS_CONTEXT, adoIdFromTitle, awaitingPostMergeChecks, findProvenVerification, isDaggerCommand, resolveHost, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
 import type { WatcherConfig } from './config.js';
 import type { WatcherDeps } from './types.js';
 import { makeGitHubProvider } from './providers/github.js';
 import { makeAzdoProvider } from './providers/azdo.js';
-import { ProviderHttpError, type DeliveryCheckResult, type DeliveryProviderApi, type PrObservation } from './providers/types.js';
+import { ProviderHttpError, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './providers/types.js';
 import { resolveCredential } from './credentials.js';
 import { makeAzdoWorkItems } from './providers/azdoWorkItems.js';
 import { syncInbound, syncOutbound } from './adoSync.js';
@@ -76,6 +76,8 @@ export class Watcher {
   private adoSyncedDone = new Map<string, Map<string, string>>();
   /** This tick's workspaces by name: each delivery's checks are judged under its workspace's ciMode. */
   private workspaceProfiles = new Map<string, Workspace>();
+  /** `<workspace>\0<sha>` keys for which we already published `agentfactory/local-ci`. */
+  private publishedStatuses = new Set<string>();
 
   constructor(
     private readonly config: WatcherConfig,
@@ -357,10 +359,17 @@ export class Watcher {
       pr = null;
       checks = { state: 'unknown', failing: [] };
     }
+    const profile = this.workspaceProfiles.get(detail.workspace);
+    // Publish local-CI commit status BEFORE opening the PR so the host's pull_request workflow
+    // sees `agentfactory/local-ci = success` immediately on the approved commit.
+    // Only pass `result.observed` when `pr` is the retained PR from this poll (never a discarded closed PR).
+    if (detail.status === 'delivering' && profile?.publishVerificationStatus === true) {
+      await this.maybePublishVerificationStatus(key, detail, delivery, profile, provider, remote, pr, pr === result.pr ? result.observed : undefined);
+    }
     // The worker pushes before review but never opens the PR (protocol v7): once the human
     // approved the implementation (delivering) and no PR exists, the watcher opens it — unless the
     // workspace turned PR creation off (its createPullRequests, when set, beats the config's).
-    const createPullRequests = this.workspaceProfiles.get(detail.workspace)?.createPullRequests ?? this.config.createPullRequests;
+    const createPullRequests = profile?.createPullRequests ?? this.config.createPullRequests;
     if (!pr && detail.status === 'delivering' && createPullRequests) {
       const opened = await this.openPr(key, detail, detail.workspace, provider, remote, delivery.branch, cred);
       if (opened) {
@@ -369,7 +378,6 @@ export class Watcher {
       }
     }
     // The workspace's ciMode decides which checks count: all (legacy), only requiredChecks, or none.
-    const profile = this.workspaceProfiles.get(detail.workspace);
     const judged = judgeChecks(profile?.ciMode ?? null, profile?.requiredChecks ?? null, {
       pr, checks, ...(result.checksTarget ? { checksTarget: result.checksTarget } : {}),
       // the provider's per-check evidence describes its own PR only, not one this poll dropped or opened
@@ -471,6 +479,62 @@ export class Watcher {
         `[watcher] build-error capture failed (${err instanceof Error ? err.message : String(err)}) — bouncing with check names only`,
       );
       return [];
+    }
+  }
+
+  /**
+   * Best-effort: publish `agentfactory/local-ci = success` on `delivery.approvedHeadSha` when a
+   * trusted runner verification (`task_git verify` bound with `valid_for_revision = 1`) proved that
+   * exact commit cleanly with the workspace's active `verifyCommand`. Runs BEFORE `openPr` so the
+   * PR workflow sees the attestation immediately. Auth/scope failures warn once and fail open.
+   */
+  private async maybePublishVerificationStatus(
+    key: string,
+    detail: Awaited<ReturnType<WatcherDeps['core']['getTask']>>,
+    delivery: DeliverySummary,
+    profile: Workspace,
+    provider: DeliveryProviderApi,
+    remote: RemoteRef,
+    pr: PrObservation | null,
+    observed: ObservedCheck[] | undefined,
+  ): Promise<void> {
+    if (!provider.publishCommitStatus) return;
+    const headSha = delivery.approvedHeadSha ?? null;
+    if (!headSha || !FULL_SHA.test(headSha)) return;
+    if (typeof delivery.submissionId !== 'number' || detail.submission?.id !== delivery.submissionId) return;
+    if (pr?.headSha && pr.headSha.toLowerCase() !== headSha.toLowerCase()) return;
+    const requiredCommand = profile.verifyCommand?.trim() ?? null;
+    if (!requiredCommand) return;
+    const proven = findProvenVerification(detail, headSha, requiredCommand);
+    if (!proven) return;
+    const statusKey = `${detail.workspace}\0${headSha.toLowerCase()}`;
+    if (this.publishedStatuses.has(statusKey)) return;
+    if (remote.provider === 'github' && observed?.some((o) => o.name === LOCAL_CI_STATUS_CONTEXT && o.state === 'passing')) {
+      this.publishedStatuses.add(statusKey);
+      return;
+    }
+    const description = isDaggerCommand(proven.label)
+      ? `Local Dagger CI passed (${key})`
+      : `Local CI passed (${key})`;
+    try {
+      await provider.publishCommitStatus(remote, headSha, {
+        context: LOCAL_CI_STATUS_CONTEXT,
+        state: 'success',
+        description,
+      });
+      this.publishedStatuses.add(statusKey);
+      this.deps.console.log(`[watcher] ${key}: published ${LOCAL_CI_STATUS_CONTEXT} status for ${headSha.slice(0, 7)}`);
+    } catch (err) {
+      if (err instanceof ProviderHttpError && AUTH_STATUSES.has(err.status)) {
+        this.warnOnce(
+          `publish-status-auth:${detail.workspace}`,
+          `[watcher] ${detail.workspace}: could not publish ${LOCAL_CI_STATUS_CONTEXT} commit status (${err.message}) — falling back to full host CI`,
+        );
+      } else {
+        this.deps.console.warn(
+          `[watcher] ${key}: could not publish ${LOCAL_CI_STATUS_CONTEXT} commit status (${err instanceof Error ? err.message : String(err)}) — continuing`,
+        );
+      }
     }
   }
 

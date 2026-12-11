@@ -29,6 +29,7 @@ export { parseRemoteUrl, resolveOriginUrl, resolveOriginUrlAsync, pullRequestCre
 export { effectiveWorkspaceProfile, DEFAULT_CI_MODE, type EffectiveWorkspaceProfile, type ProfileSource } from './workspaceProfile.js';
 export { autoApproveDecision, autoApproveCandidate, type AutoApproveFacts, type AutoApproveDecision } from './autoApprove.js';
 export { diagnoseWorkspace, defaultDiagnoseProbes, type DiagnoseProbes, type DiagnosticCheck, type DiagnosticId, type DiagnosticStatus, type WorkspaceDiagnosis } from './diagnoseWorkspace.js';
+export { LOCAL_CI_STATUS_CONTEXT, LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, isDaggerCommand, findProvenVerification } from './dagger.js';
 export { resolveHost, sanitizeHost, MAX_HOST_LENGTH } from './host.js';
 export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, buildInboundWiql, htmlToText, adoIdFromTitle, ADO_IMPORT_MARKER, type AdoSyncSettings, type AdoSyncSettingsInput } from './adoSync.js';
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';

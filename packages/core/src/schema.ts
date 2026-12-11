@@ -594,3 +594,10 @@ ALTER TABLE activity ADD COLUMN actor_delegate TEXT;
 export const MIGRATION_41_SQL = `
 ALTER TABLE task ADD COLUMN stakeholder_summary TEXT;
 `;
+
+// Migration #42 — per-workspace switch for publishing passing runner verifications as git-host
+// commit statuses (`agentfactory/local-ci`) before PR creation so PR CI can take the fast path.
+// NULL / 0 = off (default); 1 = on. Guarded in migrate.ts.
+export const MIGRATION_42_SQL = `
+ALTER TABLE workspace ADD COLUMN publish_verification_status INTEGER CHECK (publish_verification_status IS NULL OR publish_verification_status IN (0,1));
+`;

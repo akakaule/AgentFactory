@@ -20,7 +20,7 @@ const queue = (db: ReturnType<typeof makeTestDb>, key: string) => updateStatus(d
 describe('migration #2: workspace table + task.workspace_id', () => {
   it('fresh DB: user_version=2, seeded default workspace with id=1 and repo_path "."', () => {
     const db = makeTestDb();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 41 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 42 });
     const rows = db.prepare('SELECT * FROM workspace').all() as Array<{ id: number; name: string; repo_path: string }>;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ id: 1, name: 'default', repo_path: '.' });
@@ -34,14 +34,14 @@ describe('migration #2: workspace table + task.workspace_id', () => {
       "INSERT INTO task(key,title,spec,acceptance_criteria,status,seq,created_at,updated_at) VALUES ('AF-1','t','s','a','backlog',1,'2026-01-01','2026-01-01')"
     ).run();
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 41 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 42 });
     expect(db.prepare('SELECT workspace_id FROM task WHERE key = ?').get('AF-1')).toMatchObject({ workspace_id: 1 });
   });
 
   it('re-running runMigrations is a no-op', () => {
     const db = makeTestDb();
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 41 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 42 });
     expect(db.prepare('SELECT count(*) c FROM workspace').get()).toMatchObject({ c: 1 });
   });
 });
@@ -129,7 +129,7 @@ describe('workspace git PAT (migration #19)', () => {
     // the ADD COLUMN rather than throw "duplicate column name: pat".
     db.exec('PRAGMA user_version = 18');
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 41 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 42 });
   });
 
   it('is unset on a fresh workspace, exposed only as hasPat (raw value never serialized)', () => {
@@ -273,7 +273,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
     expect(cols).toContain('ado_sync');
     db.exec('PRAGMA user_version = 26');
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 41 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 42 });
   });
 
   it('is null on a fresh workspace', () => {
@@ -318,6 +318,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       requiredChecks: ['build', 'lint'],
       ciMode: 'required',
       createPullRequests: true,
+      publishVerificationStatus: true,
     });
 
     // Passing explicit undefined must NOT wipe any existing column.
@@ -332,6 +333,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       requiredChecks: undefined,
       ciMode: undefined,
       createPullRequests: undefined,
+      publishVerificationStatus: undefined,
     }, '2026-06-01T00:00:00.000Z');
 
     const after = listWorkspaces(db).find((w) => w.name === 'repo-u')!;
@@ -344,6 +346,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       requiredChecks: ['build', 'lint'],
       ciMode: 'required',
       createPullRequests: true,
+      publishVerificationStatus: true,
     });
     expect(getWorkspacePat(db, 'repo-u')).toBe('secret-pat');
 
@@ -356,6 +359,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       requiredChecks: null,
       ciMode: null,
       createPullRequests: null,
+      publishVerificationStatus: null,
     }, '2026-06-02T00:00:00.000Z');
 
     const cleared = listWorkspaces(db).find((w) => w.name === 'repo-u')!;
@@ -367,6 +371,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       requiredChecks: null,
       ciMode: null,
       createPullRequests: null,
+      publishVerificationStatus: null,
     });
   });
 });

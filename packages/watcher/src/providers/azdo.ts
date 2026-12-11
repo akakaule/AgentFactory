@@ -1,6 +1,6 @@
-import type { DeliveryChecksState, DeliveryFailingCheck } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
 import { azdoGuard, basicPat } from './azdoHttp.js';
 import { fitBody } from '../prBody.js';
 
@@ -150,18 +150,24 @@ export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
     .map((entry) => entry.status);
 }
 
-/** Fold ADO PR statuses into one verdict (red beats pending beats green; none = no gate configured). */
+const isLocalCiAdoStatus = (s: AdoPrStatus): boolean =>
+  s.context?.genre === LOCAL_CI_STATUS_GENRE && s.context?.name === LOCAL_CI_STATUS_NAME;
+
+/** Fold ADO PR statuses into one verdict (red beats pending beats green; none = no gate configured).
+ *  Self-published local-CI attestation statuses (`agentfactory/local-ci`) are excluded from the
+ *  legacy aggregate so the watcher never mistakes its own attestation for a completed host build. */
 export function combineAdoStatuses(statuses: AdoPrStatus[]): { state: DeliveryChecksState; failing: DeliveryFailingCheck[] } {
   const failing: DeliveryFailingCheck[] = [];
   let pending = false;
-  for (const s of statuses) {
+  const external = statuses.filter((s) => !isLocalCiAdoStatus(s));
+  for (const s of external) {
     const name = s.context?.name ?? 'status';
     if (s.state === 'failed' || s.state === 'error') failing.push({ name, url: s.targetUrl ?? null });
     else if (s.state === 'pending' || s.state === 'notSet') pending = true;
   }
   if (failing.length > 0) return { state: 'failing', failing };
   if (pending) return { state: 'pending', failing: [] };
-  if (statuses.length === 0) return { state: 'none', failing: [] };
+  if (external.length === 0) return { state: 'none', failing: [] };
   return { state: 'passing', failing: [] };
 }
 
@@ -215,7 +221,7 @@ export function combineAdoMergeCommitChecks(
   }
   if (failing.length > 0) return { state: 'failing', failing };
   if (pending) return { state: 'pending', failing: [] };
-  if (statuses.length === 0 && own.length === 0) return { state: 'none', failing: [] };
+  if (fromStatuses.state === 'none' && own.length === 0) return { state: 'none', failing: [] };
   return { state: 'passing', failing: [] };
 }
 
@@ -371,6 +377,22 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       if (body.length > MAX_DESCRIPTION) throw new Error(`PR description of ${body.length} characters exceeds Azure DevOps' ${MAX_DESCRIPTION}`);
       const res = await fetchJson(url, { headers, method: 'PATCH', body: JSON.stringify({ description: body }) });
       guard(res, url, true);
+    },
+
+    async publishCommitStatus(remote, headSha, status: CommitStatusInput): Promise<void> {
+      if (remote.provider !== 'azdo') throw new Error('azdo provider got a non-azdo remote');
+      const slash = status.context.indexOf('/');
+      const genre = slash > 0 ? status.context.slice(0, slash) : LOCAL_CI_STATUS_GENRE;
+      const name = slash > 0 ? status.context.slice(slash + 1) : status.context;
+      const url = `${repoBase(remote)}/commits/${encodeURIComponent(headSha)}/statuses?api-version=${apiVersion}`;
+      const payload: Record<string, unknown> = {
+        state: 'succeeded',
+        description: status.description.slice(0, 140),
+        context: { genre, name },
+      };
+      if (status.targetUrl) payload.targetUrl = status.targetUrl;
+      const res = await fetchJson(url, { headers, method: 'POST', body: JSON.stringify(payload) });
+      azdoGuard(res, url, 'Code (Status) / Code (Read & write), needed to publish local CI attestation,', [200, 201]);
     },
 
     maxBodyLength: MAX_DESCRIPTION,

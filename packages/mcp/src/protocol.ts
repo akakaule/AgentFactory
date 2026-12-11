@@ -1,4 +1,4 @@
-import { MAX_SPEC_CRITERIA } from '@agentfactory/core';
+import { MAX_SPEC_CRITERIA, isDaggerCommand } from '@agentfactory/core';
 
 /**
  * The worker protocol delivered as data in the claim payload — computed fresh by the
@@ -152,10 +152,14 @@ export function buildProtocol(input: ProtocolInput): Protocol {
   const verify = input.verifyCommand && input.verifyCommand.trim().length > 0 ? input.verifyCommand.trim() : null;
   // v10: a managed-git worker runs it through task_git verify, which records the run and binds it to
   // the submission at submit — so there is no outcome for the worker to report.
+  const daggerVerify = isDaggerCommand(verify);
+  const daggerHint = daggerVerify
+    ? ' This runs the containerized Dagger CI pipeline (use fast local unit tests while iterating, then commit cleanly and let Dagger verify the full Linux CI gate).'
+    : '';
   const verifyStep = verify && input.managedGit
-    ? `Call task_git with { action: "verify" } to run \`${verify}\` in the worktree after committing; it MUST pass before you push. The board records the run and binds it to your submission. If it fails, fix, commit and verify again.`
+    ? `Call task_git with { action: "verify" } to run \`${verify}\` in the worktree after committing; it MUST pass before you push.${daggerHint} The board records the run and binds it to your submission. If it fails, fix, commit and verify again.`
     : verify
-    ? `Run \`${verify}\` from the worktree root; it MUST pass before you push. Report its outcome via submit_result \`verification\`.`
+    ? `Run \`${verify}\` from the worktree root; it MUST pass before you push.${daggerHint} Report its outcome via submit_result \`verification\`.`
     : 'Read the repository CI workflow and run its locally runnable checks from the worktree root, including lint, formatting and type checks when configured, plus the repo tests and build. All must pass before you push; report any CI-only checks you could not run in the result.';
   // v7: no PR step. The worker pushes before review; the watcher opens the PR after the
   // implementation review is approved (GitHub and Azure DevOps alike).

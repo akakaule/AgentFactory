@@ -97,7 +97,7 @@ describe('delegate tokens', () => {
     db.exec('ALTER TABLE api_token DROP COLUMN delegate');
     db.exec('ALTER TABLE activity DROP COLUMN actor_delegate');
     db.exec('PRAGMA user_version = 39');
-    expect(head).toBe(41);
+    expect(head).toBe(42);
 
     // tokens as a #39 build wrote them (no delegate column)
     const ins = db.prepare('INSERT INTO api_token(token_hash, user_id, label, is_service, is_supervisor, created_at) VALUES (?,?,?,?,?,?)');
@@ -106,7 +106,7 @@ describe('delegate tokens', () => {
     ins.run(hashToken('raw-sup'), null, 'dispatcher', 1, 1, 'x');
 
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 41 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 42 });
     const rows = db.prepare('SELECT label, user_id, is_service, is_supervisor, delegate FROM api_token ORDER BY id').all();
     expect(rows).toEqual([
       { label: 'phone', user_id: u.id, is_service: 0, is_supervisor: 0, delegate: 0 },

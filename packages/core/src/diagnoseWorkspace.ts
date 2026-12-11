@@ -16,8 +16,9 @@ import { parseRemoteUrl, type RemoteRef } from './remote.js';
 import { bareHttpUrl } from './gitAuth.js';
 import { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
 import { isSafeRef } from './git.js';
+import { isDaggerCommand } from './dagger.js';
 
-export type DiagnosticId = 'repo_path' | 'git' | 'node' | 'origin' | 'base_ref' | 'verify_command' | 'pat' | 'host_checks';
+export type DiagnosticId = 'repo_path' | 'git' | 'node' | 'origin' | 'base_ref' | 'verify_command' | 'dagger' | 'pat' | 'host_checks';
 export type DiagnosticStatus = 'ok' | 'failed' | 'not_applicable';
 export interface DiagnosticCheck {
   id: DiagnosticId;
@@ -52,6 +53,7 @@ const LABELS: Record<DiagnosticId, string> = {
   origin: 'Origin remote',
   base_ref: 'Base branch resolves',
   verify_command: 'Verify command executable',
+  dagger: 'Dagger local CI',
   pat: 'Git PAT configured',
   host_checks: 'Host check access',
 };
@@ -153,6 +155,70 @@ export async function diagnoseWorkspace(
     }
   }
 
+  // dagger — applies when the verify command invokes dagger or the repo has a dagger.json / dagger.toml
+  const daggerCmd = isDaggerCommand(ws.verifyCommand);
+  const daggerConfigName = repoOk
+    ? (probes.fileExists(pathApi.join(repoPath, 'dagger.json')) ? 'dagger.json'
+      : probes.fileExists(pathApi.join(repoPath, 'dagger.toml')) ? 'dagger.toml' : null)
+    : null;
+  const hasDaggerConfig = daggerConfigName !== null;
+  if (!daggerCmd && !hasDaggerConfig) {
+    put('dagger', 'not_applicable', 'no dagger.json/dagger.toml and verify command does not use dagger');
+  } else {
+    // When verifyCommand specifies an explicit/path-qualified Dagger binary, probe that resolved
+    // executable rather than hardcoding bare `dagger` on PATH.
+    const verifyCheck = out.get('verify_command');
+    const configuredExe = daggerCmd && ws.verifyCommand ? firstToken(ws.verifyCommand) : '';
+    const daggerExe = daggerCmd && verifyCheck?.status === 'ok' && verifyCheck.detail
+      ? verifyCheck.detail
+      : (configuredExe || 'dagger');
+    const cli = await probes.exec(daggerExe, ['version'], repoOk ? repoPath : undefined);
+    if (cli.missing) {
+      put('dagger', 'failed', `\`${daggerExe}\` executable not found — install Dagger CLI (https://dagger.io)`);
+    } else if (!cli.ok) {
+      put('dagger', 'failed', `\`${daggerExe} version\` failed`);
+    } else {
+      const rawVer = cli.stdout.trim().split(/\r?\n/)[0]?.trim() ?? '';
+      const daggerVer = rawVer.replace(/^version:\s*/i, '').replace(/^dagger\s+/i, '').trim();
+      const daggerLabel = daggerVer ? `dagger ${daggerVer}` : 'dagger';
+      const remoteRunner = probes.env['_EXPERIMENTAL_DAGGER_RUNNER_HOST']?.trim();
+      let runtimeDetail: string | null = null;
+      let runtimeError: string | null = null;
+      if (remoteRunner) {
+        // Never echo the raw runner URL: it may carry userinfo or query tokens.
+        runtimeDetail = 'remote runner configured';
+      } else {
+        const docker = await probes.exec('docker', ['info', '--format', '{{.ServerVersion}}']);
+        if (docker.ok && docker.stdout.trim()) {
+          runtimeDetail = `docker ${docker.stdout.trim()}`;
+        } else if (docker.missing) {
+          const podman = await probes.exec('podman', ['info', '--format', '{{.Version.Version}}']);
+          if (podman.ok && podman.stdout.trim()) runtimeDetail = `podman ${podman.stdout.trim()}`;
+          else runtimeError = 'no container runtime found (docker/podman) — install Docker Desktop or set _EXPERIMENTAL_DAGGER_RUNNER_HOST';
+        } else {
+          runtimeError = 'docker daemon is not reachable — start Docker Desktop or set _EXPERIMENTAL_DAGGER_RUNNER_HOST';
+        }
+      }
+      if (runtimeError) {
+        put('dagger', 'failed', runtimeError, { detail: daggerLabel });
+      } else if (daggerCmd && !repoOk) {
+        blocked('dagger', 'repo_path');
+      } else if (daggerCmd && !hasDaggerConfig) {
+        put('dagger', 'failed', 'verify command uses dagger, but no dagger.json or dagger.toml exists in the repository root', {
+          detail: [daggerLabel, runtimeDetail].filter(Boolean).join(' · '),
+        });
+      } else if (!daggerCmd && hasDaggerConfig) {
+        put('dagger', 'ok', `${daggerConfigName} detected — set Verify command to e.g. \`dagger --progress=plain call ci\` to gate submissions`, {
+          detail: [daggerLabel, runtimeDetail, `${daggerConfigName} present`].filter(Boolean).join(' · '),
+        });
+      } else {
+        put('dagger', 'ok', `dagger CLI, container runtime, and ${daggerConfigName} are ready`, {
+          detail: [daggerLabel, runtimeDetail, `${daggerConfigName} present`].filter(Boolean).join(' · '),
+        });
+      }
+    }
+  }
+
   // pat — presence only; the env fallbacks are reported by name and set/unset, never by value
   const provider = remote?.provider ?? null;
   const envNames = provider ? [perWorkspaceEnvVar(BASE_ENV_VAR[provider], ws.name), BASE_ENV_VAR[provider]] : [];
@@ -191,7 +257,7 @@ export async function diagnoseWorkspace(
     }
   }
 
-  const ids: DiagnosticId[] = ['repo_path', 'git', 'node', 'origin', 'base_ref', 'verify_command', 'pat', 'host_checks'];
+  const ids: DiagnosticId[] = ['repo_path', 'git', 'node', 'origin', 'base_ref', 'verify_command', 'dagger', 'pat', 'host_checks'];
   return { workspace: ws.name, repoPath, checks: ids.map((id) => out.get(id)!) };
 }
 

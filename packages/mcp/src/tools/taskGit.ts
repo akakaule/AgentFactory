@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, realpathSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { gitAuthConfigPairs } from '@agentfactory/core';
+import { gitAuthConfigPairs, isDaggerCommand } from '@agentfactory/core';
 import type { McpCore } from '../types.js';
 import { localizeRepo, taskGitEnabled, type ServerOptions } from '../server.js';
 import { resolveDefaultBranchName } from '../git.js';
@@ -231,10 +232,34 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
           const clean = async () => !await git(worktree, ['status', '--porcelain', '--untracked-files=all']);
           const headBefore = await git(worktree, ['rev-parse', 'HEAD']);
           const cleanBefore = await clean();
-          const run = await runVerifyCommand({ command, cwd: worktree, env: verifyEnv,
-            timeoutMs: opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS, secrets: verifySecrets(auth?.configValue, env) });
+          // Run containerized Dagger verification from a fresh detached worktree at `headBefore`
+          // when the worktree is clean, so gitignored host files or concurrent edits cannot alter
+          // the tree Dagger tests.
+          let verifyCwd = worktree;
+          let snapshotDir: string | null = null;
+          if (isDaggerCommand(command) && cleanBefore) {
+            const tmpBase = realpathSync.native(mkdtempSync(join(tmpdir(), `af-dagger-${task.key}-`)));
+            snapshotDir = join(tmpBase, 'tree');
+            await git(repo, ['worktree', 'add', '--detach', snapshotDir, headBefore]);
+            verifyCwd = snapshotDir;
+          }
+          let run: Awaited<ReturnType<typeof runVerifyCommand>>;
+          let snapshotClean = true;
+          try {
+            run = await runVerifyCommand({ command, cwd: verifyCwd, env: verifyEnvForCommand(verifyEnv, command),
+              timeoutMs: opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS, secrets: verifySecrets(auth?.configValue, env) });
+            if (snapshotDir !== null) {
+              snapshotClean = !await git(snapshotDir, ['status', '--porcelain', '--untracked-files=all']);
+            }
+          } finally {
+            if (snapshotDir !== null) {
+              const tmpBase = resolve(snapshotDir, '..');
+              try { await git(repo, ['worktree', 'remove', '--force', snapshotDir]); } catch { /* best-effort */ }
+              try { rmSync(tmpBase, { recursive: true, force: true }); } catch { /* best-effort */ }
+            }
+          }
           const headAfter = await git(worktree, ['rev-parse', 'HEAD']);
-          const cleanAfter = await clean();
+          const cleanAfter = (await clean()) && snapshotClean;
           try {
             const stored = await core.recordVerification(task.key, { executionId, command, status: run.status, exitCode: run.exitCode,
               headBefore, headAfter, cleanBefore, cleanAfter, log: run.log, truncated: run.truncated,
@@ -302,7 +327,7 @@ export function formatLeftoverMarkers(locations: string[]): string {
     ...locations.slice(0, MARKER_LIST_CAP), ...(rest > 0 ? [`and ${rest} more`] : [])].join('\n');
 }
 
-const VERIFY_SECRET_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*)$/i;
+const VERIFY_SECRET_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|DAGGER_CLOUD_TOKEN)$/i;
 const VERIFY_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
 
 /** Return a copy of `env` with board tokens, host PATs, and `GIT_CONFIG_*` credentials removed. */
@@ -312,6 +337,17 @@ export function sanitizeVerifyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (VERIFY_STRIP_ENV.test(key)) delete out[key];
   }
   return out;
+}
+
+/** Add non-interactive / clean-log defaults for Dagger verify runs without overriding explicit exports. */
+export function verifyEnvForCommand(env: NodeJS.ProcessEnv, command: string): NodeJS.ProcessEnv {
+  if (!isDaggerCommand(command)) return env;
+  return {
+    NO_COLOR: '1',
+    DAGGER_NO_NAG: '1',
+    DO_NOT_TRACK: '1',
+    ...env,
+  };
 }
 
 /** Values a verify log must never carry: the managed auth header, the PAT inside it, any

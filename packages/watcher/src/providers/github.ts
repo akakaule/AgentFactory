@@ -1,6 +1,6 @@
-import type { RemoteRef, DeliveryChecksState, DeliveryFailingCheck } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_CONTEXT, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, type DeliveryCheckResult, type DeliveryProviderApi, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
 /**
  * GitHub via REST with a token — deliberately not the `gh` CLI: a long-lived poller wants the
@@ -55,7 +55,10 @@ function toPr(pr: GitHubPr): PrObservation {
   return detail ? { ...obs, mergeConflict: { detail } } : obs;
 }
 
-/** Fold check-runs + legacy commit statuses into one verdict (red beats pending beats green). */
+/** Fold check-runs + legacy commit statuses into one verdict (red beats pending beats green).
+ *  Self-published local-CI attestation statuses (`agentfactory/local-ci`) are excluded from the
+ *  legacy aggregate so the watcher never mistakes its own pre-PR status for a completed host CI run;
+ *  they stay visible in `observedChecks` for explicit `requiredChecks` and deduplication. */
 export function combineChecks(runs: CheckRun[], statuses: CommitStatus[]): { state: DeliveryChecksState; failing: DeliveryFailingCheck[] } {
   const failing: DeliveryFailingCheck[] = [];
   let pending = false;
@@ -63,13 +66,14 @@ export function combineChecks(runs: CheckRun[], statuses: CommitStatus[]): { sta
     if (r.status !== 'completed') pending = true;
     else if (r.conclusion !== null && FAILING_CONCLUSIONS.has(r.conclusion)) failing.push({ name: r.name, url: r.html_url ?? r.details_url ?? null });
   }
-  for (const s of statuses) {
+  const externalStatuses = statuses.filter((s) => s.context !== LOCAL_CI_STATUS_CONTEXT);
+  for (const s of externalStatuses) {
     if (s.state === 'pending') pending = true;
     else if (FAILING_STATUS_STATES.has(s.state)) failing.push({ name: s.context, url: s.target_url ?? null });
   }
   if (failing.length > 0) return { state: 'failing', failing };
   if (pending) return { state: 'pending', failing: [] };
-  if (runs.length === 0 && statuses.length === 0) return { state: 'none', failing: [] };
+  if (runs.length === 0 && externalStatuses.length === 0) return { state: 'none', failing: [] };
   return { state: 'passing', failing: [] };
 }
 
@@ -240,6 +244,22 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       }
       guard(res, url, 'Contents: write (needed to merge the PR)');
       return { merged: true };
+    },
+
+    async publishCommitStatus(remote, headSha, status: CommitStatusInput): Promise<void> {
+      if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
+      const url = `${repoUrl(remote)}/statuses/${encodeURIComponent(headSha)}`;
+      const payload: Record<string, unknown> = {
+        state: status.state,
+        context: status.context,
+        description: status.description.slice(0, 140),
+      };
+      if (status.targetUrl) payload.target_url = status.targetUrl;
+      guard(
+        await fetchJson(url, { headers, method: 'POST', body: JSON.stringify(payload) }),
+        url,
+        'Commit statuses: write (needed to publish local CI attestation)',
+      );
     },
 
     maxBodyLength: MAX_BODY,

@@ -24,7 +24,7 @@ The Work and Finish sections below apply to the **implementation stage only**; d
 - Follow the worktree/branch/finish protocol exactly as the MCP tool descriptions (and, when present, the `protocol` block in the claim payload) instruct. Do not improvise branch names or skip steps.
 - All work happens inside the task's worktree under `.worktrees/<key>` — never on `main`.
 - TDD: write the failing test first, watch it fail, then implement.
-- Repo standards: Node >= 26; TypeScript strict (incl. `exactOptionalPropertyTypes` — build object literals explicitly rather than spreading optionals); `npm test` (vitest, whole monorepo) and `npm run build` (tsc -b + client build) must both be green from the worktree root before you submit.
+- Repo standards: Node >= 26; TypeScript strict (incl. `exactOptionalPropertyTypes` — build object literals explicitly rather than spreading optionals); use fast targeted local tests during TDD, and run the full build + test gate (or the containerized Dagger CI pipeline via `task_git verify` / `dagger --progress=plain call ci` when configured on the workspace) from the worktree root before submitting.
 - Conventional Commits. Commit locally; push only what the finish protocol says to push (the feature branch — never `main`).
 
 ## Finish
