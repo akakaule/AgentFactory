@@ -1,0 +1,22 @@
+# Gitleaks runs with its default rules. The only exceptions are the two synthetic
+# credentials below, which the redaction tests need to look like real secrets.
+# Each entry is bound to one rule, one file and the exact fixture value, so any other
+# match in those files, or the same value anywhere else, is still reported.
+title = "AgentFactory"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic bearer token the transcript parser test feeds through redaction"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+paths = ['''(^|/)packages/core/test/transcript\.test\.ts$''']
+regexes = ['''^sk-ant-SECRETSECRETSECRETSECRET$''']
+
+[[allowlists]]
+description = "Synthetic PAT the workspace diagnose test asserts never reaches the response"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)packages/web/test/server/workspaces\.profile\.test\.ts$''']
+regexes = ['''^ghp_ROUTESECRET987$''']
