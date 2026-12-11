@@ -614,4 +614,24 @@ decision/v1 ${JSON.stringify(decision)}`);
       expect(res.status).toBe(409);
     });
   });
+
+  describe('PATCH /:key stakeholderSummary', () => {
+    it('edits and clears stakeholderSummary while in_review, rejects in backlog', async () => {
+      const task = core.createTask({ title: 'AB#19390: Nyt importfelt', spec: 'Spec', acceptanceCriteria: 'AC' });
+      expect((await patch(app, `/api/tasks/${task.key}`, { stakeholderSummary: 'Too early' })).status).toBe(409);
+
+      core.updateStatus(task.key, 'queued', 'human');
+      core.claimNextTask();
+      core.submitResult(task.key, { summary: 'Tech details', stakeholderSummary: 'Initial plain summary.' });
+
+      const edited = await patch(app, `/api/tasks/${task.key}`, { stakeholderSummary: 'Opdateret opsummering til brugerhistorien.' });
+      expect(edited.status).toBe(200);
+      expect((await edited.json() as { stakeholderSummary: string | null }).stakeholderSummary)
+        .toBe('Opdateret opsummering til brugerhistorien.');
+
+      const cleared = await patch(app, `/api/tasks/${task.key}`, { stakeholderSummary: null });
+      expect(cleared.status).toBe(200);
+      expect((await cleared.json() as { stakeholderSummary: string | null }).stakeholderSummary).toBeNull();
+    });
+  });
 });

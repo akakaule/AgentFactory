@@ -190,6 +190,25 @@ describe('watcher — Azure DevOps write-back (outbound)', () => {
     expect(String(ado.store.get(11)!.fields['System.History'])).toContain('Shipped &lt;the&gt; export<br/>with tests');
   });
 
+  it('prefers stakeholderSummary over technical resultSummary in the done write-back comment', async () => {
+    const core = enabledCore();
+    const doneKey = imported(core, 15);
+    core.claimNextTask({ taskKey: doneKey, claimedBy: 'w' });
+    core.submitResult(doneKey, {
+      summary: 'Added dbo.StagingMember.CivilStatusFromDate and StagingCsvParser tests',
+      stakeholderSummary: 'Importen understøtter nu feltet for civilstandsdato.\nIngen manuel opsætning kræves.',
+    });
+    core.updateStatus(doneKey, 'done', 'human', null, undefined, undefined, { submissionId: core.getTask(doneKey).submission!.id });
+
+    const ado = fakeAdo([story(15, { 'System.State': 'Resolved', 'System.Tags': 'agentfactory' })], { wiqlIds: [] });
+    await tick(core, ado.fetchJson);
+
+    const history = String(ado.store.get(15)!.fields['System.History']);
+    expect(ado.store.get(15)!.fields['System.State']).toBe('Closed');
+    expect(history).toContain('Importen understøtter nu feltet for civilstandsdato.<br/>Ingen manuel opsætning kræves.');
+    expect(history).not.toContain('dbo.StagingMember');
+  });
+
   it('leaves items it did not put in a managed state, and items already at the target', async () => {
     const core = enabledCore();
     const a = imported(core, 10);

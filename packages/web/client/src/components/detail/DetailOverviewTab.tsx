@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import type { LinkKind, Task, TaskDetail, TaskDetailView } from '../../types.js';
 import type { TaskDiffState } from '../../useTaskDiff.js';
 import { api } from '../../api.js';
@@ -59,6 +59,84 @@ function WorkerSummary({ text }: { text: string }) {
   </>);
 }
 
+/** Non-technical summary written back to Azure DevOps when an AB# task completes; editable while in review or delivering. */
+function StakeholderSummary({ taskKey, text, editable, onSaved }: {
+  taskKey: string; text: string | null; editable: boolean; onSaved: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(text ?? '');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditing(false);
+    setDraft(text ?? '');
+    setErr(null);
+  }, [taskKey]);
+
+  const startEdit = () => {
+    setDraft(text ?? '');
+    setErr(null);
+    setEditing(true);
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setErr(null);
+    try {
+      const cleaned = draft.trim();
+      await api.updateTask(taskKey, { stakeholderSummary: cleaned ? cleaned : null });
+      setEditing(false);
+      onSaved();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to save Azure DevOps summary.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="af-sl-row af-sl-wrap">
+        <div className="af-sl">Azure DevOps summary</div>
+        {editable && !editing && (
+          <button type="button" className="af-mini" onClick={startEdit}>{text ? 'Edit' : 'Add'}</button>
+        )}
+      </div>
+      {editing ? (
+        <div className="af-cbox" style={{ marginTop: 0 }}>
+          <textarea
+            aria-label="Azure DevOps summary"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Brief non-technical summary in the User Story's language (2–4 sentences)..."
+            rows={4}
+            disabled={saving}
+          />
+          {err && <div className="af-err" role="alert">{err}</div>}
+          <div className="row">
+            <button type="button" className="af-mini" disabled={saving} onClick={() => setEditing(false)}>Cancel</button>
+            <button type="button" className="af-btn-primary" disabled={saving} onClick={() => void save()}>
+              {saving ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </div>
+      ) : text ? (
+        <>
+          <div className="af-result af-stakeholder">{text}</div>
+          {editable && <div className="af-stakeholder-hint">Posted to the Azure DevOps User Story when this task is done.</div>}
+        </>
+      ) : (
+        <div className="af-result af-stakeholder-empty">
+          {editable
+            ? 'No non-technical summary yet — Azure DevOps will fall back to the technical result summary when closed.'
+            : 'No non-technical summary was recorded.'}
+        </div>
+      )}
+    </>
+  );
+}
+
 interface Props {
   task: TaskDetailView;
   tasks: readonly Task[];
@@ -96,6 +174,13 @@ export function DetailOverviewTab({
   const reviewing = task.status === 'in_review' && task.kind === 'code';
   const visibleLinks = uniqueDisplayLinks(task.links);
   const recent = task.activity.slice(-3);
+  const isAdoImpl = /^AB#\d+:/.test(task.title) && task.stage === 'implementation';
+  const stakeholderText = task.stakeholderSummary ?? null;
+  const showStakeholder = stakeholderText !== null || (isAdoImpl && (task.status === 'in_review' || task.status === 'delivering' || task.status === 'done'));
+  const stakeholderEditable = task.status === 'in_review' || task.status === 'delivering';
+  const stakeholderSection = showStakeholder ? (
+    <StakeholderSummary taskKey={task.key} text={stakeholderText} editable={stakeholderEditable} onSaved={onAfterMutation} />
+  ) : null;
 
   const narrative = (
     <>
@@ -109,6 +194,7 @@ export function DetailOverviewTab({
               <div className="af-result">{task.resultSummary}</div>
             </>
           )}
+          {stakeholderSection}
         </>
       )}
       <div className="af-sl">Spec</div>
@@ -233,6 +319,7 @@ export function DetailOverviewTab({
 
       <div className="af-dt-col">
         {reviewing && task.resultSummary && <WorkerSummary text={task.resultSummary} />}
+        {reviewing && stakeholderSection}
         <div className="af-sl">Details</div>
         <dl className="af-def">
           <dt>Workspace</dt><dd>{task.workspace}</dd>

@@ -144,7 +144,7 @@ export const api = {
   getCredentialHealth: () => req<CredentialHealthView[]>('/api/credential-health'),
   checkCredential: (name: string) =>
     req<{ credential: CredentialHealthView | null }>(`/api/workspaces/${encodeURIComponent(name)}/credential-check`, { method: 'POST' }),
-  updateTask: (key: string, b: { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string }) => req<Task>(`/api/tasks/${key}`, { method: 'PATCH', body: JSON.stringify(b) }),
+  updateTask: (key: string, b: { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null }) => req<Task>(`/api/tasks/${key}`, { method: 'PATCH', body: JSON.stringify(b) }),
   addTaskDependency: (dependentKey: string, dependencyKey: string) =>
     req<TaskDetail>(`/api/tasks/${encodeURIComponent(dependentKey)}/dependencies/${encodeURIComponent(dependencyKey)}`, { method: 'PUT' }),
   removeTaskDependency: (dependentKey: string, dependencyKey: string) =>

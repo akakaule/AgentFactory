@@ -302,7 +302,7 @@ describe('submitResult — the worker\'s claim per acceptance criterion', () => 
   it('is rejected on a doc stage, the way verification is', () => {
     const { db, task } = inProgress('description');
     expect(() => submitResult(db, task.key, { summary: 'S', spec: 'S2', acceptanceCriteria: AC, criteria: [{ id: 'AC1', claim: 'x' }] }, fixedNow))
-      .toThrow(/plan\/verification\/criteria are not accepted/);
+      .toThrow(/plan\/verification\/criteria\/stakeholderSummary are not accepted/);
   });
 
   it('a later claims comment that does not parse does not hide the real claims', () => {
@@ -378,5 +378,38 @@ describe('submitResult — workspace verification gate', () => {
     db.prepare("UPDATE task SET status='in_progress' WHERE key=?").run(task.key);
 
     expect(() => submitResult(db, task.key, { summary: 's', plan: 'p', verification: 'green' }, fixedNow)).toThrow(ValidationError);
+  });
+
+  it('stores stakeholderSummary on implementation submit and clears it on a later submit without one', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'AB#19390: Nyt importfelt', spec: 'S', acceptanceCriteria: 'A', stage: 'implementation' });
+    db.prepare("UPDATE task SET status='in_progress' WHERE key=?").run(task.key);
+
+    const first = submitResult(
+      db,
+      task.key,
+      { summary: 'Added column and parser changes', stakeholderSummary: 'Civilstands-datoen kan nu importeres automatisk for medlemmer.' },
+      fixedNow,
+    );
+    expect(first.stakeholderSummary).toBe('Civilstands-datoen kan nu importeres automatisk for medlemmer.');
+
+    db.prepare("UPDATE task SET status='in_progress' WHERE key=?").run(task.key);
+    const second = submitResult(db, task.key, { summary: 'Reworked' }, fixedNow);
+    expect(second.stakeholderSummary).toBeNull();
+  });
+
+  it('rejects stakeholderSummary on description and plan stages', () => {
+    const db = makeTestDb();
+    const desc = createTask(db, { title: 'T', spec: 'S', stage: 'description' });
+    db.prepare("UPDATE task SET status='in_progress' WHERE key=?").run(desc.key);
+    expect(() =>
+      submitResult(db, desc.key, { summary: 's', spec: 'spec', acceptanceCriteria: 'ac', stakeholderSummary: 'plain' }, fixedNow),
+    ).toThrow(ValidationError);
+
+    const plan = createTask(db, { title: 'T2', spec: 'S', acceptanceCriteria: 'A', stage: 'plan' });
+    db.prepare("UPDATE task SET status='in_progress' WHERE key=?").run(plan.key);
+    expect(() =>
+      submitResult(db, plan.key, { summary: 's', plan: 'p', stakeholderSummary: 'plain' }, fixedNow),
+    ).toThrow(ValidationError);
   });
 });

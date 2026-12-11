@@ -13,7 +13,7 @@ export type Protocol =
   | { version: number; stage: 'description' | 'plan'; setup: string[]; finish: string[]; blocked: string }
   | { version: number; stage: 'implementation'; branch: string; worktree: string; setup: string[]; finish: string[]; blocked: string };
 
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 /** v11: how to stop for a human decision. The question's options render on the board's Needs-you
  *  view; the human's answer comes back as a `feedback` activity on the reclaim. */
@@ -47,6 +47,9 @@ export type ProtocolInput =
       /** v9: Task Intelligence skipped the spec stage, so the task still has the placeholder
        *  criteria — the worker writes them and submits them as `acceptanceCriteria`. */
       defineCriteria?: boolean;
+      /** v12: task came from an Azure DevOps work item (`AB#<id>:`): ask for a brief non-technical
+       *  `stakeholderSummary` in the User Story's language for the ADO close comment. */
+      adoLinked?: boolean;
     };
 
 /** Board text fields (spec, acceptance criteria, plan, summary) are rendered with the board's own
@@ -58,6 +61,10 @@ export const NO_HARD_WRAP =
  *  per-criterion claims, and verification. */
 export const CONCISE_SUMMARY =
   'Keep `summary` short and concise (2–4 sentences or brief bullets): state what changed and any caveat or action needed from the human; do not restate the full spec, diff, or per-criterion claims.';
+
+/** Non-technical summary written back to Azure DevOps User Stories on completion (v12). */
+export const STAKEHOLDER_SUMMARY =
+  'For `stakeholderSummary`, write 2–4 plain-language sentences for non-technical Azure DevOps User Story readers explaining what changed for users or the business and any non-technical follow-up needed, in the same language as the User Story (e.g. Danish if the story is in Danish) — avoid code, database, class, file, or test/TDD jargon.';
 
 /** Spec writers tend to inflate a task: extra criteria for docs, evidence and polish nobody asked for
  *  make the implementation slower and the review stricter than the task warrants. */
@@ -160,6 +167,9 @@ export function buildProtocol(input: ProtocolInput): Protocol {
     'a branch link (label = the branch name)',
     ...(verify && !input.managedGit ? ['the `verification` outcome'] : []),
     'best-effort metrics',
+    ...(input.adoLinked
+      ? ['`stakeholderSummary`: a brief (2–4 sentences) non-technical summary in the User Story\'s language for the Azure DevOps work-item comment']
+      : []),
     ...(input.defineCriteria
       ? [
         '`acceptanceCriteria`: the numbered criteria you wrote before coding',
@@ -192,7 +202,7 @@ export function buildProtocol(input: ProtocolInput): Protocol {
       verifyStep,
       input.managedGit ? 'Call task_git with { action: "push" } after verification passes.' : `git push -u origin ${branch}`,
       input.managedGit ? 'Return to the repository root, then call task_git with { action: "cleanup" } to remove the published task worktree.' : `git worktree remove ${wt} && git worktree prune`,
-      `Call submit_result with ${submitWith.slice(0, -1).join(', ')} and ${submitWith.at(-1)!}. ${CONCISE_SUMMARY} Do not open a pull request: the board opens it after the implementation review is approved.`,
+      `Call submit_result with ${submitWith.slice(0, -1).join(', ')} and ${submitWith.at(-1)!}. ${CONCISE_SUMMARY}${input.adoLinked ? ` ${STAKEHOLDER_SUMMARY}` : ''} Do not open a pull request: the board opens it after the implementation review is approved.`,
     ],
     blocked: BLOCKED_PROTOCOL,
   };

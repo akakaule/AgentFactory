@@ -93,6 +93,7 @@ describe('buildWorkerPrompt', () => {
   it('tells workers to keep result summaries short and concise', () => {
     const p = buildWorkerPrompt();
     expect(p).toMatch(/short, concise summary/i);
+    expect(p).toContain('stakeholderSummary');
   });
 });
 

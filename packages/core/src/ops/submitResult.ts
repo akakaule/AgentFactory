@@ -25,19 +25,19 @@ import { latestVerificationFor, bindVerification } from '../repo/verifications.j
  * task whose spec stage was skipped still has the placeholder criteria: only then does its submit
  * carry the acceptanceCriteria the worker wrote.
  */
-function assertStageShape(stage: Stage, spec: string | undefined, acceptanceCriteria: string | undefined, plan: string | undefined, verification: string | undefined, criteria: CriterionClaim[] | undefined, currentCriteria: string): void {
+function assertStageShape(stage: Stage, spec: string | undefined, acceptanceCriteria: string | undefined, plan: string | undefined, verification: string | undefined, criteria: CriterionClaim[] | undefined, stakeholderSummary: string | undefined, currentCriteria: string): void {
   switch (stage) {
     case 'description':
-      if (spec === undefined || acceptanceCriteria === undefined || plan !== undefined || verification !== undefined || criteria !== undefined)
-        throw new ValidationError('description stage submit delivers the feature description: pass { summary, spec, acceptanceCriteria }; plan/verification/criteria are not accepted');
+      if (spec === undefined || acceptanceCriteria === undefined || plan !== undefined || verification !== undefined || criteria !== undefined || stakeholderSummary !== undefined)
+        throw new ValidationError('description stage submit delivers the feature description: pass { summary, spec, acceptanceCriteria }; plan/verification/criteria/stakeholderSummary are not accepted');
       return;
     case 'plan':
-      if (plan === undefined || spec !== undefined || acceptanceCriteria !== undefined || verification !== undefined || criteria !== undefined)
-        throw new ValidationError('plan stage submit delivers the implementation plan: pass { summary, plan }; spec/acceptanceCriteria/verification/criteria are not accepted');
+      if (plan === undefined || spec !== undefined || acceptanceCriteria !== undefined || verification !== undefined || criteria !== undefined || stakeholderSummary !== undefined)
+        throw new ValidationError('plan stage submit delivers the implementation plan: pass { summary, plan }; spec/acceptanceCriteria/verification/criteria/stakeholderSummary are not accepted');
       return;
     case 'implementation':
       if (spec !== undefined || plan !== undefined)
-        throw new ValidationError('implementation stage submit delivers code: pass { summary, links, verification, criteria }; spec/plan are not accepted');
+        throw new ValidationError('implementation stage submit delivers code: pass { summary, links, verification, criteria, stakeholderSummary }; spec/plan are not accepted');
       if (acceptanceCriteria !== undefined && currentCriteria !== PLACEHOLDER_ACCEPTANCE_CRITERIA)
         throw new ValidationError('this task already has acceptance criteria: acceptanceCriteria is only accepted when the spec stage was skipped');
       return;
@@ -70,11 +70,11 @@ export function submitResult(
   input: SubmitResultInput,
   now: () => string = nowIso,
 ): TaskDetail {
-  const { summary, claimAt, links, spec, acceptanceCriteria, plan, verification, criteria, executionId, revision } = parse(submitResultSchema, input);
+  const { summary, stakeholderSummary, claimAt, links, spec, acceptanceCriteria, plan, verification, criteria, executionId, revision } = parse(submitResultSchema, input);
   return transaction(db, () => {
     const row = findRowByKey(db, key);
     if (!row) throw new NotFoundError(`task not found: ${key}`);
-    assertStageShape(row.stage, spec, acceptanceCriteria, plan, verification, criteria, row.acceptance_criteria);
+    assertStageShape(row.stage, spec, acceptanceCriteria, plan, verification, criteria, stakeholderSummary, row.acceptance_criteria);
     if (criteria) assertCriterionIds(acceptanceCriteria ?? row.acceptance_criteria, criteria);
     if (revision !== undefined && row.stage !== 'implementation')
       throw new ValidationError(`${row.stage} stage submit carries no git revision; its identity is the submitted content`);
@@ -85,7 +85,7 @@ export function submitResult(
     // and a retry with a different summary is refused rather than silently dropped.
     const own = executionId === undefined ? undefined : executionById(db, executionId);
     if (own !== undefined && own.task_id === row.id && own.state === 'succeeded' && row.status === 'in_review' && isLatestOfPhase(db, own)) {
-      if (row.result_summary !== summary)
+      if (row.result_summary !== summary || (row.stakeholder_summary ?? undefined) !== stakeholderSummary)
         throw new InvalidTransitionError(`${key} already holds the result execution ${own.id} submitted; a different retry is not applied`);
       return toDetail(db, row);
     }
@@ -126,7 +126,7 @@ export function submitResult(
     else if (row.stage === 'plan') setPlan(db, row.id, plan!, ts);
     else if (acceptanceCriteria !== undefined) applyEdit(db, row.id, { acceptanceCriteria }, ts); // spec stage skipped: the worker wrote them
     setStatus(db, row.id, 'in_review', ts);
-    setResultSummary(db, row.id, summary, ts);
+    setResultSummary(db, row.id, summary, ts, row.stage === 'implementation' ? (stakeholderSummary ?? null) : undefined);
     endSession(db, row.id, ts); // the agent finished — drop it from the live view
     if (executionId !== undefined) settleExecution(db, executionId, 'succeeded', ts, 'result submitted');
     // The handed-over revision, kept apart from the worktree/branch so cleanup can't erase it:

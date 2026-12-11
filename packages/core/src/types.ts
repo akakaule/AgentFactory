@@ -369,7 +369,7 @@ export interface BlockSummary { reason: string | null; decision: DecisionRequest
 
 export interface Task {
   id: number; key: string; title: string; spec: string; acceptanceCriteria: string;
-  status: Status; stage: Stage; kind: TaskKind; resultSummary: string | null; seq: number;
+  status: Status; stage: Stage; kind: TaskKind; resultSummary: string | null; stakeholderSummary?: string | null; seq: number;
   workspace: string; // workspace slug
   unmetDependencyCount: number; // queued tasks with a non-zero count are waiting and cannot be claimed
   claimedBy: string | null; claimedAt: string | null; // current claim; cleared on re-queue
@@ -644,10 +644,12 @@ export interface UpdateWorkspaceInput {
   // watcher PR creation for this workspace; null follows the watcher config
   createPullRequests?: boolean | null | undefined;
 }
-export interface UpdateTaskInput { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; }
+export interface UpdateTaskInput { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null; }
 export interface LinkInput { kind: LinkKind; label: string; url: string; }
 export interface SubmitResultInput {
   summary: string;
+  /** Optional brief non-technical summary (implementation stage) written back to Azure DevOps when done. */
+  stakeholderSummary?: string | undefined;
   executionId?: string | undefined;
   /** The claimedAt value from the worker's current claim; rejects late submissions from an old execution. */
   claimAt?: string | undefined;

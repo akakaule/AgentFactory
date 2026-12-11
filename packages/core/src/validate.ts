@@ -81,12 +81,13 @@ export const updateWorkspaceSchema = z
     'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests)',
   );
 export const updateTaskSchema = z
-  .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional(), workspace: workspaceSlug.optional() })
+  .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional(), workspace: workspaceSlug.optional(), stakeholderSummary: clearable.optional() })
   .refine((o) => Object.keys(o).length > 0, 'at least one field required');
 /** A full git object id (SHA-1 or SHA-256), lowercase. */
 export const gitSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'expected a full lowercase git commit SHA');
 export const submitResultSchema = z.object({
   summary: nonEmpty,
+  stakeholderSummary: nonEmpty.optional(),
   executionId: z.string().min(1).optional(),
   claimAt: nonEmpty.optional(),
   // stage deliverables; which are required/forbidden depends on the task's stage,

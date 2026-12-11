@@ -36,6 +36,13 @@
 .af-md hr { border: 0; border-top: 1px solid var(--line-soft); margin: 1em 0; }
 .af-md input[type="checkbox"] { margin: 0 .4em 0 0; vertical-align: middle; }
 .af-result { font-size: 13px; line-height: 1.6; color: var(--ink); background: var(--bg-deep); border: 1px solid var(--line-soft); border-left: 2px solid var(--active); border-radius: 10px; padding: 13px 15px; white-space: pre-wrap; }
+.af-result.af-stakeholder { border-left-color: var(--accent); }
+.af-result.af-stakeholder-empty { border-left-color: var(--line); color: var(--ink-3); font-style: italic; }
+.af-sl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.af-sl-row > .af-sl, .af-dt-col .af-sl-row > .af-sl { margin: 0; border-bottom: 0; padding-bottom: 0; }
+.af-sl-wrap { margin: 20px 0 12px; padding-bottom: 7px; border-bottom: 1px solid var(--line-soft); }
+.af-dt-col > .af-sl-wrap:first-child { margin-top: 0; }
+.af-stakeholder-hint { font-size: 12px; color: var(--ink-3); margin-top: 6px; }
 .af-links { display: flex; flex-direction: column; gap: 6px; }
 .af-link { display: flex; align-items: center; gap: 9px; padding: 9px 11px; background: var(--bg-deep); border: 1px solid var(--line-soft); border-radius: 9px; text-decoration: none; }
 .af-link:hover { border-color: var(--accent); }

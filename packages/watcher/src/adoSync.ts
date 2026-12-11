@@ -131,7 +131,7 @@ export async function syncOutbound(ctx: AdoSyncContext): Promise<void> {
     status: 'done', target: s.closeState, implementationOnly: false,
     allowedFrom: [s.claimState, s.reviewState].filter(Boolean),
     comment: (t) => {
-      const summary = htmlEscape(t.resultSummary ?? '(no result summary)').replace(/\r?\n/g, '<br/>');
+      const summary = htmlEscape(t.stakeholderSummary?.trim() || t.resultSummary?.trim() || '(no result summary)').replace(/\r?\n/g, '<br/>');
       const pr = t.delivery?.prUrl ? `<br/><br/>Pull request: <a href="${htmlEscape(t.delivery.prUrl)}">${htmlEscape(t.delivery.prUrl)}</a>` : '';
       return `AgentFactory task <b>${t.key}</b> completed.<br/><br/>${summary}${pr}`;
     },

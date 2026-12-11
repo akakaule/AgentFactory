@@ -46,6 +46,7 @@ export const updateBody = z.object({
   spec: z.string().min(1).optional(),
   acceptanceCriteria: z.string().min(1).optional(),
   workspace: workspaceSlug.optional(),
+  stakeholderSummary: z.string().nullable().optional(),
 });
 export const commentBody = z.object({ body: z.string().min(1) });
 const FullSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'headSha must be a full commit SHA');

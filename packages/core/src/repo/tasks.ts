@@ -26,7 +26,7 @@ import { evaluateIntakePolicy, intakeOverrideRevision, intakeQueueGate, intakeRe
 
 export interface TaskRow {
   id: number; key: string; title: string; spec: string; acceptance_criteria: string;
-  status: Status; stage: Stage; kind: TaskKind; result_summary: string | null; seq: number; created_at: string; updated_at: string;
+  status: Status; stage: Stage; kind: TaskKind; result_summary: string | null; stakeholder_summary: string | null; seq: number; created_at: string; updated_at: string;
   workspace_id: number; workspace_name: string; workspace_repo_path: string;
   workspace_policy: string | null; workspace_verify_command: string | null;
   claimed_by: string | null; claimed_at: string | null; branch: string | null; plan: string | null;
@@ -51,7 +51,7 @@ const SELECT_TASK =
 export function toTask(r: TaskRow): Task {
   return {
     id: r.id, key: r.key, title: r.title, spec: r.spec, acceptanceCriteria: r.acceptance_criteria,
-    status: r.status, stage: r.stage, kind: r.kind, resultSummary: r.result_summary, seq: r.seq, workspace: r.workspace_name,
+    status: r.status, stage: r.stage, kind: r.kind, resultSummary: r.result_summary, stakeholderSummary: r.stakeholder_summary, seq: r.seq, workspace: r.workspace_name,
     unmetDependencyCount: r.unmet_dependency_count,
     claimedBy: r.claimed_by, claimedAt: r.claimed_at, archivedAt: r.archived_at, aiReview: null, reviewBrief: null, failure: null, failureTriage: null, delivery: null, intake: null,
     createdAt: r.created_at, updatedAt: r.updated_at,
@@ -386,8 +386,12 @@ export function setStage(db: DB, id: number, stage: Stage, ts: string): void {
 export function setPlan(db: DB, id: number, plan: string, ts: string): void {
   db.prepare('UPDATE task SET plan = ?, updated_at = ? WHERE id = ?').run(plan, ts, id);
 }
-export function setResultSummary(db: DB, id: number, summary: string, ts: string): void {
-  db.prepare('UPDATE task SET result_summary = ?, updated_at = ? WHERE id = ?').run(summary, ts, id);
+export function setResultSummary(db: DB, id: number, summary: string, ts: string, stakeholderSummary?: string | null): void {
+  if (stakeholderSummary !== undefined) {
+    db.prepare('UPDATE task SET result_summary = ?, stakeholder_summary = ?, updated_at = ? WHERE id = ?').run(summary, stakeholderSummary, ts, id);
+  } else {
+    db.prepare('UPDATE task SET result_summary = ?, updated_at = ? WHERE id = ?').run(summary, ts, id);
+  }
 }
 export function deleteRowById(db: DB, id: number): void {
   // activity and link rows go with it (ON DELETE CASCADE; foreign_keys=ON per connection)
@@ -398,11 +402,12 @@ export function touch(db: DB, id: number, ts: string): void {
 }
 export function applyEdit(db: DB, id: number, fields: UpdateTaskInput, ts: string, workspaceId?: number): void {
   const sets: string[] = [];
-  // Cast to (string | number)[] — SQLInputValue includes both; spread is valid at runtime.
-  const vals: (string | number)[] = [];
+  // Cast to (string | number | null)[] — SQLInputValue includes all three; spread is valid at runtime.
+  const vals: (string | number | null)[] = [];
   if (fields.title !== undefined) { sets.push('title = ?'); vals.push(fields.title); }
   if (fields.spec !== undefined) { sets.push('spec = ?'); vals.push(fields.spec); }
   if (fields.acceptanceCriteria !== undefined) { sets.push('acceptance_criteria = ?'); vals.push(fields.acceptanceCriteria); }
+  if (fields.stakeholderSummary !== undefined) { sets.push('stakeholder_summary = ?'); vals.push(fields.stakeholderSummary); }
   if (workspaceId !== undefined) { sets.push('workspace_id = ?'); vals.push(workspaceId); }
   sets.push('updated_at = ?'); vals.push(ts);
   vals.push(id);

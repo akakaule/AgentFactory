@@ -1207,4 +1207,78 @@ describe('DetailPanel', () => {
       expect(screen.getByText('Local path')).toBeInTheDocument();
     });
   });
+
+  describe('Azure DevOps stakeholder summary', () => {
+    it('shows stakeholderSummary on AB# in_review tasks and allows editing before approval', async () => {
+      const mocked = await getApiMock();
+      const onChanged = vi.fn();
+      const adoReviewTask: TaskDetail = {
+        ...inReviewTask,
+        key: 'AF-286',
+        title: 'AB#19390: Nyt importfelt - CivilStatusFromDate',
+        stakeholderSummary: 'Importen understøtter nu feltet for civilstandsdato.',
+      };
+      mocked.getTask.mockResolvedValue(adoReviewTask);
+      mocked.updateTask.mockResolvedValue({ ...adoReviewTask, stakeholderSummary: 'Opdateret opsummering.' });
+
+      const user = userEvent.setup();
+      render(<DetailPanel taskKey="AF-286" onClose={vi.fn()} onChanged={onChanged} />);
+
+      expect(await screen.findByText('Azure DevOps summary')).toBeInTheDocument();
+      expect(screen.getByText('Importen understøtter nu feltet for civilstandsdato.')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Edit' }));
+      const box = screen.getByRole('textbox', { name: 'Azure DevOps summary' });
+      await user.clear(box);
+      await user.type(box, 'Opdateret opsummering.');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => {
+        expect(mocked.updateTask).toHaveBeenCalledWith('AF-286', { stakeholderSummary: 'Opdateret opsummering.' });
+        expect(onChanged).toHaveBeenCalled();
+      });
+    });
+
+    it('shows an empty fallback hint with Add button on AB# in_review tasks without stakeholderSummary', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue({
+        ...inReviewTask,
+        key: 'AF-287',
+        title: 'AB#19391: Missing summary story',
+        stakeholderSummary: null,
+      });
+
+      render(<DetailPanel taskKey="AF-287" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+      expect(await screen.findByText('Azure DevOps summary')).toBeInTheDocument();
+      expect(screen.getByText(/will fall back to the technical result summary/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument();
+    });
+
+    it('hides the Azure DevOps summary section on non-ADO tasks without a stakeholderSummary', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue({ ...inReviewTask, stakeholderSummary: null });
+
+      render(<DetailPanel taskKey="AF-11" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+      await screen.findByText('Implementation complete');
+      expect(screen.queryByText('Azure DevOps summary')).not.toBeInTheDocument();
+    });
+
+    it('renders stakeholderSummary read-only once the task is done', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue({
+        ...inReviewTask,
+        key: 'AF-288',
+        title: 'AB#19392: Completed story',
+        status: 'done',
+        stakeholderSummary: 'Færdig og klar til brug.',
+      });
+
+      render(<DetailPanel taskKey="AF-288" onClose={vi.fn()} onChanged={vi.fn()} />);
+
+      expect(await screen.findByText('Færdig og klar til brug.')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+    });
+  });
 });

@@ -10,10 +10,15 @@ import { nowIso } from '../time.js';
 
 export function updateTask(db: DB, key: string, input: UpdateTaskInput, now: () => string = nowIso): Task {
   const fields = parse(updateTaskSchema, input) as UpdateTaskInput;
+  const hasBrief = fields.title !== undefined || fields.spec !== undefined || fields.acceptanceCriteria !== undefined || fields.workspace !== undefined;
+  const hasStakeholder = fields.stakeholderSummary !== undefined;
   return transaction(db, () => {
     const row = findRowByKey(db, key);
     if (!row) throw new NotFoundError(`task not found: ${key}`);
-    if (!isBriefEditable(row.status)) throw new InvalidTransitionError(`only backlog or queued tasks are editable (got ${row.status})`);
+    if (hasBrief && !isBriefEditable(row.status))
+      throw new InvalidTransitionError(`only backlog or queued tasks are editable (got ${row.status})`);
+    if (hasStakeholder && row.status !== 'in_review' && row.status !== 'delivering')
+      throw new InvalidTransitionError(`stakeholder summary is only editable while in review or delivering (got ${row.status})`);
     const workspaceId = fields.workspace === undefined
       ? undefined
       : requireWorkspaceByName(db, fields.workspace).id;

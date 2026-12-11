@@ -588,3 +588,9 @@ ALTER TABLE api_token ADD COLUMN delegate INTEGER NOT NULL DEFAULT 0 CHECK (dele
 export const MIGRATION_40_ACTIVITY_SQL = `
 ALTER TABLE activity ADD COLUMN actor_delegate TEXT;
 `;
+
+// Migration #41 — non-technical stakeholder summary submitted alongside implementation results
+// for Azure DevOps work-item write-back (and editable before approval/closing). Guarded in migrate.ts.
+export const MIGRATION_41_SQL = `
+ALTER TABLE task ADD COLUMN stakeholder_summary TEXT;
+`;

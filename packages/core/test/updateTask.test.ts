@@ -129,4 +129,31 @@ describe('updateTask', () => {
 
     expect(countAfter).toBe(countBefore);
   });
+
+  it('edits and clears stakeholderSummary while in_review or delivering, leaving brief fields locked', () => {
+    const db = makeTestDb();
+    const original = createTask(db, { title: 'AB#42: Story', spec: 'S', acceptanceCriteria: 'A' });
+    db.prepare("UPDATE task SET status = 'in_review' WHERE id = ?").run(original.id);
+
+    const updated = updateTask(db, original.key, { stakeholderSummary: '  Plain language update.  ' }, fixedNow);
+    expect(updated.stakeholderSummary).toBe('Plain language update.');
+    expect(updated.updatedAt).toBe(FIXED_NOW);
+
+    expect(() => updateTask(db, original.key, { title: 'Changed', stakeholderSummary: 'Plain' })).toThrow(InvalidTransitionError);
+
+    db.prepare("UPDATE task SET status = 'delivering' WHERE id = ?").run(original.id);
+    const cleared = updateTask(db, original.key, { stakeholderSummary: '   ' });
+    expect(cleared.stakeholderSummary).toBeNull();
+  });
+
+  it.each(['backlog', 'queued', 'in_progress', 'done', 'blocked', 'cancelled'] as const)(
+    'rejects editing stakeholderSummary in status=%s',
+    (status) => {
+      const db = makeTestDb();
+      const original = createTask(db, { title: 'AB#42: Story', spec: 'S', acceptanceCriteria: 'A' });
+      db.prepare('UPDATE task SET status = ? WHERE id = ?').run(status, original.id);
+
+      expect(() => updateTask(db, original.key, { stakeholderSummary: 'Plain update' })).toThrow(InvalidTransitionError);
+    },
+  );
 });

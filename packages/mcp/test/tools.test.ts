@@ -164,7 +164,7 @@ describe('claim protocol payload', () => {
     expect(payload.branchCreated).toBeUndefined();
 
     expect(payload.protocol).toBeTruthy();
-    expect(payload.protocol.version).toBe(11);
+    expect(payload.protocol.version).toBe(12);
     expect(payload.protocol.stage).toBe('implementation');
     expect(payload.protocol.branch).toBe(branch);
     expect(payload.protocol.worktree).toMatch(new RegExp(`[\\\\/]\\.worktrees[\\\\/]${t.key}$`));
@@ -1115,5 +1115,41 @@ describe('restart_task', () => {
     if (caught !== undefined) expect(caught).toBeTruthy();
     else expect(res.isError).toBe(true);
     expect(core.getTask(key).failure).toMatchObject({ skipListed: true });
+  });
+});
+
+describe('ADO stakeholderSummary flow over MCP', () => {
+  it('asks for stakeholderSummary on AB# implementation tasks and forwards it via submit_result', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('AB#19390: Nyt importfelt - CivilStatusFromDate'));
+    core.updateStatus(t.key, 'queued', 'human');
+
+    const claimed = await client.callTool({ name: 'get_next_task', arguments: {} });
+    expect(claimed.isError).toBeFalsy();
+    const claimPayload = JSON.parse(textOf(claimed));
+    expect(claimPayload.protocol.finish.join('\n')).toContain('stakeholderSummary');
+
+    const submitted = await client.callTool({
+      name: 'submit_result',
+      arguments: {
+        key: t.key,
+        summary: 'Added CivilStatusFromDate column, parser, and aspect.',
+        stakeholderSummary: 'Importen understøtter nu feltet for civilstandsdato for medlemmer.',
+      },
+    });
+    expect(submitted.isError).toBeFalsy();
+    const detail = core.getTask(t.key);
+    expect(detail.resultSummary).toBe('Added CivilStatusFromDate column, parser, and aspect.');
+    expect(detail.stakeholderSummary).toBe('Importen understøtter nu feltet for civilstandsdato for medlemmer.');
+  });
+
+  it('omits stakeholderSummary instructions for non-ADO tasks', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Regular internal task'));
+    core.updateStatus(t.key, 'queued', 'human');
+
+    const claimed = await client.callTool({ name: 'get_next_task', arguments: {} });
+    const claimPayload = JSON.parse(textOf(claimed));
+    expect(claimPayload.protocol.finish.join('\n')).not.toContain('stakeholderSummary');
   });
 });
