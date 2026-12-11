@@ -58,7 +58,7 @@ describe('adoSyncSettingsSchema', () => {
     expect(adoSyncSettingsSchema.parse({})).toEqual({
       enabled: false, workItemTypes: ['User Story'], states: ['New'], areaPath: '', iterationPath: '', requiredTag: '', orderBy: '',
       assignTo: '', claimState: 'Active', reviewState: 'Resolved', closeState: 'Closed', markerTag: 'agentfactory',
-      stage: 'description', autoQueue: true, maxDescriptionChars: 8000, maxImportsPerTick: 10,
+      stage: 'description', autoQueue: true, maxDescriptionChars: 8000, maxImportsPerTick: 10, acceptanceTest: false,
     });
   });
 
@@ -80,6 +80,13 @@ describe('adoSyncSettingsSchema', () => {
 
   it('allows reviewState to be blank (reflection off)', () => {
     expect(adoSyncSettingsSchema.parse({ reviewState: '' }).reviewState).toBe('');
+  });
+
+  it('acceptanceTest needs a reviewState: it is the state a merged task is written to', () => {
+    expect(adoSyncSettingsSchema.parse({ acceptanceTest: true }).acceptanceTest).toBe(true);
+    const blank = adoSyncSettingsSchema.safeParse({ acceptanceTest: true, reviewState: ' ' });
+    expect(blank.success).toBe(false);
+    expect(blank.error?.issues[0]?.path).toEqual(['reviewState']);
   });
 });
 

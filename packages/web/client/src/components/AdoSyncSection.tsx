@@ -5,7 +5,7 @@ import type { AdoSyncSettings, Workspace } from '../types.js';
 export const ADO_SYNC_DEFAULTS: AdoSyncSettings = {
   enabled: false, workItemTypes: ['User Story'], states: ['New'], areaPath: '', iterationPath: '', requiredTag: '', orderBy: '',
   assignTo: '', claimState: 'Active', reviewState: 'Resolved', closeState: 'Closed', markerTag: 'agentfactory',
-  stage: 'description', autoQueue: true, maxDescriptionChars: 8000, maxImportsPerTick: 10,
+  stage: 'description', autoQueue: true, maxDescriptionChars: 8000, maxImportsPerTick: 10, acceptanceTest: false,
 };
 
 /** The editable form of the settings: lists as comma-separated text, numbers as text. */
@@ -32,7 +32,7 @@ export function fromDraft(d: AdoSyncDraft): AdoSyncSettings {
   };
 }
 
-type TextKey = Exclude<keyof AdoSyncDraft, 'enabled' | 'autoQueue' | 'stage'>;
+type TextKey = Exclude<keyof AdoSyncDraft, 'enabled' | 'autoQueue' | 'stage' | 'acceptanceTest'>;
 
 const labelStyle = { fontSize: '12px', color: 'var(--ink-3)' } as const;
 const inputStyle = { padding: '6px 10px', minWidth: 0 } as const;
@@ -92,11 +92,19 @@ export function AdoSyncSection({ workspace, draft, onChange }: { workspace: Work
           </label>
         </div>
         <div style={labelStyle}>Write back to Azure DevOps</div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+          <input type="checkbox" checked={draft.acceptanceTest} onChange={(e) => set('acceptanceTest', e.target.checked)} />
+          A tester accepts the work after deployment
+        </label>
         <div style={grid}>
           {text('claimState', 'On claim', 'Active')}
-          {text('reviewState', 'In review', 'blank = off')}
-          {text('closeState', 'Done (PR merged)', 'Closed')}
+          {draft.acceptanceTest
+            ? text('reviewState', 'Merged, pipeline started', 'Resolved')
+            : <>{text('reviewState', 'In review', 'blank = off')}{text('closeState', 'Done (PR merged)', 'Closed')}</>}
         </div>
+        {draft.acceptanceTest && (
+          <div style={labelStyle}>Nothing is written during review, and the item is never closed from here: the tester closes it.</div>
+        )}
         <details>
           <summary style={{ ...labelStyle, cursor: 'pointer' }}>Advanced</summary>
           <div style={{ ...grid, marginTop: '6px' }}>

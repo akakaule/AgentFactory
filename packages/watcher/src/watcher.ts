@@ -249,7 +249,7 @@ export class Watcher {
       }
       let syncedDone = this.adoSyncedDone.get(workspace);
       if (!syncedDone) { syncedDone = new Map(); this.adoSyncedDone.set(workspace, syncedDone); }
-      const ctx = { core, api, workspace, project, settings, assignee, syncedDone, log: (m: string) => this.deps.console.log(`[watcher] ${workspace}: ${m}`) };
+      const ctx = { core, api, workspace, project, settings, assignee, syncedDone, postMergeChecks: this.config.postMergeChecks, now, log: (m: string) => this.deps.console.log(`[watcher] ${workspace}: ${m}`) };
       await syncInbound(ctx);
       await syncOutbound(ctx);
       this.backoffLevel.delete(key);
