@@ -171,6 +171,14 @@ On every poll, the **watcher** does the following for each enabled workspace:
 
   Items moved by hand are left alone.
 
+Where a human tester accepts the work in the deployed environment, tick **A tester accepts the work after deployment** (`acceptanceTest`). The write-back then changes:
+
+- Nothing is written while the implementation is in review. The item stays in the *On claim* state.
+- Once the task is done, the item goes to the *Merged, pipeline started* state (the `reviewState` setting, default `Resolved`), with the result summary and the PR link.
+- The item is never set to *Done*. The tester closes it.
+
+With `postMergeChecks: true` in `watcher.config.json`, a merged task waits until a pipeline shows on its merge commit, or for an hour if none ever does. Without it, the item is written as soon as the watcher sees the merge.
+
 The workspace PAT (or `AZDO_PAT_<WORKSPACE>` / `AZDO_PAT`) needs **Work Items (Read & write)** in addition to Code (Read & write). `syncWorkItems: false` in `watcher.config.json` turns the import off everywhere.
 
 Moving a repo off ado-bridge: stop its `Run-AdoBridgeLoop`, then copy its `ado-bridge.config.json` into the workspace settings. Tasks the bridge already imported carry the same `AB#` prefix and tags, so nothing is imported twice.

@@ -30,7 +30,8 @@ export const adoSyncSettingsSchema = z
     /** Identity claimed items are assigned to; blank = the PAT's owner. */
     assignTo: text.default(''),
     claimState: required('claimState').default('Active'),
-    /** Reflected when the implementation is submitted for review; blank turns the reflection off. */
+    /** Reflected when the implementation is submitted for review; blank turns the reflection off.
+     *  With `acceptanceTest` it is the state a done task is written to instead. */
     reviewState: text.default('Resolved'),
     /** Set once the task is done (in the default flow: its PR merged). */
     closeState: required('closeState').default('Closed'),
@@ -42,8 +43,15 @@ export const adoSyncSettingsSchema = z
     autoQueue: z.boolean().default(true),
     maxDescriptionChars: z.number().int().min(200).max(100_000).default(8000),
     maxImportsPerTick: z.number().int().min(1).max(100).default(10),
+    /**
+     * A human tester accepts the work in the deployed environment and closes the item. Nothing is
+     * written at review; a done task (PR merged, pipeline started) sets `reviewState`; `closeState`
+     * is never written.
+     */
+    acceptanceTest: z.boolean().default(false),
   })
   .strict()
+  .refine((s) => !s.acceptanceTest || s.reviewState !== '', { message: 'reviewState is required with acceptanceTest', path: ['reviewState'] })
   // WIQL CONTAINS is substring-based and the recovery clause excludes markerTag, so the two tags
   // must differ or a crashed import could never be recovered.
   .refine((s) => !s.requiredTag || s.requiredTag !== s.markerTag, { message: 'requiredTag must differ from markerTag', path: ['requiredTag'] });

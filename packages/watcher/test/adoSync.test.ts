@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import type { Core } from '@agentfactory/core';
+import { POST_MERGE_CHECK_PUBLICATION_MS, expectedRevisionOf, type Core } from '@agentfactory/core';
 import { Watcher } from '../src/watcher.js';
+import { syncOutbound, type AdoSyncContext } from '../src/adoSync.js';
+import { makeAzdoWorkItems } from '../src/providers/azdoWorkItems.js';
 import type { FetchJson, FetchResponse } from '../src/types.js';
 import { ADO_ORIGIN, GH_ORIGIN, makeConfig, makeCore, makeDeps } from './helpers.js';
 
@@ -273,6 +275,93 @@ describe('watcher — Azure DevOps write-back (outbound)', () => {
     await w.tick();
     expect(ado.calls.filter((c) => c.url.includes('/workitemsbatch'))).toHaveLength(2);
     expect(ado.store.get(21)!.fields['System.State']).toBe('Closed');
+  });
+
+  describe('acceptanceTest: a tester closes the item', () => {
+    const PR = 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7';
+    /** Approved, then its PR seen merged with the given merge-commit checks ⇒ done. */
+    function merged(core: Core, id: number, checksState: 'none' | 'pending'): string {
+      const key = imported(core, id);
+      toReview(core, key);
+      core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+      core.recordDeliveryCheck(key, { prUrl: PR, prId: '7', prState: 'merged', checksState, checksTarget: 'merge_commit' });
+      expect(core.getTask(key).status).toBe('done');
+      return key;
+    }
+    const outbound = (core: Core, ado: ReturnType<typeof fakeAdo>, over: Partial<AdoSyncContext> = {}) => syncOutbound({
+      core, api: makeAzdoWorkItems({ fetchJson: ado.fetchJson, pat: 'pat', apiVersion: '7.1' }), workspace: 'default',
+      project: { organization: 'acme', project: 'Widgets' }, settings: core.listWorkspaces()[0]!.adoSync!, assignee: ME,
+      log: () => {}, postMergeChecks: true, now: () => Date.now(), ...over,
+    });
+    const stateOf = (ado: ReturnType<typeof fakeAdo>, id: number) => ado.store.get(id)!.fields['System.State'];
+
+    it('writes nothing at review, reviewState once the task is done, and never closeState', async () => {
+      const core = enabledCore({ acceptanceTest: true });
+      const reviewKey = imported(core, 10);
+      toReview(core, reviewKey);
+      const doneKey = imported(core, 11);
+      toReview(core, doneKey);
+      core.updateStatus(doneKey, 'done', 'human', null, undefined, undefined, { submissionId: core.getTask(doneKey).submission!.id });
+      const ado = fakeAdo([story(10, { 'System.State': 'Active' }), story(11, { 'System.State': 'Active' })], { wiqlIds: [] });
+      const w = new Watcher(makeConfig(), adoDeps(core, ado.fetchJson));
+      await w.tick();
+
+      expect(stateOf(ado, 10)).toBe('Active');
+      expect(stateOf(ado, 11)).toBe('Resolved');
+      const history = String(ado.store.get(11)!.fields['System.History']);
+      expect(history).toContain(`<b>${doneKey}</b> is ready for acceptance test`);
+      expect(history).toContain('Shipped &lt;the&gt; export<br/>with tests');
+
+      await w.tick();
+      expect(ado.patches()).toHaveLength(1);
+      expect(stateOf(ado, 11)).toBe('Resolved');
+    });
+
+    it('holds a merged task until a pipeline shows on the merge commit', async () => {
+      const core = enabledCore({ acceptanceTest: true });
+      const key = merged(core, 30, 'none');
+      const ado = fakeAdo([story(30, { 'System.State': 'Active' })]);
+      await outbound(core, ado);
+      expect(ado.calls).toHaveLength(0);
+
+      core.recordDeliveryCheck(key, { prUrl: PR, prId: '7', prState: 'merged', checksState: 'pending', checksTarget: 'merge_commit',
+        checks: [{ name: 'CI', state: 'pending', url: null }] });
+      await outbound(core, ado);
+      expect(stateOf(ado, 30)).toBe('Resolved');
+      expect(String(ado.store.get(30)!.fields['System.History'])).toContain(PR);
+    });
+
+    it('a pipeline already running at the merge is not held', async () => {
+      const core = enabledCore({ acceptanceTest: true });
+      merged(core, 31, 'pending');
+      const ado = fakeAdo([story(31, { 'System.State': 'Active' })]);
+      await outbound(core, ado);
+      expect(stateOf(ado, 31)).toBe('Resolved');
+    });
+
+    it('stops waiting once the publication window has passed without a pipeline', async () => {
+      const core = enabledCore({ acceptanceTest: true });
+      merged(core, 32, 'none');
+      const ado = fakeAdo([story(32, { 'System.State': 'Active' })]);
+      await outbound(core, ado, { now: () => Date.now() + POST_MERGE_CHECK_PUBLICATION_MS + 1000 });
+      expect(stateOf(ado, 32)).toBe('Resolved');
+    });
+
+    it('does not wait when the watcher reads no merge-commit checks', async () => {
+      const core = enabledCore({ acceptanceTest: true });
+      merged(core, 33, 'none');
+      const ado = fakeAdo([story(33, { 'System.State': 'Active' })]);
+      await outbound(core, ado, { postMergeChecks: false });
+      expect(stateOf(ado, 33)).toBe('Resolved');
+    });
+
+    it('without acceptanceTest a merged task is closed straight away', async () => {
+      const core = enabledCore();
+      merged(core, 34, 'none');
+      const ado = fakeAdo([story(34, { 'System.State': 'Resolved' })]);
+      await outbound(core, ado);
+      expect(stateOf(ado, 34)).toBe('Closed');
+    });
   });
 });
 

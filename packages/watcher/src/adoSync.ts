@@ -1,4 +1,4 @@
-import { adoIdFromTitle, buildInboundWiql, htmlToText, type AdoSyncSettings, type Status, type Task } from '@agentfactory/core';
+import { adoIdFromTitle, awaitingPostMergeChecks, buildInboundWiql, htmlToText, type AdoSyncSettings, type Status, type Task } from '@agentfactory/core';
 import type { WatcherCore } from './types.js';
 import type { AdoProject, AdoWorkItem, AzdoWorkItemsApi, JsonPatchOp } from './providers/azdoWorkItems.js';
 import { ProviderHttpError } from './providers/types.js';
@@ -13,6 +13,8 @@ import { ProviderHttpError } from './providers/types.js';
  *    (core importTask: idempotent, queued), then tag the item `<markerTag>` + `AF:<key>`;
  *  - outbound: implementation in review → `reviewState`; done → `closeState` with the result
  *    summary — only for items still in a state this sync set, so hand-moved items are left alone.
+ *    With `acceptanceTest` a tester closes the item instead: review writes nothing, and done →
+ *    `reviewState` once a pipeline has started on the merge commit.
  *
  * Per-item failures are logged and retried next tick; a rate limit or an auth failure is thrown,
  * so the watcher pauses / backs off the whole workspace.
@@ -29,6 +31,9 @@ export interface AdoSyncContext {
   /** Per-workspace cache of already-settled closed tasks (`task.key -> "${updatedAt}\0${closeState}"`)
    *  so syncOutbound does not re-query every historical done task on every tick. */
   syncedDone?: Map<string, string> | undefined;
+  /** Whether the watcher reads a merged PR's merge-commit checks (its `postMergeChecks`). */
+  postMergeChecks: boolean;
+  now: () => number;
 }
 
 const AUTH_STATUSES = new Set([203, 401, 403]);
@@ -125,19 +130,39 @@ export async function syncInbound(ctx: AdoSyncContext): Promise<void> {
 
 interface OutboundRule { status: Status; target: string; allowedFrom: string[]; implementationOnly: boolean; comment: (t: Task) => string }
 
+/** A done task's summary (the stakeholder one when the worker wrote it) and its PR, as history HTML. */
+function resultHtml(t: Task): string {
+  const summary = htmlEscape(t.stakeholderSummary?.trim() || t.resultSummary?.trim() || '(no result summary)').replace(/\r?\n/g, '<br/>');
+  const pr = t.delivery?.prUrl ? `<br/><br/>Pull request: <a href="${htmlEscape(t.delivery.prUrl)}">${htmlEscape(t.delivery.prUrl)}</a>` : '';
+  return `${summary}${pr}`;
+}
+
+/**
+ * A merged PR is not deployed until its pipeline has started. Only a watcher that reads merge-commit
+ * checks can tell, so without that nothing waits; with it, a task waits until a check shows on the
+ * merge commit, or until none can be expected any more (a merge that triggers no pipeline).
+ */
+function awaitingPipeline(t: Task, ctx: AdoSyncContext): boolean {
+  const d = t.delivery;
+  if (!ctx.postMergeChecks || !d || d.prState !== 'merged') return false;
+  const started = (d.checksState !== 'none' && d.checksState !== 'unknown') || (d.checks?.length ?? 0) > 0;
+  return !started && awaitingPostMergeChecks(d, ctx.now());
+}
+
 export async function syncOutbound(ctx: AdoSyncContext): Promise<void> {
   const { api, project, settings: s, workspace, log } = ctx;
-  const rules: OutboundRule[] = [{
-    status: 'done', target: s.closeState, implementationOnly: false,
-    allowedFrom: [s.claimState, s.reviewState].filter(Boolean),
-    comment: (t) => {
-      const summary = htmlEscape(t.stakeholderSummary?.trim() || t.resultSummary?.trim() || '(no result summary)').replace(/\r?\n/g, '<br/>');
-      const pr = t.delivery?.prUrl ? `<br/><br/>Pull request: <a href="${htmlEscape(t.delivery.prUrl)}">${htmlEscape(t.delivery.prUrl)}</a>` : '';
-      return `AgentFactory task <b>${t.key}</b> completed.<br/><br/>${summary}${pr}`;
-    },
-  }];
+  const rules: OutboundRule[] = s.acceptanceTest
+    ? [{
+      status: 'done', target: s.reviewState, implementationOnly: false, allowedFrom: [s.claimState],
+      comment: (t) => `AgentFactory task <b>${t.key}</b> is ready for acceptance test.<br/><br/>${resultHtml(t)}`,
+    }]
+    : [{
+      status: 'done', target: s.closeState, implementationOnly: false,
+      allowedFrom: [s.claimState, s.reviewState].filter(Boolean),
+      comment: (t) => `AgentFactory task <b>${t.key}</b> completed.<br/><br/>${resultHtml(t)}`,
+    }];
   // a task is in_review once per stage; only the implementation review means "code submitted"
-  if (s.reviewState) {
+  if (s.reviewState && !s.acceptanceTest) {
     rules.push({
       status: 'in_review', target: s.reviewState, implementationOnly: true, allowedFrom: [s.claimState],
       comment: (t) => `AgentFactory task <b>${t.key}</b> submitted for review.`,
@@ -151,6 +176,7 @@ export async function syncOutbound(ctx: AdoSyncContext): Promise<void> {
     for (const t of await ctx.core.listTasks({ workspace, status: rule.status })) {
       if (rule.implementationOnly && t.stage !== 'implementation') continue;
       if (rule.status === 'done' && ctx.syncedDone?.get(t.key) === doneSig(t, rule.target)) continue;
+      if (rule.status === 'done' && s.acceptanceTest && awaitingPipeline(t, ctx)) continue; // looked at again next poll
       const id = adoIdFromTitle(t.title);
       if (id !== null) byId.set(id, t);
     }

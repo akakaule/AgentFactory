@@ -152,12 +152,30 @@ describe('WorkspacesModal — Azure DevOps work-item import', () => {
     }));
   });
 
+  it('acceptance test: one state for a merged task, and the Done state is not offered', async () => {
+    const user = userEvent.setup();
+    render(<WorkspacesModal workspaces={[ws({ remote: ado })]} onCreated={noop} onClose={noop} />);
+    await user.click(screen.getByLabelText('Import work items from Azure DevOps'));
+    expect(screen.getByLabelText('In review')).toBeTruthy();
+    expect(screen.getByLabelText('Done (PR merged)')).toBeTruthy();
+
+    await user.click(screen.getByLabelText('A tester accepts the work after deployment'));
+    expect(screen.queryByLabelText('In review')).toBeNull();
+    expect(screen.queryByLabelText('Done (PR merged)')).toBeNull();
+    expect((screen.getByLabelText('Merged, pipeline started') as HTMLInputElement).value).toBe('Resolved');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(api.updateWorkspace).toHaveBeenCalledWith('repo-a', expect.objectContaining({
+      adoSync: expect.objectContaining({ enabled: true, acceptanceTest: true, reviewState: 'Resolved', closeState: 'Closed' }),
+    }));
+  });
+
   it('leaves adoSync out of the save when the section was not touched, and shows the saved query', async () => {
     const user = userEvent.setup();
     const saved = {
       enabled: true, workItemTypes: ['User Story'], states: ['New'], areaPath: '', iterationPath: '', requiredTag: '', orderBy: '',
       assignTo: '', claimState: 'Active', reviewState: 'Resolved', closeState: 'Closed', markerTag: 'agentfactory',
-      stage: 'description' as const, autoQueue: true, maxDescriptionChars: 8000, maxImportsPerTick: 10,
+      stage: 'description' as const, autoQueue: true, maxDescriptionChars: 8000, maxImportsPerTick: 10, acceptanceTest: false,
     };
     render(<WorkspacesModal workspaces={[ws({ remote: ado, adoSync: saved, adoSyncWiql: 'SELECT [System.Id] FROM WorkItems WHERE x' })]} onCreated={noop} onClose={noop} />);
     expect(screen.getByText('SELECT [System.Id] FROM WorkItems WHERE x')).toBeTruthy();
