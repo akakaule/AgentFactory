@@ -47,10 +47,11 @@ export function ActivityItem({ entry }: { entry: Activity }) {
   );
 }
 
+/** Renders `entries` (oldest first, as the API returns them) newest first. */
 export function ActivityList({ entries, emptyMessage }: { entries: readonly Activity[]; emptyMessage?: string | undefined }) {
   return (
     <div className="af-tl">
-      {entries.map((entry) => <ActivityItem key={entry.id} entry={entry} />)}
+      {[...entries].reverse().map((entry) => <ActivityItem key={entry.id} entry={entry} />)}
       {entries.length === 0 && emptyMessage && (
         <div style={{ color: 'var(--ink-3)', fontSize: 13 }}>{emptyMessage}</div>
       )}

@@ -556,7 +556,8 @@ describe('DetailPanel', () => {
     const { container } = render(<DetailPanel taskKey="AF-18" onClose={vi.fn()} onChanged={vi.fn()} />);
     await screen.findByText('from Alvin');
     const who = [...container.querySelectorAll('.af-tl-line .who')].map((el) => el.textContent);
-    expect(who).toEqual(['Alvin (via Claude Code)', 'Alvin']);
+    // newest first
+    expect(who).toEqual(['Alvin', 'Alvin (via Claude Code)']);
   });
 
   // AF-181: outside review the drawer renders the same next-action line in the status's own
