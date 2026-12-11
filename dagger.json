@@ -4,5 +4,12 @@
   "sdk": {
     "source": "typescript"
   },
+  "dependencies": [
+    {
+      "name": "security",
+      "source": "github.com/context-and-oss/cicd/src/security@v6.5.0",
+      "pin": "80f3c5b9ed518fa0302df367d251dd7a2e31928a"
+    }
+  ],
   "source": ".dagger"
 }

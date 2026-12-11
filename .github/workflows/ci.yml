@@ -21,7 +21,7 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository
         env:
           EXPECTED_ISSUER: ${{ vars.AF_ATTESTATION_ISSUER }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             try {
@@ -105,7 +105,9 @@ jobs:
 
       - name: Checkout repository
         if: steps.attest.outputs.verified != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Run full Dagger CI
         if: steps.attest.outputs.verified != 'true'
@@ -115,3 +117,46 @@ jobs:
           verb: call
           args: ci
           dagger-flags: "--progress=plain"
+
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Dagger
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: "0.21.11"
+
+      - name: Run security scan
+        env:
+          SCAN_SHA: ${{ github.sha }}
+          SCAN_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          dagger --progress=plain call security \
+            --commit-sha "$SCAN_SHA" --branch "$SCAN_BRANCH" \
+            export --path security-evidence.json
+
+      - name: Upload security evidence
+        if: ${{ !cancelled() && hashFiles('security-evidence.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: security-evidence
+          path: security-evidence.json
+
+      # The export succeeds whatever the scan found, so the verdict has to be read from the evidence.
+      - name: Enforce security verdict
+        run: |
+          {
+            echo "### Security scan"
+            echo ""
+            jq -r '"- **Verdict:** passed=\(.passed), outcome=\(.outcome), fail-on=\(.failOnSeverity)"' security-evidence.json
+            jq -r '"- **Findings by severity:** \(.findingsBySeverity // {} | tojson)"' security-evidence.json
+            jq -r '.sources[]? | "- \(.tool) (\(.concern)): passed=\(.passed), outcome=\(.outcome), findings=\(.findingsCount), errors=\(.errorsCount)"' security-evidence.json
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e '.passed == true' security-evidence.json > /dev/null

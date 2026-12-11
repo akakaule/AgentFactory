@@ -1,6 +1,8 @@
-import { dag, Container, Directory, argument, check, func, object } from "@dagger.io/dagger"
+import { dag, Container, Directory, File, argument, check, func, object } from "@dagger.io/dagger"
 
 const NODE_IMAGE = "node:26-bookworm-slim"
+
+const REPO_URL = "https://github.com/akakaule/AgentFactory"
 
 const SOURCE_IGNORE = [
   ".git",
@@ -98,6 +100,35 @@ export class Agentfactory {
   }
 
   /**
+   * Security scan of the filtered repo source: SAST (Opengrep), GitHub Actions audit (zizmor),
+   * secrets (Gitleaks) and dependency vulnerabilities (Trivy). Returns the JSON evidence envelope.
+   *
+   * A failing scan is still a successful call: the verdict is the envelope's `passed` field, so a
+   * caller that exports the file must check `passed == true` itself (`checkSecurity` does).
+   */
+  @func()
+  security(
+    @argument({ defaultPath: "/", ignore: SOURCE_IGNORE })
+    source: Directory,
+    /** Minimum severity that fails the scan: CRITICAL, HIGH, MEDIUM, LOW or NONE. */
+    failOn: string = "HIGH",
+    /** Commit the scanned tree was taken from, recorded in the evidence. */
+    commitSha: string = "unknown",
+    /** Branch the scanned tree was taken from, recorded in the evidence. */
+    branch: string = "unknown",
+    /** Repository URL recorded in the evidence. */
+    repoUrl: string = REPO_URL,
+  ): File {
+    return dag.security().scanSource(source, {
+      sastRulesets: "p/security-audit",
+      failOn,
+      commitSha,
+      branch,
+      repoUrl,
+    })
+  }
+
+  /**
    * Dagger check entrypoint (`dagger check`) running the full CI pipeline.
    */
   @func()
@@ -107,5 +138,32 @@ export class Agentfactory {
     source: Directory,
   ): Promise<void> {
     await this.test(source)
+  }
+
+  /**
+   * Dagger check entrypoint (`dagger check`) that fails unless the security scan passes.
+   */
+  @func()
+  @check()
+  async checkSecurity(
+    @argument({ defaultPath: "/", ignore: SOURCE_IGNORE })
+    source: Directory,
+  ): Promise<void> {
+    const evidence = JSON.parse(await this.security(source).contents()) as {
+      passed?: boolean
+      outcome?: string
+      failOnSeverity?: string
+      findingsBySeverity?: Record<string, number>
+      sources?: { tool?: string; concern?: string; passed?: boolean; outcome?: string }[]
+    }
+    if (evidence.passed === true) return
+
+    const failed = (evidence.sources ?? [])
+      .filter((s) => s.passed !== true)
+      .map((s) => `${s.tool}/${s.concern}: ${s.outcome}`)
+    throw new Error(
+      `security scan did not pass (outcome ${evidence.outcome}, fail-on ${evidence.failOnSeverity}, ` +
+        `findings ${JSON.stringify(evidence.findingsBySeverity ?? {})}, failed: ${failed.join(", ") || "unknown"})`,
+    )
   }
 }
