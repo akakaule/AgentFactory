@@ -3,335 +3,214 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentFactory — System overview: Azure DevOps · ado-bridge · agents</title>
+<title>AgentFactory — Architecture</title>
+<meta name="description" content="How AgentFactory is built: one board process with a SQLite file, four supervisors, disposable agent sessions, and the rules that connect them.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
 <style>
-  :root {
-    --bg:#0F172A; --bg-deep:#0B1222; --panel:#18233A; --card:#1E293B; --line:#2C3A55; --line-soft:#1E2940;
-    --ink:#E8EDF6; --ink-2:#97A5BE; --ink-3:#64748B;
-    --accent:#3B82F6; --accent-2:#60A5FA; --active:#F59E0B; --active-2:#FBBF24; --green:#4ADE80;
-    --review:#A78BFA; --blocked:#F87171;
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 "IBM Plex Sans",sans-serif; }
-  header.page { padding:26px 30px 6px; max-width:1560px; margin:0 auto; }
-  header.page h1 { font-family:"Space Grotesk",sans-serif; font-size:22px; margin:0; }
-  header.page h1 span { color:var(--ink-3); font-weight:500; }
-  header.page p { color:var(--ink-2); max-width:980px; margin:8px 0 0; }
-  main { max-width:1560px; margin:0 auto; padding:10px 30px 60px; }
-  svg { width:100%; height:auto; display:block; }
-  svg text { font-family:"IBM Plex Sans",sans-serif; }
-  .grotesk { font-family:"Space Grotesk",sans-serif !important; }
-  .mono { font-family:"IBM Plex Mono",monospace !important; }
-
-  .legend { display:grid; grid-template-columns:1fr 1fr; gap:22px; margin-top:26px; }
-  .steps { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px; padding:18px 22px; }
-  .steps h2, .loops h2 { font-family:"Space Grotesk",sans-serif; font-size:14px; margin:0 0 12px; letter-spacing:.04em; text-transform:uppercase; color:var(--ink-2); }
-  .steps ol { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:9px; }
-  .steps li { display:flex; gap:11px; font-size:13px; color:var(--ink-2); line-height:1.5; }
-  .steps li b { color:var(--ink); font-weight:600; }
-  .steps li .mono { color:var(--accent-2); font-size:12px; }
-  .n { flex:none; width:22px; height:22px; border-radius:99px; display:grid; place-items:center; font-family:"IBM Plex Mono",monospace; font-size:11.5px; font-weight:600; margin-top:1px; }
-  .n.b { background:color-mix(in srgb,var(--accent) 22%,transparent); color:var(--accent-2); }
-  .n.a { background:color-mix(in srgb,var(--active) 22%,transparent); color:var(--active-2); }
-  .n.g { background:color-mix(in srgb,var(--green) 20%,transparent); color:var(--green); }
-  .n.r { background:color-mix(in srgb,var(--review) 22%,transparent); color:var(--review); }
-  .loops { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px; padding:18px 22px; }
-  .loops .lp { display:flex; gap:11px; margin-bottom:12px; font-size:13px; color:var(--ink-2); line-height:1.5; }
-  .loops .lp i { flex:none; font-style:normal; font-size:15px; margin-top:-1px; }
-  .loops .lp b { color:var(--ink); }
-  .loops .mono { color:var(--accent-2); font-size:12px; }
-  .keyline { margin-top:14px; padding-top:12px; border-top:1px solid var(--line-soft); display:flex; flex-wrap:wrap; gap:16px; font-size:12px; color:var(--ink-2); }
-  .keyline span { display:inline-flex; align-items:center; gap:7px; }
-  .keyline i { width:22px; height:3px; border-radius:2px; display:inline-block; }
-  footer { text-align:center; font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--ink-3); padding:0 0 30px; }
-  @media (max-width:1000px){ .legend { grid-template-columns:1fr; } }
+  .pk td:first-child { white-space:nowrap; }
+  .pk td:nth-child(2) { white-space:nowrap; }
+  .pill { display:inline-block; font-family:var(--mono); font-size:10.5px; border-radius:999px; padding:1px 8px; white-space:nowrap;
+          color:var(--c); background:color-mix(in srgb,var(--c) 14%,transparent); }
+  .order { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:4px 0 14px; font-family:var(--mono); font-size:12px; color:var(--ink-2); }
+  .order span { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:5px 11px; color:var(--ink); }
+  .order i { font-style:normal; color:var(--ink-3); }
 </style>
 </head>
 <body>
+<div class="wrap">
+
+<nav class="top" aria-label="Site">
+  <a class="brand" href="index.html">AgentFactory</a>
+  <a href="index.html">Overview</a>
+  <a href="getting-started.html">Getting started</a>
+  <a href="agent-flow.html">Workflow</a>
+  <a href="system-overview.html" aria-current="page">Architecture</a>
+  <a href="https://github.com/akakaule/AgentFactory">GitHub</a>
+</nav>
+
 <header class="page">
-  <h1>AgentFactory <span>· system overview</span></h1>
-  <p>Azure DevOps backlogs feed the board through per-workspace <a href="agent-flow.html#producers" style="color:var(--accent-2);text-decoration:none"><b>ado-bridge</b></a> loops — <span class="mono" style="color:var(--accent-2)">Run-AdoBridgeLoop.ps1</span> produces, <span class="mono" style="color:var(--accent-2)">Run-AgentFactoryLoop.ps1</span> consumes, <span class="mono" style="color:var(--accent-2)">Run-ReviewerLoop.ps1</span> posts the AI first-pass verdict; pinned agents claim over MCP, work in
-     isolated worktrees inside each workspace's git repo, and push <span class="mono" style="color:var(--accent-2)">feature/&lt;key&gt;-&lt;title&gt;</span> branches
-     back to origin with the PR opened automatically. After the human approves, the <b>watcher</b> supervisor verifies delivery — done means the PR merged and the
-     pipeline came up green. The board is the human checkpoint — and the only shared state. Locally that is one SQLite
-     file behind the web server; remotely, supervisors and workers reach the same board over an authenticated
-     <span class="mono" style="color:var(--accent-2)">/api/agent</span> HTTP surface with scoped service tokens.</p>
+  <h1>Architecture <span>· one board, four supervisors, disposable agents</span></h1>
+  <p>AgentFactory is a board that never runs an agent, surrounded by small programs that do.
+     This page shows the parts, how they talk to each other, and the few rules the whole design rests on.
+     For what a task goes through, see the <a href="agent-flow.html">workflow page</a>.</p>
 </header>
-<main>
-<svg viewBox="0 0 1560 1030" role="img" aria-label="AgentFactory system diagram">
-  <defs>
-    <marker id="mb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#60A5FA"/></marker>
-    <marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#F59E0B"/></marker>
-    <marker id="mg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4ADE80"/></marker>
-    <marker id="mr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#A78BFA"/></marker>
-  </defs>
 
-  <!-- ════════════ AZURE DEVOPS ════════════ -->
-  <rect x="28" y="56" width="306" height="610" rx="14" fill="#131D31" stroke="#2C3A55"/>
-  <text x="48" y="88" class="grotesk" font-size="15" font-weight="700" fill="#E8EDF6">AZURE DEVOPS</text>
-  <text x="48" y="106" class="mono" font-size="11" fill="#64748B">dev.azure.com/&lt;org&gt;</text>
-
-  <!-- Boards: project A -->
-  <rect x="46" y="122" width="270" height="148" rx="10" fill="#1E293B" stroke="#1E2940"/>
-  <text x="60" y="146" class="grotesk" font-size="12.5" font-weight="600" fill="#E8EDF6">Boards · Project A</text>
-  <text x="60" y="166" class="mono" font-size="11" fill="#97A5BE">AB#123 User Story · New · unassigned</text>
-  <text x="60" y="184" class="mono" font-size="11" fill="#97A5BE">AB#124 User Story · New · #ai-agent</text>
-  <text x="60" y="202" class="mono" font-size="11" fill="#64748B">AB#119 · Closed ✓ result comment</text>
-  <rect x="58" y="216" width="246" height="40" rx="7" fill="#0B1222" stroke="#1E2940"/>
-  <text x="70" y="232" font-size="10.5" fill="#64748B">WIQL: backlog order · tags as markers</text>
-  <text x="70" y="247" class="mono" font-size="10.5" fill="#64748B">agentfactory · AF:AF-12 · rev-safe claims</text>
-
-  <!-- Boards: project B -->
-  <rect x="46" y="288" width="270" height="92" rx="10" fill="#1E293B" stroke="#1E2940"/>
-  <text x="60" y="312" class="grotesk" font-size="12.5" font-weight="600" fill="#E8EDF6">Boards · Project B</text>
-  <text x="60" y="332" class="mono" font-size="11" fill="#97A5BE">PBI #88 · Approved · unassigned</text>
-  <text x="60" y="350" class="mono" font-size="11" fill="#64748B">Scrum template · own bridge + PAT</text>
-
-  <!-- Repos + pipelines -->
-  <rect x="46" y="400" width="270" height="246" rx="10" fill="#1E293B" stroke="#1E2940"/>
-  <text x="60" y="424" class="grotesk" font-size="12.5" font-weight="600" fill="#E8EDF6">Repos &amp; Pipelines</text>
-  <text x="60" y="446" class="mono" font-size="11" fill="#4ADE80">feature/AF-12-barcode-scanner…  ⇡</text>
-  <text x="60" y="464" class="mono" font-size="11" fill="#4ADE80">feature/AF-15-nightly-sync…    ⇡</text>
-  <rect x="58" y="478" width="246" height="64" rx="7" fill="#0B1222" stroke="#1E2940"/>
-  <text x="70" y="497" font-size="11.5" fill="#E8EDF6">Pull Request <tspan fill="#64748B">(auto-opened at finish)</tspan></text>
-  <text x="70" y="514" font-size="11" fill="#97A5BE">CI pipeline runs on the PR</text>
-  <text x="70" y="531" font-size="11" fill="#97A5BE">watcher: ✓ merged+green → done · ✗ re-queue ↩</text>
-  <text x="60" y="566" font-size="11" fill="#64748B">push lands here when origin is ADO —</text>
-  <text x="60" y="582" font-size="11" fill="#64748B">GitHub or any remote works the same</text>
-  <text x="60" y="626" class="mono" font-size="10.5" fill="#64748B">delete branch on merge: ON</text>
-
-  <!-- ════════════ BRIDGES ════════════ -->
-  <rect x="402" y="106" width="238" height="176" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="402" y="106" width="238" height="3" rx="2" fill="#60A5FA"/>
-  <text x="418" y="132" class="grotesk" font-size="13" font-weight="600" fill="#E8EDF6">ado-bridge · agent-demo</text>
-  <text x="418" y="150" class="mono" font-size="10.5" fill="#64748B">Run-AdoBridgeLoop.ps1 · 1/min</text>
-  <text x="418" y="172" font-size="11.5" fill="#97A5BE">producer: claim item → design</text>
-  <text x="418" y="189" font-size="11.5" fill="#97A5BE">→ queued task · close on done</text>
-  <rect x="416" y="202" width="210" height="34" rx="7" fill="#0B1222" stroke="#1E2940"/>
-  <circle cx="434" cy="219" r="9" fill="rgba(245,158,11,0.18)"/><text x="434" y="223" text-anchor="middle" class="mono" font-size="10" fill="#FBBF24">2</text>
-  <text x="450" y="223" class="mono" font-size="10.5" fill="#97A5BE">claude -p → spec + acceptance</text>
-  <text x="418" y="258" class="mono" font-size="10.5" fill="#64748B">PAT: ado-bridge-pat-agent-demo</text>
-  <text x="418" y="274" class="mono" font-size="10.5" fill="#64748B">stateless · markers self-heal</text>
-
-  <rect x="402" y="306" width="238" height="120" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="402" y="306" width="238" height="3" rx="2" fill="#60A5FA"/>
-  <text x="418" y="332" class="grotesk" font-size="13" font-weight="600" fill="#E8EDF6">ado-bridge · shopfloor</text>
-  <text x="418" y="350" class="mono" font-size="10.5" fill="#64748B">own config · own PAT · Project B</text>
-  <text x="418" y="372" font-size="11.5" fill="#97A5BE">one bridge per workspace —</text>
-  <text x="418" y="389" font-size="11.5" fill="#97A5BE">they never touch each other's</text>
-  <text x="418" y="406" font-size="11.5" fill="#97A5BE">items or tasks</text>
-
-  <!-- ════════════ AGENTFACTORY ════════════ -->
-  <rect x="712" y="56" width="350" height="660" rx="14" fill="#131D31" stroke="#2C3A55"/>
-  <text x="732" y="88" class="grotesk" font-size="15" font-weight="700" fill="#E8EDF6">AGENTFACTORY</text>
-  <text x="732" y="106" class="mono" font-size="11" fill="#64748B">the board · never runs agents</text>
-
-  <!-- web ui -->
-  <rect x="730" y="122" width="314" height="148" rx="10" fill="#1E293B" stroke="#1E2940"/>
-  <rect x="730" y="122" width="314" height="3" rx="2" fill="#A78BFA"/>
-  <text x="744" y="146" class="grotesk" font-size="12.5" font-weight="600" fill="#E8EDF6">Web UI <tspan class="mono" font-size="10.5" fill="#64748B">:8787</tspan></text>
-  <text x="744" y="166" font-size="11.5" fill="#97A5BE">Board · List · Analytics · Diff view · AI review verdicts</text>
-  <rect x="742" y="180" width="290" height="52" rx="7" fill="rgba(167,139,250,0.10)" stroke="rgba(167,139,250,0.35)"/>
-  <circle cx="762" cy="206" r="10" fill="rgba(167,139,250,0.25)"/><text x="762" y="210" text-anchor="middle" class="mono" font-size="10.5" fill="#A78BFA">8</text>
-  <text x="780" y="200" font-size="11.5" fill="#E8EDF6" font-weight="600">HUMAN CHECKPOINT</text>
-  <text x="780" y="216" font-size="11" fill="#97A5BE">AI verdict → diff → Approve / Request changes</text>
-  <text x="744" y="254" font-size="11" fill="#64748B">curated findings → feedback · images in specs · Reopen · Release claims</text>
-
-  <!-- api -->
-  <rect x="730" y="286" width="314" height="56" rx="10" fill="#1E293B" stroke="#1E2940"/>
-  <text x="744" y="310" class="grotesk" font-size="12.5" font-weight="600" fill="#E8EDF6">HTTP API + SSE <tspan class="mono" font-size="10.5" fill="#64748B">Hono</tspan></text>
-  <text x="744" y="328" class="mono" font-size="10.5" fill="#97A5BE">tasks · diff · analytics · metrics · attachments</text>
-
-  <!-- sqlite -->
-  <rect x="730" y="358" width="314" height="180" rx="10" fill="#1E293B" stroke="#1E2940"/>
-  <text x="744" y="382" class="grotesk" font-size="12.5" font-weight="600" fill="#E8EDF6">SQLite <tspan class="mono" font-size="10.5" fill="#64748B">one file · web server = only writer</tspan></text>
-  <text x="744" y="401" class="mono" font-size="10.5" fill="#97A5BE">task · activity · link · metric · attachment</text>
-  <text x="744" y="424" class="grotesk" font-size="11" font-weight="600" fill="#64748B" letter-spacing="1">WORKSPACES → REPOS</text>
-  <rect x="742" y="434" width="290" height="26" rx="6" fill="#0B1222"/><circle cx="757" cy="447" r="4" fill="#60A5FA"/><text x="768" y="451" class="mono" font-size="11" fill="#E8EDF6">agent-demo</text><text x="1024" y="451" text-anchor="end" class="mono" font-size="10.5" fill="#64748B">c:\git\AgentDemo</text>
-  <rect x="742" y="466" width="290" height="26" rx="6" fill="#0B1222"/><circle cx="757" cy="479" r="4" fill="#A78BFA"/><text x="768" y="483" class="mono" font-size="11" fill="#E8EDF6">shopfloor</text><text x="1024" y="483" text-anchor="end" class="mono" font-size="10.5" fill="#64748B">c:\Git\Shopfloor</text>
-  <rect x="742" y="498" width="290" height="26" rx="6" fill="#0B1222"/><circle cx="757" cy="511" r="4" fill="#4ADE80"/><text x="768" y="515" class="mono" font-size="11" fill="#E8EDF6">pmd</text><text x="1024" y="515" text-anchor="end" class="mono" font-size="10.5" fill="#64748B">c:\Git\AKP\PMD</text>
-
-  <!-- mcp -->
-  <rect x="730" y="554" width="314" height="140" rx="10" fill="#1E293B" stroke="#1E2940"/>
-  <rect x="730" y="554" width="314" height="3" rx="2" fill="#F59E0B"/>
-  <text x="744" y="578" class="grotesk" font-size="12.5" font-weight="600" fill="#E8EDF6">MCP server <tspan class="mono" font-size="10.5" fill="#64748B">stdio · one per agent session</tspan></text>
-  <text x="744" y="598" class="mono" font-size="10.5" fill="#97A5BE">get_next_task · get_task · list_tasks</text>
-  <text x="744" y="613" class="mono" font-size="10.5" fill="#97A5BE">add_comment · report_progress · update_status</text>
-  <text x="744" y="628" class="mono" font-size="10.5" fill="#97A5BE">submit_result · create_task (backlog-only)</text>
-  <text x="744" y="650" font-size="11" fill="#64748B">pinned: AGENTFACTORY_WORKSPACE</text>
-  <text x="744" y="666" font-size="11" fill="#64748B">labeled: AGENTFACTORY_WORKER</text>
-  <text x="744" y="688" font-size="11" fill="#64748B">claims carry the protocol · submits are verified</text>
-
-  <!-- ════════════ AGENTS ════════════ -->
-  <rect x="1130" y="56" width="200" height="190" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1130" y="56" width="200" height="3" rx="2" fill="#F59E0B"/>
-  <circle cx="1148" cy="84" r="5" fill="#F59E0B"><animate attributeName="opacity" values="1;0.3;1" dur="1.6s" repeatCount="indefinite"/></circle>
-  <text x="1160" y="88" class="grotesk" font-size="13" font-weight="600" fill="#E8EDF6">dispatcher · demo-1</text>
-  <text x="1146" y="108" class="mono" font-size="10.5" fill="#64748B">in-repo · npm run dispatcher</text>
-  <text x="1146" y="124" class="mono" font-size="10.5" fill="#64748B">fresh claude -p per task</text>
-  <text x="1146" y="146" font-size="11.5" fill="#97A5BE">pinned → agent-demo</text>
-  <text x="1146" y="164" font-size="11" fill="#97A5BE">claims FIFO · one task at a time</text>
-  <text x="1146" y="186" class="mono" font-size="10.5" fill="#FBBF24">working AF-12 · pulsing on board</text>
-  <text x="1146" y="206" class="mono" font-size="10.5" fill="#64748B">reports tokens via metrics</text>
-  <text x="1146" y="226" class="mono" font-size="10.5" fill="#64748B">wrapper posts exact usage</text>
-
-  <rect x="1130" y="270" width="200" height="150" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1130" y="270" width="200" height="3" rx="2" fill="#F59E0B"/>
-  <circle cx="1148" cy="298" r="5" fill="#F59E0B"><animate attributeName="opacity" values="1;0.3;1" dur="2.1s" repeatCount="indefinite"/></circle>
-  <text x="1160" y="302" class="grotesk" font-size="13" font-weight="600" fill="#E8EDF6">agent · shopfloor-1</text>
-  <text x="1146" y="322" class="mono" font-size="10.5" fill="#64748B">Run-AgentFactoryLoop.ps1</text>
-  <text x="1146" y="344" font-size="11.5" fill="#97A5BE">pinned → shopfloor</text>
-  <text x="1146" y="362" font-size="11" fill="#97A5BE">never claims another</text>
-  <text x="1146" y="378" font-size="11" fill="#97A5BE">workspace's tasks</text>
-  <text x="1146" y="402" class="mono" font-size="10.5" fill="#FBBF24">working SF-3</text>
-
-  <rect x="1130" y="444" width="200" height="140" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1130" y="444" width="200" height="3" rx="2" fill="#60A5FA"/>
-  <text x="1146" y="472" class="grotesk" font-size="13" font-weight="600" fill="#E8EDF6">agent · pmd</text>
-  <text x="1146" y="492" class="mono" font-size="10.5" fill="#64748B">interactive Claude Code</text>
-  <text x="1146" y="508" class="mono" font-size="10.5" fill="#64748B">session ("/loop" or manual)</text>
-  <text x="1146" y="530" font-size="11.5" fill="#97A5BE">pinned → pmd</text>
-  <text x="1146" y="548" font-size="11" fill="#97A5BE">same MCP tools — any</text>
-  <text x="1146" y="564" font-size="11" fill="#97A5BE">runtime can be a worker</text>
-
-  <!-- reviewer loop (third ado-bridge runner) -->
-  <rect x="1130" y="608" width="200" height="150" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1130" y="608" width="200" height="3" rx="2" fill="#F59E0B"/>
-  <circle cx="1148" cy="636" r="5" fill="#F59E0B"><animate attributeName="opacity" values="1;0.3;1" dur="1.9s" repeatCount="indefinite"/></circle>
-  <text x="1160" y="640" class="grotesk" font-size="13" font-weight="600" fill="#E8EDF6">reviewer loop</text>
-  <text x="1146" y="660" class="mono" font-size="10.5" fill="#64748B">Run-ReviewerLoop.ps1</text>
-  <text x="1146" y="676" class="mono" font-size="10.5" fill="#64748B">-Reviewer claude | codex</text>
-  <text x="1146" y="700" font-size="11" fill="#97A5BE">reads in_review diffs, posts</text>
-  <text x="1146" y="716" class="mono" font-size="10.5" fill="#A78BFA">ai-review/v1 → chip + findings</text>
-  <text x="1146" y="734" class="mono" font-size="10.5" fill="#97A5BE">in-repo: npm run reviewer</text>
-
-  <!-- watcher supervisor (delivery verification) -->
-  <rect x="1130" y="782" width="200" height="140" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1130" y="782" width="200" height="3" rx="2" fill="#4ADE80"/>
-  <circle cx="1148" cy="810" r="5" fill="#4ADE80"><animate attributeName="opacity" values="1;0.3;1" dur="2.3s" repeatCount="indefinite"/></circle>
-  <text x="1160" y="814" class="grotesk" font-size="13" font-weight="600" fill="#E8EDF6">watcher</text>
-  <text x="1146" y="834" class="mono" font-size="10.5" fill="#64748B">npm run watcher · REST, no LLM</text>
-  <text x="1146" y="854" font-size="11" fill="#97A5BE">polls delivering tasks:</text>
-  <text x="1146" y="870" font-size="11" fill="#4ADE80">PR merged + checks green → done</text>
-  <text x="1146" y="886" font-size="11" fill="#97A5BE">red CI → re-queue + build errors</text>
-  <text x="1146" y="906" class="mono" font-size="10.5" fill="#64748B">npm run supervisors = all three</text>
-
-  <!-- ════════════ REPOS ════════════ -->
-  <rect x="1370" y="56" width="166" height="190" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1370" y="56" width="166" height="3" rx="2" fill="#4ADE80"/>
-  <text x="1386" y="84" class="grotesk" font-size="12" font-weight="600" fill="#E8EDF6">AgentDemo repo</text>
-  <text x="1386" y="104" class="mono" font-size="10" fill="#64748B">c:\git\AgentDemo</text>
-  <rect x="1382" y="116" width="142" height="56" rx="7" fill="#0B1222" stroke="#1E2940"/>
-  <text x="1392" y="134" class="mono" font-size="10" fill="#97A5BE">.worktrees/AF-12</text>
-  <text x="1392" y="150" class="mono" font-size="10" fill="#4ADE80">feature/AF-12-…</text>
-  <text x="1392" y="166" class="mono" font-size="10" fill="#64748B">isolated checkout</text>
-  <text x="1386" y="192" font-size="10.5" fill="#97A5BE">commit → push → remove</text>
-  <text x="1386" y="208" font-size="10.5" fill="#97A5BE">worktree → submit</text>
-  <text x="1386" y="230" class="mono" font-size="10" fill="#64748B">parallel agents never collide</text>
-
-  <rect x="1370" y="270" width="166" height="150" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1370" y="270" width="166" height="3" rx="2" fill="#4ADE80"/>
-  <text x="1386" y="298" class="grotesk" font-size="12" font-weight="600" fill="#E8EDF6">Shopfloor repo</text>
-  <text x="1386" y="318" class="mono" font-size="10" fill="#64748B">c:\Git\Shopfloor</text>
-  <text x="1386" y="340" class="mono" font-size="10" fill="#97A5BE">.worktrees/SF-3</text>
-  <text x="1386" y="356" class="mono" font-size="10" fill="#4ADE80">feature/SF-3-…</text>
-  <text x="1386" y="380" font-size="10.5" fill="#97A5BE">own origin — different</text>
-  <text x="1386" y="396" font-size="10.5" fill="#97A5BE">ADO project or GitHub</text>
-
-  <rect x="1370" y="444" width="166" height="140" rx="12" fill="#1E293B" stroke="#2C3A55"/>
-  <rect x="1370" y="444" width="166" height="3" rx="2" fill="#4ADE80"/>
-  <text x="1386" y="472" class="grotesk" font-size="12" font-weight="600" fill="#E8EDF6">PMD repo</text>
-  <text x="1386" y="492" class="mono" font-size="10" fill="#64748B">c:\Git\AKP\PMD</text>
-  <text x="1386" y="514" class="mono" font-size="10" fill="#97A5BE">.worktrees/AF-9</text>
-  <text x="1386" y="530" class="mono" font-size="10" fill="#4ADE80">feature/AF-9-…</text>
-  <text x="1386" y="554" font-size="10.5" fill="#97A5BE">diff view reads branches</text>
-  <text x="1386" y="570" font-size="10.5" fill="#97A5BE">read-only from the board</text>
-
-  <!-- ════════════ ARROWS ════════════ -->
-  <!-- 1: ADO A -> bridge A (claim) -->
-  <path d="M316 160 H400" stroke="#60A5FA" stroke-width="2" fill="none" marker-end="url(#mb)"/>
-  <circle cx="346" cy="160" r="10" fill="#0F172A" stroke="#60A5FA"/><text x="346" y="164" text-anchor="middle" class="mono" font-size="10.5" fill="#60A5FA">1</text>
-  <!-- 9: bridge A -> ADO A (close) -->
-  <path d="M400 244 H316" stroke="#60A5FA" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#mb)"/>
-  <circle cx="358" cy="244" r="10" fill="#0F172A" stroke="#60A5FA"/><text x="358" y="248" text-anchor="middle" class="mono" font-size="10.5" fill="#60A5FA">9</text>
-  <!-- B project to bridge B -->
-  <path d="M316 340 H400" stroke="#60A5FA" stroke-width="2" fill="none" marker-end="url(#mb)"/>
-  <path d="M400 386 H316" stroke="#60A5FA" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#mb)"/>
-
-  <!-- 3: bridges -> AF API -->
-  <path d="M640 180 C690 180 690 300 728 306" stroke="#60A5FA" stroke-width="2" fill="none" marker-end="url(#mb)"/>
-  <circle cx="678" cy="216" r="10" fill="#0F172A" stroke="#60A5FA"/><text x="678" y="220" text-anchor="middle" class="mono" font-size="10.5" fill="#60A5FA">3</text>
-  <path d="M640 366 C690 366 686 330 728 322" stroke="#60A5FA" stroke-width="2" fill="none" marker-end="url(#mb)"/>
-
-  <!-- 4/7: MCP <-> agents -->
-  <path d="M1044 590 C1100 590 1090 120 1128 116" stroke="#F59E0B" stroke-width="2" fill="none" marker-end="url(#ma)"/>
-  <path d="M1128 150 C1086 160 1100 600 1044 606" stroke="#F59E0B" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#ma)"/>
-  <circle cx="1095" cy="306" r="10" fill="#0F172A" stroke="#F59E0B"/><text x="1095" y="310" text-anchor="middle" class="mono" font-size="10.5" fill="#FBBF24">4</text>
-  <circle cx="1095" cy="346" r="10" fill="#0F172A" stroke="#F59E0B"/><text x="1095" y="350" text-anchor="middle" class="mono" font-size="10.5" fill="#FBBF24">7</text>
-  <path d="M1044 622 C1096 622 1090 330 1128 324" stroke="#F59E0B" stroke-width="2" fill="none" marker-end="url(#ma)"/>
-  <path d="M1128 356 C1094 364 1098 632 1044 638" stroke="#F59E0B" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#ma)"/>
-  <path d="M1044 654 C1098 654 1094 504 1128 500" stroke="#F59E0B" stroke-width="2" fill="none" marker-end="url(#ma)"/>
-  <path d="M1128 530 C1096 536 1100 664 1044 670" stroke="#F59E0B" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#ma)"/>
-  <!-- reviewer loop <-> board (reads in_review diff, posts ai-review/v1) -->
-  <path d="M1044 684 C1088 688 1100 686 1128 686" stroke="#A78BFA" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#mr)"/>
-
-  <!-- 5: agents -> repos -->
-  <path d="M1330 140 H1368" stroke="#4ADE80" stroke-width="2" fill="none" marker-end="url(#mg)"/>
-  <circle cx="1349" cy="140" r="10" fill="#0F172A" stroke="#4ADE80"/><text x="1349" y="144" text-anchor="middle" class="mono" font-size="10.5" fill="#4ADE80">5</text>
-  <path d="M1330 344 H1368" stroke="#4ADE80" stroke-width="2" fill="none" marker-end="url(#mg)"/>
-  <path d="M1330 514 H1368" stroke="#4ADE80" stroke-width="2" fill="none" marker-end="url(#mg)"/>
-
-  <!-- 6: repos -> ADO repos (push, around the bottom) -->
-  <path d="M1453 588 V960 H181 V648" stroke="#4ADE80" stroke-width="2.5" fill="none" marker-end="url(#mg)"/>
-  <circle cx="800" cy="960" r="11" fill="#0F172A" stroke="#4ADE80"/><text x="800" y="964" text-anchor="middle" class="mono" font-size="11" fill="#4ADE80">6</text>
-  <text x="824" y="950" class="mono" font-size="11.5" fill="#4ADE80">git push -u origin feature/&lt;key&gt;-&lt;kebab-title&gt;</text>
-  <text x="824" y="968" font-size="11" fill="#64748B">the branch is the durable record — PR opens from it; the worktree is already gone</text>
-
-  <!-- column captions -->
-  <text x="181" y="40" text-anchor="middle" class="grotesk" font-size="11" fill="#64748B" letter-spacing="2">BACKLOG + PR HOST</text>
-  <text x="521" y="40" text-anchor="middle" class="grotesk" font-size="11" fill="#64748B" letter-spacing="2">PRODUCERS</text>
-  <text x="887" y="40" text-anchor="middle" class="grotesk" font-size="11" fill="#64748B" letter-spacing="2">STATE + REVIEW</text>
-  <text x="1230" y="40" text-anchor="middle" class="grotesk" font-size="11" fill="#64748B" letter-spacing="2">CONSUMERS</text>
-  <text x="1453" y="40" text-anchor="middle" class="grotesk" font-size="11" fill="#64748B" letter-spacing="2">WORKSPACES</text>
-</svg>
-
-<div class="legend">
-  <div class="steps">
-    <h2>The loop, end to end</h2>
-    <ol>
-      <li><span class="n b">1</span><span><b>Bridge claims a work item</b> — unassigned (or <span class="mono">#ai-agent</span>-tagged) items in backlog order; the assignment PATCH is rev-guarded, so a concurrent human assignment wins.</span></li>
-      <li><span class="n a">2</span><span><b>Design generation</b> — <span class="mono">claude -p</span> turns the work item into a spec + acceptance criteria.</span></li>
-      <li><span class="n b">3</span><span><b>Task created &amp; queued</b> — titled <span class="mono">AB#123: …</span> (the dedup key); the ADO item is tagged <span class="mono">agentfactory · AF:&lt;key&gt;</span>.</span></li>
-      <li><span class="n a">4</span><span><b>Agent claims over MCP</b> — <span class="mono">get_next_task</span>, FIFO within its pinned workspace; the payload carries spec, acceptance, prior feedback, pasted images, <span class="mono">repoPath</span> — and the <b>protocol block</b>: server-named branch + finish steps, computed fresh per claim.</span></li>
-      <li><span class="n g">5</span><span><b>Isolated worktree</b> — <span class="mono">.worktrees/&lt;key&gt;</span> on <span class="mono">feature/&lt;key&gt;-&lt;kebab-title&gt;</span>; parallel agents never collide.</span></li>
-      <li><span class="n g">6</span><span><b>Finish protocol</b> — commit → <span class="mono">push -u origin</span> → remove worktree. The pushed branch is the durable record.</span></li>
-      <li><span class="n a">7</span><span><b>submit_result</b> — guardrails verify pushed &amp; clean (git <em>reads</em> only), then summary + branch link + token metrics → task lands <b>In Review</b>; unpushed work is refused.</span></li>
-      <li><span class="n r">8</span><span><b>Human checkpoint</b> — diff view on the board (the PR is already open — the finish protocol opened it); Approve → <span class="mono">delivering</span>, or Request changes (feedback rides the next claim, same branch).</span></li>
-      <li><span class="n g">9</span><span><b>Watcher verifies delivery</b> — PR merged + checks green ⇒ <span class="mono">done</span>; red CI or a PR closed unmerged ⇒ re-queued with the failing checks and captured build errors ↩. <b>Done means delivered.</b></span></li>
-      <li><span class="n b">10</span><span><b>Bridge closes the circle</b> — sees the task done, posts the result summary to AB#123 and closes it.</span></li>
-    </ol>
+<h2 class="sl" id="parts">1 · The parts</h2>
+<p class="lead">Four layers. Each supervisor sits directly above the thing it drives. The small labels are the packages in the repo.</p>
+<div class="arch">
+  <div class="layer">
+    <div class="lab">People</div>
+    <div class="cells"><div class="cell you span4"><b>You, in a browser</b>Board, Needs you, diff view, analytics, live agent status<span class="pk">packages/web/client · React</span></div></div>
   </div>
-  <div class="loops">
-    <h2>Loops &amp; invariants</h2>
-    <div class="lp"><i>⟳</i><span><b>Three in-repo supervisors, one per role</b> — the <span class="mono">dispatcher</span> consumes (one fresh session per task), the <span class="mono">reviewer</span> posts <span class="mono">ai-review/v1</span>, and the <span class="mono">watcher</span> verifies delivery (<span class="mono">npm run supervisors</span> starts all three; by default they serve <em>every</em> workspace, new ones auto-picked-up). The ado-bridge siblings — <span class="mono">Run-AdoBridgeLoop.ps1</span> / <span class="mono">Run-AgentFactoryLoop.ps1</span> / <span class="mono">Run-ReviewerLoop.ps1</span> — cover the producer + consume + review roles where ADO is the source.</span></div>
-    <div class="lp"><i>↩</i><span><b>Request changes</b> — <span class="mono">in_review → queued</span> with feedback; the next claim continues on the <em>same</em> branch, so pushes update the same PR.</span></div>
-    <div class="lp"><i>↩</i><span><b>Red CI heals itself</b> — the watcher bounces <span class="mono">delivering → queued</span> with the failing checks <em>and the captured build errors</em> in the note; the next worker fixes on the same branch, same PR. Manual <b>Reopen</b> (<span class="mono">done → queued</span>) stays for everything else.</span></div>
-    <div class="lp"><i>💬</i><span><b>Delivering feedback</b> — paste a PR review comment onto a delivering task; an evaluator agent judges it critically, and one click re-queues the task with composed, human-endorsed feedback.</span></div>
-    <div class="lp"><i>⚑</i><span><b>Release claim</b> — a dead worker's <span class="mono">in_progress</span> task is re-queued by the human; full history survives for the next claimant.</span></div>
-    <div class="lp"><i>◎</i><span><b>The board is the only shared state</b> — one SQLite file, the web server its only writer. Bridges, agents (MCP), the UI, and remote supervisors converge on it — locally or over the authenticated <span class="mono">/api/agent</span> surface (<span class="mono">board:{url,token}</span> in any supervisor config; workers carry least-privilege service tokens, release/delivery ops need a supervisor token). SSE fans changes out live. The board never runs agents and never writes to a repo.</span></div>
-    <div class="lp"><i>⇄</i><span><b>Scale by adding pairs</b> — each new repo = one workspace + one pinned bridge + one pinned worker. Queues never leak across workspaces; analytics splits per worker/workspace.</span></div>
-    <div class="keyline">
-      <span><i style="background:#60A5FA"></i>bridge / HTTP</span>
-      <span><i style="background:#F59E0B"></i>agent / MCP</span>
-      <span><i style="background:#4ADE80"></i>git</span>
-      <span><i style="background:#A78BFA"></i>human review</span>
-      <span><i style="background:#64748B;height:2px;border-bottom:2px dashed #64748B;background:transparent"></i>dashed = response / outbound</span>
+  <div class="wire"><div></div><div><b>browser ↔ board:</b> REST, plus a live event stream so cards move without a refresh</div></div>
+  <div class="layer">
+    <div class="lab">The board<small>one process, one SQLite file</small></div>
+    <div class="cells">
+      <div class="cell board"><b>Web server</b>The API for people, and a separate, narrower API for agents and supervisors<span class="pk">packages/web/server</span></div>
+      <div class="cell board"><b>Core</b>Every rule and every database query. Nothing else touches the database<span class="pk">packages/core</span></div>
+      <div class="cell board"><b>Database</b>Tasks, the activity log, submissions, settings<span class="pk">agentfactory.db · SQLite</span></div>
+      <div class="cell board"><b>Monitors</b>Notifications, git credential checks, the telemetry receiver<span class="pk">inside the web server</span></div>
+    </div>
+  </div>
+  <div class="wire"><div></div><div><b>supervisors ↔ board:</b> HTTP with a scoped token (board mode), or the same database file (local mode)</div></div>
+  <div class="layer">
+    <div class="lab">Supervisors<small>always running, one job each</small></div>
+    <div class="cells">
+      <div class="cell sup"><b>Task Intelligence</b>Scores tasks before work starts<span class="pk">packages/intake</span></div>
+      <div class="cell sup"><b>Dispatcher</b>Starts one worker per queued task<span class="pk">packages/dispatcher</span></div>
+      <div class="cell sup"><b>Reviewer</b>Starts one review per hand-in<span class="pk">packages/reviewer</span></div>
+      <div class="cell sup"><b>Watcher</b>Opens, follows and merges pull requests<span class="pk">packages/watcher</span></div>
+    </div>
+  </div>
+  <div class="wire"><div></div><div><b>agents ↔ board:</b> a small tool set over MCP, with the worker's own least-privilege token<span style="color:var(--ink-3)"> · packages/mcp</span></div></div>
+  <div class="layer">
+    <div class="lab">What each one drives</div>
+    <div class="cells">
+      <div class="cell ai"><b>Scoring model</b>One request per task, no session</div>
+      <div class="cell ai"><b>Worker session</b>Claude Code, Codex or Antigravity, in a worktree of your repo</div>
+      <div class="cell ai"><b>Review session</b>Read-only, on the handed-in commit</div>
+      <div class="cell"><b>Git host API</b>GitHub or Azure DevOps. Plain REST, no AI</div>
     </div>
   </div>
 </div>
-</main>
-<footer>AgentFactory · system overview · updated 2026-07-28</footer>
+
+<h2 class="sl" id="rules">2 · The rules the design rests on</h2>
+<div class="even">
+  <div class="box">
+    <div class="gx"><i>01</i><span><b>The board is the only shared state.</b> Supervisors and agents keep nothing that matters. Any of them can crash and restart, and the task carries on from what the board recorded.</span></div>
+    <div class="gx"><i>02</i><span><b>The board never runs an agent.</b> It stores, checks and shows. Because starting agents is someone else's job, that someone can run on another machine.</span></div>
+    <div class="gx"><i>03</i><span><b>One package owns the rules.</b> Core holds the table of allowed status moves and every operation. The web server, the MCP server and the supervisors are thin adapters over it.</span></div>
+    <div class="gx"><i>04</i><span><b>Sessions are disposable.</b> One fresh session per task and per attempt. It starts with the current tools and instructions, and a dead one costs a single attempt.</span></div>
+  </div>
+  <div class="box">
+    <div class="gx"><i>05</i><span><b>History is the source of truth.</b> Review verdicts, failure notes, timings and analytics are read from the activity log, so they work for every task ever run.</span></div>
+    <div class="gx"><i>06</i><span><b>Git is the hand-off.</b> A worker's result is a pushed branch. The board reads git, the watcher talks to the git host, and nothing but the worker writes to its worktree.</span></div>
+    <div class="gx"><i>07</i><span><b>A commit is named at every gate.</b> Hand-in, review, approval and merge each carry the same commit id, so a branch that moves in between is caught.</span></div>
+    <div class="gx"><i>08</i><span><b>People hold the gates.</b> Approve, delete and reopen are refused for any agent token. The one exception, auto-approve for low-risk changes, is a board rule you switch on per repo.</span></div>
+  </div>
+</div>
+
+<h2 class="sl" id="packages">3 · Eight packages</h2>
+<div class="box"><div class="scroll wide">
+<table class="pk">
+  <thead><tr><th>Package</th><th>Runs as</th><th>What it is responsible for</th></tr></thead>
+  <tbody>
+    <tr><td><code>core</code></td><td>a library</td><td>The database, the status rules, every operation (claim, hand in, approve, cancel, restart), git reads, and shared supervisor helpers. The only code that touches SQLite.</td></tr>
+    <tr><td><code>web</code></td><td><span class="pill c-board">the board</span></td><td>The API and live events, the React client, sign-in tokens, notifications, the credential monitor and the telemetry receiver.</td></tr>
+    <tr><td><code>mcp</code></td><td>one per agent session</td><td>The tools an agent may call. It wraps core operations and leaves raw AI review findings out of what an agent sees.</td></tr>
+    <tr><td><code>dispatcher</code></td><td><span class="pill c-auto">supervisor</span></td><td>Watches the queue, starts one worker session per task, releases crashed and stale claims, stops retrying after repeated failures, cleans up cancelled worktrees.</td></tr>
+    <tr><td><code>reviewer</code></td><td><span class="pill c-auto">supervisor</span></td><td>Watches for hand-ins, draws the change overview, runs one or more read-only review sessions, and posts a single verdict.</td></tr>
+    <tr><td><code>watcher</code></td><td><span class="pill c-auto">supervisor</span></td><td>Opens the pull request, follows its checks, merges on GitHub, sends failures back, files follow-ups for failing post-merge checks, and imports Azure DevOps work items.</td></tr>
+    <tr><td><code>intake</code></td><td><span class="pill c-auto">supervisor</span></td><td>Task Intelligence. Scores tasks for readiness, complexity and risk. The scores drive the queue gate, skipping the spec, and auto-approve.</td></tr>
+    <tr><td><code>cli</code></td><td>a command</td><td>Guided setup, a preflight check, and one command that starts, watches and stops the board and the supervisors together.</td></tr>
+  </tbody>
+</table>
+</div></div>
+
+<h2 class="sl" id="modes">4 · Two ways to connect a supervisor</h2>
+<p class="lead">Each supervisor config has exactly one of <code>db</code> or <code>board</code>. The work loop is the same either way.</p>
+<div class="even">
+  <div class="box">
+    <h3>Local mode · the database file</h3>
+    <pre class="cfg" style="margin:0 0 12px">{ "db": "./agentfactory.db" }</pre>
+    <div class="gx"><i>→</i><span>The simplest setup: everything on one machine, no tokens.</span></div>
+    <div class="gx"><i>→</i><span>Every supervisor opens the same SQLite file as the board.</span></div>
+  </div>
+  <div class="box">
+    <h3>Board mode · the board's address</h3>
+    <pre class="cfg" style="margin:0 0 12px">{ "board": { "url": "http://boardhost:8787",
+             "tokenEnv": "AF_DISPATCHER_TOKEN" },
+  "repoPathOverrides": { "my-repo": "/clones/my-repo" } }</pre>
+    <div class="gx"><i>→</i><span>The supervisor can run anywhere that reaches the board. The board is then the only writer of its database.</span></div>
+    <div class="gx"><i>→</i><span><code>repoPathOverrides</code> says where this machine keeps its clone of each repo.</span></div>
+  </div>
+</div>
+<div class="box" style="margin-top:12px"><div class="scroll wide">
+<table>
+  <thead><tr><th>Token</th><th>Who carries it</th><th>What it can do</th></tr></thead>
+  <tbody>
+    <tr><td>Human</td><td>You, signed in to the board</td><td>Everything, including approve, delete and reopen.</td></tr>
+    <tr><td>Delegate</td><td>An agent acting for you, such as an assistant in your editor</td><td>Human actions, recorded as you and the agent together.</td></tr>
+    <tr><td>Supervisor</td><td>Dispatcher, watcher</td><td>Agent actions, plus releasing claims, recording deliveries and reading the repo's git token.</td></tr>
+    <tr><td>Service</td><td>Reviewer, Task Intelligence, every worker session</td><td>Agent actions only. A worker cannot release another task's claim or read a token.</td></tr>
+  </tbody>
+</table>
+</div></div>
+
+<h2 class="sl" id="engines">5 · Engines and models</h2>
+<p class="lead">An <b>engine</b> is the command-line agent a session runs in. Which engine, model and effort level each role uses is a board setting, read by the supervisors on every pass.</p>
+<div class="even">
+  <div class="box">
+    <h3>Three engines</h3>
+    <div class="scroll">
+    <table>
+      <tbody>
+        <tr><td><b>Claude Code</b></td><td>The default for workers.</td></tr>
+        <tr><td><b>Codex</b></td><td>The default for reviews, so a different vendor checks the work.</td></tr>
+        <tr><td><b>Antigravity</b></td><td>Off until you enable it. Driven through a small runner the board ships, because its CLI cannot take a per-session tool server.</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p style="font-size:13px;color:var(--ink-2);margin:12px 0 0">An engine can be switched off while the system runs. The dispatcher falls back to another on its next pass.</p>
+  </div>
+  <div class="box">
+    <h3>Which setting wins</h3>
+    <div class="order"><span>repo override</span><i>→</i><span>board default</span><i>→</i><span>config file</span><i>→</i><span>the CLI's own default</span></div>
+    <div class="gx"><i>→</i><span>Settings exist per role: spec, build and review each have their own.</span></div>
+    <div class="gx"><i>→</i><span>The reviewer can run several models on one hand-in and post one combined verdict, or have them cross-examine each other's findings first.</span></div>
+    <div class="gx"><i>→</i><span>Each role also has an editable system prompt, and each repo can add its own instructions for workers.</span></div>
+  </div>
+</div>
+
+<h2 class="sl" id="githost">6 · Repos and git hosts</h2>
+<div class="even">
+  <div class="box">
+    <h3>Workspaces and worktrees</h3>
+    <div class="gx"><i>→</i><span>A <b>workspace</b> is a named repo path. Supervisors serve every workspace unless you exclude one.</span></div>
+    <div class="gx"><i>→</i><span>Each build gets its own worktree at <code>.worktrees/&lt;key&gt;</code> and its own branch, <code>feature/&lt;key&gt;-&lt;title&gt;</code>, created from the latest main branch.</span></div>
+    <div class="gx"><i>→</i><span>A task that comes back for changes reuses its branch, so new commits land on the same pull request.</span></div>
+    <div class="gx"><i>→</i><span>Tasks can depend on each other. One with unfinished dependencies cannot be claimed.</span></div>
+  </div>
+  <div class="box">
+    <h3>What the watcher does on each host</h3>
+    <div class="scroll">
+    <table>
+      <thead><tr><th></th><th>GitHub</th><th>Azure DevOps</th></tr></thead>
+      <tbody>
+        <tr><td>Open the pull request</td><td>yes</td><td>yes</td></tr>
+        <tr><td>Follow checks, send failures back</td><td>yes</td><td>yes</td></tr>
+        <tr><td>Merge when checks pass</td><td>yes</td><td>left to a person</td></tr>
+        <tr><td>Watch post-merge checks</td><td>yes</td><td>yes</td></tr>
+        <tr><td>Import work items</td><td>—</td><td>yes</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p style="font-size:13px;color:var(--ink-2);margin:12px 0 0">The git token can be saved per repo on the board, or supplied as an environment variable.
+    The board tests saved tokens on a timer and holds builds in a repo whose token is rejected.</p>
+  </div>
+</div>
+
+<h2 class="sl" id="cost">7 · Cost and visibility</h2>
+<div class="even">
+  <div class="box">
+    <h3>Where the numbers come from</h3>
+    <div class="gx"><i>→</i><span><b>Token usage.</b> The board hosts an OpenTelemetry receiver. Agent CLIs send their usage events to it, including from other machines.</span></div>
+    <div class="gx"><i>→</i><span><b>Prices.</b> A price table on the board turns tokens into cost where the CLI does not report one itself.</span></div>
+    <div class="gx"><i>→</i><span><b>Timings and quality.</b> Read from the activity log: time per stage, first-pass approvals, reopen rate, how often you approved past open findings.</span></div>
+  </div>
+  <div class="box">
+    <h3>Where you look</h3>
+    <div class="gx"><i>→</i><span><b>Needs you.</b> Every task waiting on a person.</span></div>
+    <div class="gx"><i>→</i><span><b>Live.</b> What each agent is doing now, and a health dot per supervisor.</span></div>
+    <div class="gx"><i>→</i><span><b>Analytics.</b> Throughput, where time goes, why tasks fail, tokens and cost by model, repo and stage.</span></div>
+    <div class="gx"><i>→</i><span><b>Each task.</b> Its full history, the transcript of every session, the diff and the review.</span></div>
+    <div class="gx"><i>→</i><span><b>Webhooks.</b> Optional alerts for the same events as Needs you, in a Slack-compatible format.</span></div>
+  </div>
+</div>
+
+<footer>AgentFactory · architecture · updated 2026-12-11</footer>
+</div>
 </body>
 </html>

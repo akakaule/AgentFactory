@@ -3,129 +3,101 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentFactory — a local-first task board for human-supervised agent work</title>
+<title>AgentFactory — you describe the work, agents ship it</title>
+<meta name="description" content="AgentFactory is a task board that runs your coding agents: one writes the spec, one builds, one reviews, and a watcher merges the pull request. You approve the change.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
 <style>
-  :root {
-    --bg:#0F172A; --bg-deep:#0B1222; --panel:#18233A; --card:#1E293B; --line:#2C3A55; --line-soft:#1E2940;
-    --ink:#E8EDF6; --ink-2:#97A5BE; --ink-3:#64748B;
-    --accent:#3B82F6; --accent-2:#60A5FA; --active:#F59E0B; --active-2:#FBBF24; --green:#4ADE80;
-    --review:#A78BFA; --blocked:#F87171;
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 "IBM Plex Sans",sans-serif; }
-  .grotesk { font-family:"Space Grotesk",sans-serif; }
-  .mono { font-family:"IBM Plex Mono",monospace; }
-  a { color:var(--accent-2); text-decoration:none; }
-  a:hover { text-decoration:underline; }
-  .wrap { max-width:1180px; margin:0 auto; padding:48px 30px 40px; }
+  .facts { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:26px; }
+  .fact { background:var(--panel); border:1px solid var(--line-soft); border-radius:10px; padding:12px 16px; font-size:13.5px; color:var(--ink-2); }
+  .fact b { display:block; color:var(--ink); font-family:var(--display); font-size:15px; font-weight:600; margin-bottom:2px; }
 
-  header.hero h1 { font-family:"Space Grotesk",sans-serif; font-size:34px; margin:0 0 4px; }
-  header.hero h1 span { color:var(--ink-3); font-weight:500; }
-  header.hero .tag { font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--accent-2); letter-spacing:.06em; margin-bottom:14px; }
-  header.hero p { color:var(--ink-2); max-width:880px; margin:14px 0 0; font-size:16px; }
-  header.hero p b { color:var(--ink); }
-  .pills { display:flex; flex-wrap:wrap; gap:8px; margin-top:22px; }
-  .pill { font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--ink-2); background:var(--panel);
-          border:1px solid var(--line-soft); border-radius:999px; padding:5px 14px; }
-  .pill b { color:var(--ink); font-weight:500; }
-
-  h2.sl { font-family:"Space Grotesk",sans-serif; font-size:13px; font-weight:600; letter-spacing:.1em;
-          text-transform:uppercase; color:var(--ink-2); margin:46px 0 16px; }
+  /* factory illustration */
+  .factory { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px; padding:14px 18px 2px; margin-top:28px; }
+  .factory svg { width:100%; height:auto; display:block; }
+  .factory svg text { font-family:"IBM Plex Sans",sans-serif; }
+  .factory .cap, .video .cap { text-align:center; font-family:var(--mono); font-size:11px; color:var(--ink-3); padding:8px 0 12px; }
 
   /* demo video */
-  .video { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px;
-           padding:14px 18px 2px; margin-top:28px; }
+  .video { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px; padding:14px 18px 2px; max-width:920px; }
   .video .frame { position:relative; width:100%; aspect-ratio:16/9; border-radius:8px; overflow:hidden;
                   background:var(--bg-deep); border:1px solid var(--line-soft); }
   .video .frame iframe { position:absolute; inset:0; width:100%; height:100%; border:0; }
-  .video .cap { text-align:center; font-family:"IBM Plex Mono",monospace; font-size:11px;
-                color:var(--ink-3); padding:8px 0 12px; }
 
-  /* factory hero illustration */
-  .factory { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px;
-             padding:14px 18px 2px; margin-top:28px; }
-  .factory svg { width:100%; height:auto; display:block; }
-  .factory svg text { font-family:"IBM Plex Sans",sans-serif; }
-  .factory .cap { text-align:center; font-family:"IBM Plex Mono",monospace; font-size:11px;
-                  color:var(--ink-3); padding:8px 0 12px; }
+  /* the six stops */
+  .flow { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; counter-reset:stop; list-style:none; margin:0; padding:0; }
+  .stop { position:relative; background:var(--card); border:1px solid var(--line-soft); border-top:3px solid var(--c);
+          border-radius:10px; padding:14px 14px 12px; display:flex; flex-direction:column; gap:6px; min-width:0; }
+  .stop::before { counter-increment:stop; content:counter(stop); font-family:var(--mono); font-size:11px; color:var(--c); }
+  .stop h3 { font-family:var(--display); font-size:17px; margin:0; }
+  .stop .who { font-family:var(--mono); font-size:11px; color:var(--c); }
+  .stop p { margin:0; font-size:13px; color:var(--ink-2); }
+  .stop .st { margin-top:auto; padding-top:8px; font-family:var(--mono); font-size:10.5px; color:var(--ink-3); overflow-wrap:anywhere; }
+  .stop:not(:last-child)::after { content:"→"; position:absolute; right:-10px; top:18px; width:10px; text-align:center;
+          color:var(--ink-3); font-size:12px; z-index:1; }
+  .stop.split { --c:var(--agent); border-top-color:transparent;
+          background:linear-gradient(90deg,var(--agent) 50%,var(--you) 50%) border-box top / 100% 3px no-repeat, var(--card); }
+  .stop.split .who span { color:var(--you); }
 
-  /* page directory cards */
-  .pages { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
-  @media (max-width:860px){ .pages { grid-template-columns:1fr; } }
-  .pcard { display:block; background:var(--card); border:1px solid var(--line-soft); border-radius:12px;
-           padding:18px 20px; transition:border-color .2s, transform .2s; }
-  .pcard:hover { border-color:var(--accent); transform:translateY(-2px); text-decoration:none; }
-  .pcard .pt { font-family:"Space Grotesk",sans-serif; font-size:16px; font-weight:600; color:var(--ink); }
-  .pcard .pt .mono { font-size:11px; color:var(--ink-3); font-weight:400; margin-left:8px; }
-  .pcard p { margin:8px 0 0; font-size:13.5px; color:var(--ink-2); }
-  .pcard .read { display:inline-block; margin-top:10px; font-family:"IBM Plex Mono",monospace; font-size:11.5px; color:var(--accent-2); }
-  .pcard.draft { border-style:dashed; }
-  .pcard.draft .pt::after { content:"draft mockup"; font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--active-2);
-           background:color-mix(in srgb,var(--active) 18%,transparent); border-radius:999px; padding:2px 8px; margin-left:10px; vertical-align:2px; }
+  .backs { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:10px; }
+  .back { background:var(--panel); border:1px solid var(--line-soft); border-radius:10px; padding:12px 14px; font-size:13px; color:var(--ink-2); }
+  .back b { display:block; color:var(--ink); font-weight:600; margin-bottom:2px; }
+  .back .arrow { font-family:var(--mono); font-size:11px; color:var(--c); display:block; margin-bottom:5px; }
 
-  /* loop strip */
-  .loop { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px; padding:20px 22px; }
-  .loop ol { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:10px; }
-  .loop li { display:flex; gap:12px; font-size:13.5px; color:var(--ink-2); }
-  .loop li b { color:var(--ink); font-weight:600; }
-  .loop li .mono { color:var(--accent-2); font-size:12px; }
-  .n { flex:none; width:22px; height:22px; border-radius:99px; display:grid; place-items:center;
-       font-family:"IBM Plex Mono",monospace; font-size:11.5px; font-weight:600; margin-top:1px; }
-  .n.h { background:color-mix(in srgb,var(--review) 22%,transparent); color:var(--review); }
-  .n.a { background:color-mix(in srgb,var(--active) 22%,transparent); color:var(--active-2); }
-  .n.g { background:color-mix(in srgb,var(--green) 20%,transparent); color:var(--green); }
+  /* two lanes through review */
+  .lanes { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,2.4fr) auto minmax(0,1fr); gap:10px; align-items:stretch; }
+  .lanes .arr { align-self:center; color:var(--ink-3); font-size:14px; }
+  .lane-end { background:var(--card); border:1px solid var(--line-soft); border-top:3px solid var(--c); border-radius:10px;
+              padding:14px; font-size:13px; color:var(--ink-2); display:flex; flex-direction:column; justify-content:center; gap:4px; }
+  .lane-end b, .lane b { font-family:var(--display); font-size:16px; color:var(--ink); font-weight:600; }
+  .lane-mid { display:flex; flex-direction:column; gap:10px; min-width:0; }
+  .lane { background:var(--card); border:1px solid var(--line-soft); border-left:3px solid var(--c); border-radius:10px;
+          padding:12px 16px; font-size:13px; color:var(--ink-2); display:flex; flex-direction:column; gap:2px; }
+  .lane .who { font-family:var(--mono); font-size:11px; color:var(--c); }
+  .lanes + .even { margin-top:12px; }
 
-  /* two-column: guarantees + recent */
-  .cols { display:grid; grid-template-columns:1.2fr 1fr; gap:14px; }
-  @media (max-width:860px){ .cols { grid-template-columns:1fr; } }
-  .box { background:var(--panel); border:1px solid var(--line-soft); border-radius:12px; padding:18px 22px; }
-  .box h3 { font-family:"Space Grotesk",sans-serif; font-size:13px; margin:0 0 12px; letter-spacing:.04em;
-            text-transform:uppercase; color:var(--ink-2); }
-  .gx { display:flex; gap:11px; margin-bottom:11px; font-size:13.5px; color:var(--ink-2); }
-  .gx:last-child { margin-bottom:0; }
-  .gx i { flex:none; font-style:normal; margin-top:-1px; }
-  .gx b { color:var(--ink); }
-  .gx .mono { color:var(--accent-2); font-size:12px; }
-  .new { display:flex; gap:11px; margin-bottom:11px; font-size:13px; color:var(--ink-2); }
-  .new:last-child { margin-bottom:0; }
-  .new .d { flex:none; font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--ink-3); width:74px; margin-top:2px; }
-  .new b { color:var(--ink); font-weight:600; }
+  .srcs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+  .src { background:var(--card); border:1px solid var(--line-soft); border-radius:10px; padding:13px 15px; font-size:13px; color:var(--ink-2); }
+  .src b { display:block; color:var(--ink); font-weight:600; margin-bottom:3px; }
 
-  footer { text-align:center; font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--ink-3); padding:36px 0 30px; }
+  @media (max-width:1000px) {
+    .flow { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    .stop:nth-child(3)::after { display:none; }
+    .srcs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  }
+  @media (max-width:700px) {
+    .facts, .backs, .srcs, .flow, .lanes { grid-template-columns:1fr; }
+    .lanes .arr { justify-self:start; padding-left:18px; transform:rotate(90deg); }
+    .stop:not(:last-child)::after { content:"↓"; right:auto; left:18px; top:auto; bottom:-11px; }
+    .stop:nth-child(3)::after { display:block; }
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
 
+<nav class="top" aria-label="Site">
+  <a class="brand" href="index.html">AgentFactory</a>
+  <a href="index.html" aria-current="page">Overview</a>
+  <a href="getting-started.html">Getting started</a>
+  <a href="agent-flow.html">Workflow</a>
+  <a href="system-overview.html">Architecture</a>
+  <a href="https://github.com/akakaule/AgentFactory">GitHub</a>
+</nav>
+
 <header class="hero">
-  <div class="tag">local-first · single SQLite file · MCP · worktree-per-task</div>
-  <h1>AgentFactory <span>· human-supervised agent work, on a board</span></h1>
-  <p>A local task board where <b>humans create and review</b> work in a web UI and <b>agents claim and deliver</b> it
-     over MCP — the board is the only shared state, and <b>done means the PR merged and the pipeline came up green</b>.</p>
-  <div class="pills">
-    <span class="pill"><b>Board</b> · React + Hono + SSE on :8787</span>
-    <span class="pill"><b>Agents</b> · MCP stdio, eight tools</span>
-    <span class="pill"><b>State</b> · agentfactory.db</span>
-    <span class="pill"><b>Isolation</b> · .worktrees/&lt;key&gt; · feature/&lt;key&gt;-&lt;title&gt;</span>
-    <span class="pill"><b>Contract</b> · protocol payload + submit guardrails</span>
-    <span class="pill"><b>Remote</b> · board mode over HTTP · scoped service tokens</span>
+  <div class="tag">a task board for coding agents · runs on your own machine</div>
+  <h1>AgentFactory <span>· you describe the work, agents ship it</span></h1>
+  <p>Write down what you want changed. Agents turn it into a spec, build it on its own branch, review it,
+     and merge the pull request once the checks pass. <b>You step in for one decision: approving the change.</b>
+     For low-risk work you can hand over even that.</p>
+  <div class="facts">
+    <div class="fact"><b>One board holds everything</b>Every task, comment, review and result lives in one place you can watch live.</div>
+    <div class="fact"><b>One fresh agent per task</b>Each task gets its own AI session and its own copy of the repo, so tasks never collide.</div>
+    <div class="fact"><b>Done means merged</b>A task is finished when its pull request is merged, not when an agent says so.</div>
   </div>
 </header>
-
-<h2 class="sl">Watch it run</h2>
-<div class="video">
-  <div class="frame">
-    <iframe src="https://www.youtube-nocookie.com/embed/DIxWMoVvIbs"
-            title="AgentFactory demo — a task from creation to a merged PR"
-            loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowfullscreen></iframe>
-  </div>
-  <div class="cap">one live run — issue in, describe → plan → build, review, merged PR ·
-    <a href="https://youtu.be/DIxWMoVvIbs">watch on YouTube</a></div>
-</div>
 
 <div class="factory">
 <svg viewBox="0 0 1140 350" role="img" aria-label="A factory of robot agents assembling the AgentFactory board on a conveyor line">
@@ -332,104 +304,243 @@
 <div class="cap">agents building the agent factory — the line ships its own features as tasks on the board it assembles</div>
 </div>
 
-<h2 class="sl">Explore</h2>
+<h2 class="sl" id="journey">A task's journey</h2>
+<p class="lead">Every task takes the same six stops. The colour shows who acts at each one.</p>
+<div class="legend">
+  <span class="c-you">you</span><span class="c-agent">an AI agent</span><span class="c-auto">automatic, no AI</span>
+</div>
+<ol class="flow">
+  <li class="stop c-you">
+    <h3>Idea</h3><span class="who">you</span>
+    <p>A title and a few sentences about what you want. You put it in the queue when it is ready to start.</p>
+    <span class="st">backlog → queued</span>
+  </li>
+  <li class="stop c-agent">
+    <h3>Spec</h3><span class="who">spec writer</span>
+    <p>Turns the idea into a spec with acceptance criteria: a checklist of what done looks like. It touches no code.</p>
+    <span class="st">stage: spec</span>
+  </li>
+  <li class="stop c-agent">
+    <h3>Build</h3><span class="who">builder</span>
+    <p>Writes the code in its own copy of the repo, on its own branch. Runs the checks, pushes the branch, hands in a summary.</p>
+    <span class="st">stage: implementation</span>
+  </li>
+  <li class="stop split">
+    <h3>Review</h3><span class="who">reviewer, <span>then you</span></span>
+    <p>The reviewer reads the change and lists what it found. You read the diff, then approve or send it back.</p>
+    <span class="st">in_review</span>
+  </li>
+  <li class="stop c-auto">
+    <h3>Deliver</h3><span class="who">watcher</span>
+    <p>Opens the pull request, waits for the checks, and merges when they pass on the exact commit you approved.</p>
+    <span class="st">delivering</span>
+  </li>
+  <li class="stop c-auto">
+    <h3>Done</h3><span class="who">verified</span>
+    <p>The pull request is merged. If a check fails after the merge, a follow-up task appears in the backlog.</p>
+    <span class="st">done</span>
+  </li>
+</ol>
+
+<div class="backs">
+  <div class="back c-you"><span class="arrow">Review → Build</span><b>You ask for changes</b>The task goes back to a builder with your feedback. It continues on the same branch.</div>
+  <div class="back c-auto"><span class="arrow">Deliver → Build</span><b>A check fails</b>The task goes back with the real build errors attached. After two automatic repairs it stops and asks you.</div>
+  <div class="back c-agent"><span class="arrow">any stop → Needs you</span><b>An agent has a question</b>It pauses the task and asks, with options and a recommendation. Your answer puts the task back in the queue.</div>
+</div>
+<p class="lead" style="margin-top:14px">Every status, every recovery path and the tools an agent gets are on the <a href="agent-flow.html">workflow page</a>.</p>
+
+<h2 class="sl" id="fast-lane">Not every task waits for you</h2>
+<p class="lead">Every change gets an AI review. Whether it also waits for you depends on how risky it is,
+and on whether you opened the fast lane for that repo. Out of the box the fast lane is closed and every change comes to you.</p>
+<div class="lanes">
+  <div class="lane-end c-agent"><b>AI review</b>Every hand-in, always. It reads the exact commit that was pushed.</div>
+  <span class="arr" aria-hidden="true">→</span>
+  <div class="lane-mid">
+    <div class="lane c-you"><span class="who">standard lane</span><b>You approve</b>Anything risky, large or with findings, and every task in a repo where the fast lane is closed.</div>
+    <div class="lane c-auto"><span class="who">fast lane · you open it per repo</span><b>Approved automatically</b>A small, low-risk change with a clean review. The board approves it and writes down why.</div>
+  </div>
+  <span class="arr" aria-hidden="true">→</span>
+  <div class="lane-end c-auto"><b>Deliver</b>Either way, the pull request has to pass its checks before it is merged.</div>
+</div>
+<div class="even">
+  <div class="box">
+    <h3>The fast lane takes a task only when all of this is true</h3>
+    <div class="gx"><i>01</i><span><b>You opened it for that repo.</b> And Task Intelligence is running there.</span></div>
+    <div class="gx"><i>02</i><span><b>The task was rated low enough.</b> Risk and complexity are both at or under the limit you set. The limit cannot go above medium.</span></div>
+    <div class="gx"><i>03</i><span><b>The AI review is clean and current.</b> It read the commit that was handed in, and the reviewers agree.</span></div>
+    <div class="gx"><i>04</i><span><b>Nothing is left open.</b> No finding, no question, and every acceptance criterion is met.</span></div>
+    <div class="gx"><i>05</i><span><b>Checks will follow.</b> The repo is on GitHub or Azure DevOps, so a pull request and its checks stand between approval and merge.</span></div>
+  </div>
+  <div class="box">
+    <h3>What that means in practice</h3>
+    <div class="gx"><i>→</i><span><b>One doubt sends it to you.</b> Anything unknown, out of date or unclear leaves the review in the standard lane.</span></div>
+    <div class="gx"><i>→</i><span><b>It is always written down.</b> The task's history shows that it was approved automatically, with the scores behind it.</span></div>
+    <div class="gx"><i>→</i><span><b>Specs already work this way.</b> A spec with a clean review moves on to the build without waiting for you.</span></div>
+    <div class="gx"><i>→</i><span><b>Simple tasks can skip the spec too.</b> If you switch that on, a task rated simple goes straight to a builder.
+      The <a href="agent-flow.html#fast-lane">workflow page</a> lists every condition.</span></div>
+  </div>
+</div>
+
+<h2 class="sl" id="watch">Watch one task make the trip</h2>
+<div class="video">
+  <div class="frame">
+    <iframe src="https://www.youtube-nocookie.com/embed/DIxWMoVvIbs"
+            title="AgentFactory demo — a task from creation to a merged PR"
+            loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowfullscreen></iframe>
+  </div>
+  <div class="cap">one live run, from a new task to a merged pull request · recorded on an earlier version, which had a separate plan stop ·
+    <a href="https://youtu.be/DIxWMoVvIbs">watch on YouTube</a></div>
+</div>
+
+<h2 class="sl" id="roles">Who does what</h2>
+<p class="lead">There are two kinds of worker. A <b>supervisor</b> is a small program that watches the board all day.
+An <b>agent</b> is one AI session that a supervisor starts for one task. It does that task, hands it in and exits.</p>
+<div class="roles">
+  <div class="role c-you">
+    <span class="kind">person</span><h3>You</h3>
+    <p class="job">Decide what gets built and what gets merged.</p>
+    <ul><li>Write ideas and put them in the queue</li><li>Answer questions agents raise</li><li>Approve a change or ask for changes</li></ul>
+    <p class="never">No agent can approve, delete or reopen a task.</p>
+  </div>
+  <div class="role c-board">
+    <span class="kind">the product</span><h3>The board</h3>
+    <p class="job">Keeps the state and enforces the rules.</p>
+    <ul><li>Stores every task, comment and hand-in</li><li>Refuses any move the rules do not allow</li><li>Shows the diff, the review and what is waiting on you</li></ul>
+    <p class="never"><b>Never</b> runs an agent itself.</p>
+  </div>
+  <div class="role c-auto">
+    <span class="kind">supervisor · optional</span><h3>Task Intelligence</h3>
+    <p class="job">Checks a task before anyone works on it.</p>
+    <ul><li>Scores how clear, how complex and how risky it is</li><li>Holds an unclear task back until its text is improved</li><li>Can let a simple task skip the spec stop</li></ul>
+    <p class="never"><b>Never</b> changes code or starts work.</p>
+  </div>
+  <div class="role c-auto">
+    <span class="kind">supervisor · no AI</span><h3>Dispatcher</h3>
+    <p class="job">Starts a worker for each queued task.</p>
+    <ul><li>One fresh session per task, then it exits</li><li>Puts a crashed or timed-out task back in the queue</li><li>Stops retrying after repeated failures and flags it for you</li></ul>
+    <p class="never"><b>Never</b> does the work itself.</p>
+  </div>
+  <div class="role c-agent">
+    <span class="kind">agent · started by the dispatcher</span><h3>Spec writer</h3>
+    <p class="job">Turns an idea into something that can be checked.</p>
+    <ul><li>Reads the request and everything attached to it</li><li>Writes the spec and the acceptance criteria</li><li>A clean review moves it on without waiting for you</li></ul>
+    <p class="never"><b>Never</b> creates a branch or edits code.</p>
+  </div>
+  <div class="role c-agent">
+    <span class="kind">agent · started by the dispatcher</span><h3>Builder</h3>
+    <p class="job">Writes the change and proves it works.</p>
+    <ul><li>Works in a private worktree on <span class="mono">feature/&lt;key&gt;-&lt;title&gt;</span></li><li>Runs the repo's tests, lint and build</li><li>Pushes the branch, then hands in a summary</li></ul>
+    <p class="never"><b>Never</b> approves, merges, or hands in work that is not pushed.</p>
+  </div>
+  <div class="role c-agent">
+    <span class="kind">agent · started by the reviewer</span><h3>Reviewer</h3>
+    <p class="job">Gives a first opinion before you look.</p>
+    <ul><li>Reads the exact commit that was handed in</li><li>Posts a verdict: clean, or a list of findings</li><li>Draws a visual overview of the change</li></ul>
+    <p class="never"><b>Never</b> talks to the builder. Findings reach it only if you pass them on.</p>
+  </div>
+  <div class="role c-auto">
+    <span class="kind">supervisor · no AI</span><h3>Watcher</h3>
+    <p class="job">Gets approved work merged, and tells the truth about it.</p>
+    <ul><li>Opens the pull request after you approve</li><li>Merges it on GitHub when the checks pass</li><li>Sends failures back with the build errors</li><li>Imports Azure DevOps work items as tasks</li></ul>
+    <p class="never"><b>Never</b> merges a commit other than the one you approved.</p>
+  </div>
+</div>
+<div class="aside">
+  <b>Each role gets its own model.</b> Spec, build and review each take an engine (Claude Code, Codex or Antigravity),
+  a model and an effort level, set on the board and overridable per repo. Out of the box Claude Code builds and Codex reviews,
+  so a second opinion from a different vendor checks every change. Specs can run on a faster, cheaper model than the build.
+</div>
+
+<h2 class="sl" id="needs-you">When it needs you</h2>
+<div class="two">
+  <div class="box">
+    <h3>The Needs you view lists every task waiting on a person</h3>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>What happened</th><th>What you do</th></tr></thead>
+      <tbody>
+        <tr><td>A change is ready for review</td><td>Read the diff and the AI review, then approve or ask for changes</td></tr>
+        <tr><td>An agent asked a question</td><td>Pick one of its options, or write your own answer</td></tr>
+        <tr><td>A task kept failing</td><td>Read the failure note and restart it, or cancel it</td></tr>
+        <tr><td>A delivery is stuck</td><td>Fix what the checks report, or pull the task back</td></tr>
+        <tr><td>A task was held as unclear</td><td>Improve its description so it can be queued</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <div class="box">
+    <h3>The rules that keep it safe</h3>
+    <div class="gx"><i>01</i><span><b>Agents cannot approve their own work.</b> Approval, delete and reopen belong to you.</span></div>
+    <div class="gx"><i>02</i><span><b>Work must be pushed before review.</b> The board refuses a hand-in whose branch is not on the remote.</span></div>
+    <div class="gx"><i>03</i><span><b>Approval names one commit.</b> If the branch moves afterwards, the merge is refused.</span></div>
+    <div class="gx"><i>04</i><span><b>You curate the feedback.</b> Raw AI findings never reach the builder.</span></div>
+    <div class="gx"><i>05</i><span><b>The fast lane is yours to open.</b> Low-risk changes with a clean review can pass without you, per repo. Every one is logged.</span></div>
+  </div>
+</div>
+
+<h2 class="sl" id="architecture">The architecture behind it</h2>
+<p class="lead">Four layers. Each supervisor sits directly above the thing it drives.</p>
+<div class="arch">
+  <div class="layer">
+    <div class="lab">People</div>
+    <div class="cells"><div class="cell you span4"><b>You, in a browser</b>Board, Needs you, diff view, analytics, live agent status</div></div>
+  </div>
+  <div class="wire"><div></div><div>web UI, updated live</div></div>
+  <div class="layer">
+    <div class="lab">The board<small>one process, one SQLite file</small></div>
+    <div class="cells">
+      <div class="cell board"><b>Web UI + API</b>What you and the supervisors talk to</div>
+      <div class="cell board"><b>Lifecycle rules</b>One table says who may move a task where</div>
+      <div class="cell board"><b>Activity log</b>Reviews, metrics and analytics are read from it</div>
+      <div class="cell board"><b>Task tools</b>What an agent may call: claim, report, hand in, ask</div>
+    </div>
+  </div>
+  <div class="wire"><div></div><div><b>supervisors → board:</b> HTTP with a scoped token, or the same database file on one machine</div></div>
+  <div class="layer">
+    <div class="lab">Supervisors<small>always running, can live on another machine</small></div>
+    <div class="cells">
+      <div class="cell sup"><b>Task Intelligence</b>intake</div>
+      <div class="cell sup"><b>Dispatcher</b>starts workers</div>
+      <div class="cell sup"><b>Reviewer</b>starts reviews</div>
+      <div class="cell sup"><b>Watcher</b>verifies delivery</div>
+    </div>
+  </div>
+  <div class="wire"><div></div><div><b>agents → board:</b> the task tools, over MCP. A worker is pinned to the one task it was started for.</div></div>
+  <div class="layer">
+    <div class="lab">What each one drives</div>
+    <div class="cells">
+      <div class="cell ai"><b>Scoring model</b>Rates clarity, complexity, risk</div>
+      <div class="cell ai"><b>Worker session</b>Spec or build, in <span class="mono">.worktrees/&lt;key&gt;</span> of your repo</div>
+      <div class="cell ai"><b>Review session</b>Read-only on the handed-in commit</div>
+      <div class="cell"><b>GitHub / Azure DevOps</b>Pull requests, checks, work items</div>
+    </div>
+  </div>
+</div>
+<div class="aside">
+  <b>Three decisions explain most of the design.</b> The board is the only shared state, so every part can crash and restart
+  without losing work. The board never runs an agent, so supervisors can move to another machine and point at the board's address.
+  Sessions are disposable: everything an agent needs arrives with the task it claims, including the branch name and the steps to finish.
+  The <a href="system-overview.html">architecture page</a> goes one level down.
+</div>
+
+<h2 class="sl" id="sources">Where tasks come from</h2>
+<div class="srcs">
+  <div class="src"><b>You</b>Type it on the board. Paste screenshots into the description if they help.</div>
+  <div class="src"><b>An agent</b>A worker that spots follow-up work files it in the backlog. You decide whether it starts.</div>
+  <div class="src"><b>Azure DevOps</b>Work items that match your filter are imported, and their status is written back.</div>
+  <div class="src"><b>Pull requests</b>A teammate's pull request waiting for your review becomes a review task.</div>
+</div>
+
+<h2 class="sl">Go deeper</h2>
 <div class="pages">
-  <a class="pcard" href="getting-started.html">
-    <span class="pt">Getting started <span class="mono">getting-started.html</span></span>
-    <p>Zero to a working agent loop in six click-through steps: start the board, create a workspace, queue a task,
-       pin an agent to the repo, run the loop, review.</p>
-    <span class="read">read first if you're setting up →</span>
-  </a>
-  <a class="pcard" href="agent-flow.html">
-    <span class="pt">How the loop works — backlog → board → back <span class="mono">agent-flow.html</span></span>
-    <p>Interactive walkthrough of both halves: the architecture strip, the lifecycle state machine, a step-by-step
-       simulation of one task's journey, the eight MCP tools — and the intake side, where producer agents claim
-       backlog items, write the spec, queue them, and reflect every status change back to the source.</p>
-    <span class="read">read to understand the mechanics →</span>
-  </a>
-  <a class="pcard" href="system-overview.html">
-    <span class="pt">System overview <span class="mono">system-overview.html</span></span>
-    <p>The full picture at scale: Azure DevOps backlogs feeding the board through per-workspace ado-bridge loops,
-       pinned agents per repo, and the PR/CI circle back to the board.</p>
-    <span class="read">read to see how it composes →</span>
-  </a>
-  <a class="pcard draft" href="analytics-mockup.html">
-    <span class="pt">Analytics <span class="mono">analytics-mockup.html</span></span>
-    <p>Design mockup of the analytics view — KPI cards, stage-time bars, throughput, per-worker and per-workspace
-       splits. The real view has shipped in the web UI and has since grown an AI override-rate KPI, tokens by
-       model/workspace/stage, a "why tasks fail" panel, and a delivery-wait stage in cycle time.</p>
-    <span class="read">read for the metrics vocabulary →</span>
-  </a>
+  <a class="pcard" href="getting-started.html"><span class="pt">Getting started</span><p>Install, start the board and the supervisors, add your repo, queue a first task.</p><span class="read">read first if you are setting up →</span></a>
+  <a class="pcard" href="agent-flow.html"><span class="pt">The workflow in detail</span><p>Every status and who may change it, what an agent receives when it claims a task, and each recovery path.</p><span class="read">read to understand the mechanics →</span></a>
+  <a class="pcard" href="system-overview.html"><span class="pt">Architecture</span><p>The packages, running supervisors on other machines, tokens, engines and models, cost tracking.</p><span class="read">read before you extend it →</span></a>
 </div>
 
-<h2 class="sl">The loop, in one pass</h2>
-<div class="loop">
-  <ol>
-    <li><span class="n h">1</span><span><b>A task is created &amp; queued</b> — by a human on the board, or by a <b>producer agent</b> importing a backlog item and writing the spec (<a href="agent-flow.html#producers">producers</a>). Title, spec, acceptance criteria, workspace; only <span class="mono">queued</span> is claimable.</span></li>
-    <li><span class="n a">2</span><span><b>Agent claims over MCP</b> — <span class="mono">get_next_task</span>, FIFO within its pinned workspace. The payload carries the spec, prior feedback, pasted images, <span class="mono">repoPath</span> — and a <b>protocol block</b>: the server-named branch, the worktree path, and the exact finish steps. Claim-time data can't go stale.</span></li>
-    <li><span class="n g">3</span><span><b>Isolated worktree</b> — <span class="mono">.worktrees/&lt;key&gt;</span> on <span class="mono">feature/&lt;key&gt;-&lt;kebab-title&gt;</span>; parallel agents never collide. Progress is narrated with <span class="mono">add_comment</span>, live on the board via SSE.</span></li>
-    <li><span class="n g">4</span><span><b>Finish protocol</b> — commit → <span class="mono">git push -u origin</span> → remove the worktree. The pushed branch is the durable record.</span></li>
-    <li><span class="n a">5</span><span><b>submit_result</b> — guardrails verify the branch is on origin, fully pushed, and the worktree is gone — <em>then</em> the task lands <b>In Review</b> with summary, branch link, and token metrics. Unpushed work is refused with the commands to fix it.</span></li>
-    <li><span class="n h">6</span><span><b>Human checkpoint</b> — review the diff on the board, starting from the <b>AI first-pass verdict</b> when one is posted (<span class="mono">ai-review/v1</span> chip + findings checklist). Approve → the task enters <span class="mono">delivering</span> (the GitHub PR is already open — the finish protocol opened it; approving past open findings = logged override); Request changes → re-queued with your curated feedback, next claim continues on the <em>same</em> branch.</span></li>
-    <li><span class="n g">7</span><span><b>Delivery verified</b> — the <b>watcher</b> supervisor polls the PR + pipeline on the git host (GitHub / Azure DevOps): merged + green checks ⇒ <span class="mono">done</span>; red CI, merge conflict, or a PR closed unmerged ⇒ bounced back to <span class="mono">queued</span> with the failing checks <em>and the captured build errors</em> in the note — the next worker fixes with the concrete error in hand.</span></li>
-  </ol>
+<footer>AgentFactory · overview · updated 2026-12-11</footer>
 </div>
-
-<h2 class="sl">One line, three stations — staff each with the right worker</h2>
-<div class="loop">
-  <p style="margin:0 0 14px; font-size:13.5px; color:var(--ink-2);">
-    A bigger task doesn't go straight to a builder. It rolls down a short line and stops at
-    three stations — first someone <b>writes down exactly what's wanted</b>, then someone
-    <b>plans how to do it</b>, then someone <b>builds it</b>. The first two stops are quick
-    paperwork; only the last one is the heavy, careful work. So you can put a <b>fast, low-cost
-    AI worker</b> on the paperwork and save your <b>most capable (and pricier) AI worker</b> for
-    the building — the same way a workshop wouldn't pay its master craftsman to fill out forms.
-  </p>
-  <ol>
-    <li><span class="n g">1</span><span><b>Describe</b> — turn a rough request into a clear, checkable description of what "done" means. No code touched. A <b>quick, inexpensive</b> worker is plenty.</span></li>
-    <li><span class="n a">2</span><span><b>Plan</b> — read the project and write the step-by-step approach. Still no code changes. A <b>quick</b> worker handles this too.</span></li>
-    <li><span class="n h">3</span><span><b>Build</b> — actually write, test, and submit the code. This is where quality matters most, so it gets your <b>strongest</b> worker.</span></li>
-  </ol>
-  <p style="margin:14px 0 0; font-size:13px; color:var(--ink-3);">
-    You choose who staffs each station in one settings file — and any station you don't set just
-    uses your default worker. Cheaper where it's easy, strongest where it counts, no slowdown on
-    the part that matters.
-  </p>
-</div>
-
-<h2 class="sl">Guarantees &amp; recent changes</h2>
-<div class="cols">
-  <div class="box">
-    <h3>What the system guarantees</h3>
-    <div class="gx"><i>◎</i><span><b>The board is the only shared state</b> — one SQLite file with the web server as its only writer. UI, agents (MCP), bridges, and remote supervisors all converge on it — locally or over the authenticated <span class="mono">/api/agent</span> surface; SSE fans changes out live.</span></div>
-    <div class="gx"><i>⚙</i><span><b>Transitions are enforced in core</b> — agents can never approve, reopen, or invent tasks; humans own every gate. Atomic claims: no double-claiming, ever.</span></div>
-    <div class="gx"><i>⛓</i><span><b>Convention is contract</b> — the server names the branch at claim time and refuses submission until the work is pushed and the worktree cleaned. All checks are git <em>reads</em>: the board never writes to a repo.</span></div>
-    <div class="gx"><i>✔</i><span><b>Done means delivered</b> — with a GitHub/ADO origin, approve routes to <span class="mono">delivering</span> and the watcher closes the task only when the PR merged and the checks came up green. No CI configured? Force-complete stays one click away.</span></div>
-    <div class="gx"><i>↩</i><span><b>Every dead end has a rescue loop</b> — Request changes (<span class="mono">in_review → queued</span>), Reopen (<span class="mono">done → queued</span>), Release claim (<span class="mono">in_progress → queued</span>), pull a delivering task back for rework. History survives every round-trip.</span></div>
-    <div class="gx"><i>✂</i><span><b>Uncurated AI findings never reach the agent</b> — MCP payloads strip <span class="mono">ai-review/v1</span> comments; only the human-curated feedback rides the re-claim.</span></div>
-    <div class="gx"><i>⇄</i><span><b>Scale by adding pairs</b> — each repo = one workspace + one pinned worker. Queues never leak across workspaces.</span></div>
-  </div>
-  <div class="box">
-    <h3>Recently shipped</h3>
-    <div class="new"><span class="d">2026-07-28</span><span><b>Board mode — supervisors &amp; workers over HTTP</b> — every supervisor config takes <span class="mono">board:{url,token}</span> instead of a DB path and the whole loop runs from any machine: workers claim/submit through an authenticated <span class="mono">/api/agent</span> surface with least-privilege service tokens (supervisor-gated release/delivery ops), <span class="mono">repoPathOverrides</span> maps workspaces onto machine-local clones, and the web server becomes the only SQLite writer.</span></div>
-    <div class="new"><span class="d">2026-07-26</span><span><b>Hardening pass</b> — a full-codebase review landed 14 verified fixes: watcher request timeouts, dispatcher process-tree kills, one shared SSE connection, delivering time in cycle metrics, and more.</span></div>
-    <div class="new"><span class="d">2026-07-19</span><span><b>Task dependencies</b> — enforced prerequisite links between tasks: a queued task with unmet dependencies can't be claimed until the tasks it waits on are done.</span></div>
-    <div class="new"><span class="d">2026-07-06</span><span><b>Agent prompts + delivering-feedback loop</b> — configurable per-agent system prompts (global defaults + per-workspace overrides); paste a PR comment onto a delivering task, an evaluator agent judges it critically, one click bounces the task back with composed feedback.</span></div>
-    <div class="new"><span class="d">2026-07-06</span><span><b>Per-workspace git PAT + split diff</b> — set a git-host credential per workspace in the UI (masked, write-only); side-by-side diff view with a Unified toggle.</span></div>
-    <div class="new"><span class="d">2026-07-05</span><span><b>Watcher captures CI errors · task restart</b> — a red PR build bounces with the <em>actual</em> build errors embedded in the note; a board "Restart" forgives a skip-listed task's attempt budget without bouncing the dispatcher.</span></div>
-    <div class="new"><span class="d">2026-07-03</span><span><b>Opt-out workspaces + stale-claim reaper</b> — supervisors serve every DB workspace by default (new ones auto-picked-up); the dispatcher auto-releases orphaned <span class="mono">in_progress</span> claims.</span></div>
-    <div class="new"><span class="d">2026-07-02</span><span><b>Delivering + the watcher</b> — a third supervisor closes the loop the approval started: <span class="mono">done</span> now means the PR merged and the pipeline came up green (GitHub/ADO REST, no LLM). <span class="mono">npm run supervisors</span> starts all three.</span></div>
-    <div class="new"><span class="d">2026-06-30</span><span><b>PR-review tasks + change visualization</b> — review a teammate's GitHub/ADO PR as a board task (copy the verdict back as clean markdown); attach a self-contained HTML change-overview next to the diff.</span></div>
-    <div class="new"><span class="d">2026-06-27</span><span><b>Per-task agent transcript</b> — live tail while the agent works, persisted artifact after; expandable drawer ⇆ full-screen task detail.</span></div>
-    <div class="new"><span class="d">2026-06-25</span><span><b>Auto-open the PR</b> — the finish protocol opens (or reuses) the GitHub PR right after the push, before <span class="mono">submit_result</span>.</span></div>
-    <div class="new"><span class="d">2026-06-24</span><span><b><span class="mono">create_task</span> (the eighth tool)</b> — agents can file follow-up work they discover, but only into <b>backlog</b>: nothing runs until a human triages and queues it.</span></div>
-    <div class="new"><span class="d">2026-06-18</span><span><b>Failure reasons + supervisor health</b> — structured <span class="mono">failure/v1</span> notes (timeout/crash/denial), a "why tasks fail" analytics panel, supervisor heartbeats + <span class="mono">/health</span>, webhook notifications.</span></div>
-    <div class="new"><span class="d">2026-06-17</span><span><b>Workspace policy + verify gate</b> — per-workspace engineering discipline injected into worker and reviewer prompts; a verify command the implementation must run and pass before handoff.</span></div>
-    <div class="new"><span class="d">2026-06-16</span><span><b>Live telemetry feed</b> — an AF-hosted OTLP <span class="mono">/v1/logs</span> receiver captures per-task token usage from Claude &amp; Codex; analytics break cost down by model, workspace and stage.</span></div>
-  </div>
-</div>
-
-</div>
-<footer>AgentFactory · index · updated 2026-08-07</footer>
 </body>
 </html>
