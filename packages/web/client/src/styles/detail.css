@@ -330,6 +330,7 @@
 .af-mlegend span { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); }
 .af-mlegend i { width: 8px; height: 8px; border-radius: 3px; }
 .af-mlegend .t { font-family: "IBM Plex Mono", monospace; color: var(--ink); }
+.af-mlegend .af-mtotal { margin-left: auto; }
 .af-mchips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
 .af-mchip { display: inline-flex; align-items: center; gap: 6px; font-family: "IBM Plex Mono", monospace; font-size: 11.5px; color: var(--ink-2); background: var(--bg-deep); border: 1px solid var(--line-soft); border-radius: var(--r-chip); padding: 5px 9px; }
 .af-mchip b { color: var(--ink); font-weight: 500; }

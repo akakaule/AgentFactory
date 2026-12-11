@@ -81,7 +81,8 @@ export function TaskMetrics({ metrics }: { metrics: TaskMetricsView }) {
     return <div className="af-mnone">No metrics yet — this task hasn't been worked.</div>;
   }
   const segs = SEGS.filter((s) => s.get(metrics) > 0);
-  const total = segs.reduce((a, s) => a + s.get(metrics), 0) || 1;
+  const totalMin = segs.reduce((a, s) => a + s.get(metrics), 0);
+  const total = totalMin || 1;
   return (
     <div className="af-metrics">
       {segs.length > 0 && (<>
@@ -94,6 +95,7 @@ export function TaskMetrics({ metrics }: { metrics: TaskMetricsView }) {
           {segs.map((s) => (
             <span key={s.label}><i style={{ background: s.hue }}></i>{s.label} <span className="t">{fmtDur(s.get(metrics))}</span></span>
           ))}
+          <span className="af-mtotal">total <span className="t">{fmtDur(totalMin)}</span></span>
         </div>
       </>)}
       <div className="af-mchips">
@@ -108,13 +110,13 @@ export function TaskMetrics({ metrics }: { metrics: TaskMetricsView }) {
           : metrics.costByModel && metrics.costByModel.length > 1
             ? null
             : <span className="af-mchip" title={metrics.costEstimated ? ESTIMATE_NOTE : undefined}>
-                {money(cur, metrics.costUsd, metrics.costEstimated)}
+                <b>Total</b> {money(cur, metrics.costUsd, metrics.costEstimated)}
                 {(metrics.costByModel?.[0]?.model ?? metrics.model) && <> · <b>{metrics.costByModel?.[0]?.model ?? metrics.model}</b></>}
               </span>}
       </div>
       {metrics.costUsd != null && metrics.costByModel && metrics.costByModel.length > 1 && (
         <div className="af-mchips" role="group" aria-label="Cost by model">
-          <span className="af-mchip" title={metrics.costEstimated ? ESTIMATE_NOTE : undefined}>{money(cur, metrics.costUsd, metrics.costEstimated)}</span>
+          <span className="af-mchip" title={metrics.costEstimated ? ESTIMATE_NOTE : undefined}><b>Total</b> {money(cur, metrics.costUsd, metrics.costEstimated)}</span>
           {metrics.costByModel.map((c) => (
             <span key={c.model ?? 'unknown'} className="af-mchip" title={c.estimated ? ESTIMATE_NOTE : undefined}>
               <b>{c.model ?? 'unknown model'}</b> {money(cur, c.costUsd, c.estimated)}
