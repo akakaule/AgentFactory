@@ -5,15 +5,113 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  statuses: read
+  pull-requests: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Check local CI attestation
+        id: attest
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          EXPECTED_ISSUER: ${{ vars.AF_ATTESTATION_ISSUER }}
+        uses: actions/github-script@v7
         with:
-          node-version: 26
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
+          script: |
+            try {
+              const { owner, repo } = context.repo;
+              const baseSha = context.payload.pull_request.base.sha;
+              const headSha = context.payload.pull_request.head.sha;
+
+              // Compare the immutable event base..head (checking both sides of renames) and
+              // fall back to full CI if the compare response is truncated (>= 300 files).
+              const { data: compare } = await github.rest.repos.compareCommitsWithBasehead({
+                owner,
+                repo,
+                basehead: `${baseSha}...${headSha}`,
+              });
+              const files = compare.files;
+              if (!Array.isArray(files) || files.length >= 300) {
+                core.info('PR diff could not be inspected completely — running full CI.');
+                core.setOutput('verified', 'false');
+                return;
+              }
+              const ciPattern = /^(\.dagger\/|dagger\.json|dagger\.toml|\.github\/workflows\/)/;
+              const ciTouched = files.some(
+                (f) => ciPattern.test(f.filename || '') || ciPattern.test(f.previous_filename || '')
+              );
+              if (ciTouched) {
+                core.info('CI or Dagger pipeline files changed — running full CI.');
+                core.setOutput('verified', 'false');
+                return;
+              }
+
+              const { data } = await github.rest.repos.getCombinedStatusForRef({
+                owner,
+                repo,
+                ref: headSha,
+              });
+              const localCi = (data.statuses || []).find(
+                (s) => s.context === 'agentfactory/local-ci' && s.state === 'success'
+              );
+              if (!localCi) {
+                core.info(`No passing agentfactory/local-ci status on ${headSha} — running full CI.`);
+                core.setOutput('verified', 'false');
+                return;
+              }
+
+              const expectedIssuer = (process.env.EXPECTED_ISSUER || '').trim().toLowerCase();
+              const actualIssuer = (localCi.creator && localCi.creator.login ? localCi.creator.login : '').toLowerCase();
+              if (expectedIssuer && actualIssuer !== expectedIssuer) {
+                core.warning(
+                  `Ignoring agentfactory/local-ci status from unexpected issuer "${actualIssuer || 'unknown'}" (expected "${expectedIssuer}") — running full CI.`
+                );
+                core.setOutput('verified', 'false');
+                return;
+              }
+
+              core.info(`Found passing agentfactory/local-ci status for ${headSha} (issuer: ${actualIssuer || 'unknown'}): ${localCi.description}`);
+              core.setOutput('verified', 'true');
+              core.setOutput('description', localCi.description || 'Local CI passed');
+              core.setOutput('updated_at', localCi.updated_at || '');
+            } catch (err) {
+              core.warning(`Attestation lookup failed (${err instanceof Error ? err.message : String(err)}) — falling back to full CI.`);
+              core.setOutput('verified', 'false');
+            }
+
+      - name: Verified-commit fast path
+        if: steps.attest.outputs.verified == 'true'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ATTEST_DESC: ${{ steps.attest.outputs.description }}
+          ATTEST_AT: ${{ steps.attest.outputs.updated_at }}
+        run: |
+          {
+            echo "### Thin PR validation passed (local Dagger CI attested)"
+            echo ""
+            echo "- **Commit:** \`${HEAD_SHA}\`"
+            echo "- **Status:** \`agentfactory/local-ci = success\`"
+            echo "- **Detail:** ${ATTEST_DESC}"
+            if [ -n "${ATTEST_AT}" ]; then echo "- **Recorded at:** ${ATTEST_AT}"; fi
+            echo ""
+            echo "Full Dagger CI runs unconditionally on merge to \`main\`, on unverified/fork PRs, and whenever \`.dagger/\`, \`dagger.json\`, or \`.github/workflows/\` change."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout repository
+        if: steps.attest.outputs.verified != 'true'
+        uses: actions/checkout@v4
+
+      - name: Run full Dagger CI
+        if: steps.attest.outputs.verified != 'true'
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: "0.21.11"
+          verb: call
+          args: ci
+          dagger-flags: "--progress=plain"

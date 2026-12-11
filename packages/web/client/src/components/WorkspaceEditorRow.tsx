@@ -142,7 +142,7 @@ export function WorkspaceEditorRow({ workspace, dot, onSaved, models, onModelsSa
           type="text"
           value={verifyCommand}
           onChange={(e) => setVerifyCommand(e.target.value)}
-          placeholder="e.g. npm test && npm run build"
+          placeholder="e.g. dagger --progress=plain call ci or npm test && npm run build"
           style={{ padding: '6px 10px' }}
         />
         <label style={{ fontSize: '12px', color: 'var(--ink-3)' }}>

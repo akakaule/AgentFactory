@@ -77,6 +77,9 @@ export interface Workspace {
   // Whether the watcher opens this workspace's delivery PRs (migration #34); null = follow the
   // watcher config's createPullRequests.
   createPullRequests: boolean | null;
+  // Whether the watcher publishes proven local runner verifications as git-host commit statuses
+  // (`agentfactory/local-ci`, migration #42); null / false = off (default).
+  publishVerificationStatus: boolean | null;
 }
 
 /** How the watcher treats CI on a delivery (stored here; honoured by the required-check parity work):
@@ -643,6 +646,8 @@ export interface UpdateWorkspaceInput {
   ciMode?: CiMode | null | undefined;
   // watcher PR creation for this workspace; null follows the watcher config
   createPullRequests?: boolean | null | undefined;
+  // watcher commit-status attestation for proven local verifications; null / false = off
+  publishVerificationStatus?: boolean | null | undefined;
 }
 export interface UpdateTaskInput { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null; }
 export interface LinkInput { kind: LinkKind; label: string; url: string; }

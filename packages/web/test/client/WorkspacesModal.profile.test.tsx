@@ -117,6 +117,22 @@ describe('WorkspacesModal — repository profile', () => {
     ]);
   });
 
+  it('the Publish local CI status switch sends true for On and false for Off', async () => {
+    const user = userEvent.setup();
+    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
+    const select = screen.getByLabelText('Publish local CI status');
+    expect((select as HTMLSelectElement).value).toBe('off');
+    await user.selectOptions(select, 'on');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.selectOptions(select, 'off');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const bodies = vi.mocked(api.updateWorkspace).mock.calls.map((c) => c[1]);
+    expect(bodies).toEqual([
+      expect.objectContaining({ publishVerificationStatus: true }),
+      expect.objectContaining({ publishVerificationStatus: false }),
+    ]);
+  });
+
   it('Diagnose runs the read-only check and lists every result with its status and reason', async () => {
     const diagnosis: WorkspaceDiagnosis = {
       workspace: 'repo-a', repoPath: '/a',

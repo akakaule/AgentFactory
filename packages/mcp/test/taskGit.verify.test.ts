@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import type { Core, GitAuth, RecordVerificationInput } from '@agentfactory/core';
 import { makeClient, textOf } from './harness.js';
 import { StreamRedactor } from '../src/verify.js';
-import { sanitizeVerifyEnv, verifySecrets } from '../src/tools/taskGit.js';
+import { sanitizeVerifyEnv, verifyEnvForCommand, verifySecrets } from '../src/tools/taskGit.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -238,17 +238,69 @@ describe('sanitizeVerifyEnv / verifySecrets', () => {
     expect(clean).toEqual({ PATH: '/usr/bin', NODE_ENV: 'test' });
   });
 
-  it('collects board and host token env vars in verifySecrets', () => {
-    const secrets = verifySecrets(undefined, {
+  it('collects board, host, and Dagger Cloud token env vars in verifySecrets while preserving DAGGER_CLOUD_TOKEN in sanitizeVerifyEnv', () => {
+    const raw = {
       AGENTFACTORY_TOKEN: 'af-tok',
       GH_TOKEN: 'gh-tok',
       GITHUB_TOKEN: 'github-tok',
       AZDO_PAT: 'azdo-tok',
       AGENTFACTORY_GIT_PAT_X: 'git-pat',
+      DAGGER_CLOUD_TOKEN: 'dgr-cloud-tok',
+      DOCKER_HOST: 'npipe:////./pipe/docker_engine',
       PATH: '/usr/bin',
-    });
-    expect(secrets).toEqual(expect.arrayContaining(['af-tok', 'gh-tok', 'github-tok', 'azdo-tok', 'git-pat']));
+    };
+    const secrets = verifySecrets(undefined, raw);
+    expect(secrets).toEqual(expect.arrayContaining(['af-tok', 'gh-tok', 'github-tok', 'azdo-tok', 'git-pat', 'dgr-cloud-tok']));
     expect(secrets).not.toContain('/usr/bin');
+    const clean = sanitizeVerifyEnv(raw);
+    expect(clean['DAGGER_CLOUD_TOKEN']).toBe('dgr-cloud-tok');
+    expect(clean['DOCKER_HOST']).toBe('npipe:////./pipe/docker_engine');
+    expect(clean['GITHUB_TOKEN']).toBeUndefined();
+  });
+
+  it('adds non-interactive defaults only for Dagger verify commands without overriding explicit exports', () => {
+    const base = { PATH: '/usr/bin', NO_COLOR: '0' };
+    expect(verifyEnvForCommand(base, 'npm test')).toBe(base);
+    expect(verifyEnvForCommand(base, 'dagger --progress=plain call ci')).toEqual({
+      PATH: '/usr/bin',
+      NO_COLOR: '0',
+      DAGGER_NO_NAG: '1',
+      DO_NOT_TRACK: '1',
+    });
+  });
+
+  it('runs clean Dagger verification from an isolated snapshot of HEAD without gitignored worktree files', async () => {
+    const f = await fixture();
+    const binDir = realpathSync(mkdtempSync(join(tmpdir(), 'af-fake-dagger-')));
+    try {
+      // Commit .gitignore and create a gitignored file in the live worktree.
+      writeFileSync(join(f.worktree, '.gitignore'), 'local-ignored.txt\n');
+      git(f.worktree, 'add', '.gitignore');
+      git(f.worktree, 'commit', '-m', 'chore: ignore local file');
+      writeFileSync(join(f.worktree, 'local-ignored.txt'), 'must-not-be-visible-to-dagger\n');
+
+      // Fake dagger executable that prints cwd and whether local-ignored.txt exists.
+      const fakeDagger = process.platform === 'win32' ? join(binDir, 'dagger.cmd') : join(binDir, 'dagger');
+      if (process.platform === 'win32') {
+        writeFileSync(fakeDagger, '@echo off\r\nnode -e "const fs=require(\'fs\'); console.log(JSON.stringify({cwd:process.cwd(), hasIgnored:fs.existsSync(\'local-ignored.txt\'), noColor:process.env.NO_COLOR}));"\r\n');
+      } else {
+        writeFileSync(fakeDagger, '#!/bin/sh\nnode -e "const fs=require(\'fs\'); console.log(JSON.stringify({cwd:process.cwd(), hasIgnored:fs.existsSync(\'local-ignored.txt\'), noColor:process.env.NO_COLOR}));"\n', { mode: 0o755 });
+      }
+
+      const { body } = await f.verify(`"${fakeDagger}" --progress=plain call ci`);
+      expect(body.ok).toBe(true);
+      const input = recorded(f.record);
+      expect(input).toMatchObject({ status: 'passed', exitCode: 0, cleanBefore: true, cleanAfter: true });
+      const parsed = JSON.parse(input.log.trim()) as { cwd: string; hasIgnored: boolean; noColor: string };
+      expect(parsed.cwd.toLowerCase()).not.toBe(f.worktree.toLowerCase());
+      expect(parsed.hasIgnored).toBe(false);
+      expect(parsed.noColor).toBe('1');
+      // Snapshot directory must be cleaned up after verification completes.
+      expect(existsSync(parsed.cwd)).toBe(false);
+    } finally {
+      rmSync(binDir, { recursive: true, force: true });
+      await f.dispose();
+    }
   });
 });
 

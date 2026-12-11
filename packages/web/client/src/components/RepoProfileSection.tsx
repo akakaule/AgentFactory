@@ -4,31 +4,47 @@ import { api } from '../api.js';
 
 /** Watcher PR creation as the editor holds it: 'on' / 'off', '' = follow the watcher config. */
 export type PrSwitch = 'on' | 'off' | '';
+/** Local-CI commit status publishing: 'on' / 'off' (default off). */
+export type LocalCiStatusSwitch = 'on' | 'off';
 
 /** The editable form of the repository profile: required checks as comma-separated text, '' = unset. */
-export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch }
+export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch; publishVerificationStatus: LocalCiStatusSwitch }
 
 const toPrSwitch = (v: boolean | null | undefined): PrSwitch => (v == null ? '' : v ? 'on' : 'off');
+const toLocalCiStatus = (v: boolean | null | undefined): LocalCiStatusSwitch => (v === true ? 'on' : 'off');
 
 export function toProfileDraft(w: Workspace): ProfileDraft {
-  return { baseBranch: w.baseBranch ?? '', requiredChecks: (w.requiredChecks ?? []).join(', '), ciMode: w.ciMode ?? '', createPullRequests: toPrSwitch(w.createPullRequests) };
+  return {
+    baseBranch: w.baseBranch ?? '',
+    requiredChecks: (w.requiredChecks ?? []).join(', '),
+    ciMode: w.ciMode ?? '',
+    createPullRequests: toPrSwitch(w.createPullRequests),
+    publishVerificationStatus: toLocalCiStatus(w.publishVerificationStatus),
+  };
 }
 
 const checkList = (s: string): string[] => s.split(',').map((x) => x.trim()).filter(Boolean);
 
 /** The draft as the server stores it (trimmed branch, normalized check list) — the baseline after a save. */
 export function normalizeProfileDraft(d: ProfileDraft): ProfileDraft {
-  return { baseBranch: d.baseBranch.trim(), requiredChecks: checkList(d.requiredChecks).join(', '), ciMode: d.ciMode, createPullRequests: d.createPullRequests };
+  return {
+    baseBranch: d.baseBranch.trim(),
+    requiredChecks: checkList(d.requiredChecks).join(', '),
+    ciMode: d.ciMode,
+    createPullRequests: d.createPullRequests,
+    publishVerificationStatus: d.publishVerificationStatus,
+  };
 }
 
 /** The PATCH fields for the profile values the user changed (only those); '' / [] clears to null. */
-export function profilePatch(initial: ProfileDraft, d: ProfileDraft): { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null } {
-  const out: { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null } = {};
+export function profilePatch(initial: ProfileDraft, d: ProfileDraft): { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null } {
+  const out: { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null } = {};
   if (d.baseBranch.trim() !== initial.baseBranch) out.baseBranch = d.baseBranch.trim() || null;
   const checks = checkList(d.requiredChecks);
   if (checks.join('\n') !== checkList(initial.requiredChecks).join('\n')) out.requiredChecks = checks.length > 0 ? checks : null;
   if (d.ciMode !== initial.ciMode) out.ciMode = d.ciMode || null;
   if (d.createPullRequests !== initial.createPullRequests) out.createPullRequests = d.createPullRequests === '' ? null : d.createPullRequests === 'on';
+  if (d.publishVerificationStatus !== initial.publishVerificationStatus) out.publishVerificationStatus = d.publishVerificationStatus === 'on';
   return out;
 }
 
@@ -104,6 +120,14 @@ export function RepoProfileSection({ workspace, draft, onChange }: { workspace: 
             <option value="on">On</option>
             <option value="off">Off</option>
           </select>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+          <label htmlFor={`ws-${workspace.id}-local-ci`} style={labelStyle}>Publish local CI status</label>
+          <select id={`ws-${workspace.id}-local-ci`} value={draft.publishVerificationStatus} onChange={(e) => set('publishVerificationStatus', e.target.value as LocalCiStatusSwitch)} style={inputStyle}>
+            <option value="off">Off</option>
+            <option value="on">On (agentfactory/local-ci)</option>
+          </select>
+          <span style={effStyle}>Posts passing runner verify before PR (needs Commit statuses: write)</span>
         </div>
       </div>
       <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '4px' }}>

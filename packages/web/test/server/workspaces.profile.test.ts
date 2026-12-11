@@ -55,10 +55,12 @@ describe('workspaces — repository profile', () => {
     expect((await list(app)).find((w) => w.name === 'default')!.profile.baseBranch).toEqual({ value: null, source: 'unresolved' });
   });
 
-  it('PATCH stores the profile; configured values are served as configured and skip detection', async () => {
-    const res = await patch(app, '/api/workspaces/app', { baseBranch: 'develop', requiredChecks: ['build', 'test'], ciMode: 'required' });
+  it('PATCH stores the profile and publishVerificationStatus; configured values are served as configured and skip detection', async () => {
+    const res = await patch(app, '/api/workspaces/app', { baseBranch: 'develop', requiredChecks: ['build', 'test'], ciMode: 'required', publishVerificationStatus: true });
     expect(res.status).toBe(200);
-    expect(((await res.json()) as WsView).profile).toEqual({
+    const updated = (await res.json()) as WsView & { publishVerificationStatus: boolean | null };
+    expect(updated.publishVerificationStatus).toBe(true);
+    expect(updated.profile).toEqual({
       baseBranch: { value: 'develop', source: 'configured' },
       requiredChecks: { value: ['build', 'test'], source: 'configured' },
       ciMode: { value: 'required', source: 'configured' },
@@ -98,7 +100,7 @@ describe('workspaces — diagnose', () => {
     expect(text).not.toContain(SECRET);
     const body = JSON.parse(text) as { workspace: string; checks: Array<{ id: string; status: string; reason: string }> };
     expect(body.workspace).toBe('app');
-    expect(body.checks.map((c) => c.id)).toEqual(['repo_path', 'git', 'node', 'origin', 'base_ref', 'verify_command', 'pat', 'host_checks']);
+    expect(body.checks.map((c) => c.id)).toEqual(['repo_path', 'git', 'node', 'origin', 'base_ref', 'verify_command', 'dagger', 'pat', 'host_checks']);
     for (const c of body.checks) {
       expect(['ok', 'failed', 'not_applicable']).toContain(c.status);
       expect(c.reason).not.toBe('');

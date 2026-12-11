@@ -31,6 +31,14 @@ export interface DeliveryCheckResult {
   checksTarget?: DeliveryChecksTarget;
 }
 
+/** Commit status published by the watcher to attest a proven local runner verification. */
+export interface CommitStatusInput {
+  context: string;
+  state: 'success';
+  description: string;
+  targetUrl?: string | null | undefined;
+}
+
 export interface DeliveryProviderApi {
   key: 'github' | 'azdo';
   /**
@@ -68,6 +76,11 @@ export interface DeliveryProviderApi {
    * limits and anything else. Optional: only GitHub merges; Azure DevOps leaves it to a human.
    */
   mergePullRequest?(remote: RemoteRef, prId: string, req: { headSha: string; method: MergeMethod }): Promise<MergeOutcome>;
+  /**
+   * Publish a commit status (e.g. `agentfactory/local-ci`) on an exact commit SHA to attest a
+   * proven local runner verification before opening the PR. Throws ProviderHttpError on HTTP error.
+   */
+  publishCommitStatus?(remote: RemoteRef, headSha: string, status: CommitStatusInput): Promise<void>;
   /** The longest PR description the host accepts. */
   readonly maxBodyLength: number;
 }

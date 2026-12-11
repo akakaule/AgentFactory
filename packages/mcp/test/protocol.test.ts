@@ -336,4 +336,18 @@ describe('buildProtocol v10 managed-git verify', () => {
     expect(ado.finish.at(-1)).toMatch(/non-technical/i);
     expect(plain.finish.join('\n')).not.toContain('stakeholderSummary');
   });
+
+  it('adds containerized Dagger CI guidance when verifyCommand invokes dagger (managed and unmanaged)', () => {
+    for (const managedGit of [true, false]) {
+      const p = buildProtocol({
+        stage: 'implementation', repoPath: 'c:/Git/App', key: 'AF-9',
+        branch: 'feature/AF-9-v', branchCreated: true, managedGit,
+        verifyCommand: 'dagger --progress=plain call ci',
+      });
+      const finish = p.finish.join('\n');
+      expect(finish).toContain('dagger --progress=plain call ci');
+      expect(finish).toMatch(/containerized Dagger CI pipeline/i);
+    }
+    expect(impl(true).finish.join('\n')).not.toMatch(/containerized Dagger CI/i);
+  });
 });

@@ -7,7 +7,7 @@ const SECRET = 'ghp_SUPERSECRETTOKEN123';
 const ws = (over: Partial<Workspace> = {}): Workspace => ({
   id: 2, name: 'repo-a', repoPath: '/repos/Repo-A', createdAt: '2026-01-01',
   policy: null, verifyCommand: 'npm test', hasPat: true, promptOverrides: {}, adoSync: null,
-  baseBranch: null, requiredChecks: null, ciMode: null,
+  baseBranch: null, requiredChecks: null, ciMode: null, createPullRequests: null, publishVerificationStatus: null,
   ...over,
 });
 
@@ -21,6 +21,9 @@ interface FakeOpts {
   executables?: string[];      // files with the execute bit (default: every file)
   status?: number | Error;     // host API answer
   env?: Record<string, string | undefined>;
+  daggerVersion?: string | null;  // `dagger version` stdout; null = command failed
+  dockerVersion?: string | null;  // `docker info` stdout; null = daemon unreachable
+  podmanVersion?: string | null;  // `podman info` stdout; null = failed
 }
 
 function fakeProbes(o: FakeOpts = {}) {
@@ -31,6 +34,15 @@ function fakeProbes(o: FakeOpts = {}) {
     async exec(file, args) {
       if ((o.missing ?? []).includes(file)) return { ok: false, stdout: '', missing: true };
       if (args[0] === '--version') return { ok: true, stdout: `${file} version 1.0\n`, missing: false };
+      if ((file === 'dagger' || file.endsWith('/dagger') || file.endsWith('\\dagger.exe')) && args[0] === 'version') {
+        return o.daggerVersion === null ? { ok: false, stdout: '', missing: false } : { ok: true, stdout: o.daggerVersion ?? 'version:     v1.0.0-beta.32\ncommit: 1234\n', missing: false };
+      }
+      if (file === 'docker' && args[0] === 'info') {
+        return o.dockerVersion === null ? { ok: false, stdout: '', missing: false } : { ok: true, stdout: `${o.dockerVersion ?? '29.10.1'}\n`, missing: false };
+      }
+      if (file === 'podman' && args[0] === 'info') {
+        return o.podmanVersion === null ? { ok: false, stdout: '', missing: false } : { ok: true, stdout: `${o.podmanVersion ?? '5.2.0'}\n`, missing: false };
+      }
       if (file === 'git' && args[0] === 'remote') return o.origin === null ? { ok: false, stdout: '', missing: false } : { ok: true, stdout: `${o.origin ?? 'https://github.com/acme/repo-a.git'}\n`, missing: false };
       if (file === 'git' && args[0] === 'symbolic-ref') {
         const head = o.originHead === undefined ? 'refs/remotes/origin/main' : o.originHead;
@@ -55,7 +67,7 @@ function fakeProbes(o: FakeOpts = {}) {
 }
 
 const check = (d: WorkspaceDiagnosis, id: DiagnosticId) => d.checks.find((c) => c.id === id)!;
-const ALL: DiagnosticId[] = ['repo_path', 'git', 'node', 'origin', 'base_ref', 'verify_command', 'pat', 'host_checks'];
+const ALL: DiagnosticId[] = ['repo_path', 'git', 'node', 'origin', 'base_ref', 'verify_command', 'dagger', 'pat', 'host_checks'];
 
 describe('diagnoseWorkspace', () => {
   it('reports every check, each ok on a healthy GitHub workspace, and probes check-runs with the credential', async () => {
@@ -63,7 +75,8 @@ describe('diagnoseWorkspace', () => {
     const d = await diagnoseWorkspace({ workspace: ws(), pat: SECRET }, probes);
     expect(d.checks.map((c) => c.id)).toEqual(ALL);
     for (const c of d.checks) {
-      expect(c.status, `${c.id}: ${c.reason}`).toBe('ok');
+      if (c.id === 'dagger') expect(c.status).toBe('not_applicable');
+      else expect(c.status, `${c.id}: ${c.reason}`).toBe('ok');
       expect(c.reason.length).toBeGreaterThan(0);
     }
     expect(check(d, 'repo_path').detail).toBe('/repos/Repo-A');
@@ -243,5 +256,66 @@ describe('diagnoseWorkspace', () => {
     const masked = fakeProbes({ files: ['/opt/bin/npm', '/usr/bin/npm'], executables: ['/usr/bin/npm'], env: { PATH: '/opt/bin:/usr/bin' } });
     const m = await diagnoseWorkspace({ workspace: ws(), pat: SECRET }, masked.probes);
     expect(check(m, 'verify_command')).toMatchObject({ status: 'ok', detail: '/usr/bin/npm' });
+  });
+
+  it('dagger: ok when dagger CLI, docker daemon, and dagger.json are present', async () => {
+    const { probes } = fakeProbes({ files: ['/usr/bin/dagger', '/repos/Repo-A/dagger.json'] });
+    const d = await diagnoseWorkspace({ workspace: ws({ verifyCommand: 'dagger --progress=plain call ci' }), pat: SECRET }, probes);
+    expect(check(d, 'dagger')).toMatchObject({ status: 'ok', detail: 'dagger v1.0.0-beta.32 · docker 29.10.1 · dagger.json present' });
+  });
+
+  it('dagger: detects dagger.json even when verifyCommand is unset and suggests configuring it', async () => {
+    const { probes } = fakeProbes({ files: ['/repos/Repo-A/dagger.json'] });
+    const d = await diagnoseWorkspace({ workspace: ws({ verifyCommand: null }), pat: SECRET }, probes);
+    expect(check(d, 'dagger').status).toBe('ok');
+    expect(check(d, 'dagger').reason).toMatch(/dagger\.json detected/i);
+  });
+
+  it('dagger: fails when CLI is missing, docker daemon is stopped, or dagger.json is missing for a dagger verifyCommand', async () => {
+    const noCli = await diagnoseWorkspace(
+      { workspace: ws({ verifyCommand: 'dagger call ci' }), pat: SECRET },
+      fakeProbes({ missing: ['dagger'], files: ['/repos/Repo-A/dagger.json'] }).probes,
+    );
+    expect(check(noCli, 'dagger')).toMatchObject({ status: 'failed' });
+    expect(check(noCli, 'dagger').reason).toMatch(/dagger/i);
+
+    const noDocker = await diagnoseWorkspace(
+      { workspace: ws({ verifyCommand: 'dagger call ci' }), pat: SECRET },
+      fakeProbes({ dockerVersion: null, files: ['/usr/bin/dagger', '/repos/Repo-A/dagger.json'] }).probes,
+    );
+    expect(check(noDocker, 'dagger')).toMatchObject({ status: 'failed' });
+    expect(check(noDocker, 'dagger').reason).toMatch(/docker daemon/i);
+
+    const noJson = await diagnoseWorkspace(
+      { workspace: ws({ verifyCommand: 'dagger call ci' }), pat: SECRET },
+      fakeProbes({ files: ['/usr/bin/dagger'] }).probes,
+    );
+    expect(check(noJson, 'dagger')).toMatchObject({ status: 'failed' });
+    expect(check(noJson, 'dagger').reason).toMatch(/no dagger\.json/i);
+  });
+
+  it('dagger: accepts podman fallback, redacts _EXPERIMENTAL_DAGGER_RUNNER_HOST, and probes path-qualified dagger binaries', async () => {
+    const podman = await diagnoseWorkspace(
+      { workspace: ws({ verifyCommand: 'dagger call ci' }), pat: SECRET },
+      fakeProbes({ missing: ['docker'], files: ['/usr/bin/dagger', '/repos/Repo-A/dagger.json'] }).probes,
+    );
+    expect(check(podman, 'dagger')).toMatchObject({ status: 'ok', detail: 'dagger v1.0.0-beta.32 · podman 5.2.0 · dagger.json present' });
+
+    const runnerSecret = 'https://svc:super-secret-runner-key@dagger.internal/?token=leakme';
+    const remote = await diagnoseWorkspace(
+      { workspace: ws({ verifyCommand: 'dagger call ci' }), pat: SECRET },
+      fakeProbes({ missing: ['docker', 'podman'], env: { _EXPERIMENTAL_DAGGER_RUNNER_HOST: runnerSecret }, files: ['/usr/bin/dagger', '/repos/Repo-A/dagger.json'] }).probes,
+    );
+    expect(check(remote, 'dagger')).toMatchObject({ status: 'ok', detail: 'dagger v1.0.0-beta.32 · remote runner configured · dagger.json present' });
+    expect(JSON.stringify(remote)).not.toContain('super-secret-runner-key');
+    expect(JSON.stringify(remote)).not.toContain('leakme');
+
+    // Absolute/path-qualified Dagger binary works even when bare `dagger` is not on PATH
+    const customPath = await diagnoseWorkspace(
+      { workspace: ws({ verifyCommand: '"/opt/dagger/bin/dagger" --progress=plain call ci' }), pat: SECRET },
+      fakeProbes({ missing: ['dagger'], files: ['/opt/dagger/bin/dagger', '/repos/Repo-A/dagger.json'] }).probes,
+    );
+    expect(check(customPath, 'verify_command')).toMatchObject({ status: 'ok', detail: '/opt/dagger/bin/dagger' });
+    expect(check(customPath, 'dagger')).toMatchObject({ status: 'ok', detail: 'dagger v1.0.0-beta.32 · docker 29.10.1 · dagger.json present' });
   });
 });
