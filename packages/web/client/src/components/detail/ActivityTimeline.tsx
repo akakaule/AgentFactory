@@ -1,9 +1,19 @@
-import type { Activity } from '../../types.js';
-import { STATUS_LABELS } from '../../status.js';
+import type { Activity, ActivityRole } from '../../types.js';
+import { STAGE_COLORS, STAGE_LABELS, STATUS_LABELS } from '../../status.js';
+import { ENGINE_LABEL } from '../../agentModelMeta.js';
 import { shortTime } from '../../time.js';
 import { parseCriteriaClaims } from '../../criteriaClaims.js';
 import { activityActor } from '../../actor.js';
 import { I } from '../../icons.js';
+
+const ACTIVITY_ROLE_LABELS: Record<ActivityRole, string> = {
+  worker: 'Worker',
+  review: 'Review',
+  feedback: 'PR feedback',
+  watcher: 'Watcher',
+  dispatcher: 'Dispatcher',
+  intake: 'Intake',
+};
 
 /** An activity body: an ai-review/v2 discussion and the agent's criterion claims collapse to a
  *  summary line (their raw JSON is long); everything else renders as written. */
@@ -28,16 +38,53 @@ function ActivityBody({ body }: { body: string }) {
   return <div className="af-tl-text">{body}</div>;
 }
 
+function actorDisplay(entry: Activity): { who: string; automated: boolean; showRolePill: boolean } {
+  const automated =
+    entry.actor === 'agent' ||
+    (entry.actor === 'human' && entry.actorUserId === null && entry.role === 'dispatcher');
+  if (!automated) {
+    return { who: activityActor(entry), automated: false, showRolePill: Boolean(entry.role) };
+  }
+  if (entry.agent) {
+    return { who: ENGINE_LABEL[entry.agent], automated: true, showRolePill: Boolean(entry.role) };
+  }
+  if (entry.model && entry.role === 'review' && entry.model.includes(' + ')) {
+    return { who: 'Consensus', automated: true, showRolePill: true };
+  }
+  if (!entry.model && entry.role && entry.role !== 'worker') {
+    return { who: ACTIVITY_ROLE_LABELS[entry.role], automated: true, showRolePill: false };
+  }
+  return { who: activityActor(entry), automated: true, showRolePill: Boolean(entry.role) };
+}
+
 export function ActivityItem({ entry }: { entry: Activity }) {
-  const who = activityActor(entry);
+  const { who, automated, showRolePill } = actorDisplay(entry);
+  const roleClass = entry.role ? ` role-${entry.role}` : '';
+  const actorClass = automated ? 'agent' : entry.actor;
   return (
     <div className="af-tl-i">
-      <span className={'af-tl-dot ' + entry.actor}>{entry.actor === 'agent' ? I.bot({}) : I.person({})}</span>
+      <span className={`af-tl-dot ${actorClass}${roleClass}`}>{automated ? I.bot({}) : I.person({})}</span>
       <div className="af-tl-main">
         <div className="af-tl-line">
-          <span className={'who ' + entry.actor}>{who}</span> <span className="kind">· {entry.type}</span>
+          <span className={`who ${actorClass}${roleClass}`}>{who}</span>
+          {entry.model && <span className="af-tl-model" title="Model">{entry.model}</span>}
+          {entry.stage && (
+            <span
+              className="af-tl-stage"
+              style={{
+                color: STAGE_COLORS[entry.stage],
+                background: `color-mix(in srgb, ${STAGE_COLORS[entry.stage]} 15%, transparent)`,
+              }}
+            >
+              {STAGE_LABELS[entry.stage]}
+            </span>
+          )}
+          {showRolePill && entry.role && (
+            <span className={`af-tl-role role-${entry.role}`}>{ACTIVITY_ROLE_LABELS[entry.role]}</span>
+          )}
+          <span className="kind">· {entry.type}</span>
           {entry.fromStatus && entry.toStatus && (
-            <span className="mv"> · {STATUS_LABELS[entry.fromStatus]} → {STATUS_LABELS[entry.toStatus]}</span>
+            <span className="mv">· {STATUS_LABELS[entry.fromStatus]} → {STATUS_LABELS[entry.toStatus]}</span>
           )}
         </div>
         {entry.body && <ActivityBody body={entry.body} />}

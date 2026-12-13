@@ -1,5 +1,6 @@
 import type { DB } from '../db.js';
 import { AGENT_ROLES, STAGE_ORDER, type AgentRole, type Stage, type TaskModelCost, type TaskRoleCost, type TaskTokenUsage } from '../types.js';
+import type { AttributionMetric } from '../activityAttribution.js';
 import { ANTIGRAVITY_REPORTER_PREFIX } from '../antigravity.js';
 
 export interface TokenAggregate {
@@ -225,6 +226,21 @@ export function recentTokenMetrics(db: DB, limit: number): RecentTokenMetric[] {
      WHERE m.reported_by IN ('otel:claude-code', 'otel:codex')
      ORDER BY m.id DESC LIMIT ?`,
   ).all(limit) as unknown as RecentTokenMetric[];
+}
+
+/** All metric rows for one task (oldest first), used for per-activity model/engine attribution. */
+export function metricAttributionRowsFor(db: DB, taskId: number): AttributionMetric[] {
+  const rows = db.prepare(
+    `SELECT id, model, reported_by, role, tokens_in, tokens_out, created_at
+     FROM task_metric WHERE task_id = ? ORDER BY created_at ASC, id ASC`,
+  ).all(taskId) as Array<{
+    id: number; model: string | null; reported_by: string | null; role: AgentRole | null;
+    tokens_in: number | null; tokens_out: number | null; created_at: string;
+  }>;
+  return rows.map((r) => ({
+    id: r.id, model: r.model, reportedBy: r.reported_by, role: r.role,
+    tokensIn: r.tokens_in, tokensOut: r.tokens_out, createdAt: r.created_at,
+  }));
 }
 
 export interface MetricInsert {

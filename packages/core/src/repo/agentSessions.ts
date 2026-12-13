@@ -1,5 +1,6 @@
 import type { DB } from '../db.js';
 import type { AgentSessionView, AgentMilestone, Stage, Status } from '../types.js';
+import type { AttributionSession } from '../activityAttribution.js';
 
 // Rolling milestone feed cap — keeps the live row small and bounded.
 const RECENT_CAP = 10;
@@ -62,6 +63,14 @@ interface LiveRow {
   recent: string | null; tokens_in: number | null; tokens_out: number | null;
   metric_in: number | null; metric_out: number | null;
   started_at: string; heartbeat_at: string; key: string; title: string; status: Status;
+}
+
+/** Every worker session window for one task (oldest first), used for activity model attribution. */
+export function sessionWindowsFor(db: DB, taskId: number): AttributionSession[] {
+  const rows = db.prepare(
+    'SELECT stage, started_at, ended_at FROM agent_session WHERE task_id = ? ORDER BY started_at ASC, id ASC',
+  ).all(taskId) as Array<{ stage: Stage; started_at: string; ended_at: string | null }>;
+  return rows.map((r) => ({ stage: r.stage, startedAt: r.started_at, endedAt: r.ended_at }));
 }
 
 /** Every currently-running agent (ended_at IS NULL), joined to its task, oldest first.

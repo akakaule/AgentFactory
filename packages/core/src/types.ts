@@ -393,12 +393,21 @@ export interface Task {
   credentialHold?: boolean; // list rows: queued implementation work held because the workspace's git credential is failing
   createdAt: string; updatedAt: string;
 }
+export const ACTIVITY_ROLES = ['worker', 'review', 'feedback', 'watcher', 'dispatcher', 'intake'] as const;
+export type ActivityRole = (typeof ACTIVITY_ROLES)[number];
+
 export interface Activity {
   id: number; taskId: number; type: ActivityType; actor: Actor;
   fromStatus: Status | null; toStatus: Status | null; body: string; createdAt: string;
   actorUserId: number | null; // the human user behind a 'human' action; null for agent/system/legacy
   actorName: string | null;   // joined app_user.display_name for actorUserId; null when unattributed
   actorDelegate: string | null; // delegate token label when an agent acted for actorUserId (AF-202); null otherwise
+  // Read-time derived attribution (core/src/activityAttribution.ts) — populated on TaskDetail.activity.
+  // Optional so older servers, tests, and non-detail reads stay valid.
+  stage?: Stage | null;
+  role?: ActivityRole | null;
+  agent?: 'codex' | 'claude' | 'antigravity' | null;
+  model?: string | null;
 }
 export interface Link { id: number; taskId: number; kind: LinkKind; label: string; url: string; }
 
