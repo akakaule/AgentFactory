@@ -56,12 +56,36 @@
 .af-tl-dot { width: 16px; height: 16px; border-radius: 99px; display: grid; place-items: center; background: var(--card); border: 1px solid var(--line); z-index: 1; margin-top: 1px; }
 .af-tl-dot svg { width: 10px; height: 10px; }
 .af-tl-dot.agent { color: var(--active-2); border-color: color-mix(in srgb, var(--active) 50%, var(--line)); }
+.af-tl-dot.agent.role-review, .af-tl-dot.agent.role-feedback { color: var(--st-review); border-color: color-mix(in srgb, var(--st-review) 50%, var(--line)); }
+.af-tl-dot.agent.role-watcher { color: var(--st-delivering); border-color: color-mix(in srgb, var(--st-delivering) 50%, var(--line)); }
+.af-tl-dot.agent.role-intake { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.af-tl-dot.agent.role-dispatcher { color: var(--ink-2); border-color: var(--line); }
 .af-tl-dot.human { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .af-tl-main { min-width: 0; }
-.af-tl-line { font-size: 12.5px; color: var(--ink); }
+.af-tl-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12.5px; color: var(--ink); }
 .af-tl-line .who { font-weight: 700; }
 .af-tl-line .who.agent { color: var(--active-2); }
+.af-tl-line .who.agent.role-review, .af-tl-line .who.agent.role-feedback { color: var(--st-review); }
+.af-tl-line .who.agent.role-watcher { color: var(--st-delivering); }
+.af-tl-line .who.agent.role-intake { color: var(--accent-2); }
+.af-tl-line .who.agent.role-dispatcher { color: var(--ink-2); }
 .af-tl-line .who.human { color: var(--accent-2); }
+.af-tl-model {
+  font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--ink);
+  background: var(--bg-deep); border: 1px solid var(--line-soft); border-radius: 5px;
+  padding: 1px 6px; max-width: 100%; overflow-wrap: anywhere;
+}
+.af-tl-stage, .af-tl-role {
+  display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase; border-radius: 99px; padding: 1px 7px;
+  line-height: 1.5;
+}
+.af-tl-role { color: var(--ink-2); background: color-mix(in srgb, var(--ink-3) 18%, transparent); }
+.af-tl-role.role-worker { color: var(--active-2); background: color-mix(in srgb, var(--active) 15%, transparent); }
+.af-tl-role.role-review, .af-tl-role.role-feedback { color: var(--st-review); background: color-mix(in srgb, var(--st-review) 16%, transparent); }
+.af-tl-role.role-watcher { color: var(--st-delivering); background: color-mix(in srgb, var(--st-delivering) 15%, transparent); }
+.af-tl-role.role-intake { color: var(--accent-2); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.af-tl-role.role-dispatcher { color: var(--ink-2); background: color-mix(in srgb, var(--ink-3) 20%, transparent); }
 .af-tl-line .kind { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; color: var(--ink-3); }
 .af-tl-line .mv { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; color: var(--ink-2); }
 .af-tl-text { font-size: 12.5px; line-height: 1.5; color: var(--ink-2); margin-top: 4px; white-space: pre-wrap; }
@@ -191,9 +215,12 @@
 .af-dt-body .af-trail-stage { font-size: 12px; }
 .af-dt-body .af-trail-chip { font-size: 12.5px; padding: 3px 10px; }
 .af-dt-body .af-trail-arrow { font-size: 13px; }
+.af-dt-body .af-tl-dot { margin-top: 4px; }
 .af-dt-body .af-tl-line, .af-dt-body .af-tl-text { font-size: 14.5px; }
+.af-dt-body .af-tl-model { font-size: 12.5px; padding: 1px 7px; }
+.af-dt-body .af-tl-stage, .af-dt-body .af-tl-role { font-size: 11.5px; padding: 2px 8px; }
 .af-dt-body .af-tl-line .kind, .af-dt-body .af-tl-line .mv { font-size: 13.5px; }
-.af-dt-body .af-tl-time { font-size: 13px; }
+.af-dt-body .af-tl-time { font-size: 13px; margin-top: 3px; }
 .af-dt-body .af-claimline { font-size: 14.5px; }
 .af-dt-body .af-tx-meta { font-size: 13.5px; }
 .af-dt-body .af-tx-role { font-size: 12px; }

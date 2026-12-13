@@ -1,6 +1,7 @@
 import type { DB } from '../db.js';
 import type { Activity, ActivityFeedRow, ActivityType, Actor, CriterionClaim, Status } from '../types.js';
 import type { ActivityStep } from '../metrics.js';
+import type { ActivityStageStep } from '../activityAttribution.js';
 import { parseCriteriaClaims } from '../criteriaClaims.js';
 
 export interface AppendActivity {
@@ -19,7 +20,7 @@ export function appendActivity(db: DB, a: AppendActivity): void {
 /**
  * Latest `ai-review/v1` comment (id + body) per task id (one query for the whole list).
  * The SQL pre-filters on the documented marker prefix; the JS parser is the authority on
- * whether it is well-formed. Returns only tasks that have such a comment — absence ⇒ no
+ * whether it is well-formed. Returns only tasks that have such a comment â€” absence â‡’ no
  * AI review. The id rides along so callers can compare it to the latest result (pending).
  */
 export function latestAiReviewComments(db: DB, taskIds: number[]): Map<number, { id: number; body: string }> {
@@ -43,7 +44,7 @@ export function latestAiReviewComments(db: DB, taskIds: number[]): Map<number, {
  * Latest `failure/v1` comment (id + body + created_at) per task id (one query for the whole
  * list). Mirrors latestAiReviewComments: the SQL pre-filters on the marker prefix, the JS
  * parser is the authority on well-formedness. The id rides along so callers can compare it to
- * the latest result (a newer result supersedes the failure ⇒ no longer current).
+ * the latest result (a newer result supersedes the failure â‡’ no longer current).
  */
 export function latestFailureComments(db: DB, taskIds: number[]): Map<number, { id: number; body: string; createdAt: string }> {
   const out = new Map<number, { id: number; body: string; createdAt: string }>();
@@ -97,7 +98,7 @@ export function failureNotesDesc(db: DB, taskId: number, beforeId: number | null
 }
 
 /**
- * True iff progress that clears a failure (a result, an ai-review marker, or a restart marker —
+ * True iff progress that clears a failure (a result, an ai-review marker, or a restart marker â€”
  * the failureByTaskIds supersede set) landed strictly between two activity ids of one task.
  */
 export function failureClearedBetween(db: DB, taskId: number, afterId: number, beforeId: number): boolean {
@@ -158,7 +159,7 @@ export function activityOfTask(db: DB, taskId: number, activityId: number): Acti
 }
 
 /**
- * All comment bodies starting with `prefix` for one task, newest first — the FULL history,
+ * All comment bodies starting with `prefix` for one task, newest first â€” the FULL history,
  * not the recentActivity window (a chatty delivering task scrolls markers past that cap).
  * The SQL pre-filters on the marker prefix; the caller's parser stays the authority on
  * well-formedness (callers take the first parseable body).
@@ -196,8 +197,8 @@ export function intakeMarkerActivitiesByTaskIds(db: DB, taskIds: number[]): Map<
 
 /**
  * Latest `restart/v1` marker id per task id (one query for the whole list). An operator restart
- * newer than the latest failure note supersedes it (like a fresh result) ⇒ the failure clears.
- * Mirrors latestResultIds — the SQL pre-filters on the marker prefix; only the id is needed.
+ * newer than the latest failure note supersedes it (like a fresh result) â‡’ the failure clears.
+ * Mirrors latestResultIds â€” the SQL pre-filters on the marker prefix; only the id is needed.
  */
 export function latestRestartMarkerIds(db: DB, taskIds: number[]): Map<number, number> {
   const out = new Map<number, number>();
@@ -225,7 +226,7 @@ export function latestRestartMarkerActor(db: DB, taskId: number): Actor | null {
 
 /**
  * Latest `result` activity id per task id (one query for the whole list). A result newer
- * than the latest ai-review comment means a resubmission is awaiting re-review ⇒ pending.
+ * than the latest ai-review comment means a resubmission is awaiting re-review â‡’ pending.
  */
 export function latestResultIds(db: DB, taskIds: number[]): Map<number, number> {
   const out = new Map<number, number>();
@@ -241,7 +242,7 @@ export function latestResultIds(db: DB, taskIds: number[]): Map<number, number> 
 }
 /**
  * The agent's criterion claims from the latest `criteria-claims/v1` comment newer than the latest
- * result, or null — a newer result without claims clears them. A dedicated read: the detail's
+ * result, or null â€” a newer result without claims clears them. A dedicated read: the detail's
  * activity is a bounded slice that a busy review thread can push the comment out of.
  */
 export function criteriaClaimsFor(db: DB, taskId: number): CriterionClaim[] | null {
@@ -258,7 +259,7 @@ export function criteriaClaimsFor(db: DB, taskId: number): CriterionClaim[] | nu
   }
   return null;
 }
-/** Every `verify:` attestation the agent reported, oldest first � a dedicated read like criteriaClaimsFor. */
+/** Every `verify:` attestation the agent reported, oldest first — a dedicated read like criteriaClaimsFor. */
 export function verifyReportsFor(db: DB, taskId: number): Array<Pick<Activity, 'type' | 'actor' | 'body' | 'createdAt'>> {
   const rows = db.prepare(
     `SELECT type, actor, body, created_at FROM activity
@@ -266,14 +267,14 @@ export function verifyReportsFor(db: DB, taskId: number): Array<Pick<Activity, '
   ).all(taskId) as Array<{ type: ActivityType; actor: Actor; body: string; created_at: string }>;
   return rows.map((r) => ({ type: r.type, actor: r.actor, body: r.body, createdAt: r.created_at }));
 }
-/** Full status history projection for metrics derivation (no limit, id order). */
-export function activitySteps(db: DB, taskId: number): ActivityStep[] {
+/** Full status history projection for metrics + activity stage derivation (no limit, id order). */
+export function activitySteps(db: DB, taskId: number): ActivityStageStep[] {
   const rows = db.prepare(
-    'SELECT type, from_status, to_status, body, created_at FROM activity WHERE task_id = ? ORDER BY id ASC'
+    'SELECT id, type, from_status, to_status, body, created_at FROM activity WHERE task_id = ? ORDER BY id ASC'
   ).all(taskId) as Array<{
-    type: ActivityType; from_status: Status | null; to_status: Status | null; body: string; created_at: string;
+    id: number; type: ActivityType; from_status: Status | null; to_status: Status | null; body: string; created_at: string;
   }>;
-  return rows.map(r => ({ type: r.type, fromStatus: r.from_status, toStatus: r.to_status, body: r.body, createdAt: r.created_at }));
+  return rows.map(r => ({ id: r.id, type: r.type, fromStatus: r.from_status, toStatus: r.to_status, body: r.body, createdAt: r.created_at }));
 }
 
 /** Bulk-load full status/activity history grouped by task_id, each task's entries in id ASC order. */

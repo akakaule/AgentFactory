@@ -78,6 +78,7 @@ export { addAttachment } from './ops/addAttachment.js';
 export { deleteAttachment } from './ops/deleteAttachment.js';
 export { getAttachment } from './ops/getAttachment.js';
 export { deriveTaskMetrics, type DerivedTaskMetrics, type ActivityStep } from './metrics.js';
+export { attributeActivities, engineFromReporter, type ActivityStageStep, type AttributionSession, type AttributionMetric, type AttributeActivitiesInput } from './activityAttribution.js';
 export { createWorkspace } from './ops/createWorkspace.js';
 export { updateWorkspace } from './ops/updateWorkspace.js';
 export { listWorkspaces } from './ops/listWorkspaces.js';

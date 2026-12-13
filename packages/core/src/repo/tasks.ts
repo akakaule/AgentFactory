@@ -16,7 +16,9 @@ import { buildReviewBrief } from '../reviewBrief.js';
 import { parseFailureComment, summarizeFailure, type ParsedFailure } from '../failure.js';
 import { classifyFailureNote, parseFailureTriageFeedbackComment, summarizeFailureTriage } from '../failureTriage.js';
 import { deliveryByTaskIds } from './delivery.js';
-import { tokenAggregateFor, tokenBreakdownFor, costByTaskIds, costByModelFor, costByRoleFor } from './metrics.js';
+import { tokenAggregateFor, tokenBreakdownFor, costByTaskIds, costByModelFor, costByRoleFor, metricAttributionRowsFor } from './metrics.js';
+import { sessionWindowsFor } from './agentSessions.js';
+import { attributeActivities } from '../activityAttribution.js';
 import { failingCredentialWorkspaces } from '../credentialHealth.js';
 import { nowIso } from '../time.js';
 import { dependenciesFor, dependentsFor } from './taskDependencies.js';
@@ -323,6 +325,14 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
   const intake = intakeForTask(db, r);
   const delivery = deliveryByTaskIds(db, [r.id]).get(r.id) ?? null;
   const submission = submissionFor(db, r);
+  const steps = activitySteps(db, r.id);
+  const activity = attributeActivities({
+    activities: recentActivity(db, r.id, RECENT_ACTIVITY_LIMIT),
+    allSteps: steps,
+    currentStage: r.stage,
+    sessions: sessionWindowsFor(db, r.id),
+    metrics: metricAttributionRowsFor(db, r.id),
+  });
   return {
     ...toTask(r),
     aiReview,
@@ -348,14 +358,14 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
     originalAcceptanceCriteria: r.original_acceptance_criteria,
     policy: r.workspace_policy,
     verifyCommand: r.workspace_verify_command,
-    activity: recentActivity(db, r.id, RECENT_ACTIVITY_LIMIT),
+    activity,
     criteriaClaims: criteriaClaimsFor(db, r.id),
     links: linksFor(db, r.id),
     attachments: attachmentsMeta(db, r.id),
     dependencies: dependenciesFor(db, r.id),
     dependents: dependentsFor(db, r.id),
     metrics: {
-      ...deriveTaskMetrics(activitySteps(db, r.id), nowIso()),
+      ...deriveTaskMetrics(steps, nowIso()),
       ...tokenAggregateFor(db, r.id),
       tokenBreakdown: tokenBreakdownFor(db, r.id),
       costByModel: costByModelFor(db, r.id),
