@@ -10,6 +10,7 @@ import './styles/analytics.css';
 import './styles/intake.css';
 import './styles/review.css';
 import './styles/needs-you.css';
+import './styles/workspaces.css';
 import './styles/mobile.css';
 import { App } from './App.js';
 

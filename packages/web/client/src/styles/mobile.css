@@ -62,7 +62,6 @@
 
   /* Diff modal full-screen; collapse the two line-number columns to just the new one */
   .af-detail-modal { width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
-  .af-ws-modal { width: 100%; max-height: 100%; border-radius: 0; }
   .af-diff-line { grid-template-columns: 30px 1fr; }
   .af-diff-line .ln:first-child { display: none; }
 

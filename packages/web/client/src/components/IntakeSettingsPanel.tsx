@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { IntakeSettings, Workspace } from '../types.js';
 import { api } from '../api.js';
 import { Modal } from './Modal.js';
+import { SegmentedControl } from './controls.js';
 
 // every field counts as an edit; workspace order doesn't
 const comparable = (s: IntakeSettings) => JSON.stringify({ ...s, workspaces: [...s.workspaces].sort(), autoApproveWorkspaces: [...s.autoApproveWorkspaces].sort() });
@@ -26,23 +27,6 @@ function SwitchRow({ label, help, checked, dimmed, onToggle }: {
         <p className="af-intake-help">{help}</p>
       </div>
       <button className="af-intake-switch" role="switch" aria-checked={checked} aria-label={label} onClick={onToggle} />
-    </div>
-  );
-}
-
-function SegmentedControl<T extends string>({ ariaLabel, value, options, onChange }: {
-  ariaLabel: string;
-  value: T;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <div className="af-dt-seg" role="group" aria-label={ariaLabel}>
-      {options.map((opt) => (
-        <button key={opt.value} aria-pressed={value === opt.value} onClick={() => onChange(opt.value)}>
-          {opt.label}
-        </button>
-      ))}
     </div>
   );
 }

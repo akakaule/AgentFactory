@@ -5,7 +5,7 @@ import { shortDate, shortDateTime } from '../time.js';
 /**
  * Board banner for workspace git credentials: a rejected PAT (its implementation work is held) or a
  * GitHub PAT about to expire. Credentials that work, or that could not be checked, stay quiet here —
- * the Workspaces dialog badges every one.
+ * the workspace settings page badges every one.
  */
 export function CredentialAlerts({ health, onUpdatePat, onCheck }: {
   health: CredentialHealthView[];
