@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CredentialHealthView, Workspace } from '../types.js';
 import { api } from '../api.js';
 import { wsColor } from '../wsColor.js';
@@ -81,6 +81,13 @@ export function WorkspacesView(props: Props) {
 
   const current = selected === null ? sorted[0] : workspaces.find((w) => w.name === selected);
 
+  // another workspace (or the create form) opens at the top, unless a section was asked for
+  const mainRef = useRef<HTMLDivElement>(null);
+  const shownKey = creating ? '\u0000create' : current?.name;
+  useEffect(() => {
+    if (mainRef.current && !props.section) mainRef.current.scrollTop = 0;
+  }, [shownKey, props.section]);
+
   return (
     <main className="af-wsp">
       <nav className="af-wsp-list" aria-label="Workspaces">
@@ -113,7 +120,7 @@ export function WorkspacesView(props: Props) {
         </div>
       </nav>
 
-      <div className="af-wsp-main">
+      <div className="af-wsp-main" ref={mainRef}>
         {creating ? (
           <CreateWorkspaceForm
             onCancel={props.onCancelCreate}

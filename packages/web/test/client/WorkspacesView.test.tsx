@@ -29,6 +29,8 @@ const expiring: CredentialHealthView = {
   failingSince: null, error: null, expiresAt: '2026-11-04T12:00:00.000Z', expiresInDays: 6,
 };
 
+let rerenderView: ((ui: React.ReactElement) => void) | null = null;
+const cleanupAndRerender = (props: Parameters<typeof WorkspacesView>[0]) => rerenderView!(<WorkspacesView {...props} />);
 const setup = (over: Partial<Parameters<typeof WorkspacesView>[0]> = {}) => {
   const props = {
     workspaces: list, counts: { nimbus: 23 }, credentials: [expiring], onCredentialCheck: vi.fn().mockResolvedValue(undefined),
@@ -36,7 +38,7 @@ const setup = (over: Partial<Parameters<typeof WorkspacesView>[0]> = {}) => {
     onSelect: vi.fn(), onCreate: vi.fn(), onCancelCreate: vi.fn(), onWorkspacesChanged: vi.fn().mockResolvedValue(undefined), onDirtyChange: vi.fn(), onBack: vi.fn(),
     ...over,
   };
-  render(<WorkspacesView {...props} />);
+  rerenderView = render(<WorkspacesView {...props} />).rerender;
   return props;
 };
 const nav = () => within(screen.getByRole('navigation', { name: 'Workspaces' }));
@@ -49,6 +51,14 @@ describe('WorkspacesView', () => {
     setup();
     expect(screen.getByRole('heading', { level: 2, name: 'nimbus' })).toBeTruthy();
     expect(nav().getByRole('button', { name: 'nimbus' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('opens another workspace at the top, not at the previous one’s scroll position', () => {
+    const props = { ...setup(), selected: 'agentfactory' };
+    const main = document.querySelector('.af-wsp-main') as HTMLElement;
+    main.scrollTop = 600;
+    cleanupAndRerender(props);
+    expect((document.querySelector('.af-wsp-main') as HTMLElement).scrollTop).toBe(0);
   });
 
   it('filters the list by text and by chip', async () => {
