@@ -1,15 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { WorkspacesModal } from '../../client/src/components/WorkspacesModal.js';
+import { WorkspaceSettings } from '../../client/src/components/WorkspaceSettings.js';
 import type { Workspace, WorkspaceDiagnosis } from '../../client/src/types.js';
 
 vi.mock('../../client/src/api.js', () => ({
   api: {
     updateWorkspace: vi.fn().mockResolvedValue({}),
-    createWorkspace: vi.fn().mockResolvedValue({}),
     getAgentModels: vi.fn().mockResolvedValue({ settings: { global: {}, workspaces: {} }, defaults: {}, catalog: [] }),
     setAgentModels: vi.fn(),
+    getIntakeSettings: vi.fn().mockRejectedValue(new Error('not needed here')),
+    setIntakeSettings: vi.fn(),
     diagnoseWorkspace: vi.fn(),
   },
 }));
@@ -26,47 +27,49 @@ const ws = (over: Partial<Workspace> = {}): Workspace => ({
   },
   ...over,
 });
-const noop = () => {};
+const renderSettings = (w: Workspace) =>
+  render(<WorkspaceSettings workspace={w} workspaces={[w]} taskCount={0} credential={undefined} onCheck={vi.fn()} onSaved={() => {}} />);
+const save = () => userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+const pick = (group: string, option: string) => userEvent.click(within(screen.getByRole('group', { name: group })).getByRole('button', { name: option }));
 
-describe('WorkspacesModal — repository profile', () => {
+describe('WorkspaceSettings — repository profile', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('shows each effective value and whether it is configured, detected or the default', () => {
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
-    const section = screen.getByTestId('repo-profile');
-    expect(within(section).getByTestId('effective-baseBranch').textContent).toMatch(/main.*detected/);
-    expect(within(section).getByTestId('effective-requiredChecks').textContent).toMatch(/none.*default/);
-    expect(within(section).getByTestId('effective-ciMode').textContent).toMatch(/legacy.*default/);
+  it('shows each effective value and where it comes from', () => {
+    renderSettings(ws());
+    expect(screen.getByTestId('effective-baseBranch').textContent).toMatch(/main.*Detected/);
+    expect(screen.getByTestId('effective-requiredChecks').textContent).toMatch(/none.*Default/);
+    expect(screen.getByTestId('effective-ciMode').textContent).toMatch(/legacy.*Default/);
   });
 
-  it('labels configured values as configured and an undetectable branch as unresolved', () => {
-    const { unmount } = render(<WorkspacesModal workspaces={[ws({
+  it('labels configured values as set here and an undetectable branch as unresolved', () => {
+    const { unmount } = renderSettings(ws({
       baseBranch: 'develop', requiredChecks: ['build'], ciMode: 'required',
       profile: { baseBranch: { value: 'develop', source: 'configured' }, requiredChecks: { value: ['build'], source: 'configured' }, ciMode: { value: 'required', source: 'configured' } },
-    })]} onCreated={noop} onClose={noop} />);
-    expect(screen.getByTestId('effective-baseBranch').textContent).toMatch(/develop.*configured/);
-    expect(screen.getByTestId('effective-requiredChecks').textContent).toMatch(/build.*configured/);
-    expect(screen.getByTestId('effective-ciMode').textContent).toMatch(/required.*configured/);
+    }));
+    expect(screen.getByTestId('effective-baseBranch').textContent).toMatch(/develop.*Set here/);
+    expect(screen.getByTestId('effective-requiredChecks').textContent).toMatch(/build.*Set here/);
+    expect(screen.getByTestId('effective-ciMode').textContent).toMatch(/required.*Set here/);
     unmount();
-    render(<WorkspacesModal workspaces={[ws({ profile: { ...ws().profile!, baseBranch: { value: null, source: 'unresolved' } } })]} onCreated={noop} onClose={noop} />);
-    expect(screen.getByTestId('effective-baseBranch').textContent).toMatch(/unresolved/);
+    renderSettings(ws({ profile: { ...ws().profile!, baseBranch: { value: null, source: 'unresolved' } } }));
+    expect(screen.getByTestId('effective-baseBranch').textContent).toMatch(/could not detect/);
   });
 
-  it('Saves the profile fields it edited, and only those', async () => {
+  it('saves the profile fields it edited, and only those', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
+    renderSettings(ws());
     await user.type(screen.getByLabelText('Base branch'), 'develop');
     await user.type(screen.getByLabelText('Required checks'), 'build, test');
-    await user.selectOptions(screen.getByLabelText('CI mode'), 'required');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await pick('CI mode', 'Only required checks');
+    await save();
     expect(api.updateWorkspace).toHaveBeenCalledWith('repo-a', expect.objectContaining({ baseBranch: 'develop', requiredChecks: ['build', 'test'], ciMode: 'required' }));
   });
 
   it('does not send untouched profile fields', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
-    await user.type(screen.getByPlaceholderText(/npm test/), 'npm test');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    renderSettings(ws());
+    await user.type(screen.getByLabelText('Verify command'), 'npm test');
+    await save();
     const body = vi.mocked(api.updateWorkspace).mock.calls[0]![1];
     expect(body).not.toHaveProperty('baseBranch');
     expect(body).not.toHaveProperty('requiredChecks');
@@ -75,40 +78,37 @@ describe('WorkspacesModal — repository profile', () => {
 
   it('clearing a configured value sends null (back to detected / default)', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws({ baseBranch: 'develop', ciMode: 'none' })]} onCreated={noop} onClose={noop} />);
+    renderSettings(ws({ baseBranch: 'develop', ciMode: 'none' }));
     await user.clear(screen.getByLabelText('Base branch'));
-    await user.selectOptions(screen.getByLabelText('CI mode'), '');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await pick('CI mode', 'Default');
+    await save();
     expect(api.updateWorkspace).toHaveBeenCalledWith('repo-a', expect.objectContaining({ baseBranch: null, ciMode: null }));
   });
 
-  it('after a save, the saved values become the baseline: clearing them again without reopening sends null', async () => {
+  it('after a save, the saved values become the baseline: clearing them again sends null', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
+    renderSettings(ws());
     await user.type(screen.getByLabelText('Base branch'), ' develop ');
     await user.type(screen.getByLabelText('Required checks'), 'build,  test');
-    await user.selectOptions(screen.getByLabelText('CI mode'), 'required');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await pick('CI mode', 'Only required checks');
+    await save();
     expect(api.updateWorkspace).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText<HTMLInputElement>('Base branch').value).toBe('develop');
+    await vi.waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Base branch').value).toBe('develop'));
     await user.clear(screen.getByLabelText('Base branch'));
     await user.clear(screen.getByLabelText('Required checks'));
-    await user.selectOptions(screen.getByLabelText('CI mode'), '');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await pick('CI mode', 'Default');
+    await save();
     expect(api.updateWorkspace).toHaveBeenCalledTimes(2);
     expect(vi.mocked(api.updateWorkspace).mock.calls[1]![1]).toMatchObject({ baseBranch: null, requiredChecks: null, ciMode: null });
   });
 
-  it('the PR creation switch sends false for Off, true for On and null for Follow watcher config', async () => {
-    const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
-    const select = screen.getByLabelText('Watcher opens PRs');
-    await user.selectOptions(select, 'Off');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await user.selectOptions(select, 'On');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await user.selectOptions(select, 'Follow watcher config');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+  it('the PR creation choice sends false for Never, true for Always and null for Watcher config', async () => {
+    renderSettings(ws());
+    for (const option of ['Never', 'Always', 'Watcher config']) {
+      await pick('Watcher opens PRs', option);
+      await save();
+      await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
+    }
     const bodies = vi.mocked(api.updateWorkspace).mock.calls.map((c) => c[1]);
     expect(bodies).toEqual([
       expect.objectContaining({ createPullRequests: false }),
@@ -117,15 +117,16 @@ describe('WorkspacesModal — repository profile', () => {
     ]);
   });
 
-  it('the Publish local CI status switch sends true for On and false for Off', async () => {
+  it('the Publish local CI status switch sends true, then false', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
-    const select = screen.getByLabelText('Publish local CI status');
-    expect((select as HTMLSelectElement).value).toBe('off');
-    await user.selectOptions(select, 'on');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await user.selectOptions(select, 'off');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    renderSettings(ws());
+    const toggle = screen.getByRole('switch', { name: 'Publish local CI status' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await user.click(toggle);
+    await save();
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
+    await user.click(toggle);
+    await save();
     const bodies = vi.mocked(api.updateWorkspace).mock.calls.map((c) => c[1]);
     expect(bodies).toEqual([
       expect.objectContaining({ publishVerificationStatus: true }),
@@ -133,7 +134,7 @@ describe('WorkspacesModal — repository profile', () => {
     ]);
   });
 
-  it('Diagnose runs the read-only check and lists every result with its status and reason', async () => {
+  it('Run diagnose lists every result with its status and reason', async () => {
     const diagnosis: WorkspaceDiagnosis = {
       workspace: 'repo-a', repoPath: '/a',
       checks: [
@@ -144,8 +145,8 @@ describe('WorkspacesModal — repository profile', () => {
     };
     vi.mocked(api.diagnoseWorkspace).mockResolvedValue(diagnosis);
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
-    await user.click(screen.getByRole('button', { name: 'Diagnose' }));
+    renderSettings(ws());
+    await user.click(screen.getByRole('button', { name: 'Run diagnose' }));
     expect(api.diagnoseWorkspace).toHaveBeenCalledWith('repo-a');
     const rows = await screen.findAllByTestId('diagnostic-row');
     expect(rows).toHaveLength(3);
@@ -158,8 +159,8 @@ describe('WorkspacesModal — repository profile', () => {
   it('shows a diagnose error instead of results', async () => {
     vi.mocked(api.diagnoseWorkspace).mockRejectedValue(new Error('boom'));
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws()]} onCreated={noop} onClose={noop} />);
-    await user.click(screen.getByRole('button', { name: 'Diagnose' }));
+    renderSettings(ws());
+    await user.click(screen.getByRole('button', { name: 'Run diagnose' }));
     expect(await screen.findByText(/boom/)).toBeTruthy();
   });
 });

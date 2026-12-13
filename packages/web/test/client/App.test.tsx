@@ -37,7 +37,9 @@ vi.mock('../../client/src/api.js', () => ({
     addComment: vi.fn().mockResolvedValue({}),
     listWorkspaces: vi.fn(),
     createWorkspace: vi.fn().mockResolvedValue({}),
+    updateWorkspace: vi.fn().mockResolvedValue({}),
     getAgentModels: vi.fn().mockResolvedValue({ settings: { global: {}, workspaces: {} }, defaults: {}, catalog: [] }),
+    getIntakeSettings: vi.fn().mockRejectedValue(new Error('not needed here')),
     getDisplayCurrency: vi.fn().mockResolvedValue({ currency: 'USD', usdToDkk: null }),
     getAnalytics: vi.fn().mockResolvedValue({ tasks: [], stranded: [] }),
     getSpend: vi.fn().mockResolvedValue({ month: '2026-10', dataUpTo: null, rows: [] }),
@@ -199,8 +201,7 @@ describe('App', () => {
     expect(screen.getByText('Repo-a task')).toBeInTheDocument();
 
     await user.click(screen.getByLabelText('Workspace filter'));
-    // the repo-a row is the 3rd menu child (All / default / repo-a / New…); click its filter button
-    await user.click(screen.getByRole('menu').querySelector('.af-ws-optrow:nth-child(3) .af-ws-opt')!);
+    await user.click(within(screen.getByRole('menu')).getByRole('button', { name: 'repo-a' }));
 
     expect(screen.queryByText('Default task')).not.toBeInTheDocument();
     expect(screen.getByText('Repo-a task')).toBeInTheDocument();
@@ -219,16 +220,92 @@ describe('App', () => {
     expect(api.createWorkspace).toHaveBeenCalledWith({ name: 'repo-b', repoPath: 'C:/Git/RepoB' });
   });
 
-  it('opens the workspace editor from a row’s Edit button, ready to edit that workspace', async () => {
+  it('opens the workspace settings page from a row’s Settings button, ready to edit that workspace', async () => {
     vi.mocked(api.listWorkspaces).mockResolvedValue([ws(1, 'default', '.'), ws(2, 'repo-a', '/a')]);
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(await screen.findByLabelText('Workspace filter')); // open the switcher dropdown
-    await user.click(screen.getByRole('button', { name: 'Edit repo-a' })); // per-workspace edit affordance
+    await user.click(screen.getByRole('button', { name: 'Settings for repo-a' }));
 
-    // the editor is open with repo-a's repo path as an editable field (value '/a')
+    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
     expect(screen.getByDisplayValue('/a')).toBeInTheDocument();
+    expect(window.location.hash).toBe('#workspace=repo-a');
+    await user.click(screen.getByRole('button', { name: '← Back to board' }));
+    expect(screen.queryByRole('heading', { level: 2, name: 'repo-a' })).not.toBeInTheDocument();
+    expect(window.location.hash).toBe('');
+  });
+
+  it('#workspace=NAME opens that workspace’s settings on load', async () => {
+    vi.mocked(api.listWorkspaces).mockResolvedValue([ws(1, 'default', '.'), ws(2, 'repo-a', '/a')]);
+    window.history.replaceState(null, '', '/#workspace=repo-a');
+    render(<App />);
+    expect(await screen.findByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+  });
+
+  it('keeps the #workspace=NAME link when the shown workspace is opened again', async () => {
+    vi.mocked(api.listWorkspaces).mockResolvedValue([ws(1, 'default', '.'), ws(2, 'repo-a', '/a')]);
+    window.history.replaceState(null, '', '/#workspace=repo-a');
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { level: 2, name: 'repo-a' });
+    await user.click(within(screen.getByRole('navigation', { name: 'Workspaces' })).getByRole('button', { name: 'repo-a' }));
+    expect(window.location.hash).toBe('#workspace=repo-a');
+  });
+
+  it('refetches tasks after workspace settings are saved (intake settings are outside the change signal)', async () => {
+    vi.mocked(api.listWorkspaces).mockResolvedValue([ws(1, 'default', '.'), ws(2, 'repo-a', '/a')]);
+    window.history.replaceState(null, '', '/#workspace=repo-a');
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { level: 2, name: 'repo-a' });
+    await user.type(screen.getByLabelText('Verify command'), 'npm test');
+    const before = vi.mocked(api.listTasks).mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(vi.mocked(api.listTasks).mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it('follows a #workspace=NAME hash change while the board is open', async () => {
+    vi.mocked(api.listWorkspaces).mockResolvedValue([ws(1, 'default', '.'), ws(2, 'repo-a', '/a')]);
+    render(<App />);
+    await screen.findByLabelText('Workspace filter');
+    act(() => {
+      window.history.replaceState(null, '', '/#workspace=repo-a');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    expect(await screen.findByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+  });
+
+  it('keeps unsaved workspace edits: switching or leaving is refused until Save or Discard', async () => {
+    vi.mocked(api.listWorkspaces).mockResolvedValue([ws(1, 'default', '.'), ws(2, 'repo-a', '/a')]);
+    window.history.replaceState(null, '', '/#workspace=repo-a');
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { level: 2, name: 'repo-a' });
+    await user.type(screen.getByLabelText('Verify command'), 'npm test');
+
+    await user.click(within(screen.getByRole('navigation', { name: 'Workspaces' })).getByRole('button', { name: 'default' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Unsaved changes' }).textContent).toMatch(/Save or discard/);
+    await user.click(screen.getByRole('button', { name: '← Back to board' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Discard' }));
+    await user.click(within(screen.getByRole('navigation', { name: 'Workspaces' })).getByRole('button', { name: 'default' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'default' })).toBeInTheDocument();
+  });
+
+  it('Update PAT on a credential alert opens that workspace’s settings', async () => {
+    vi.mocked(api.listWorkspaces).mockResolvedValue([ws(1, 'default', '.'), ws(2, 'repo-a', '/a')]);
+    vi.mocked(api.getCredentialHealth).mockResolvedValue([{
+      workspace: 'repo-a', state: 'failing', status: 'failing', checkedAt: '2026-10-30T13:50:00.000Z',
+      failingSince: '2026-10-30T13:50:00.000Z', error: 'fatal', expiresAt: null, expiresInDays: null,
+    }]);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Update PAT' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+    expect(window.location.hash).toBe('#workspace=repo-a');
   });
 
   it('offers dependency candidates outside the current workspace filter', async () => {
@@ -262,7 +339,7 @@ describe('App', () => {
 
     expect(await screen.findByText('Repo-a task')).toBeInTheDocument();
     await user.click(screen.getByLabelText('Workspace filter'));
-    await user.click(screen.getByRole('menu').querySelector('.af-ws-optrow:nth-child(3) .af-ws-opt')!);
+    await user.click(within(screen.getByRole('menu')).getByRole('button', { name: 'repo-a' }));
     expect(screen.queryByText('Default task')).not.toBeInTheDocument();
 
     await user.click(screen.getByText('Repo-a task'));

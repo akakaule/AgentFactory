@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
@@ -18,7 +18,8 @@ import { needsYou } from './needsYou.js';
 import { DetailPanel } from './components/DetailPanel.js';
 import { Modal } from './components/Modal.js';
 import { TaskForm } from './components/TaskForm.js';
-import { WorkspacesModal } from './components/WorkspacesModal.js';
+import { WorkspacesView } from './views/WorkspacesView.js';
+import type { WorkspaceSection } from './components/WorkspaceSettings.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
 import { AgentPromptsModal } from './components/AgentPromptsModal.js';
@@ -28,7 +29,7 @@ import { IntakeSettingsPanel } from './components/IntakeSettingsPanel.js';
 import { queueBlockMessage } from './queueGate.js';
 import { Mark, I } from './icons.js';
 
-type View = 'needs' | 'board' | 'list' | 'archive' | 'analytics' | 'live' | 'telemetry';
+type View = 'needs' | 'board' | 'list' | 'archive' | 'analytics' | 'live' | 'telemetry' | 'workspaces';
 
 const NAV_VIEWS: ReadonlyArray<{ id: View; label: string; icon: () => ReactElement }> = [
   { id: 'needs', label: 'Needs you', icon: () => I.person({}) },
@@ -64,6 +65,23 @@ function hashTaskKey(): string | null {
   return m ? m[1]! : null;
 }
 
+/** The workspace a `#workspace=NAME` link names ('' for `#workspaces`), or null when the hash is not a workspace link. */
+function hashWorkspace(): string | null {
+  const h = window.location.hash;
+  if (h === '#workspaces') return '';
+  const m = /^#workspace=(.+)$/.exec(h);
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]!); } catch { return null; }
+}
+
+/** Mirror the workspace settings page into the URL (null = leave it) without adding history entries. */
+function writeWorkspaceHash(name: string | null | undefined): void {
+  const { pathname, search, hash } = window.location;
+  const next = name === undefined ? '' : name === null ? '#workspaces' : `#workspace=${encodeURIComponent(name)}`;
+  if (name === undefined && !hash.startsWith('#workspace')) return;
+  if (hash !== next) window.history.replaceState(window.history.state, '', `${pathname}${search}${next}`);
+}
+
 /** Mirror the open drawer into the URL without adding history entries or firing hashchange. */
 function writeTaskHash(key: string | null): void {
   const { pathname, search } = window.location;
@@ -71,12 +89,16 @@ function writeTaskHash(key: string | null): void {
 }
 
 export function App() {
-  const [view, setView] = useState<View>('board');
+  const [view, setView] = useState<View>(() => (hashWorkspace() !== null ? 'workspaces' : 'board'));
+  // the Workspaces page: which workspace it shows, the section to scroll to, and whether it is creating one
+  const [wsPage, setWsPage] = useState<{ selected: string | null; section: WorkspaceSection | null; creating: boolean }>(
+    () => ({ selected: hashWorkspace() || null, section: null, creating: false }),
+  );
+  const [wsDirty, setWsDirty] = useState(false);
+  const [wsSwitchBlocked, setWsSwitchBlocked] = useState(false);
   const [rangeDays, setRangeDays] = useState<number | null>(7);
   const [selectedKey, setSelectedKey] = useState<string | null>(() => new URLSearchParams(window.location.search).get('task'));
   const [creating, setCreating] = useState(false);
-  const [managingWorkspaces, setManagingWorkspaces] = useState(false);
-  const [editWorkspace, setEditWorkspace] = useState<string | null>(null); // which workspace the editor should focus
   const [managingPrompts, setManagingPrompts] = useState(false); // global agent system-prompt editor
   const [managingIntake, setManagingIntake] = useState(false);
   const [wsFilter, setWsFilter] = useState('all');
@@ -155,7 +177,12 @@ export function App() {
   };
 
   const openTask = (key: string) => { setSelectedKey(key); writeTaskHash(key); };
-  const closeTask = () => { setSelectedKey(null); writeTaskHash(null); };
+  // closing a drawer opened over the Workspaces page puts that page's link back
+  const closeTask = () => {
+    setSelectedKey(null);
+    writeTaskHash(null);
+    if (view === 'workspaces') writeWorkspaceHash(wsPage.creating ? null : wsPage.selected);
+  };
 
   // `#task=KEY` opens that task's drawer on load and on hashchange; an unknown key opens nothing.
   // Only a confirmed 404 drops the hash: a 401 keeps it so the sign-in reload retries the link,
@@ -179,7 +206,40 @@ export function App() {
     return () => { generation++; window.removeEventListener('hashchange', follow); };
   }, []);
 
-  const switchView = (v: View) => { setView(v); closeTask(); };
+  // unsaved workspace settings hold the page: leaving or switching is refused until they are saved or discarded
+  const switchView = (v: View) => {
+    if (view === 'workspaces' && v !== 'workspaces' && wsDirty) { setWsSwitchBlocked(true); return; }
+    setView(v);
+    closeTask();
+  };
+  const openWorkspaces = (target: { selected?: string | null; section?: WorkspaceSection; creating?: boolean }) => {
+    const selected = target.selected === undefined ? wsPage.selected : target.selected;
+    const creating = target.creating ?? false;
+    // the page shows the first workspace (by name) when none is selected
+    const shown = (name: string | null) => name ?? [...workspaces].map((w) => w.name).sort((a, b) => a.localeCompare(b))[0] ?? null;
+    if (view === 'workspaces' && wsDirty && (creating || shown(selected) !== shown(wsPage.selected))) { setWsSwitchBlocked(true); return; }
+    setSelectedKey(null);
+    // also when nothing changes: the effect below only writes the link when the page's state does
+    writeWorkspaceHash(creating ? null : selected);
+    setView('workspaces');
+    setWsPage({ selected, section: target.section ?? null, creating });
+  };
+  // `#workspace=NAME` (or `#workspaces`) typed or linked while the board is open opens the page too
+  const openWorkspacesRef = useRef(openWorkspaces);
+  openWorkspacesRef.current = openWorkspaces;
+  useEffect(() => {
+    const follow = () => {
+      const name = hashWorkspace();
+      if (name !== null) openWorkspacesRef.current({ selected: name || null });
+    };
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
+  const onWsDirtyChange = useCallback((dirty: boolean) => { setWsDirty(dirty); if (!dirty) setWsSwitchBlocked(false); }, []);
+  useEffect(() => {
+    if (view === 'workspaces') writeWorkspaceHash(wsPage.creating ? null : wsPage.selected);
+    else writeWorkspaceHash(undefined);
+  }, [view, wsPage.selected, wsPage.creating]);
   const taskChrome = view === 'board' || view === 'list' || view === 'archive'; // search + New task
 
 
@@ -203,9 +263,10 @@ export function App() {
           workspaces={workspaces}
           value={wsFilter}
           counts={counts}
+          credentials={credentials.health}
           onChange={setWsFilter}
-          onNewWorkspace={() => { setEditWorkspace(null); setManagingWorkspaces(true); }}
-          onEditWorkspace={(name) => { setEditWorkspace(name); setManagingWorkspaces(true); }}
+          onNewWorkspace={() => openWorkspaces({ creating: true })}
+          onOpenSettings={(name) => openWorkspaces({ selected: name })}
         />
         <button className="af-mini af-hdr-act" title="Configure agent models and system prompts" aria-label="Agents" onClick={() => setManagingPrompts(true)}>
           {I.bot({ width: 14, height: 14 })}<span className="lbl">Agents</span>
@@ -238,7 +299,7 @@ export function App() {
       <CredentialAlerts
         health={credentials.health}
         onCheck={credentials.check}
-        onUpdatePat={(name) => { setEditWorkspace(name); setManagingWorkspaces(true); }}
+        onUpdatePat={(name) => openWorkspaces({ selected: name, section: 'access' })}
       />
 
       {actionError && (
@@ -270,6 +331,25 @@ export function App() {
       {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
       {view === 'live' && <LiveView onOpen={openTask} />}
       {view === 'telemetry' && <TelemetryView onOpen={openTask} />}
+      {view === 'workspaces' && (
+        <WorkspacesView
+          workspaces={workspaces}
+          counts={counts}
+          credentials={credentials.health}
+          onCredentialCheck={credentials.check}
+          selected={wsPage.selected}
+          section={wsPage.section}
+          creating={wsPage.creating}
+          switchBlocked={wsSwitchBlocked}
+          onSelect={(name) => openWorkspaces({ selected: name })}
+          onCreate={() => openWorkspaces({ creating: true })}
+          onCancelCreate={() => setWsPage((p) => ({ ...p, creating: false }))}
+          // tasks too: Automation saves the intake settings, which the change signal does not cover
+          onWorkspacesChanged={() => { refetchWorkspaces(); refetch(); }}
+          onDirtyChange={onWsDirtyChange}
+          onBack={() => switchView('board')}
+        />
+      )}
 
       {/* Bottom tab bar — shown only on phones (CSS); the header switcher hides there */}
       <nav className="af-tabbar" aria-label="Views">
@@ -319,16 +399,6 @@ export function App() {
         </Modal>
       )}
 
-      {managingWorkspaces && (
-        <WorkspacesModal
-          workspaces={workspaces}
-          focusWorkspace={editWorkspace}
-          onCreated={refetchWorkspaces}
-          onClose={() => { setManagingWorkspaces(false); setEditWorkspace(null); }}
-          credentials={credentials.health}
-          onCredentialCheck={credentials.check}
-        />
-      )}
       {managingIntake && <IntakeSettingsPanel workspaces={workspaces} onSaved={refetch} onClose={() => setManagingIntake(false)} />}
 
       {managingPrompts && <AgentPromptsModal onClose={() => setManagingPrompts(false)} />}

@@ -7,7 +7,7 @@ import { ModelProfileEditor } from './ModelProfileEditor.js';
 
 const STEPS = 5; // spec, implementation, review, visualization, feedback evaluator
 
-/** Workspaces › Edit › Agent models: per-role overrides of the board's global model settings. A
+/** Workspace settings › Agents › models: per-role overrides of the board's global model settings. A
  *  review override is the WHOLE reviewer list (decision 5); ticking it copies the global list. */
 export function WorkspaceAgentModels({ view, draft, onChange }: {
   view: AgentModelsView;
@@ -67,10 +67,8 @@ export function WorkspaceAgentModels({ view, draft, onChange }: {
   };
 
   return (
-    <details style={{ marginTop: '2px' }}>
-      <summary style={{ fontSize: '12px', color: 'var(--ink-3)', cursor: 'pointer' }}>
-        Agent models — {overridden} of {STEPS} steps overridden
-      </summary>
+    <div>
+      <div className="af-wsf-label">Agent models — {overridden} of {STEPS} steps overridden</div>
       <div style={{ marginTop: '6px' }}>
         {profileRow('description')}
         {profileRow('implementation')}
@@ -109,7 +107,7 @@ export function WorkspaceAgentModels({ view, draft, onChange }: {
           {profileRow('feedbackEval')}
         </details>
       </div>
-    </details>
+    </div>
   );
 }
 

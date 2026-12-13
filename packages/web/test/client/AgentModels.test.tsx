@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentModelsPanel } from '../../client/src/components/AgentModelsPanel.js';
-import { WorkspacesModal } from '../../client/src/components/WorkspacesModal.js';
+import { WorkspaceSettings } from '../../client/src/components/WorkspaceSettings.js';
 import type { AgentModelsView, Workspace } from '../../client/src/types.js';
 
 const CATALOG = [
@@ -32,6 +32,7 @@ vi.mock('../../client/src/api.js', () => ({
     setAgentModels: vi.fn(),
     updateWorkspace: vi.fn().mockResolvedValue({}),
     createWorkspace: vi.fn().mockResolvedValue({}),
+    getIntakeSettings: vi.fn().mockRejectedValue(new Error('not needed here')),
   },
 }));
 import { api } from '../../client/src/api.js';
@@ -164,6 +165,8 @@ describe('Agents › Models tab', () => {
 
 describe('Workspaces › Agent models', () => {
   const ws = (name: string): Workspace => ({ id: name === 'kl-dis' ? 1 : 2, name, repoPath: `/${name}`, createdAt: '2026-01-01T00:00:00.000Z', policy: null, verifyCommand: null, hasPat: false, promptOverrides: {} });
+  const renderSettings = (list: Workspace[]) =>
+    render(<WorkspaceSettings workspace={list[0]!} workspaces={list} taskCount={0} credential={undefined} onCheck={vi.fn()} onSaved={() => {}} />);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -173,7 +176,7 @@ describe('Workspaces › Agent models', () => {
 
   it('ticking an override copies the global setting; Save replaces only this workspace\'s entry', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws('kl-dis'), ws('other')]} focusWorkspace="kl-dis" onCreated={() => {}} onClose={() => {}} />);
+    renderSettings([ws('kl-dis'), ws('other')]);
     expect(await screen.findByText('Agent models — 1 of 5 steps overridden')).toBeTruthy();
     expect(screen.getByText('Uses global: Claude · Opus 5.5 · high')).toBeTruthy();
 
@@ -182,7 +185,7 @@ describe('Workspaces › Agent models', () => {
     expect(screen.getByText('codex exec -m gpt-6.1-sol -c model_reasoning_effort="high"')).toBeTruthy();
     await user.click(screen.getAllByRole('button', { name: 'Remove' })[0]!);
     await user.click(screen.getByLabelText('Override Implementation for this workspace'));
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
     await waitFor(() => expect(mocked.setAgentModels).toHaveBeenCalledTimes(1));
     expect(sentDoc()).toEqual({
@@ -200,7 +203,7 @@ describe('Workspaces › Agent models', () => {
 
   it('a workspace save re-reads the document and replaces only its own entry', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws('kl-dis'), ws('other')]} focusWorkspace="kl-dis" onCreated={() => {}} onClose={() => {}} />);
+    renderSettings([ws('kl-dis'), ws('other')]);
     await screen.findByText('Agent models — 1 of 5 steps overridden');
     // meanwhile someone saved the global layer and another workspace
     const newer = view();
@@ -208,7 +211,7 @@ describe('Workspaces › Agent models', () => {
     newer.settings.workspaces = { 'kl-dis': { feedbackEval: { engine: 'codex' } }, other: { visualization: { engine: 'claude' } } };
     mocked.getAgentModels.mockResolvedValue(newer);
     await user.click(screen.getByLabelText('Override Implementation for this workspace'));
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(mocked.setAgentModels).toHaveBeenCalledTimes(1));
     expect(sentDoc().global).toEqual({ consensus: true });
     expect(sentDoc().workspaces.other).toEqual({ visualization: { engine: 'claude' } });
@@ -217,10 +220,10 @@ describe('Workspaces › Agent models', () => {
 
   it('leaves the model settings alone when the section was not touched', async () => {
     const user = userEvent.setup();
-    render(<WorkspacesModal workspaces={[ws('kl-dis')]} focusWorkspace="kl-dis" onCreated={() => {}} onClose={() => {}} />);
+    renderSettings([ws('kl-dis')]);
     await screen.findByText('Agent models — 1 of 5 steps overridden');
     await user.type(screen.getByPlaceholderText(/All new code is TDD/), 'x');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(mocked.updateWorkspace).toHaveBeenCalled());
     expect(mocked.setAgentModels).not.toHaveBeenCalled();
   });
