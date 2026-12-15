@@ -67,6 +67,8 @@ The combined `supervisors`/`supervisors:dev` scripts spawn all four supervisors 
 
 Eight packages (`packages/*`), npm workspaces, TypeScript project references (`tsc -b`). Strict TS with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`.
 
+C4 diagrams of this architecture live in `docs/architecture.md` (Mermaid). A change that adds, removes or renames a container, supervisor or external integration updates that file in the same PR.
+
 - **`core`** — the only package that touches the DB. `node:sqlite` (WAL) + all lifecycle rules (including task archiving via `archiveTask`/`unarchiveTask`/`archiveDoneTasks`) + shared supervisor runtime helpers (`killProcessTree`, `installCrashGuard`). Everything else is an adapter over `createCore(db)` / `openCore(path)` (`src/index.ts`), which binds each op to a single DB handle. Business logic lives in `src/ops/*` (one file per operation), raw SQL in `src/repo/*`.
 - **`mcp`** — stdio MCP server exposing board ops to agent loops (`src/tools/*`: `get_next_task`, `submit_result`, `report_progress`, etc.). Wraps core ops in the MCP protocol shape (`src/protocol.ts`).
 - **`web`** — `server/` is a Hono API + SSE (`buildApp` in `server/app.ts`, routes in `server/routes/*`); `client/` is React/Vite. The client polls a cheap version string and refetches on change.
