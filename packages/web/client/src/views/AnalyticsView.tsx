@@ -53,7 +53,7 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen, workspaces = [] 
   const [showAllTasks, setShowAllTasks] = useState(false);
 
   const a = useMemo(() => (data ? computeAnalytics(data, ws, rangeDays) : null), [data, ws, rangeDays]);
-  const rangeLabel = rangeDays ? `last ${rangeDays} days` : 'all time';
+  const rangeLabel = rangeDays === 1 ? 'last 24 hours' : rangeDays ? `last ${rangeDays} days` : 'all time';
 
   return (
     <div className="an-scroll">
@@ -63,6 +63,7 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen, workspaces = [] 
           <span className="sub">· {ws === 'all' ? 'all workspaces' : ws} · {rangeLabel}</span>
           <span className="grow"></span>
           <div className="af-range">
+            <button className={rangeDays === 1 ? 'on' : ''} onClick={() => onRange(1)}>1d</button>
             <button className={rangeDays === 7 ? 'on' : ''} onClick={() => onRange(7)}>7d</button>
             <button className={rangeDays === 30 ? 'on' : ''} onClick={() => onRange(30)}>30d</button>
             <button className={rangeDays === null ? 'on' : ''} onClick={() => onRange(null)}>All</button>
