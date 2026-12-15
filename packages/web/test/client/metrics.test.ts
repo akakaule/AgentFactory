@@ -264,6 +264,13 @@ describe('computeAnalytics', () => {
     expect(a.tpMax).toBe(1);
   });
 
+  it('covers both calendar days a 1-day range touches in its throughput', () => {
+    const a = computeAnalytics(data([doneRow({ doneAt: new Date(NOW - 2 * 3600000).toISOString() })]), 'all', 1, NOW);
+    expect(a.throughput).toHaveLength(2);
+    expect(a.tpDays).toBe(2);
+    expect(a.throughput[1]!.count).toBe(1); // today is the last bucket
+  });
+
   it('flags the empty state', () => {
     expect(computeAnalytics(data([]), 'all', 7, NOW).hasData).toBe(false);
     expect(computeAnalytics(data([doneRow({ doneAt: daysAgo(40) })]), 'all', 7, NOW).hasData).toBe(false);

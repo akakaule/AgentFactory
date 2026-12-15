@@ -162,7 +162,8 @@ export function computeAnalytics(data: AnalyticsData, ws: string, rangeDays: num
   const stageTotal = stages.reduce((a, b) => a + b.val, 0) || 1;
   const dominant = stages.slice().sort((a, b) => b.val - a.val)[0]!;
 
-  const tpDays = rangeDays ? Math.min(rangeDays, 30) : 14;
+  // A rolling 24-hour range spans yesterday and today, so it shows both calendar days.
+  const tpDays = rangeDays ? Math.min(Math.max(rangeDays, 2), 30) : 14;
   const throughput: Array<{ label: string; count: number }> = [];
   for (let i = tpDays - 1; i >= 0; i--) {
     const dayStart = new Date(now - i * 86400000);

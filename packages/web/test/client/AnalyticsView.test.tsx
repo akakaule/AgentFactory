@@ -526,10 +526,23 @@ describe('AnalyticsView', () => {
     render(<AnalyticsView ws="all" rangeDays={7} onRange={onRange} />);
     await screen.findByText('No completed tasks in this range');
 
+    await user.click(screen.getByRole('button', { name: '1d' }));
+    expect(onRange).toHaveBeenCalledWith(1);
     await user.click(screen.getByRole('button', { name: '30d' }));
     expect(onRange).toHaveBeenCalledWith(30);
     await user.click(screen.getByRole('button', { name: 'All' }));
     expect(onRange).toHaveBeenCalledWith(null);
+  });
+
+  it('labels a 1-day range as the last 24 hours', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [] });
+
+    render(<AnalyticsView ws="all" rangeDays={1} onRange={vi.fn()} />);
+    await screen.findByText('No completed tasks in this range');
+
+    expect(screen.getByText(/last 24 hours/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1d' })).toHaveClass('on');
   });
 
   it('surfaces a failed load with a working Retry instead of an endless "Loading…"', async () => {
