@@ -15,6 +15,8 @@ TypeScript monorepo (npm workspaces) with eight packages:
 - **`intake`** — headless Task Intelligence supervisor (scores task readiness, complexity, and risk before workers claim them)
 - **`cli`** — cross-platform unified CLI (`af` / `npm run af`) for guided setup (`init`), preflight checks (`doctor`), and starting/stopping/monitoring the board and supervisors together
 
+C4 architecture diagrams (system context, containers, `core` components, and one task end to end) are in [`docs/architecture.md`](docs/architecture.md).
+
 **Requires Node >= 26.**
 
 ## Getting Started
