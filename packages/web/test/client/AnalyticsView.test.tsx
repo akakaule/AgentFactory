@@ -545,6 +545,19 @@ describe('AnalyticsView', () => {
     expect(screen.getByRole('button', { name: '1d' })).toHaveClass('on');
   });
 
+  it('puts the range selector below the monthly spend panel, which it does not filter', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [] });
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    await screen.findByText('No completed tasks in this range');
+
+    const spendPanel = screen.getByRole('region', { name: 'Spend' });
+    const range = screen.getByRole('group', { name: 'Range' });
+    expect(spendPanel.compareDocumentPosition(range) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(range).getByRole('button', { name: '7d' })).toHaveClass('on');
+  });
+
   it('surfaces a failed load with a working Retry instead of an endless "Loading…"', async () => {
     const mocked = await getApiMock();
     mocked.getAnalytics

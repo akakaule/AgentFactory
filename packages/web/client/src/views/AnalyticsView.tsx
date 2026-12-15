@@ -60,17 +60,21 @@ export function AnalyticsView({ ws, rangeDays, onRange, onOpen, workspaces = [] 
       <div className="an-wrap">
         <div className="an-toolbar">
           <h1>Analytics</h1>
-          <span className="sub">· {ws === 'all' ? 'all workspaces' : ws} · {rangeLabel}</span>
+        </div>
+
+        <SpendPanel workspaces={workspaces} />
+
+        {/* The range filters everything below; the spend panel above picks its own month. */}
+        <div className="an-toolbar">
+          <span className="sub">{ws === 'all' ? 'All workspaces' : ws} · {rangeLabel}</span>
           <span className="grow"></span>
-          <div className="af-range">
+          <div className="af-range" role="group" aria-label="Range">
             <button className={rangeDays === 1 ? 'on' : ''} onClick={() => onRange(1)}>1d</button>
             <button className={rangeDays === 7 ? 'on' : ''} onClick={() => onRange(7)}>7d</button>
             <button className={rangeDays === 30 ? 'on' : ''} onClick={() => onRange(30)}>30d</button>
             <button className={rangeDays === null ? 'on' : ''} onClick={() => onRange(null)}>All</button>
           </div>
         </div>
-
-        <SpendPanel workspaces={workspaces} />
 
         {!a && !error &&<div style={{ color: 'var(--ink-3)', fontSize: 13 }}>Loading…</div>}
         {!a && error && (
