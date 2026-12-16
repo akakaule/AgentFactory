@@ -3,13 +3,11 @@ import { api } from '../api.js';
 import { useEventStream } from '../useEventStream.js';
 import type { Workspace } from '../types.js';
 import {
-  computeSpend, fmtNum, monthLabel, recentMonths,
+  computeSpend, fmtNum, monthLabel,
   type SpendMetric, type SpendMonth, type SpendSplit,
 } from '../metrics.js';
 import { convertCost, formatAmount, useDisplayCurrency } from '../currency.js';
 import type { DisplayCurrency } from '../types.js';
-
-const MONTH_TABS = 3;
 
 /** Legend/tooltip amounts (already in display units): whole units from 100 up, cents/øre below. */
 function fmtAmount(v: number, metric: SpendMetric, cur: DisplayCurrency): string {
@@ -28,21 +26,20 @@ const dayLabel = (iso: string) =>
 
 /**
  * Monthly AI spend: a headline total split by provider or workspace, then daily stacked bars.
- * The month + workspace pick the data (one fetch each); metric and split are client-side views.
+ * The UTC month and the app's workspace ('all' = every workspace) pick the data, one fetch each;
+ * metric and split are client-side views.
  */
-export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
+export function SpendPanel({ ws: wsFilter, month, workspaces }: { ws: string; month: string; workspaces: Workspace[] }) {
   const cur = useDisplayCurrency();
-  const months = useMemo(() => recentMonths(Date.now(), MONTH_TABS), []);
-  const [month, setMonth] = useState(months[0]!);
-  const [ws, setWs] = useState(''); // '' = all workspaces (a workspace may literally be named "all")
+  const ws = wsFilter === 'all' ? '' : wsFilter; // '' = all workspaces
   const [metric, setMetric] = useState<SpendMetric>('cost');
   const [split, setSplit] = useState<SpendSplit>('provider');
   const [data, setData] = useState<{ key: string; spend: SpendMonth; fetchedAt: Date } | null>(null);
   const [err, setErr] = useState<{ key: string; message: string } | null>(null);
 
-  // A selection change bumps the generation: answers for an older selection are dropped, and a
-  // refetch asked for while one is in flight runs once, after it settles (coalesced SSE bumps).
-  const sel = useRef({ ws: '', month: months[0]! });
+  // A selection change (key = ws + month) bumps the generation: answers for an older selection are
+  // dropped, and a refetch asked for while one is in flight runs once, after it settles (SSE bumps).
+  const sel = useRef({ ws, month });
   const selGen = useRef(0);
   const inflight = useRef<{ gen: number; again: boolean } | null>(null);
   const keyOf = (s: { ws: string; month: string }) => `${s.ws}\u0000${s.month}`;
@@ -74,24 +71,15 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
       .catch((e: unknown) => settle({ message: e instanceof Error && e.message ? e.message : 'Could not load spend.' }));
   }, []);
   useEffect(() => {
+    sel.current = { ws, month };
+    setErr(null);
     refetch();
     return () => {
       selGen.current += 1;
       inflight.current = null;
     };
-  }, [refetch]);
+  }, [key, refetch]);
   useEventStream(refetch);
-
-  const select = (next: { ws: string; month: string }) => {
-    if (keyOf(next) === keyOf(sel.current)) return;
-    sel.current = next;
-    setWs(next.ws);
-    setMonth(next.month);
-    selGen.current += 1;
-    inflight.current = null;
-    setErr(null);
-    refetch();
-  };
 
   const workspaceOrder = useMemo(() => workspaces.map((w) => w.name), [workspaces]);
   const current = data?.key === key ? data : null;
@@ -105,22 +93,13 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
   return (
     <section className="an-panel span an-spend" aria-label="Spend">
       <div className="an-spend-bar">
-        <div className="af-range" role="group" aria-label="Month">
-          {months.map((m) => (
-            <button key={m} className={m === month ? 'on' : ''} onClick={() => select({ ws, month: m })}>{monthLabel(m)}</button>
-          ))}
-        </div>
-        <select className="an-spend-ws" aria-label="Spend workspace" value={ws} onChange={(e) => select({ ws: e.target.value, month })}>
-          <option value="">All workspaces</option>
-          {workspaces.map((w) => <option key={w.id} value={w.name}>{w.name}</option>)}
-        </select>
         <div className="an-tg" role="group" aria-label="Measure">
-          <button className={metric === 'cost' ? 'on' : ''} onClick={() => setMetric('cost')}>Cost</button>
-          <button className={metric === 'tokens' ? 'on' : ''} onClick={() => setMetric('tokens')}>Tokens</button>
+          <button aria-pressed={metric === 'cost'} className={metric === 'cost' ? 'on' : ''} onClick={() => setMetric('cost')}>Cost</button>
+          <button aria-pressed={metric === 'tokens'} className={metric === 'tokens' ? 'on' : ''} onClick={() => setMetric('tokens')}>Tokens</button>
         </div>
         <div className="an-tg" role="group" aria-label="Split">
-          <button className={split === 'provider' ? 'on' : ''} onClick={() => setSplit('provider')}>By provider</button>
-          <button className={split === 'workspace' ? 'on' : ''} onClick={() => setSplit('workspace')}>By workspace</button>
+          <button aria-pressed={split === 'provider'} className={split === 'provider' ? 'on' : ''} onClick={() => setSplit('provider')}>By provider</button>
+          <button aria-pressed={split === 'workspace'} className={split === 'workspace' ? 'on' : ''} onClick={() => setSplit('workspace')}>By workspace</button>
         </div>
         {current && (
           <span className="an-spend-meta">{current.spend.dataUpTo ? `Data up to ${dayLabel(current.spend.dataUpTo)}` : 'No usage reported'}</span>
@@ -187,6 +166,7 @@ export function SpendPanel({ workspaces }: { workspaces: Workspace[] }) {
               })}
             </div>
           </div>
+          <div className="an-caption">Usage reported by UTC day in {monthLabel(month)}, as {metric === 'cost' ? 'priced on ingest' : 'reported tokens'}. Hover a day for its split.</div>
         </>
       )}
     </section>

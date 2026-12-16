@@ -88,10 +88,9 @@
   .lst .c-cost { grid-area: cost; }
   .lst .c-sel { display: none; }
 
-  /* Analytics / Telemetry: phone gutters, two KPI tiles per row, panels never widen the page */
+  /* Analytics / Telemetry: phone gutters, panels never widen the page (Analytics reflows by container query) */
   .an-wrap { padding: 14px 12px 32px; gap: 12px; }
   .an-panel { min-width: 0; padding: 14px 12px 14px; }
-  .an-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .an-title { max-width: 55vw; }
 }
 

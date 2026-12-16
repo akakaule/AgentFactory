@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { monthWindow, rangeWindow } from '../../client/src/analyticsWindow.js';
 import { computeAnalytics, computeResultCosts, computeSpend, fmtDur, fmtNum, median, monthLabel, niceTicks, providerOf, recentMonths, shortBranch, PROVIDER_COLORS, SERIES_COLORS, type AnalyticsTaskRow, type AnalyticsData, type SpendMonth, type SpendRow } from '../../client/src/metrics.js';
 
 const NOW = Date.parse('2026-06-11T12:00:00.000Z');
@@ -43,82 +44,23 @@ describe('helpers', () => {
 });
 
 describe('computeAnalytics', () => {
-  it('aggregates KPIs over the range with a delta vs the previous window', () => {
-    const a = computeAnalytics(data([
-      doneRow({ doneAt: daysAgo(1), rounds: 0 }),
-      doneRow({ doneAt: daysAgo(2), rounds: 1 }),
-      doneRow({ doneAt: daysAgo(10) }),                       // previous 7d window
-    ]), 'all', 7, NOW);
-    expect(a.hasData).toBe(true);
-    expect(a.kpis.done).toBe(2);
-    expect(a.kpis.delta).toBe(1); // 2 now vs 1 in the prior window
-    expect(a.kpis.firstPass).toMatchObject({ n: 1, d: 2, rate: 50 });
-    expect(a.kpis.work).toBe(40);
-    expect(a.kpis.cycle).toBe(20 + 40 + 60);
-  });
-
   it('filters by workspace and range', () => {
     const a = computeAnalytics(data([
       doneRow({ workspace: 'demo' }),
       doneRow({ workspace: 'shop' }),
       doneRow({ workspace: 'demo', doneAt: daysAgo(40) }),
-    ]), 'demo', 30, NOW);
-    expect(a.kpis.done).toBe(1);
-    const all = computeAnalytics(data([doneRow({ doneAt: daysAgo(40) })]), 'all', null, NOW);
-    expect(all.kpis.done).toBe(1); // "All" = no cutoff
+    ]), 'demo', rangeWindow(30, NOW));
+    expect(a.done).toBe(1);
+    const all = computeAnalytics(data([doneRow({ doneAt: daysAgo(40) })]), 'all', rangeWindow(null, NOW));
+    expect(all.done).toBe(1); // "All" = no cutoff
   });
 
   it('keeps cost honest under partial coverage', () => {
     const a = computeAnalytics(data([
       doneRow({ costUsd: 1.0, tokensIn: 10000, tokensOut: 1000, model: 'claude-fable-5' }),
       doneRow({ costUsd: null, tokensIn: null, tokensOut: null, model: null }),
-    ]), 'all', 7, NOW);
-    expect(a.kpis.cost).toMatchObject({ per: 1.0, reported: 1, total: 2 });
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.tokenCoverage).toMatchObject({ reported: 1, total: 2 });
-  });
-
-  it('reports stage medians and the dominant stage', () => {
-    const a = computeAnalytics(data([
-      doneRow({ queueMin: 10, workMin: 30, reviewMin: 100, blockedMin: 0 }),
-      doneRow({ queueMin: 20, workMin: 50, reviewMin: 140, blockedMin: 10, deliveringMin: 0 }),
-    ]), 'all', 7, NOW);
-    const byKey = Object.fromEntries(a.stages.map((s) => [s.key, s.val]));
-    expect(byKey).toMatchObject({ queue: 15, work: 40, review: 120, blocked: 5 });
-    expect(a.dominant.key).toBe('review');
-  });
-
-  it('computes the AI override rate, excluding tasks with no AI review present', () => {
-    const a = computeAnalytics(data([
-      doneRow({ aiReviewFindings: 2 }),    // approved past findings → override
-      doneRow({ aiReviewFindings: 0 }),    // clean approval
-      doneRow({ aiReviewFindings: 1 }),    // override
-      doneRow({ aiReviewFindings: null }), // no AI review → excluded from n AND d
-    ]), 'all', 7, NOW);
-    // d = 3 reviewed (the null is excluded), n = 2 overrides → 67%
-    expect(a.kpis.override).toMatchObject({ n: 2, d: 3, rate: 67 });
-  });
-
-  it('reports a zero override rate when every AI review was clean', () => {
-    const a = computeAnalytics(data([
-      doneRow({ aiReviewFindings: 0 }),
-      doneRow({ aiReviewFindings: 0 }),
-    ]), 'all', 7, NOW);
-    expect(a.kpis.override).toMatchObject({ n: 0, d: 2, rate: 0 });
-  });
-
-  it('leaves the override denominator at zero when no task had an AI review (n/a, never zero)', () => {
-    const a = computeAnalytics(data([
-      doneRow({ aiReviewFindings: null }),
-      doneRow({ aiReviewFindings: null }),
-    ]), 'all', 7, NOW);
-    expect(a.kpis.override).toMatchObject({ n: 0, d: 0, rate: 0 });
-  });
-
-  it('buckets review round-trips', () => {
-    const a = computeAnalytics(data([
-      doneRow({ rounds: 0 }), doneRow({ rounds: 0 }), doneRow({ rounds: 1 }), doneRow({ rounds: 3 }),
-    ]), 'all', 7, NOW);
-    expect(a.rounds).toEqual({ first: 2, one: 1, two: 1 });
   });
 
   it('sums tokens by model, sorted descending', () => {
@@ -126,7 +68,7 @@ describe('computeAnalytics', () => {
       doneRow({ model: 'claude-haiku-4-5', tokensIn: 1000, tokensOut: 100 }),
       doneRow({ model: 'claude-fable-5', tokensIn: 50000, tokensOut: 5000 }),
       doneRow({ model: 'claude-fable-5', tokensIn: 20000, tokensOut: 2000 }),
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.tokensByModel).toEqual([
       { model: 'claude-fable-5', tokens: 77000 },
       { model: 'claude-haiku-4-5', tokens: 1100 },
@@ -139,7 +81,7 @@ describe('computeAnalytics', () => {
       doneRow({ workspace: 'demo', tokensIn: 20000, tokensOut: 2000 }),
       doneRow({ workspace: 'demo', tokensIn: null, tokensOut: null, model: null }), // mixed: unreported, excluded from the bar
       doneRow({ workspace: 'shop', tokensIn: 1000, tokensOut: 100 }),
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.tokensByWorkspace).toEqual([
       { workspace: 'demo', tokens: 77000 }, // only the two reported demo tasks; the unreported one is excluded, never zero
       { workspace: 'shop', tokens: 1100 },
@@ -156,7 +98,7 @@ describe('computeAnalytics', () => {
       doneRow({ branch: 'feature/AF-2-b', tokensIn: 1000, tokensOut: 100 }),
       doneRow({ branch: null, tokensIn: 3000, tokensOut: 0 }),                        // doc-stage/legacy → (unlabeled)
       doneRow({ branch: 'feature/AF-3-c', tokensIn: null, tokensOut: null, model: null }), // unreported → excluded
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.tokensByBranch).toEqual([
       { branch: 'feature/AF-1-a', tokens: 77000 },
       { branch: '(unlabeled)', tokens: 3000 },
@@ -170,7 +112,7 @@ describe('computeAnalytics', () => {
       doneRow({ tokensIn: 50000, tokensOut: 5000, stageTokens: { implementation: 50000, plan: 5000 } }),
       doneRow({ tokensIn: 1000, tokensOut: 100, stageTokens: { description: 1100 } }),
       doneRow({ tokensIn: null, tokensOut: null, model: null, stageTokens: {} }), // unreported → excluded
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.tokensByStage).toEqual([
       { stage: 'implementation', tokens: 50000 },
       { stage: 'plan', tokens: 5000 },
@@ -182,7 +124,7 @@ describe('computeAnalytics', () => {
   it('tolerates rows missing stageTokens (stale server build)', () => {
     const a = computeAnalytics(data([
       { ...doneRow({ tokensIn: 7000, tokensOut: 0 }), stageTokens: undefined } as unknown as AnalyticsTaskRow,
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.tokensByStage).toEqual([]);
     expect(a.tokStageMax).toBe(1);
   });
@@ -192,7 +134,7 @@ describe('computeAnalytics', () => {
       doneRow({ workspace: 'demo', tokensIn: 50000, tokensOut: 5000 }),
       doneRow({ workspace: 'shop', tokensIn: 1000, tokensOut: 100 }),
       doneRow({ workspace: 'demo', doneAt: daysAgo(40), tokensIn: 9000, tokensOut: 9000 }), // out of range
-    ]), 'demo', 7, NOW);
+    ]), 'demo', rangeWindow(7, NOW));
     expect(a.tokensByWorkspace).toEqual([{ workspace: 'demo', tokens: 55000 }]);
     expect(a.tokWsMax).toBe(55000);
   });
@@ -200,7 +142,7 @@ describe('computeAnalytics', () => {
   it('leaves tokensByWorkspace empty (max 1) when nothing reported', () => {
     const a = computeAnalytics(data([
       doneRow({ tokensIn: null, tokensOut: null, model: null }),
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.tokensByWorkspace).toEqual([]);
     expect(a.tokWsMax).toBe(1);
   });
@@ -214,7 +156,7 @@ describe('computeAnalytics', () => {
       doneRow({ workspace: 'docs', tokensIn: 3000, tokensOut: 300, costUsd: null }), // tokens without a price
       doneRow({ workspace: 'idle', tokensIn: null, tokensOut: null, costUsd: null, model: null }),
       doneRow({ workspace: 'shop', doneAt: daysAgo(40), costUsd: 99 }), // out of range
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.workspaceSpend).toEqual([
       { workspace: 'shop', done: 1, reported: 1, tokensIn: 1000, tokensOut: 100, tokens: 1100, cost: 4, costReported: 1, costPerTask: 4 },
       { workspace: 'demo', done: 3, reported: 2, tokensIn: 70000, tokensOut: 7000, tokens: 77000, cost: 2, costReported: 2, costPerTask: 1 },
@@ -227,7 +169,7 @@ describe('computeAnalytics', () => {
     const a = computeAnalytics(data([
       doneRow({ workspace: 'demo', costUsd: 1 }),
       doneRow({ workspace: 'shop', costUsd: 2 }),
-    ]), 'demo', 7, NOW);
+    ]), 'demo', rangeWindow(7, NOW));
     expect(a.workspaceSpend.map((w) => w.workspace)).toEqual(['demo']);
   });
 
@@ -239,7 +181,7 @@ describe('computeAnalytics', () => {
       doneRow({ key: 'AF-4', title: 'Unpriced', tokensIn: 5000, tokensOut: 500, costUsd: null }),
       doneRow({ key: 'AF-5', doneAt: daysAgo(40), costUsd: 99 }), // out of range
       { ...doneRow({ key: 'AF-6', costUsd: 50 }), status: 'in_progress', doneAt: null }, // not done
-    ]), 'all', 7, NOW);
+    ]), 'all', rangeWindow(7, NOW));
     expect(a.taskSpend.map((t) => t.key)).toEqual(['AF-2', 'AF-1', 'AF-4', 'AF-3']);
     expect(a.taskSpend[0]).toEqual({
       key: 'AF-2', title: 'Pricey', workspace: 'shop', doneAt: daysAgo(1),
@@ -252,51 +194,27 @@ describe('computeAnalytics', () => {
     const a = computeAnalytics(data([
       { ...doneRow({ key: 'AF-1', workspace: 'demo' }), title: undefined } as unknown as AnalyticsTaskRow,
       doneRow({ key: 'AF-2', workspace: 'shop' }),
-    ]), 'demo', 7, NOW);
+    ]), 'demo', rangeWindow(7, NOW));
     expect(a.taskSpend).toHaveLength(1);
     expect(a.taskSpend[0]).toMatchObject({ key: 'AF-1', title: '' });
   });
 
-  it('builds a throughput series covering the window', () => {
-    const a = computeAnalytics(data([doneRow({ doneAt: new Date(NOW - 2 * 3600000).toISOString() })]), 'all', 7, NOW);
-    expect(a.throughput).toHaveLength(7);
-    expect(a.throughput[6]!.count).toBe(1); // today is the last bucket
-    expect(a.tpMax).toBe(1);
-  });
-
-  it('covers both calendar days a 1-day range touches in its throughput', () => {
-    const a = computeAnalytics(data([doneRow({ doneAt: new Date(NOW - 2 * 3600000).toISOString() })]), 'all', 1, NOW);
-    expect(a.throughput).toHaveLength(2);
-    expect(a.tpDays).toBe(2);
-    expect(a.throughput[1]!.count).toBe(1); // today is the last bucket
+  it('limits a calendar month to tasks completed in its UTC days', () => {
+    const a = computeAnalytics(data([
+      doneRow({ key: 'MAY', doneAt: '2026-05-31T23:59:59.000Z' }),
+      doneRow({ key: 'JUN1', doneAt: '2026-06-01T00:00:00.000Z' }),
+      doneRow({ key: 'JUN30', doneAt: '2026-06-30T23:59:59.000Z' }),
+      doneRow({ key: 'JUL', doneAt: '2026-07-01T00:00:00.000Z' }),
+    ]), 'all', monthWindow('2026-06'));
+    expect(a.taskSpend.map((t) => t.key).sort()).toEqual(['JUN1', 'JUN30']);
+    expect(a.done).toBe(2);
   });
 
   it('flags the empty state', () => {
-    expect(computeAnalytics(data([]), 'all', 7, NOW).hasData).toBe(false);
-    expect(computeAnalytics(data([doneRow({ doneAt: daysAgo(40) })]), 'all', 7, NOW).hasData).toBe(false);
+    expect(computeAnalytics(data([]), 'all', rangeWindow(7, NOW)).hasData).toBe(false);
+    expect(computeAnalytics(data([doneRow({ doneAt: daysAgo(40) })]), 'all', rangeWindow(7, NOW)).hasData).toBe(false);
   });
 
-  it('aggregates failures by reason, labelled and within range/workspace', () => {
-    const a = computeAnalytics(
-      data([doneRow()], [], [
-        { reason: 'timeout', workspace: 'default', at: new Date(NOW - 3600000).toISOString() },
-        { reason: 'timeout', workspace: 'default', at: new Date(NOW - 7200000).toISOString() },
-        { reason: 'crashed', workspace: 'default', at: new Date(NOW - 7200000).toISOString() },
-        { reason: 'timeout', workspace: 'repo-a', at: new Date(NOW - 7200000).toISOString() }, // other workspace
-        { reason: 'crashed', workspace: 'default', at: daysAgo(40) }, // out of range
-      ]),
-      'default', 7, NOW,
-    );
-    expect(a.failures.total).toBe(3); // two timeouts + one crash in default within 7d
-    expect(a.failures.byReason[0]).toEqual({ reason: 'timeout', label: 'Timed out', count: 2 });
-    expect(a.failures.byReason[1]).toEqual({ reason: 'crashed', label: 'Crashed', count: 1 });
-    expect(a.failures.max).toBe(2);
-  });
-
-  it('tolerates a payload with no failures field (stale server)', () => {
-    const a = computeAnalytics({ tasks: [doneRow()], stranded: [] } as unknown as AnalyticsData, 'all', 7, NOW);
-    expect(a.failures.total).toBe(0);
-  });
 });
 
 describe('spend', () => {
@@ -397,7 +315,7 @@ describe('computeResultCosts', () => {
   ];
 
   it('divides in-range spend by in-range results per kind', () => {
-    const rc = computeResultCosts({ spend, results }, all, NOW - 7 * 86400000);
+    const rc = computeResultCosts({ spend, results }, all, rangeWindow(7, NOW));
     const [pr, spec, review] = rc.rows;
     expect(pr).toMatchObject({ count: 1, spend: 10, perResult: 10, sentBack: 0, reopened: 0 });
     expect(spec).toMatchObject({ count: 0, spend: 1, perResult: null, sentBack: 1 });
@@ -407,13 +325,33 @@ describe('computeResultCosts', () => {
   });
 
   it('covers all time with an infinite cutoff and filters by workspace', () => {
-    expect(computeResultCosts({ spend, results }, all, -Infinity).rows[0]).toMatchObject({ count: 2, spend: 110, perResult: 55 });
-    const none = computeResultCosts({ spend, results }, (w) => w === 'other', -Infinity);
+    expect(computeResultCosts({ spend, results }, all, rangeWindow(null, NOW)).rows[0]).toMatchObject({ count: 2, spend: 110, perResult: 55 });
+    const none = computeResultCosts({ spend, results }, (w) => w === 'other', rangeWindow(null, NOW));
     expect(none.rows[0]).toMatchObject({ count: 0, spend: null, perResult: null });
   });
 
+  it('keeps a calendar month to its own UTC days and results', () => {
+    const month = monthWindow('2026-06');
+    const rc = computeResultCosts({
+      spend: [
+        { day: '2026-05-31', stage: 'implementation', role: 'worker', workspace: 'demo', costUsd: 100 },
+        { day: '2026-06-01', stage: 'implementation', role: 'worker', workspace: 'demo', costUsd: 4 },
+        { day: '2026-06-30', stage: 'implementation', role: 'review', workspace: 'demo', costUsd: 2 },
+        { day: '2026-07-01', stage: 'implementation', role: 'worker', workspace: 'demo', costUsd: 100 },
+      ],
+      results: [
+        { kind: 'merged_pr', stage: 'implementation', workspace: 'demo', at: '2026-05-31T23:59:59.000Z' },
+        { kind: 'merged_pr', stage: 'implementation', workspace: 'demo', at: '2026-06-30T23:59:59.000Z' },
+        { kind: 'merged_pr', stage: 'implementation', workspace: 'demo', at: '2026-07-01T00:00:00.000Z' },
+      ],
+    }, all, month);
+    expect(rc.rows[0]).toMatchObject({ count: 1, spend: 6, perResult: 6 });
+    expect(rc.rows[2]).toMatchObject({ spend: 2 }); // review spend also sits inside the PR row
+    expect(rc.totalSpend).toBe(6);
+  });
+
   it('is null in computeAnalytics when the server omits resultCosts', () => {
-    expect(computeAnalytics(data([doneRow()]), 'all', 7, NOW).resultCosts).toBeNull();
-    expect(computeAnalytics({ ...data([doneRow()]), resultCosts: { spend, results } }, 'all', 7, NOW).resultCosts?.rows[0]?.count).toBe(1);
+    expect(computeAnalytics(data([doneRow()]), 'all', rangeWindow(7, NOW)).resultCosts).toBeNull();
+    expect(computeAnalytics({ ...data([doneRow()]), resultCosts: { spend, results } }, 'all', rangeWindow(7, NOW)).resultCosts?.rows[0]?.count).toBe(1);
   });
 });
