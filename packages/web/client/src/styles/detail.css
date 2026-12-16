@@ -377,7 +377,5 @@
 .af-token-breakdown p { margin: 10px 12px 12px; color: var(--ink-3); font-size: 11.5px; line-height: 1.6; }
 
 @media (max-width: 1080px) {
-  .an-kpis { grid-template-columns: repeat(3, 1fr); }
-  .an-grid2 { grid-template-columns: 1fr; }
   .an-spend-plot { gap: 2px; }
 }

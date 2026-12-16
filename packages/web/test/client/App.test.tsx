@@ -112,7 +112,7 @@ describe('App', () => {
 
     await user.click(within(screen.getByRole('banner')).getByRole('button', { name: 'Analytics' }));
 
-    expect(await screen.findByText('No completed tasks in this range')).toBeInTheDocument();
+    expect(await screen.findByText('No completed tasks')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'New task' })).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Search tasks…')).not.toBeInTheDocument();
   });

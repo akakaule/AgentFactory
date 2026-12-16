@@ -45,6 +45,9 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+const H = 3600000;
+const D = 24 * H;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const MONTHS = recentMonths(Date.now(), 3);
 /** One month of spend: an Anthropic row in alpha and (optionally) a partly unpriced OpenAI row in beta. */
 function spend(anthropic: number, openai = 0, month = MONTHS[0]!): SpendMonth {
@@ -67,7 +70,7 @@ let seq = 0;
 function doneRow(over: Partial<AnalyticsTaskRow> = {}): AnalyticsTaskRow {
   seq += 1;
   return {
-    key: `AF-${seq}`, title: `Task ${seq}`, workspace: 'default', status: 'done', doneAt: new Date(Date.now() - 3600000).toISOString(),
+    key: `AF-${seq}`, title: `Task ${seq}`, workspace: 'default', status: 'done', doneAt: ago(H),
     queueMin: 20, workMin: 40, reviewMin: 60, blockedMin: 0, deliveringMin: 0,
     rounds: 0, reopened: false, claimCount: 1, worker: 'worker-1', branch: `feature/AF-${seq}-t`,
     stageTokens: { implementation: 12000 },
@@ -76,190 +79,414 @@ function doneRow(over: Partial<AnalyticsTaskRow> = {}): AnalyticsTaskRow {
     ...over,
   };
 }
+const analytics = (tasks: AnalyticsTaskRow[], over: Partial<AnalyticsData> = {}): AnalyticsData => ({ tasks, stranded: [], failures: [], ...over });
 
-describe('AnalyticsView', () => {
-  it('lists each task with its tokens and cost and opens it on click', async () => {
+/** The Spend tab's month is a calendar month; the task-level rows must complete inside it. */
+const thisMonth = () => new Date().toISOString().slice(0, 7);
+const inThisMonth = () => {
+  const now = Date.now();
+  const start = Date.parse(`${thisMonth()}-01T00:00:00.000Z`);
+  return new Date(Math.max(start, now - H)).toISOString();
+};
+
+async function openTab(name: 'Overview' | 'Quality' | 'Spend') {
+  const user = userEvent.setup();
+  await user.click(within(screen.getByRole('navigation', { name: 'Analytics sections' })).getByRole('button', { name: new RegExp(`^${name}`) }));
+  return user;
+}
+
+describe('AnalyticsView shell', () => {
+  it('opens on Overview with 7d selected and shares the period selector with Quality but not Spend', async () => {
     const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [
-        doneRow({ key: 'AF-7', title: 'Add search', workspace: 'alpha', tokensIn: 40000, tokensOut: 2000, costUsd: 1.25 }),
-        doneRow({ key: 'AF-8', title: 'Fix scroll', workspace: 'beta', tokensIn: null, tokensOut: null, costUsd: null, model: null }),
-      ],
-      stranded: [], failures: [],
-    } satisfies AnalyticsData);
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow()]));
+    const onRange = vi.fn();
+    const user = userEvent.setup();
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={onRange} />);
+
+    const tabs = screen.getByRole('navigation', { name: 'Analytics sections' });
+    expect(within(tabs).getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
+    const period = screen.getByRole('group', { name: 'Period' });
+    expect(within(period).getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(within(period).getByRole('button', { name: '24h' }));
+    expect(onRange).toHaveBeenCalledWith(1);
+    await user.click(within(period).getByRole('button', { name: '30d' }));
+    expect(onRange).toHaveBeenCalledWith(30);
+    await user.click(within(period).getByRole('button', { name: 'All' }));
+    expect(onRange).toHaveBeenCalledWith(null);
+
+    await openTab('Quality');
+    expect(screen.getByRole('group', { name: 'Period' })).toBeInTheDocument();
+    await openTab('Spend');
+    expect(screen.queryByRole('group', { name: 'Period' })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Month' })).toBeInTheDocument();
+    expect(screen.getByText('Calendar month · UTC')).toBeInTheDocument();
+  });
+
+  it('surfaces a failed load with a working Retry instead of an endless loading state', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics
+      .mockRejectedValueOnce(new Error('Request timed out — reload the page and try again.'))
+      .mockResolvedValueOnce(analytics([doneRow()]));
+    const user = userEvent.setup();
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+
+    expect(await screen.findByText("Couldn't load analytics")).toBeInTheDocument();
+    expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+    expect(screen.queryByText('Loading analytics…')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: /^Tasks done/ })).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load analytics")).not.toBeInTheDocument();
+  });
+
+  it('shows a loading state until analytics arrive', async () => {
+    const mocked = await getApiMock();
+    const pending = deferred<AnalyticsData>();
+    mocked.getAnalytics.mockReturnValue(pending.promise);
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    expect(screen.getByText('Loading analytics…')).toBeInTheDocument();
+    await act(async () => { pending.resolve(analytics([doneRow()])); });
+    expect(screen.queryByText('Loading analytics…')).not.toBeInTheDocument();
+  });
+
+  it('refetches analytics on a live version bump', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics
+      .mockResolvedValueOnce(analytics([doneRow()]))
+      .mockResolvedValueOnce(analytics([doneRow(), doneRow()]));
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    const done = await screen.findByRole('button', { name: /^Tasks done/ });
+    expect(done).toHaveTextContent(/^Tasks done1/);
+    await act(async () => { versionBump?.(); });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Tasks done/ })).toHaveTextContent(/^Tasks done2/));
+  });
+});
+
+describe('Overview', () => {
+  it('shows the four measures for the workspace and compares them with the prior equal period', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([
+      doneRow({ doneAt: ago(H), costUsd: 2, rounds: 0 }),
+      doneRow({ doneAt: ago(2 * H), costUsd: null, rounds: 1 }),
+      doneRow({ doneAt: ago(3 * H), workspace: 'other' }),
+      doneRow({ doneAt: ago(8 * D), costUsd: 1 }), // prior 7 days
+    ]));
+
+    render(<AnalyticsView ws="default" rangeDays={7} onRange={vi.fn()} />);
+
+    const done = await screen.findByRole('button', { name: /^Tasks done/ });
+    expect(done).toHaveAttribute('aria-pressed', 'true');
+    expect(done).toHaveTextContent('2');
+    expect(done).toHaveTextContent('↑ 1 vs prior 7d');
+    expect(screen.getByRole('button', { name: /^First-pass approval/ })).toHaveTextContent('50%');
+    expect(screen.getByRole('button', { name: /^First-pass approval/ })).toHaveTextContent('1 of 2 on first pass');
+    const cost = screen.getByRole('button', { name: /^Cost per task/ });
+    expect(cost).toHaveTextContent('$2.00');
+    expect(cost).toHaveTextContent('1 of 2 priced');
+  });
+
+  it('shows n/a, never $0, when no completed task in the period was priced', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow({ costUsd: null })]));
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    const cost = await screen.findByRole('button', { name: /^Cost per task/ });
+    expect(cost).toHaveTextContent('n/a');
+    expect(cost).toHaveTextContent('0 of 1 priced');
+  });
+
+  it('does not compare All with a prior period', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow({ doneAt: ago(90 * D) }), doneRow()]));
+
+    render(<AnalyticsView ws="all" rangeDays={null} onRange={vi.fn()} />);
+    const done = await screen.findByRole('button', { name: /^Tasks done/ });
+    expect(done).toHaveTextContent('2');
+    expect(done).not.toHaveTextContent('vs prior');
+  });
+
+  it('charts the selected measure in buckets that cover the period and updates the ranked tasks', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([
+      doneRow({ key: 'AF-1', doneAt: ago(H), queueMin: 5, workMin: 10, reviewMin: 10 }),
+      doneRow({ key: 'AF-2', doneAt: ago(5 * H), queueMin: 5, workMin: 10, reviewMin: 500 }),
+    ]));
+    const user = userEvent.setup();
+
+    render(<AnalyticsView ws="all" rangeDays={1} onRange={vi.fn()} />);
+
+    const chart = await screen.findByRole('region', { name: 'Throughput' });
+    expect(within(chart).getAllByRole('img')).toHaveLength(6); // 4-hour buckets over 24h
+
+    await user.click(screen.getByRole('button', { name: /^Median cycle/ }));
+    expect(screen.getByRole('button', { name: /^Median cycle/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('region', { name: 'Median cycle time' })).toBeInTheDocument();
+    const list = screen.getByRole('region', { name: 'Longest cycles' });
+    const rows = within(list).getAllByRole('button', { expanded: false });
+    expect(rows[0]).toHaveTextContent('AF-2');
+  });
+
+  it('ranks tasks by the longest median stage first, then by any stage picked', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([
+      doneRow({ key: 'AF-1', queueMin: 300, workMin: 10, reviewMin: 60 }),
+      doneRow({ key: 'AF-2', queueMin: 2, workMin: 50, reviewMin: 90 }),
+      doneRow({ key: 'AF-3', queueMin: 1, workMin: 20, reviewMin: 80 }),
+    ]));
+    const user = userEvent.setup();
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+
+    const stages = await screen.findByRole('region', { name: 'Time by stage' });
+    const review = within(stages).getByRole('button', { name: /^Rank tasks by Review wait/ });
+    expect(review).toHaveAttribute('aria-pressed', 'true');
+    expect(review).toHaveAccessibleName('Rank tasks by Review wait, median 1.3h, P90 1.5h');
+    let list = screen.getByRole('region', { name: 'Longest review waits' });
+    expect(within(list).getAllByRole('button', { expanded: false })[0]).toHaveTextContent('AF-2');
+
+    await user.click(within(stages).getByRole('button', { name: /^Rank tasks by Queue wait/ }));
+    list = screen.getByRole('region', { name: 'Longest queue waits' });
+    expect(within(list).getAllByRole('button', { expanded: false })[0]).toHaveTextContent('AF-1');
+  });
+
+  it('pages through ranked tasks and expands a row into its breakdown with a way to open the task', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics(Array.from({ length: 10 }, (_, i) => doneRow({
+      key: `AF-${100 + i}`, title: `Task ${i}`, doneAt: ago((i + 1) * H), rounds: i === 9 ? 2 : 0,
+      ...(i === 9 ? { tokensIn: null, tokensOut: null, costUsd: null, model: null } : {}),
+    }))));
     const onOpen = vi.fn();
     const user = userEvent.setup();
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} onOpen={onOpen} />);
+    await user.click(await screen.findByRole('button', { name: /^Tasks done/ }));
 
-    const panel = await screen.findByRole('region', { name: 'Spend by task' });
-    const rows = within(panel).getAllByRole('row').slice(1);
-    expect(within(rows[0]!).getByText('AF-7')).toBeInTheDocument();
-    expect(within(rows[0]!).getByText('Add search')).toBeInTheDocument();
-    expect(within(rows[0]!).getByText('40k')).toBeInTheDocument();
-    expect(within(rows[0]!).getByText('42k')).toBeInTheDocument();
-    expect(within(rows[0]!).getByText('$1.25')).toBeInTheDocument();
-    expect(within(rows[1]!).getAllByText('n/a')).toHaveLength(4);
+    const list = screen.getByRole('region', { name: 'Recently completed' });
+    expect(within(list).getByText('1–8 of 10')).toBeInTheDocument();
+    expect(within(list).getByRole('button', { name: 'Previous tasks' })).toBeDisabled();
+    await user.click(within(list).getByRole('button', { name: 'Next tasks' }));
+    expect(within(list).getByText('9–10 of 10')).toBeInTheDocument();
+    expect(within(list).getByRole('button', { name: 'Next tasks' })).toBeDisabled();
+    expect(within(list).getByRole('button', { name: 'Previous tasks' })).toHaveFocus();
 
-    await user.click(rows[1]!);
-    expect(onOpen).toHaveBeenCalledWith('AF-8');
+    const row = within(list).getByRole('button', { name: /AF-109/ });
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    await user.click(row);
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    const detail = within(list).getByRole('group', { name: 'AF-109 details' });
+    expect(detail).toHaveTextContent('2 feedback rounds');
+    expect(detail).toHaveTextContent('No usage reported');
+    expect(detail).toHaveTextContent('Review wait 1h');
+    await user.click(within(detail).getByRole('button', { name: 'Open AF-109' }));
+    expect(onOpen).toHaveBeenCalledWith('AF-109');
   });
 
-  it('caps the task spend table and reveals the rest on demand', async () => {
+  it('expands rows from the keyboard', async () => {
     const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: Array.from({ length: 30 }, (_, i) => doneRow({ costUsd: i + 1 })),
-      stranded: [], failures: [],
-    } satisfies AnalyticsData);
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow({ key: 'AF-55' })]));
     const user = userEvent.setup();
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    const panel = await screen.findByRole('region', { name: 'Spend by task' });
-    expect(within(panel).getAllByRole('row')).toHaveLength(21); // header + 20
-    expect(within(panel).getByText('$30.00')).toBeInTheDocument(); // most expensive first
-    await user.click(within(panel).getByRole('button', { name: 'Show all 30 tasks' }));
-    expect(within(panel).getAllByRole('row')).toHaveLength(31);
+    const row = await screen.findByRole('button', { name: /AF-55/ });
+    row.focus();
+    await user.keyboard('{Enter}');
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    await user.keyboard(' ');
+    expect(row).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('shows tokens and cost per workspace', async () => {
+  it('makes no fixed bottleneck or trend claims', async () => {
     const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [
-        doneRow({ workspace: 'alpha', tokensIn: 40000, tokensOut: 2000, costUsd: 1.25 }),
-        doneRow({ workspace: 'alpha', tokensIn: 10000, tokensOut: 1000, costUsd: 0.75 }),
-        doneRow({ workspace: 'beta', tokensIn: null, tokensOut: null, costUsd: null, model: null }),
-      ],
-      stranded: [], failures: [],
-    } satisfies AnalyticsData);
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow()]));
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    const panel = await screen.findByRole('region', { name: 'Spend by workspace' });
-    const alpha = within(panel).getByRole('row', { name: /alpha/ });
-    expect(within(alpha).getByText('50k')).toBeInTheDocument();
-    expect(within(alpha).getByText('3k')).toBeInTheDocument();
-    expect(within(alpha).getByText('$2.00')).toBeInTheDocument();
-    expect(within(alpha).getByText('$1.00')).toBeInTheDocument();
-    const beta = within(panel).getByRole('row', { name: /beta/ });
-    expect(within(beta).getAllByText('n/a')).toHaveLength(5);
-    expect(within(panel).getByText('$2.00 total')).toBeInTheDocument();
+    await screen.findByRole('button', { name: /^Tasks done/ });
+    expect(screen.queryByText(/bottleneck/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/cluster around/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/dominates/i)).not.toBeInTheDocument();
   });
 
-  it('shows cost per merged PR, approved spec and review next to send-backs and reopens', async () => {
+  it('points to Quality when nothing completed but supervisors failed', async () => {
     const mocked = await getApiMock();
-    const now = new Date().toISOString();
-    const day = now.slice(0, 10);
-    const ev = (kind: ResultKind, stage: string | null) => ({ kind, stage, workspace: 'alpha', at: now });
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [doneRow({ workspace: 'alpha' })], stranded: [], failures: [],
-      resultCosts: {
-        spend: [
-          { day, stage: 'implementation', role: 'worker', workspace: 'alpha', costUsd: 30 },
-          { day, stage: 'implementation', role: 'review', workspace: 'alpha', costUsd: 6 },
-          { day, stage: 'description', role: 'worker', workspace: 'alpha', costUsd: 8 },
-        ],
-        results: [
-          ev('merged_pr', 'implementation'), ev('merged_pr', 'implementation'),
-          ev('approved_spec', 'description'),
-          ev('review', 'implementation'), ev('review', 'implementation'), ev('review', 'implementation'),
-          ev('send_back', 'implementation'), ev('delivery_repair', 'implementation'), ev('reopen', 'implementation'),
-        ],
-      },
-    } satisfies AnalyticsData);
+    mocked.getAnalytics.mockResolvedValue(analytics([], { failures: [{ reason: 'timeout', workspace: 'default', at: ago(H) }] }));
+    const user = userEvent.setup();
+
+    render(<AnalyticsView ws="default" rangeDays={7} onRange={vi.fn()} />);
+
+    expect(await screen.findByText('No completed tasks')).toBeInTheDocument();
+    expect(within(screen.getByRole('navigation', { name: 'Analytics sections' })).getByRole('button', { name: 'Quality (1)' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'View 1 supervisor failure in Quality' }));
+    expect(within(screen.getByRole('navigation', { name: 'Analytics sections' })).getByRole('button', { name: /^Quality/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('region', { name: 'Supervisor failures' })).toHaveTextContent('Timed out');
+  });
+
+  it('follows the workspace from the app switcher', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow({ workspace: 'alpha' }), doneRow({ workspace: 'beta' }), doneRow({ workspace: 'beta' })]));
+
+    const { rerender } = render(<AnalyticsView ws="alpha" rangeDays={7} onRange={vi.fn()} />);
+    expect(await screen.findByRole('button', { name: /^Tasks done/ })).toHaveTextContent(/^Tasks done1/);
+    rerender(<AnalyticsView ws="beta" rangeDays={7} onRange={vi.fn()} />);
+    expect(screen.getByRole('button', { name: /^Tasks done/ })).toHaveTextContent(/^Tasks done2/);
+  });
+
+  it('resets the ranking to the longest stage when the period changes', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow({ queueMin: 1, workMin: 2, reviewMin: 90 })]));
+    const user = userEvent.setup();
+
+    const { rerender } = render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: /^Cost per task/ }));
+    expect(screen.getByRole('region', { name: 'Highest cost tasks' })).toBeInTheDocument();
+    rerender(<AnalyticsView ws="all" rangeDays={30} onRange={vi.fn()} />);
+    expect(screen.getByRole('region', { name: 'Longest review waits' })).toBeInTheDocument();
+  });
+});
+
+describe('Quality', () => {
+  it('shows rates over the right denominators, rounds, failures and reworked tasks', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([
+      doneRow({ key: 'AF-1', rounds: 0, aiReviewFindings: 0 }),
+      doneRow({ key: 'AF-2', rounds: 2, reopened: true, aiReviewFindings: 3 }),
+      doneRow({ key: 'AF-3', rounds: 1 }),
+      doneRow({ key: 'AF-4', rounds: 0 }),
+    ], { failures: [
+      { reason: 'timeout', workspace: 'default', at: ago(H) },
+      { reason: 'crashed', workspace: 'default', at: ago(H) },
+      { reason: 'crashed', workspace: 'default', at: ago(40 * D) }, // outside 7d
+    ] }));
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    await screen.findByRole('button', { name: /^Tasks done/ });
+    await openTab('Quality');
 
-    const panel = await screen.findByRole('region', { name: 'Cost per result' });
-    const pr = within(panel).getByRole('row', { name: /Merged PR/ });
-    expect(within(pr).getByText('$36.00')).toBeInTheDocument();
-    expect(within(pr).getByText('$18.00')).toBeInTheDocument();
-    expect(pr).toHaveTextContent('2 · 1.0 / result'); // 1 send-back + 1 delivery repair over 2 PRs
-    expect(pr).toHaveTextContent('1 · 0.5 / result');
-    const spec = within(panel).getByRole('row', { name: /Approved spec/ });
-    expect(within(spec).getAllByText('$8.00')).toHaveLength(2);
-    const review = within(panel).getByRole('row', { name: /AI review/ });
-    expect(within(review).getByText('$2.00')).toBeInTheDocument();
-    expect(within(panel).getByText('$44.00 spent')).toBeInTheDocument();
+    const cards = screen.getByRole('region', { name: 'Quality measures' });
+    expect(within(cards).getByText('First-pass approval').parentElement).toHaveTextContent('50%2 of 4 completed tasks');
+    expect(within(cards).getByText('Reopen rate').parentElement).toHaveTextContent('25%1 of 4 completed tasks');
+    expect(within(cards).getByText('AI override rate').parentElement).toHaveTextContent('50%1 of 2 AI-reviewed tasks');
+    expect(within(cards).getByText('Supervisor failures').parentElement).toHaveTextContent('2');
+
+    expect(screen.getByRole('region', { name: 'Feedback rounds' })).toHaveTextContent('First pass2One round1Two or more1');
+    const failures = screen.getByRole('region', { name: 'Supervisor failures' });
+    expect(failures).toHaveTextContent('Timed out1');
+    expect(failures).toHaveTextContent('Crashed1');
+
+    const rework = screen.getByRole('region', { name: 'Tasks with rework' });
+    const rows = within(rework).getAllByRole('button', { expanded: false });
+    expect(rows.map((r) => r.textContent?.match(/AF-\d/)?.[0])).toEqual(['AF-2', 'AF-3']);
   });
 
-  it('renders the monthly spend panel even when there are no completed tasks', async () => {
+  it('reads n/a with no completed tasks while still listing failures', async () => {
     const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
+    mocked.getAnalytics.mockResolvedValue(analytics([], { failures: [{ reason: 'permission_denied', workspace: 'default', at: ago(H) }] }));
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    await screen.findByText('No completed tasks');
+    await openTab('Quality');
+
+    const cards = screen.getByRole('region', { name: 'Quality measures' });
+    expect(within(cards).getByText('First-pass approval').parentElement).toHaveTextContent('n/a');
+    expect(within(cards).getByText('AI override rate').parentElement).toHaveTextContent('No AI reviews');
+    expect(screen.getByRole('region', { name: 'Supervisor failures' })).toHaveTextContent('Permission denied1');
+  });
+
+  it('keeps Task Intelligence collapsed and labels its global all-time scope', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow()], { intake: {
+      assessments: 12, unavailable: 1, unavailableRate: 1 / 12, latencyP50: 800, latencyP95: 2400,
+      failuresByKind: {}, coverage: { numerator: 9, denominator: 10 }, reassessments: 3, overrides: 2, authFailuresIncluded: false,
+    } }));
+    const user = userEvent.setup();
+
+    render(<AnalyticsView ws="alpha" rangeDays={7} onRange={vi.fn()} />);
+    await screen.findByText(/No completed tasks/);
+    await openTab('Quality');
+
+    const summary = screen.getByText('Task Intelligence').closest('summary')!;
+    expect(summary).toHaveTextContent('All workspaces · all time');
+    const details = summary.closest('details')!;
+    expect(details).not.toHaveAttribute('open');
+    await user.click(summary);
+    expect(details).toHaveAttribute('open');
+    expect(details).toHaveTextContent('12 assessments');
+  });
+});
+
+describe('Spend', () => {
+  it('fetches the selected UTC month for the app workspace, independent of the period', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
+
+    const { rerender } = render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha'), workspace(2, 'all')]} />);
+    expect(mocked.getSpend).not.toHaveBeenCalled(); // only the Spend tab loads monthly spend
+    const user = await openTab('Spend');
+    await waitFor(() => expect(mocked.getSpend).toHaveBeenLastCalledWith(MONTHS[0], undefined));
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Month' }), MONTHS[1]!);
+    await waitFor(() => expect(mocked.getSpend).toHaveBeenLastCalledWith(MONTHS[1], undefined));
+
+    rerender(<AnalyticsView ws="alpha" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha')]} />);
+    await waitFor(() => expect(mocked.getSpend).toHaveBeenLastCalledWith(MONTHS[1], 'alpha'));
+    const calls = mocked.getSpend.mock.calls.length;
+    rerender(<AnalyticsView ws="alpha" rangeDays={30} onRange={vi.fn()} workspaces={[workspace(1, 'alpha')]} />);
+    expect(mocked.getSpend).toHaveBeenCalledTimes(calls);
+    expect(screen.getByRole('combobox', { name: 'Month' })).toHaveValue(MONTHS[1]);
+  });
+
+  it('draws the monthly chart with its provider split, coverage and unpriced usage', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
     mocked.getSpend.mockResolvedValue(spend(2, 0.25));
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    await openTab('Spend');
 
-    expect(await screen.findByText('No completed tasks in this range')).toBeInTheDocument();
     const panel = screen.getByRole('region', { name: 'Spend' });
     expect(within(panel).getByText(`Total spend, all workspaces, ${monthLabel(MONTHS[0]!)}`)).toBeInTheDocument();
     await waitFor(() => expect(headline(panel)).toBe('$2.25'));
     const legend = within(panel.querySelector<HTMLElement>('.an-spend-legend')!);
     expect(legend.getByText('Anthropic')).toBeInTheDocument();
-    expect(legend.getByText('$2.00')).toBeInTheDocument();
-    expect(legend.getByText('OpenAI')).toBeInTheDocument();
     expect(legend.getByText('$0.25')).toBeInTheDocument();
     expect(within(panel).getByText(/200 tokens have no price/)).toBeInTheDocument();
     expect(within(panel).getByTitle(`${MONTHS[0]}-02 · Anthropic $2.00 · OpenAI $0.25`)).toBeInTheDocument();
-    expect(mocked.getSpend).toHaveBeenCalledWith(MONTHS[0], undefined);
-  });
-
-  it('fetches the selected month and workspace, passing literal all through', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
-    const user = userEvent.setup();
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha'), workspace(2, 'all')]} />);
-    expect(mocked.listWorkspaces).not.toHaveBeenCalled();
-    const select = await screen.findByRole('combobox', { name: 'Spend workspace' });
-
-    expect(select).toHaveValue('');
-    expect(mocked.getSpend).toHaveBeenNthCalledWith(1, MONTHS[0], undefined);
-
-    await user.selectOptions(select, 'alpha');
-    await waitFor(() => expect(mocked.getSpend).toHaveBeenLastCalledWith(MONTHS[0], 'alpha'));
-
-    await user.click(screen.getByRole('button', { name: monthLabel(MONTHS[1]!) }));
-    await waitFor(() => expect(mocked.getSpend).toHaveBeenLastCalledWith(MONTHS[1], 'alpha'));
-
-    await user.selectOptions(select, 'all');
-    await waitFor(() => expect(mocked.getSpend).toHaveBeenLastCalledWith(MONTHS[1], 'all'));
-
-    await user.selectOptions(select, '');
-    await waitFor(() => expect(mocked.getSpend).toHaveBeenLastCalledWith(MONTHS[1], undefined));
+    expect(within(panel).getByText(/Usage reported by UTC day/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Data up to/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Last fetched/)).toBeInTheDocument();
   });
 
   it('switches between cost and tokens and between provider and workspace splits without refetching', async () => {
     const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
     mocked.getSpend.mockResolvedValue(spend(2, 0.25));
-    const user = userEvent.setup();
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    const user = await openTab('Spend');
     const panel = screen.getByRole('region', { name: 'Spend' });
     await waitFor(() => expect(headline(panel)).toBe('$2.25'));
 
     await user.click(within(panel).getByRole('button', { name: 'Tokens' }));
     expect(headline(panel)).toBe('1.5k');
-    expect(within(panel).getByText(`Total tokens, all workspaces, ${monthLabel(MONTHS[0]!)}`)).toBeInTheDocument();
-
     await user.click(within(panel).getByRole('button', { name: 'By workspace' }));
     expect(within(panel).getAllByText('alpha').length).toBeGreaterThanOrEqual(1);
-    expect(within(panel).getAllByText('beta').length).toBeGreaterThanOrEqual(1);
     expect(mocked.getSpend).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores stale results and stale rejections after the selection changes', async () => {
+  it('ignores stale results and stale rejections after the month changes', async () => {
     const mocked = await getApiMock();
     const first = deferred<SpendMonth>();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
     mocked.getSpend
       .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(spend(2200));
-    const user = userEvent.setup();
+      .mockResolvedValueOnce(spend(2200, 0, MONTHS[1]));
 
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha')]} />);
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Spend workspace' }), 'alpha');
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    const user = await openTab('Spend');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Month' }), MONTHS[1]!);
     const panel = screen.getByRole('region', { name: 'Spend' });
     await waitFor(() => expect(headline(panel)).toBe('$2,200.00'));
 
@@ -269,9 +496,9 @@ describe('AnalyticsView', () => {
     const staleFailure = deferred<SpendMonth>();
     mocked.getSpend
       .mockReturnValueOnce(staleFailure.promise)
-      .mockResolvedValueOnce(spend(3300));
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Spend workspace' }), '');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Spend workspace' }), 'alpha');
+      .mockResolvedValueOnce(spend(3300, 0, MONTHS[1]));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Month' }), MONTHS[0]!);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Month' }), MONTHS[1]!);
     await waitFor(() => expect(headline(panel)).toBe('$3,300.00'));
 
     await act(async () => { staleFailure.reject(new Error('stale selection failed')); });
@@ -281,22 +508,17 @@ describe('AnalyticsView', () => {
 
   it('surfaces the current rejection with its selection and retries it', async () => {
     const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
     mocked.getSpend
-      .mockResolvedValueOnce(spend(700))
       .mockRejectedValueOnce(new Error('spend unavailable'))
       .mockResolvedValueOnce(spend(900));
-    const user = userEvent.setup();
 
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} workspaces={[workspace(1, 'alpha')]} />);
+    render(<AnalyticsView ws="alpha" rangeDays={7} onRange={vi.fn()} />);
+    const user = await openTab('Spend');
     const panel = screen.getByRole('region', { name: 'Spend' });
-    await waitFor(() => expect(headline(panel)).toBe('$700.00'));
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Spend workspace' }), 'alpha');
 
     expect(await within(panel).findByText(`Couldn't load spend for alpha, ${monthLabel(MONTHS[0]!)}`)).toBeInTheDocument();
     expect(within(panel).getByText('spend unavailable')).toBeInTheDocument();
-    expect(headline(panel)).toBeUndefined();
-
     await user.click(within(panel).getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(headline(panel)).toBe('$900.00'));
   });
@@ -305,276 +527,106 @@ describe('AnalyticsView', () => {
     const mocked = await getApiMock();
     const initial = deferred<SpendMonth>();
     const followUp = deferred<SpendMonth>();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
     mocked.getSpend.mockReturnValueOnce(initial.promise).mockReturnValueOnce(followUp.promise);
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    await openTab('Spend');
     await waitFor(() => expect(mocked.getSpend).toHaveBeenCalledTimes(1));
 
-    await act(async () => {
-      versionBump?.();
-      versionBump?.();
-      versionBump?.();
-    });
+    await act(async () => { versionBump?.(); versionBump?.(); versionBump?.(); });
     expect(mocked.getSpend).toHaveBeenCalledTimes(1);
 
     const panel = screen.getByRole('region', { name: 'Spend' });
     await act(async () => { initial.resolve(spend(100)); });
     await waitFor(() => expect(mocked.getSpend).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(headline(panel)).toBe('$100.00'));
-
     await act(async () => { followUp.resolve(spend(200)); });
     await waitFor(() => expect(headline(panel)).toBe('$200.00'));
     expect(mocked.getSpend).toHaveBeenCalledTimes(2);
   });
 
-  it('shows a current rejection while still running the one coalesced poll follow-up', async () => {
+  it('shows cost per result for the month, including overlapping review spend', async () => {
     const mocked = await getApiMock();
-    const initial = deferred<SpendMonth>();
-    const followUp = deferred<SpendMonth>();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [], failures: [] });
-    mocked.getSpend.mockReturnValueOnce(initial.promise).mockReturnValueOnce(followUp.promise);
+    const at = inThisMonth();
+    const day = at.slice(0, 10);
+    const ev = (kind: ResultKind, stage: string | null) => ({ kind, stage, workspace: 'alpha', at });
+    mocked.getAnalytics.mockResolvedValue(analytics([doneRow({ workspace: 'alpha', doneAt: at })], {
+      resultCosts: {
+        spend: [
+          { day, stage: 'implementation', role: 'worker', workspace: 'alpha', costUsd: 30 },
+          { day, stage: 'implementation', role: 'review', workspace: 'alpha', costUsd: 6 },
+          { day, stage: 'description', role: 'worker', workspace: 'alpha', costUsd: 8 },
+          { day: '1999-01-01', stage: 'implementation', role: 'worker', workspace: 'alpha', costUsd: 999 },
+        ],
+        results: [
+          ev('merged_pr', 'implementation'), ev('merged_pr', 'implementation'),
+          ev('approved_spec', 'description'),
+          ev('review', 'implementation'), ev('review', 'implementation'), ev('review', 'implementation'),
+          ev('send_back', 'implementation'), ev('delivery_repair', 'implementation'), ev('reopen', 'implementation'),
+        ],
+      },
+    }));
 
     render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-    await waitFor(() => expect(mocked.getSpend).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      versionBump?.();
-      versionBump?.();
-    });
+    await openTab('Spend');
 
-    await act(async () => { initial.reject(new Error('temporary spend failure')); });
+    const panel = await screen.findByRole('region', { name: 'Cost per result' });
+    const pr = within(panel).getByRole('row', { name: /Merged PR/ });
+    expect(within(pr).getByText('$36.00')).toBeInTheDocument();
+    expect(within(pr).getByText('$18.00')).toBeInTheDocument();
+    expect(pr).toHaveTextContent('2 · 1.0 / result');
+    const review = within(panel).getByRole('row', { name: /AI review/ });
+    expect(within(review).getByText('$2.00')).toBeInTheDocument();
+    expect(within(panel).getByText('$44.00 spent')).toBeInTheDocument();
+    expect(panel).toHaveTextContent(/AI review spend is also part of/);
+    expect(panel).toHaveTextContent(`UTC, ${monthLabel(MONTHS[0]!)}`);
+  });
+
+  it('breaks spend down by workspace, task and tokens for tasks completed in the month', async () => {
+    const mocked = await getApiMock();
+    const at = inThisMonth();
+    mocked.getAnalytics.mockResolvedValue(analytics([
+      doneRow({ key: 'AF-7', title: 'Add search', workspace: 'alpha', doneAt: at, branch: 'feature/AF-7-add-search', tokensIn: 40000, tokensOut: 2000, costUsd: 1.25 }),
+      doneRow({ key: 'AF-8', title: 'Fix scroll', workspace: 'alpha', doneAt: at, tokensIn: null, tokensOut: null, costUsd: null, model: null }),
+      doneRow({ key: 'AF-9', title: 'Old', workspace: 'alpha', doneAt: '1999-01-15T00:00:00.000Z', costUsd: 50 }),
+    ]));
+    const onOpen = vi.fn();
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} onOpen={onOpen} />);
+    const user = await openTab('Spend');
+
+    const tasks = await screen.findByRole('region', { name: 'Spend by task' });
+    expect(tasks).toHaveTextContent(`Tasks completed in ${monthLabel(MONTHS[0]!)} (UTC)`);
+    const rows = within(tasks).getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText('$1.25')).toBeInTheDocument();
+    expect(within(rows[1]!).getAllByText('n/a')).toHaveLength(4);
+    await user.click(within(rows[1]!).getByRole('button', { name: 'AF-8' }));
+    expect(onOpen).toHaveBeenCalledWith('AF-8');
+
+    const ws = screen.getByRole('region', { name: 'Spend by workspace' });
+    expect(within(ws).getByText('$1.25 total')).toBeInTheDocument();
+
+    const tokens = screen.getByRole('region', { name: 'Tokens' });
+    expect(within(tokens).getByText('claude-fable-5')).toBeInTheDocument();
+    await user.click(within(tokens).getByRole('button', { name: 'Branch' }));
+    expect(within(tokens).getByText('AF-7-add-search')).toBeInTheDocument();
+    await user.click(within(tokens).getByRole('button', { name: 'Stage' }));
+    expect(within(tokens).getByText('implementation')).toBeInTheDocument();
+    await user.click(within(tokens).getByRole('button', { name: 'Workspace' }));
+    expect(within(tokens).getByText('alpha')).toBeInTheDocument();
+    expect(within(tokens).getByText('1 of 2')).toBeInTheDocument();
+  });
+
+  it('shows the monthly chart even with no completed tasks', async () => {
+    const mocked = await getApiMock();
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
+    mocked.getSpend.mockResolvedValue(spend(5));
+
+    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    await openTab('Spend');
     const panel = screen.getByRole('region', { name: 'Spend' });
-    expect(await within(panel).findByText('temporary spend failure')).toBeInTheDocument();
-    await waitFor(() => expect(mocked.getSpend).toHaveBeenCalledTimes(2));
-
-    await act(async () => { followUp.resolve(spend(400)); });
-    await waitFor(() => expect(headline(panel)).toBe('$400.00'));
-    expect(within(panel).queryByText('temporary spend failure')).not.toBeInTheDocument();
-  });
-
-  it('renders KPIs, the coverage banner, and the task spend table from live rows', async () => {
-    const mocked = await getApiMock();
-    const data: AnalyticsData = {
-      tasks: [doneRow(), doneRow({ tokensIn: null, tokensOut: null, costUsd: null, model: null })],
-      stranded: [],
-      failures: [],
-    };
-    mocked.getAnalytics.mockResolvedValue(data);
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    expect(await screen.findByText('Tasks done')).toBeInTheDocument();
-    expect(screen.getByText('Where time goes')).toBeInTheDocument();
-    expect(screen.getByText('1 of 2')).toBeInTheDocument(); // coverage banner
-    expect(within(screen.getByRole('region', { name: 'Spend by task' })).getAllByRole('row')).toHaveLength(3); // header + 2 tasks
-    expect(screen.queryByText('Workers')).not.toBeInTheDocument();
-    // stage row + dominant caption both name the review stage
-    expect(screen.getAllByText('Review wait').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('renders the AI override-rate KPI from reviewed rows', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [
-        doneRow({ aiReviewFindings: 2 }), // approved past findings → override
-        doneRow({ aiReviewFindings: 0 }), // clean
-        doneRow({ aiReviewFindings: null }), // no AI review → excluded
-      ],
-      stranded: [],
-    });
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    expect(await screen.findByText('AI override rate')).toBeInTheDocument();
-    // 1 override of 2 reviewed = 50%; the third (no review) is excluded
-    expect(screen.getByText('1 / 2 approved past findings')).toBeInTheDocument();
-    expect(screen.getByText('50%')).toBeInTheDocument();
-  });
-
-  it('shows the AI override rate as n/a when no task had an AI review', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [doneRow()], stranded: [] });
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    expect(await screen.findByText('AI override rate')).toBeInTheDocument();
-    expect(screen.getByText('no AI reviews')).toBeInTheDocument();
-  });
-
-  it('shows n/a cost when nothing is reported', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [doneRow({ tokensIn: null, tokensOut: null, costUsd: null, model: null })],
-      stranded: [],
-    });
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    // KPI big value + task-table cells all read n/a
-    expect((await screen.findAllByText('n/a')).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('0 of 1 reported')).toBeInTheDocument();
-  });
-
-  it('shows the intentional empty state when no done tasks match', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [] });
-
-    render(<AnalyticsView ws="shopfloor" rangeDays={7} onRange={vi.fn()} />);
-
-    expect(await screen.findByText('No completed tasks in this range')).toBeInTheDocument();
-    expect(screen.getByText(/workspace: shopfloor/)).toBeInTheDocument();
-  });
-
-  it('toggles the tokens panel between model and workspace groupings', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [
-        doneRow({ workspace: 'alpha', model: 'claude-fable-5', tokensIn: 50000, tokensOut: 5000 }),
-        doneRow({ workspace: 'beta', model: 'claude-haiku-4-5', tokensIn: 1000, tokensOut: 100 }),
-      ],
-      stranded: [],
-    });
-    const user = userEvent.setup();
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    // model grouping by default
-    expect(await screen.findByText('Tokens by model')).toBeInTheDocument();
-    expect(screen.getByText('claude-fable-5')).toBeInTheDocument();
-    expect(screen.getByText('claude-haiku-4-5')).toBeInTheDocument();
-
-    // switch to workspace grouping — title updates, model bars give way to workspace bars
-    await user.click(screen.getByRole('button', { name: 'Workspace' }));
-    expect(screen.getByText('Tokens by workspace')).toBeInTheDocument();
-    expect(screen.queryByText('claude-fable-5')).not.toBeInTheDocument();
-    expect(screen.getAllByText('alpha').length).toBeGreaterThanOrEqual(1); // workspace bar (also appears in the spend tables)
-    expect(screen.getAllByText('beta').length).toBeGreaterThanOrEqual(1);
-    // coverage note persists across both modes
-    expect(screen.getByText('2 of 2')).toBeInTheDocument();
-
-    // and back to model
-    await user.click(screen.getByRole('button', { name: 'Model' }));
-    expect(screen.getByText('Tokens by model')).toBeInTheDocument();
-    expect(screen.getByText('claude-fable-5')).toBeInTheDocument();
-  });
-
-  it('shows a per-branch tokens grouping with feature/ stripped', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [
-        doneRow({ worker: 'w-a', branch: 'feature/AF-100-add-search', tokensIn: 50000, tokensOut: 5000 }),
-        doneRow({ worker: 'w-b', branch: 'feature/AF-101-fix-scroll', tokensIn: 1000, tokensOut: 100 }),
-      ],
-      stranded: [],
-      failures: [],
-    });
-    const user = userEvent.setup();
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    await screen.findByText('Tasks done');
-
-    // the tokens panel gains a Branch grouping that bars tokens per branch
-    await user.click(screen.getByRole('button', { name: 'Branch' }));
-    expect(screen.getByText('Tokens by branch')).toBeInTheDocument();
-    expect(screen.getByText('AF-100-add-search')).toBeInTheDocument();
-    expect(screen.getByText('AF-101-fix-scroll')).toBeInTheDocument();
-  });
-
-  it('groups token usage by stage when the Stage toggle is selected', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [
-        doneRow({ tokensIn: 50000, tokensOut: 5000, stageTokens: { implementation: 50000, plan: 5000 } }),
-      ],
-      stranded: [],
-      failures: [],
-    });
-    const user = userEvent.setup();
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-    await screen.findByText('Tasks done');
-
-    await user.click(screen.getByRole('button', { name: 'Stage' }));
-    expect(screen.getByText('Tokens by stage')).toBeInTheDocument();
-    expect(screen.getByText('implementation')).toBeInTheDocument();
-    expect(screen.getByText('plan')).toBeInTheDocument();
-  });
-
-  it('shows the per-grouping empty state in both token modes', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({
-      tasks: [doneRow({ tokensIn: null, tokensOut: null, costUsd: null, model: null })], // done but no usage reported
-      stranded: [],
-    });
-    const user = userEvent.setup();
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-    await screen.findByText('Tasks done');
-
-    expect(screen.getByText('No worker reported token usage in this range.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Workspace' }));
-    expect(screen.getByText('No worker reported token usage in this range.')).toBeInTheDocument();
-  });
-
-  it('range buttons call onRange', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [] });
-    const onRange = vi.fn();
-    const user = userEvent.setup();
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={onRange} />);
-    await screen.findByText('No completed tasks in this range');
-
-    await user.click(screen.getByRole('button', { name: '1d' }));
-    expect(onRange).toHaveBeenCalledWith(1);
-    await user.click(screen.getByRole('button', { name: '30d' }));
-    expect(onRange).toHaveBeenCalledWith(30);
-    await user.click(screen.getByRole('button', { name: 'All' }));
-    expect(onRange).toHaveBeenCalledWith(null);
-  });
-
-  it('labels a 1-day range as the last 24 hours', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [] });
-
-    render(<AnalyticsView ws="all" rangeDays={1} onRange={vi.fn()} />);
-    await screen.findByText('No completed tasks in this range');
-
-    expect(screen.getByText(/last 24 hours/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '1d' })).toHaveClass('on');
-  });
-
-  it('puts the range selector below the monthly spend panel, which it does not filter', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics.mockResolvedValue({ tasks: [], stranded: [] });
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-    await screen.findByText('No completed tasks in this range');
-
-    const spendPanel = screen.getByRole('region', { name: 'Spend' });
-    const range = screen.getByRole('group', { name: 'Range' });
-    expect(spendPanel.compareDocumentPosition(range) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(range).getByRole('button', { name: '7d' })).toHaveClass('on');
-  });
-
-  it('surfaces a failed load with a working Retry instead of an endless "Loading…"', async () => {
-    const mocked = await getApiMock();
-    mocked.getAnalytics
-      .mockRejectedValueOnce(new Error('Request timed out — reload the page and try again.'))
-      .mockResolvedValueOnce({ tasks: [doneRow()], stranded: [], failures: [] });
-    const user = userEvent.setup();
-
-    render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
-
-    // the rejection is shown (with its message) rather than swallowed into a stuck spinner
-    expect(await screen.findByText("Couldn't load analytics")).toBeInTheDocument();
-    expect(screen.getByText(/timed out/i)).toBeInTheDocument();
-    expect(screen.queryByText('Loading…')).not.toBeInTheDocument();
-
-    // Retry re-fetches and renders the data
-    await user.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Tasks done')).toBeInTheDocument();
-    expect(screen.queryByText("Couldn't load analytics")).not.toBeInTheDocument();
+    await waitFor(() => expect(headline(panel)).toBe('$5.00'));
+    expect(screen.getByText(`No tasks completed in ${monthLabel(MONTHS[0]!)} (UTC).`)).toBeInTheDocument();
   });
 });
