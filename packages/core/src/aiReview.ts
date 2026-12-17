@@ -111,6 +111,15 @@ export function parseAiReviewComment(body: string): ParsedAiReview | null {
 }
 
 /**
+ * Whether a review lets a doc stage (the spec, or a legacy plan) advance without a human: the
+ * reviewers agree and every finding is a `warning` or an `info`. An `error`, a dispute, or a
+ * finding whose severity could not be read waits for the human.
+ */
+export function advancesDocStage(parsed: ParsedAiReview): boolean {
+  return parsed.consensus?.status !== 'disputed' && parsed.findings.every((f) => f.severity === 'warning' || f.severity === 'info');
+}
+
+/**
  * Build the chip/drawer verdict from a parsed review and a freshness flag.
  * `superseded` = a result activity newer than this review exists ⇒ the verdict reads
  * `pending` (a fresh re-review is due). Otherwise `clean` (0) or `findings` (N>0).

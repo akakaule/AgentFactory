@@ -60,7 +60,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     expect(row.stage).toBe('implementation');
   });
 
-  it('a review with findings does NOT advance — it escalates to the human', () => {
+  it('a review with an error finding does NOT advance — it escalates to the human', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'description');
 
@@ -70,6 +70,57 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     expect(row.status).toBe('in_review');
     expect(row.stage).toBe('description');
     expect(row.claimed_by).toBe('worker-1');
+  });
+
+  it('a review with only warnings and notes advances, and says so without a human override', () => {
+    const db = makeTestDb();
+    const task = seedInReview(db, 'description');
+
+    addComment(db, task.key, { actor: 'human', body: review([
+      { severity: 'warning', title: 'criterion is vague', detail: 'AC2 names no limit' },
+      { severity: 'info', title: 'naming', detail: 'consider a shorter name' },
+    ]) }, fixedNow);
+
+    const row = findRowByKey(db, task.key)!;
+    expect(row.status).toBe('queued');
+    expect(row.stage).toBe('implementation');
+    const activity = recentActivity(db, task.id, 10);
+    const advance = activity.find((a) => a.type === 'status_change' && a.toStatus === 'queued');
+    expect(advance!.actor).toBe('agent');
+    expect(advance!.body).toContain('auto-approved: AI review found no must-fix issues (2 minor findings)');
+    expect(advance!.body).toContain('description → implementation');
+    // nobody overrode anything: the policy let it through
+    expect(activity.some((a) => a.body.startsWith('override:'))).toBe(false);
+  });
+
+  it('one error among warnings still stops the review', () => {
+    const db = makeTestDb();
+    const task = seedInReview(db, 'description');
+
+    addComment(db, task.key, { actor: 'human', body: review([
+      { severity: 'warning', title: 'criterion is vague', detail: 'd' },
+      { severity: 'error', title: 'contradicts the request', detail: 'd' },
+    ]) }, fixedNow);
+
+    expect(findRowByKey(db, task.key)!.status).toBe('in_review');
+  });
+
+  it('a finding whose severity cannot be read stops the review', () => {
+    const db = makeTestDb();
+    const task = seedInReview(db, 'description');
+
+    addComment(db, task.key, { actor: 'human', body: review([{ severity: 'blocker', title: 'unknown level', detail: 'd' }]) }, fixedNow);
+
+    expect(findRowByKey(db, task.key)!.status).toBe('in_review');
+  });
+
+  it('warnings on the implementation stage do NOT advance', () => {
+    const db = makeTestDb();
+    const task = seedInReview(db, 'implementation');
+
+    addComment(db, task.key, { actor: 'human', body: review([{ severity: 'warning', title: 'nit', detail: 'd' }]) }, fixedNow);
+
+    expect(findRowByKey(db, task.key)!.status).toBe('in_review');
   });
 
   it('a malformed marker comment does NOT advance', () => {

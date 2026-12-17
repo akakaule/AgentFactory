@@ -4,7 +4,7 @@ import { transaction } from '../transaction.js';
 import { commentSchema, parse } from '../validate.js';
 import { findRowByKey, touch, toDetail } from '../repo/tasks.js';
 import { appendActivity, recentActivity } from '../repo/activity.js';
-import { parseAiReviewComment } from '../aiReview.js';
+import { parseAiReviewComment, advancesDocStage } from '../aiReview.js';
 import { applyApproval } from './approval.js';
 import { NotFoundError, InvalidTransitionError } from '../errors.js';
 import { reviewSubmissionFingerprint } from '../reviewConsensus.js';
@@ -67,11 +67,12 @@ export function addComment(
     appendActivity(db, { taskId: row.id, type: 'comment', actor: input.actor, body, createdAt: ts, actorUserId: input.actorUserId ?? null, actorDelegate: input.actorDelegate ?? null });
     touch(db, row.id, ts);
     const comment = recentActivity(db, row.id, 1)[0]!; // capture before the hook appends more rows
-    // Auto-approve policy: a clean ai-review/v1 verdict on an in-review doc stage advances
-    // the task to its next stage. Keyed on the incoming body itself (the newest activity by
-    // construction), regardless of actor — the reviewer loop posts via HTTP (human) or MCP
-    // (agent). Findings, malformed markers, and the implementation stage all escalate to
-    // the human gate instead. Reviewers stay advisory; this policy lives here, in core.
+    // Auto-approve policy: an ai-review/v1 verdict with no must-fix issue (no finding, or only
+    // warnings and notes) on an in-review doc stage advances the task to its next stage. Keyed
+    // on the incoming body itself (the newest activity by construction), regardless of actor —
+    // the reviewer loop posts via HTTP (human) or MCP (agent). An error finding, a dispute, a
+    // malformed marker, and the implementation stage all escalate to the human gate instead.
+    // Reviewers stay advisory; this policy lives here, in core.
     // A review bound to content that changed since its submission is not proof: no auto-approve.
     // Nor is an unbound review of a stage whose submission is tracked — it names no revision, so
     // it cannot vouch for the current content. Only historical stages (nothing tracked) keep the
@@ -79,8 +80,11 @@ export function addComment(
     const stale = revision
       ? reviewBinding(db, current, revision) !== 'current'
       : latestSubmissionFor(db, row.id, current.stage) !== undefined;
-    if (parsed && !stale && parsed.consensus?.status !== 'disputed' && parsed.findings.length === 0 && current.status === 'in_review' && current.stage !== 'implementation') {
-      applyApproval(db, current, 'agent', ts, 'auto-approved: clean AI review');
+    if (parsed && !stale && advancesDocStage(parsed) && current.status === 'in_review' && current.stage !== 'implementation') {
+      const minor = parsed.findings.length;
+      applyApproval(db, current, 'agent', ts, minor === 0
+        ? 'auto-approved: clean AI review'
+        : `auto-approved: AI review found no must-fix issues (${minor} minor finding${minor === 1 ? '' : 's'})`);
     } else if (parsed && current.stage === 'implementation' && autoApproveCandidate(settings, current.workspace_name, { kind: current.kind, stage: current.stage, status: current.status, branch: current.branch })) {
       // Task Intelligence auto-approve (core/src/autoApprove.ts): every fact is read after this
       // comment was stored, so the review being judged is the one just published.

@@ -22,7 +22,7 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   { from: 'blocked',     to: 'queued',      by: 'human' },
   { from: 'in_review',   to: 'done',        by: 'human' },
   { from: 'in_review',   to: 'queued',      by: 'human' },
-  // doc-stage auto-approve: a clean AI review advances the stage and re-queues (ops/approval.ts).
+  // doc-stage auto-approve: an AI review with no must-fix issue advances the stage and re-queues (ops/approval.ts).
   // Gated out of ops/updateStatus.ts — an agent can never use it as a raw status move.
   { from: 'in_review',   to: 'queued',      by: 'agent' },
   { from: 'done',        to: 'queued',      by: 'human' }, // reopen (e.g. CI failed on the PR)

@@ -137,7 +137,7 @@
     <tr><td>Hand in</td><td>in_progress → in_review</td><td><span class="pill c-agent">agent</span></td><td>Refused for a build whose branch is not on the remote.</td></tr>
     <tr><td>Ask</td><td>in_progress → blocked</td><td><span class="pill c-agent">agent</span></td><td>With a reason, and optionally a question with options.</td></tr>
     <tr><td>Answer</td><td>blocked → queued</td><td><span class="pill c-you">you</span></td><td>Your answer is recorded as binding feedback for the next session.</td></tr>
-    <tr><td>Spec passes</td><td>in_review → queued</td><td><span class="pill c-auto">board rule</span></td><td>A clean AI review of a spec advances the task to the build. A raw status move by an agent is refused.</td></tr>
+    <tr><td>Spec passes</td><td>in_review → queued</td><td><span class="pill c-auto">board rule</span></td><td>An AI review of a spec that finds nothing that must be fixed advances the task to the build. A raw status move by an agent is refused.</td></tr>
     <tr><td>Request changes</td><td>in_review → queued</td><td><span class="pill c-you">you</span></td><td>With the findings you ticked and your own note.</td></tr>
     <tr><td>Approve</td><td>in_review → delivering</td><td><span class="pill c-you">you</span></td><td>Names the hand-in and its commit. With auto-approve switched on for a repo, a board rule may do this for low-risk changes.</td></tr>
     <tr><td>Delivered</td><td>delivering → done</td><td><span class="pill c-auto">watcher</span></td><td>Only after it saw the approved pull request merged.</td></tr>
@@ -159,7 +159,7 @@
 <table>
   <thead><tr><th>Stage</th><th>The agent may</th><th>It hands in</th><th>What moves it on</th></tr></thead>
   <tbody>
-    <tr><td><b>Spec</b></td><td>Read the request and its images. It does no repository work: no branch, no commits.</td><td>The rewritten spec and numbered acceptance criteria.</td><td>A clean AI review, automatically. Findings wait for you.</td></tr>
+    <tr><td><b>Spec</b></td><td>Read the request and its images. It does no repository work: no branch, no commits.</td><td>The rewritten spec and numbered acceptance criteria.</td><td>An AI review with nothing that must be fixed, automatically. Must-fix findings wait for you.</td></tr>
     <tr><td><b>Build</b></td><td>Edit code in its own worktree on the branch the board named.</td><td>A summary, the pushed branch, and one sentence per acceptance criterion saying how the change meets it.</td><td>Your approval, or the <a href="#fast-lane">fast lane</a> for low-risk changes if you opened it for that repo.</td></tr>
   </tbody>
 </table>
@@ -337,7 +337,7 @@
       desc:"The session writes the spec and numbered acceptance criteria and hands them in. It touched no code. The task waits in review.",
       status:"in_review", edge:"e-ir", log:"submit_result { spec, acceptanceCriteria } → in_review" },
     { actor:"w", who:"reviewer + board rule", title:"A clean review moves it on",
-      desc:"The reviewer reads the spec and posts a verdict. Clean: the board advances the task to the build stage and queues it again, without waiting for you. Findings: it waits for you instead.",
+      desc:"The reviewer reads the spec and posts a verdict. Nothing that must be fixed: the board advances the task to the build stage and queues it again, without waiting for you. A must-fix finding: it waits for you instead.",
       status:"queued", edge:"e-rw", log:"ai-review: clean → stage: implementation · queued" },
     { actor:"a", who:"builder", title:"A builder claims it",
       desc:"A new session, this time for the build. Its brief names the branch and the worktree, and it creates <b>.worktrees/AF-7</b> on <b>feature/AF-7-…</b> from the latest main branch.",

@@ -176,7 +176,7 @@ and on whether you opened the fast lane for that repo. Out of the box the fast l
     <h3>What that means in practice</h3>
     <div class="gx"><i>→</i><span><b>One doubt sends it to you.</b> Anything unknown, out of date or unclear leaves the review in the standard lane.</span></div>
     <div class="gx"><i>→</i><span><b>It is always written down.</b> The task's history shows that it was approved automatically, with the scores behind it.</span></div>
-    <div class="gx"><i>→</i><span><b>Specs already work this way.</b> A spec with a clean review moves on to the build without waiting for you.</span></div>
+    <div class="gx"><i>→</i><span><b>Specs already work this way.</b> A spec whose review finds nothing that must be fixed moves on to the build without waiting for you.</span></div>
     <div class="gx"><i>→</i><span><b>Simple tasks can skip the spec too.</b> If you switch that on, a task rated simple goes straight to a builder.
       The <a href="agent-flow.html#fast-lane">workflow page</a> lists every condition.</span></div>
   </div>
@@ -226,7 +226,7 @@ An <b>agent</b> is one AI session that a supervisor starts for one task. It does
   <div class="role c-agent">
     <span class="kind">agent · started by the dispatcher</span><h3>Spec writer</h3>
     <p class="job">Turns an idea into something that can be checked.</p>
-    <ul><li>Reads the request and everything attached to it</li><li>Writes the spec and the acceptance criteria</li><li>A clean review moves it on without waiting for you</li></ul>
+    <ul><li>Reads the request and everything attached to it</li><li>Writes the spec and the acceptance criteria</li><li>A review with nothing that must be fixed moves it on without waiting for you</li></ul>
     <p class="never"><b>Never</b> creates a branch or edits code.</p>
   </div>
   <div class="role c-agent">

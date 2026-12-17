@@ -199,8 +199,9 @@ function docPrompt(task: TaskDetail, engine: ReviewEngine, systemPrompt: string 
   }
   return [
     `You are an automated first-pass reviewer for a task board. This task is at its ${task.stage}`,
-    'stage. A clean verdict from you advances the task to its next stage automatically;',
-    'findings escalate to a human.',
+    'stage. The task advances to its next stage automatically unless you report an `error`',
+    'finding: use `error` only for a problem that must be fixed before the next stage starts.',
+    'A `warning` or an `info` is recorded but does not stop the task, and no human reads it first.',
     charge,
     'Do not pad; zero findings is a perfectly good verdict.',
     ...systemPromptSection(systemPrompt),
