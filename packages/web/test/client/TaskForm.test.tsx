@@ -249,3 +249,39 @@ describe('TaskForm submit failure feedback', () => {
     resolve();
   });
 });
+
+describe('TaskForm worker host', () => {
+  it('sends the chosen host on create, and nothing when left on the workspace default', async () => {
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+    render(<TaskForm mode="create" onSubmit={onSubmit} hosts={['CTX-WS1', 'agentvm01']} />);
+    const select = screen.getByRole('combobox', { name: 'Worker host' });
+    expect(select).toHaveValue('');
+    expect(screen.getByRole('option', { name: 'Workspace default' })).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('Task title'), 'T');
+    await user.type(screen.getByPlaceholderText('Describe the task…'), 'S');
+    await user.selectOptions(select, 'agentvm01');
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ targetHost: 'agentvm01' }), [], []);
+  });
+
+  it('keeps a host it does not know about, and clears it back to the workspace default on edit', async () => {
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+    render(<TaskForm mode="edit" initial={{ title: 'T', spec: 'S', acceptanceCriteria: 'A', targetHost: 'old-box' }} onSubmit={onSubmit} hosts={['CTX-WS1']} />);
+    const select = screen.getByRole('combobox', { name: 'Worker host' });
+    expect(select).toHaveValue('old-box');
+    await user.selectOptions(select, '');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ targetHost: null }), [], []);
+  });
+
+  it('leaves the host out of an edit that did not touch it', async () => {
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+    render(<TaskForm mode="edit" initial={{ title: 'T', spec: 'S', acceptanceCriteria: 'A', targetHost: 'CTX-WS1' }} onSubmit={onSubmit} hosts={['CTX-WS1']} />);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('targetHost');
+  });
+});

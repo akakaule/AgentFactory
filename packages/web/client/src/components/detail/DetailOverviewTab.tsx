@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import type { LinkKind, Task, TaskDetail, TaskDetailView } from '../../types.js';
 import type { TaskDiffState } from '../../useTaskDiff.js';
+import { useWorkerHosts } from '../../useSupervisors.js';
 import { api } from '../../api.js';
 import { timeAgo } from '../../time.js';
 import { nextAction } from '../../reviewConcerns.js';
@@ -171,6 +172,7 @@ export function DetailOverviewTab({
   onDelete,
   runAction,
 }: Props) {
+  const hosts = useWorkerHosts(editing);
   const reviewing = task.status === 'in_review' && task.kind === 'code';
   const visibleLinks = uniqueDisplayLinks(task.links);
   const recent = task.activity.slice(-3);
@@ -293,6 +295,7 @@ export function DetailOverviewTab({
           <TaskForm
             mode="edit"
             initial={task}
+            hosts={hosts}
             workspaces={task.status === 'backlog' ? workspaces : []}
             initialWorkspace={task.workspace}
             onSubmit={(fields, images, removedIds) =>
@@ -324,6 +327,10 @@ export function DetailOverviewTab({
         <dl className="af-def">
           <dt>Workspace</dt><dd>{task.workspace}</dd>
           <dt>Repo</dt><dd className="mono">{task.repoPath}</dd>
+          {task.workerHost && (<>
+            <dt>Worker host</dt>
+            <dd className="mono" title="Only a dispatcher on this machine runs the task's workers">{task.workerHost}{task.targetHost ? '' : ' (workspace default)'}</dd>
+          </>)}
           <dt>Owner</dt><dd>{task.claimedAt ? (task.claimedBy ?? 'agent') : 'you'}</dd>
           <dt>Updated</dt><dd>{timeAgo(task.updatedAt)}</dd>
         </dl>

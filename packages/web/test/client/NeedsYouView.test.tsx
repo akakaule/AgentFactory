@@ -36,6 +36,13 @@ const card = (key: string) => screen.getByRole('article', { name: new RegExp(`^$
 describe('NeedsYouView', () => {
   beforeEach(async () => { for (const fn of Object.values(await api())) fn.mockClear(); });
 
+  it('shows a task waiting for a host that has no dispatcher for its workspace', () => {
+    render(<NeedsYouView tasks={[task('AF-9', { status: 'queued', workerHost: 'CTX-WS1', hostHold: { host: 'CTX-WS1', ready: false } })]} multiWs={false} onOpen={vi.fn()} onChanged={vi.fn()} />);
+    const c = card('AF-9');
+    expect(c).toHaveAccessibleName('AF-9 Waiting for host');
+    expect(c).toHaveTextContent('No running dispatcher on CTX-WS1 serves repo-a');
+  });
+
   it('shows an agent question with its options, the recommended one preselected, and sends the answer', async () => {
     const onChanged = vi.fn();
     render(<NeedsYouView multiWs={false} onOpen={vi.fn()} onChanged={onChanged} tasks={[

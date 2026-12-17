@@ -4,6 +4,7 @@ import { AGENT_ROLES, ATTACHMENT_MIMES, CI_MODES, VERIFICATION_STATUSES } from '
 import { AGENT_PROMPT_KEYS } from './agentPrompts.js';
 import { adoSyncSettingsSchema } from './adoSync.js';
 import { isSafeRef } from './git.js';
+import { sanitizeHost } from './host.js';
 
 const nonEmpty = z.string().trim().min(1);
 const workspaceSlug = z
@@ -15,6 +16,8 @@ const stageEnum = z.enum(['description', 'plan', 'implementation']);
 
 const linkInput = z.object({ kind: z.enum(['branch', 'pr', 'worktree', 'log', 'url']), label: nonEmpty, url: nonEmpty });
 
+// A worker host: sanitized like every reported host (host.ts); blank or null clears it.
+const hostInput = z.string().max(200).nullable().transform((h) => sanitizeHost(h));
 export const createTaskSchema = z
   .object({
     title: nonEmpty, spec: nonEmpty,
@@ -23,6 +26,7 @@ export const createTaskSchema = z
     kind: z.enum(['code', 'pr-review']).optional(), // default 'code'; 'pr-review' for an imported PR-review task
     links: z.array(linkInput).optional(),           // attached at creation (a PR-review task requires a branch link; pr link optional — see superRefine)
     workspace: workspaceSlug.optional(),
+    targetHost: hostInput.optional(),
   })
   .superRefine((o, ctx) => {
     // the description stage writes the acceptance criteria; every other entry point must bring them
@@ -75,14 +79,16 @@ export const updateWorkspaceSchema = z
     baseBranch: baseBranchInput.optional(), requiredChecks: requiredChecksInput.optional(), ciMode: z.enum(CI_MODES).nullable().optional(),
     createPullRequests: z.boolean().nullable().optional(),
     publishVerificationStatus: z.boolean().nullable().optional(),
+    targetHost: hostInput.optional(),
   })
   .refine(
     (o) => o.repoPath !== undefined || o.policy !== undefined || o.verifyCommand !== undefined || o.pat !== undefined || o.promptOverrides !== undefined || o.adoSync !== undefined
-      || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined,
-    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus)',
+      || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined
+      || o.targetHost !== undefined,
+    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, targetHost)',
   );
 export const updateTaskSchema = z
-  .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional(), workspace: workspaceSlug.optional(), stakeholderSummary: clearable.optional() })
+  .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional(), workspace: workspaceSlug.optional(), stakeholderSummary: clearable.optional(), targetHost: hostInput.optional() })
   .refine((o) => Object.keys(o).length > 0, 'at least one field required');
 /** A full git object id (SHA-1 or SHA-256), lowercase. */
 export const gitSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'expected a full lowercase git commit SHA');

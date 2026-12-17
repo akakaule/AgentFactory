@@ -601,3 +601,12 @@ ALTER TABLE task ADD COLUMN stakeholder_summary TEXT;
 export const MIGRATION_42_SQL = `
 ALTER TABLE workspace ADD COLUMN publish_verification_status INTEGER CHECK (publish_verification_status IS NULL OR publish_verification_status IN (0,1));
 `;
+
+// Migration #43 — worker host: the machine whose dispatcher may run a task's workers. The task's
+// own value overrides its workspace default; NULL = any host. Guarded in migrate.ts.
+export const MIGRATION_43_TASK_SQL = `
+ALTER TABLE task ADD COLUMN target_host TEXT;
+`;
+export const MIGRATION_43_WORKSPACE_SQL = `
+ALTER TABLE workspace ADD COLUMN target_host TEXT;
+`;

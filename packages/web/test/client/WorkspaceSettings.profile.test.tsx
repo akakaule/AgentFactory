@@ -117,6 +117,23 @@ describe('WorkspaceSettings — repository profile', () => {
     ]);
   });
 
+  it('the default worker host sends the chosen host, then null for any host', async () => {
+    const user = userEvent.setup();
+    render(<WorkspaceSettings workspace={ws()} workspaces={[ws()]} taskCount={0} credential={undefined} onCheck={vi.fn()} onSaved={() => {}} hosts={['CTX-WS1', 'agentvm01']} />);
+    const select = screen.getByRole('combobox', { name: 'Default worker host' });
+    expect(select).toHaveValue('');
+    await user.selectOptions(select, 'CTX-WS1');
+    await save();
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
+    await user.selectOptions(select, '');
+    await save();
+    await vi.waitFor(() => expect(vi.mocked(api.updateWorkspace)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.updateWorkspace).mock.calls.map((c) => c[1])).toEqual([
+      expect.objectContaining({ targetHost: 'CTX-WS1' }),
+      expect.objectContaining({ targetHost: null }),
+    ]);
+  });
+
   it('the Publish local CI status switch sends true, then false', async () => {
     const user = userEvent.setup();
     renderSettings(ws());

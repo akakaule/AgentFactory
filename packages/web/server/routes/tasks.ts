@@ -195,6 +195,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     if (b.acceptanceCriteria !== undefined) fields.acceptanceCriteria = b.acceptanceCriteria;
     if (b.workspace !== undefined) fields.workspace = b.workspace;
     if (b.stakeholderSummary !== undefined) fields.stakeholderSummary = b.stakeholderSummary;
+    if (b.targetHost !== undefined) fields.targetHost = b.targetHost;
     return c.json(core.updateTask(c.req.param('key'), fields));
   });
 

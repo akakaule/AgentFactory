@@ -9,7 +9,7 @@ import { AGENT_PROMPT_FIELDS } from '../agentPromptMeta.js';
 import { AdoSyncSection, toDraft, fromDraft, type AdoSyncDraft } from './AdoSyncSection.js';
 import { WorkspaceAgentModels, workspaceModelsValid } from './WorkspaceAgentModels.js';
 import {
-  BaseBranchField, CiGateFields, PrCreationField, PROFILE_FIELD_LABEL, normalizeProfileDraft, profilePatch, toProfileDraft,
+  BaseBranchField, CiGateFields, PrCreationField, WorkerHostField, PROFILE_FIELD_LABEL, normalizeProfileDraft, profilePatch, toProfileDraft,
   type ProfileDraft, type ProfilePatch,
 } from './RepoProfileFields.js';
 import { WorkspaceAutomationSection, applyAutomation, toAutomationDraft, type AutomationDraft } from './WorkspaceAutomationSection.js';
@@ -94,11 +94,12 @@ export interface WorkspaceSettingsProps {
   onDirtyChange?: (dirty: boolean) => void;
   switchBlocked?: boolean; // the page refused to leave because of unsaved changes: say so in the save bar
   initialSection?: WorkspaceSection | null;
+  hosts?: string[]; // hosts a dispatcher runs on: the Default worker host choices
 }
 
 /** One workspace's settings, in sections, with a save bar for unsaved changes. Mount it with
  *  `key={workspace.name}`: the drafts belong to the workspace it was mounted for. */
-export function WorkspaceSettings({ workspace, workspaces, taskCount, credential, onCheck, onSaved, onDirtyChange, switchBlocked = false, initialSection = null }: WorkspaceSettingsProps) {
+export function WorkspaceSettings({ workspace, workspaces, taskCount, credential, onCheck, onSaved, onDirtyChange, switchBlocked = false, initialSection = null, hosts = [] }: WorkspaceSettingsProps) {
   const name = workspace.name;
   const po = workspace.promptOverrides ?? {};
   const overridesOf = (p: Record<string, string | undefined>) => Object.fromEntries(AGENT_PROMPT_FIELDS.map((f) => [f.key, p[f.key] ?? '']));
@@ -377,6 +378,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
       </Section>
 
       <Section id="agents" title="Agents" help="Models and prompts for this workspace. Anything not overridden comes from the board's global settings.">
+        <WorkerHostField workspace={workspace} draft={profile} onChange={setProfile} hosts={hosts} />
         {models ? <WorkspaceAgentModels view={models} draft={modelDraft ?? savedModels} onChange={setModelDraft} /> : <div className="af-wsf-hint">Loading model settings…</div>}
         <details className="af-wsp-prompts">
           <summary>Prompt overrides — {promptCount} of {AGENT_PROMPT_FIELDS.length} set · blank uses the global prompt</summary>

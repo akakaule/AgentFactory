@@ -117,6 +117,7 @@ export class Dispatcher {
   private warnedNoEngine = false;
   /** Held task keys already logged, so the wait is reported once rather than every tick. */
   private readonly warnedIntakeHold = new Set<string>();
+  private readonly warnedHost = new Set<string>();
   /** In-flight async reaps kicked off by child exit/error events. The next tick awaits them
    *  first, so reap ordering stays deterministic (and tests see settled state after a tick). */
   private readonly settling = new Set<Promise<void>>();
@@ -704,6 +705,15 @@ export class Dispatcher {
         continue;
       }
       this.warnedIntakeHold.delete(task.key);
+      // Worker host: a task bound to another machine is left for the dispatcher there (core would
+      // refuse the reservation anyway). Names compare case-insensitively, as core does.
+      const workerHost = task.workerHost ?? null;
+      if (workerHost !== null && workerHost.toLowerCase() !== (this.host ?? '').toLowerCase()) {
+        if (!this.warnedHost.has(task.key)) this.console.log(`[dispatcher] ${task.key}: runs on host ${workerHost}; leaving it for a dispatcher there`);
+        this.warnedHost.add(task.key);
+        continue;
+      }
+      this.warnedHost.delete(task.key);
       if (this.skipped.has(task.key)) continue;
       if (this.hasRunningFor(task.key)) continue; // already spawned this cycle / not yet claimed
       if (!this.engineFor(task.stage, workspace)) {
@@ -720,7 +730,7 @@ export class Dispatcher {
         try {
           execution = await this.deps.core.reserveExecution(task.key, {
             operation: `dispatcher:${task.stage}`, maxAttempts: this.config.maxAttempts,
-            owner: `${workspace}#${task.key}`, startImmediately: true,
+            owner: `${workspace}#${task.key}`, startImmediately: true, host: this.host ?? null,
           });
         } catch (err) {
           // Another supervisor's live execution owns the task, or it left the queue since

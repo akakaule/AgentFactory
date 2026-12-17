@@ -14,7 +14,7 @@ import { reconcileMergedDelivery } from './delivery.js';
 import { getIntakeSettings } from './intakeSettings.js';
 import { buildIntakeClaimComment, intakeRevision } from '../intake.js';
 import { intakeEnabledFor } from '../intakeSettings.js';
-import { intakeForTask, intakeHeldTaskIds, credentialHeldTaskIds } from '../repo/tasks.js';
+import { intakeForTask, intakeHeldTaskIds, credentialHeldTaskIds, hostHeldTaskIds, workerHostOf } from '../repo/tasks.js';
 
 export interface ClaimOptions {
   workspace?: string | undefined;
@@ -67,7 +67,9 @@ export function claimNextTask(db: DB, opts: ClaimOptions = {}, now: () => string
     const intakeHeld = intakeHeldTaskIds(db, claimant.now, workspaceId);
     // Credential hold: implementation work in a workspace whose PAT is failing would only block.
     const credentialHeld = credentialHeldTaskIds(db, workspaceId);
-    const held = [...intakeHeld, ...credentialHeld];
+    // Worker host: work bound to another machine (task or workspace target) is not this claim's.
+    const hostHeld = hostHeldTaskIds(db, opts.host, workspaceId);
+    const held = [...intakeHeld, ...credentialHeld, ...hostHeld];
     let row: ReturnType<typeof oldestQueuedRow>;
     if (reservedExecution) {
       // Re-checked at claim time with queue selection's own rules: a dependency added (or a
@@ -84,6 +86,8 @@ export function claimNextTask(db: DB, opts: ClaimOptions = {}, now: () => string
         throw new InvalidTransitionError(`${reservedTask.key} is held until intake assesses its current revision`);
       if (credentialHeld.includes(reservedTask.id))
         throw new InvalidTransitionError(`${reservedTask.key} is held: the ${reservedTask.workspace_name} git credential is failing`);
+      if (hostHeld.includes(reservedTask.id))
+        throw new InvalidTransitionError(`${reservedTask.key} runs on host ${workerHostOf(reservedTask)}`);
       // The reserved task's delivery merged while it waited: reconciliation completes the task,
       // so there is nothing left to claim and the reservation is void. (Reconciliation retires the
       // task's current fence; this one is settled explicitly in case it is not the latest.)

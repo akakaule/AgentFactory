@@ -1,7 +1,7 @@
 import type { DB } from '../db.js';
 import type { Execution, RetryOperation, Status } from '../types.js';
 import { transaction } from '../transaction.js';
-import { findRowByKey, claimableQueuedRow, touch } from '../repo/tasks.js';
+import { findRowByKey, claimableQueuedRow, touch, workerHostOf, sameHost } from '../repo/tasks.js';
 import {
   createExecution, abandonedExecutionIds, currentExecution, executionById, executionForTask, settleExecution, supersedeExecution,
   operationPhase, EXECUTION_LEASE_MS, touchExecution as touchExecutionRow,
@@ -14,7 +14,11 @@ import { nowIso } from '../time.js';
 
 export { EXECUTION_LEASE_MS };
 
-export interface ReserveExecutionInput { operation: RetryOperation; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined; }
+export interface ReserveExecutionInput {
+  operation: RetryOperation; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined;
+  /** The machine the reserving supervisor runs on; a worker-phase reserve must match the task's worker host. */
+  host?: string | null | undefined;
+}
 
 /**
  * Reserve the next attempt of an operation and record it as the task's execution, or null once
@@ -35,6 +39,11 @@ export function reserveExecution(db: DB, key: string, input: ReserveExecutionInp
       throw new InvalidTransitionError(`${key} is ${row.status}; ${input.operation} acts on ${required} tasks`);
     if (required === 'queued' && !claimableQueuedRow(db, row.id))
       throw new InvalidTransitionError(`${key} is not claimable (unmet dependency or exhausted delivery budget)`);
+    // Worker host (workers only): a task bound to a machine is reserved only by a supervisor there;
+    // one that reports no host never matches. Reviews and other phases run anywhere.
+    const workerHost = workerHostOf(row);
+    if (required === 'queued' && workerHost !== null && !sameHost(workerHost, input.host))
+      throw new InvalidTransitionError(`${key} runs on host ${workerHost}`);
     // A live execution from an earlier phase (e.g. the worker's, before review) no longer owns
     // the task; one serving the current phase does until its heartbeat outlives the lease.
     const live = currentExecution(db, row.id);

@@ -12,6 +12,7 @@ const CHIP: Record<NeedKind, { label: (t: Task) => string; cls: string }> = {
   review: { label: (t) => (t.kind === 'pr-review' ? 'Review the PR' : t.stage === 'implementation' ? 'Review the change' : 'Review the spec'), cls: 'r' },
   attempts: { label: () => 'Out of attempts', cls: 'a' },
   setup: { label: () => 'Needs setup', cls: 'a' },
+  host: { label: () => 'Waiting for host', cls: 'a' },
   delivery: { label: () => 'Delivery stuck', cls: 'd' },
   spec: { label: () => 'Spec flagged', cls: 's' },
 };
@@ -73,7 +74,21 @@ function NeedCard({ need, multiWs, onOpen, onChanged }: { need: Need; multiWs: b
       {(kind === 'attempts' || kind === 'setup') && <RecoverBody task={t} setup={kind === 'setup'} onOpen={onOpen} onChanged={onChanged} />}
       {kind === 'delivery' && <DeliveryBody task={t} since={need.since} onOpen={onOpen} />}
       {kind === 'spec' && <SpecBody task={t} onOpen={onOpen} />}
+      {kind === 'host' && <HostBody task={t} onOpen={onOpen} />}
     </article>
+  );
+}
+
+function HostBody({ task: t, onOpen }: { task: Task; onOpen: (key: string) => void }) {
+  const host = t.hostHold?.host ?? t.workerHost;
+  return (
+    <>
+      <p className="af-ny-text-p">
+        No running dispatcher on {host} serves {t.workspace}. Start one there, or edit the task to pick another worker host
+        {t.targetHost ? '' : ' (this one comes from the workspace default)'}.
+      </p>
+      <div className="af-ny-actions"><button className="af-mini" onClick={() => onOpen(t.key)}>Open task</button></div>
+    </>
   );
 }
 

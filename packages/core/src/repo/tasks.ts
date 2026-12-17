@@ -1,5 +1,5 @@
 import type { DB } from '../db.js';
-import type { Task, TaskDetail, Status, Stage, TaskKind, UpdateTaskInput, AiReviewSummary, FailureSummary, IntakeQueueGate, IntakeSummary, Activity, FailureTriageFeedback, FailureTriageSummary, SubmissionSummary, BlockSummary } from '../types.js';
+import type { Task, TaskDetail, Status, Stage, TaskKind, UpdateTaskInput, AiReviewSummary, FailureSummary, IntakeQueueGate, IntakeSummary, Activity, FailureTriageFeedback, FailureTriageSummary, SubmissionSummary, BlockSummary, HostHold } from '../types.js';
 import { parseBlockNote } from '../decision.js';
 import { RECENT_ACTIVITY_LIMIT } from '../types.js';
 import { recentActivity, activitySteps, criteriaClaimsFor, verifyReportsFor, latestAiReviewComments, latestFailureNotePairs, latestResultIds, latestRestartMarkerIds, intakeMarkerActivities, intakeMarkerActivitiesByTaskIds, failureTriageFeedbackActivities, type FailureNoteRow } from './activity.js';
@@ -20,6 +20,7 @@ import { tokenAggregateFor, tokenBreakdownFor, costByTaskIds, costByModelFor, co
 import { sessionWindowsFor } from './agentSessions.js';
 import { attributeActivities } from '../activityAttribution.js';
 import { failingCredentialWorkspaces } from '../credentialHealth.js';
+import { listSupervisors } from '../ops/supervisorHeartbeat.js';
 import { nowIso } from '../time.js';
 import { dependenciesFor, dependentsFor } from './taskDependencies.js';
 import { getKv } from './kv.js';
@@ -32,6 +33,7 @@ export interface TaskRow {
   workspace_id: number; workspace_name: string; workspace_repo_path: string;
   workspace_policy: string | null; workspace_verify_command: string | null;
   claimed_by: string | null; claimed_at: string | null; branch: string | null; plan: string | null;
+  target_host: string | null; workspace_target_host: string | null; // worker host: the task's own, its workspace's default (#43)
   archived_at: string | null;
   original_spec: string | null; original_acceptance_criteria: string | null;
   unmet_dependency_count: number;
@@ -41,7 +43,7 @@ export interface TaskRow {
 // so all task SELECTs go through this JOIN
 const SELECT_TASK =
   `SELECT task.*, w.name AS workspace_name, w.repo_path AS workspace_repo_path,
-          w.policy AS workspace_policy, w.verify_command AS workspace_verify_command,
+          w.policy AS workspace_policy, w.verify_command AS workspace_verify_command, w.target_host AS workspace_target_host,
           (SELECT COUNT(*)
            FROM task_dependency dependency
            JOIN task prerequisite ON prerequisite.id = dependency.depends_on_task_id
@@ -56,8 +58,45 @@ export function toTask(r: TaskRow): Task {
     status: r.status, stage: r.stage, kind: r.kind, resultSummary: r.result_summary, stakeholderSummary: r.stakeholder_summary, seq: r.seq, workspace: r.workspace_name,
     unmetDependencyCount: r.unmet_dependency_count,
     claimedBy: r.claimed_by, claimedAt: r.claimed_at, archivedAt: r.archived_at, aiReview: null, reviewBrief: null, failure: null, failureTriage: null, delivery: null, intake: null,
+    targetHost: r.target_host ?? null, workerHost: workerHostOf(r),
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
+}
+
+/** The host a task's workers must run on: its own target, else its workspace's default; null = any. */
+export function workerHostOf(r: Pick<TaskRow, 'target_host' | 'workspace_target_host'>): string | null {
+  return r.target_host ?? r.workspace_target_host ?? null;
+}
+
+/** Host names compare case-insensitively (Windows reports them upper case). A missing host matches nothing. */
+export function sameHost(a: string | null | undefined, b: string | null | undefined): boolean {
+  return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+}
+
+/** Queued tasks whose workers must run on a host other than `host` — unclaimable from here. */
+export function hostHeldTaskIds(db: DB, host: string | null | undefined, workspaceId?: number): number[] {
+  const rows = (workspaceId === undefined
+    ? db.prepare(`${SELECT_TASK} WHERE task.status = 'queued' AND task.archived_at IS NULL AND COALESCE(task.target_host, w.target_host) IS NOT NULL`).all()
+    : db.prepare(`${SELECT_TASK} WHERE task.status = 'queued' AND task.archived_at IS NULL AND COALESCE(task.target_host, w.target_host) IS NOT NULL AND task.workspace_id = ?`).all(workspaceId)
+  ) as unknown as TaskRow[];
+  return rows.filter((r) => !sameHost(workerHostOf(r), host)).map((r) => r.id);
+}
+
+/**
+ * For queued tasks bound to a worker host: whether a healthy dispatcher on that host serves the
+ * task's workspace (one that reports no workspace list serves them all). Not ready = it waits.
+ */
+export function hostHoldsByRows(db: DB, rows: TaskRow[]): Map<number, HostHold> {
+  const out = new Map<number, HostHold>();
+  const bound = rows.filter((r) => r.status === 'queued' && workerHostOf(r) !== null);
+  if (bound.length === 0) return out;
+  const dispatchers = listSupervisors(db).filter((s) => s.kind === 'dispatcher' && s.healthy);
+  for (const r of bound) {
+    const host = workerHostOf(r)!;
+    const ready = dispatchers.some((s) => sameHost(s.host, host) && (s.workspaces.length === 0 || s.workspaces.includes(r.workspace_name)));
+    out.set(r.id, { host, ready });
+  }
+  return out;
 }
 
 function storedIntakeSettings(db: DB): ReturnType<typeof normalizeIntakeSettings> {
@@ -344,6 +383,7 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
     block: blockByRows(db, [r]).get(r.id) ?? null,
     queueGate: queueGateFor(r, intake, storedIntakeSettings(db)),
     intakeHold: intakeHoldsByRows(db, [r], new Map([[r.id, intake]]), nowIso()).get(r.id) ?? null,
+    hostHold: hostHoldsByRows(db, [r]).get(r.id) ?? null,
     hasVisualization: viz !== null,
     visualizationGeneratedAt: viz?.generatedAt ?? null,
     visualizationRevision: viz?.revision ?? null,
@@ -418,6 +458,7 @@ export function applyEdit(db: DB, id: number, fields: UpdateTaskInput, ts: strin
   if (fields.spec !== undefined) { sets.push('spec = ?'); vals.push(fields.spec); }
   if (fields.acceptanceCriteria !== undefined) { sets.push('acceptance_criteria = ?'); vals.push(fields.acceptanceCriteria); }
   if (fields.stakeholderSummary !== undefined) { sets.push('stakeholder_summary = ?'); vals.push(fields.stakeholderSummary); }
+  if (fields.targetHost !== undefined) { sets.push('target_host = ?'); vals.push(fields.targetHost); }
   if (workspaceId !== undefined) { sets.push('workspace_id = ?'); vals.push(workspaceId); }
   sets.push('updated_at = ?'); vals.push(ts);
   vals.push(id);
@@ -470,6 +511,7 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   const costs = costByTaskIds(db, ids);
   const blocks = blockByRows(db, rows);
   const failingCredentials = failingCredentialWorkspaces(db);
+  const hostHolds = hostHoldsByRows(db, rows);
   // the brief (every issue with full evidence) is built for the cards that show it: tasks in review
   return rows.map((r) => {
     const latestSub = r.status === 'in_review' ? latestSubmissions.get(`${r.id}:${r.stage}`) : undefined;
@@ -477,7 +519,8 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
       reviewBrief: r.status === 'in_review' ? buildReviewBrief(reviews.get(r.id) ?? null, r.acceptance_criteria, r.stage) : null, failure: failures.get(r.id) ?? null, failureTriage: triage.get(r.id) ?? null, delivery: deliveries.get(r.id) ?? null, intake: intakes.get(r.id) ?? null, intakeHold: holds.get(r.id) ?? null, block: blocks.get(r.id) ?? null,
       queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
       submission: latestSub ? { id: latestSub.id, headSha: latestSub.head_sha } : null, costUsd: costs.get(r.id) ?? null,
-      credentialHold: r.status === 'queued' && r.stage === 'implementation' && failingCredentials.has(r.workspace_name) };
+      credentialHold: r.status === 'queued' && r.stage === 'implementation' && failingCredentials.has(r.workspace_name),
+      hostHold: hostHolds.get(r.id) ?? null };
   });
 }
 

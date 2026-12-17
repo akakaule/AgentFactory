@@ -13,17 +13,20 @@ export const workspaceBody = z.object({ name: workspaceSlug, repoPath: z.string(
 // `baseBranch` / `requiredChecks` / `ciMode` are the repository profile (null clears; core validates).
 // `createPullRequests` turns watcher PR creation on/off for the workspace (null follows the watcher config).
 // `publishVerificationStatus` publishes proven local runner verifications as `agentfactory/local-ci` commit statuses (null/false = off).
+// `targetHost` is the default worker host: only a dispatcher on that machine runs the workspace's workers (null/blank = any).
 export const workspaceUpdateBody = z
   .object({
     repoPath: z.string().min(1).optional(), policy: z.string().nullable().optional(), verifyCommand: z.string().nullable().optional(), pat: z.string().nullable().optional(), promptOverrides: z.record(z.string(), z.string()).optional(), adoSync: z.record(z.string(), z.unknown()).nullable().optional(),
     baseBranch: z.string().nullable().optional(), requiredChecks: z.array(z.string()).nullable().optional(), ciMode: z.enum(['legacy', 'required', 'none']).nullable().optional(),
     createPullRequests: z.boolean().nullable().optional(),
     publishVerificationStatus: z.boolean().nullable().optional(),
+    targetHost: z.string().max(200).nullable().optional(),
   })
   .refine(
     (o) => o.repoPath !== undefined || o.policy !== undefined || o.verifyCommand !== undefined || o.pat !== undefined || o.promptOverrides !== undefined || o.adoSync !== undefined
-      || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined,
-    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus)',
+      || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined
+      || o.targetHost !== undefined,
+    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, targetHost)',
   );
 // Global agent system prompts: a map of prompt-key → text (a blank value clears that key). Keys are
 // validated against the known set in core (setGlobalPrompts ignores unknown keys).
@@ -42,6 +45,7 @@ export const createBody = z.object({
   kind: z.enum(['code', 'pr-review']).optional(),    // default 'code'; 'pr-review' for an imported PR-review task
   links: z.array(z.object({ kind: LinkKindEnum, label: z.string().min(1), url: z.string().min(1) })).optional(),
   workspace: z.string().min(1).optional(),
+  targetHost: z.string().max(200).nullable().optional(), // worker host override; null/blank = follow the workspace
 });
 export const updateBody = z.object({
   title: z.string().min(1).optional(),
@@ -49,6 +53,7 @@ export const updateBody = z.object({
   acceptanceCriteria: z.string().min(1).optional(),
   workspace: workspaceSlug.optional(),
   stakeholderSummary: z.string().nullable().optional(),
+  targetHost: z.string().max(200).nullable().optional(),
 });
 export const commentBody = z.object({ body: z.string().min(1) });
 const FullSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'headSha must be a full commit SHA');

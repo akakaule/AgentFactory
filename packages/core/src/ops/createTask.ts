@@ -17,15 +17,15 @@ export function createTask(db: DB, input: CreateTaskInput, now: () => string = n
 
 /** The body of createTask, for ops that compose it into their own transaction (importTask). */
 export function createTaskWithinTransaction(db: DB, input: CreateTaskInput, now: () => string = nowIso): Task {
-  const { title, spec, acceptanceCriteria, stage, kind, links, workspace } = parse(createTaskSchema, input);
+  const { title, spec, acceptanceCriteria, stage, kind, links, workspace, targetHost } = parse(createTaskSchema, input);
   {
     const ws = requireWorkspaceByName(db, workspace ?? DEFAULT_WORKSPACE);
     const ts = now();
     const info = db.prepare(
-      `INSERT INTO task(key,title,spec,acceptance_criteria,status,stage,kind,result_summary,seq,workspace_id,created_at,updated_at)
-       VALUES ('',?,?,?,'backlog',?,?,NULL,0,?,?,?)`
+      `INSERT INTO task(key,title,spec,acceptance_criteria,status,stage,kind,result_summary,seq,workspace_id,created_at,updated_at,target_host)
+       VALUES ('',?,?,?,'backlog',?,?,NULL,0,?,?,?,?)`
       // AC may only be omitted at the description stage (validated) — that stage writes them
-    ).run(title, spec, acceptanceCriteria ?? PLACEHOLDER_ACCEPTANCE_CRITERIA, stage ?? 'implementation', kind ?? 'code', ws.id, ts, ts);
+    ).run(title, spec, acceptanceCriteria ?? PLACEHOLDER_ACCEPTANCE_CRITERIA, stage ?? 'implementation', kind ?? 'code', ws.id, ts, ts, targetHost ?? null);
     const id = Number(info.lastInsertRowid);
     const key = assignKeyAndSeq(db, id);
     // a PR-review task arrives with its head-branch link (the reviewer/diff route read it) + an optional pr link

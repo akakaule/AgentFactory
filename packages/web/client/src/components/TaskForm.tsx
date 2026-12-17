@@ -9,24 +9,31 @@ interface FormFields {
   acceptanceCriteria?: string; // omitted when the description stage writes them
   stage?: Stage;
   workspace?: string;
+  targetHost?: string | null; // only when chosen (create) or changed (edit); null = workspace default
 }
 
 export interface PendingImage { filename: string; mime: string; dataBase64: string; }
 
 interface Props {
   mode: 'create' | 'edit';
-  initial?: Pick<Task, 'title' | 'spec' | 'acceptanceCriteria'> & { attachments?: Attachment[] };
+  initial?: Pick<Task, 'title' | 'spec' | 'acceptanceCriteria' | 'targetHost'> & { attachments?: Attachment[] };
   onSubmit: (fields: FormFields, images: PendingImage[], removedIds: number[]) => void | Promise<void>;
   onCancel?: () => void;
   workspaces?: string[];
   initialWorkspace?: string;
+  /** Hosts a dispatcher runs on (supervisor heartbeats): the Worker host choices. Omitted = no picker. */
+  hosts?: string[];
 }
 
-export function TaskForm({ mode, initial, onSubmit, onCancel, workspaces, initialWorkspace }: Props) {
+export function TaskForm({ mode, initial, onSubmit, onCancel, workspaces, initialWorkspace, hosts }: Props) {
   const [title, setTitle] = useState(initial?.title ?? '');
   const [spec, setSpec] = useState(initial?.spec ?? '');
   const [acceptanceCriteria, setAcceptanceCriteria] = useState(initial?.acceptanceCriteria ?? '');
   const [workspace, setWorkspace] = useState(initialWorkspace ?? workspaces?.[0] ?? 'default');
+  const initialHost = initial?.targetHost ?? '';
+  const [host, setHost] = useState(initialHost); // '' = the workspace default
+  const hostChoices = [...new Set([...(hosts ?? []), ...(initialHost ? [initialHost] : [])])];
+  const showHostPicker = hosts !== undefined || initialHost !== '';
   // full pipeline by default: an agent writes the spec before any code; the PR opens after review
   const [stage, setStage] = useState<Stage>('description');
   const [images, setImages] = useState<PendingImage[]>([]);
@@ -69,6 +76,7 @@ export function TaskForm({ mode, initial, onSubmit, onCancel, workspaces, initia
     if (ac) fields.acceptanceCriteria = ac;
     if (mode === 'create') fields.stage = stage;
     if (showWorkspacePicker) fields.workspace = workspace;
+    if (showHostPicker && host !== initialHost) fields.targetHost = host || null;
     try {
       setSubmitting(true);
       // A rejection here (network/validation/server error) used to vanish silently, leaving a
@@ -111,6 +119,24 @@ export function TaskForm({ mode, initial, onSubmit, onCancel, workspaces, initia
               <option key={w} value={w}>{w}</option>
             ))}
           </select>
+        </div>
+      )}
+      {showHostPicker && (
+        <div style={{ marginBottom: '12px' }}>
+          <label style={{ display: 'block', marginBottom: '4px', fontWeight: 600 }} htmlFor="af-task-host">Worker host</label>
+          <select
+            id="af-task-host"
+            aria-label="Worker host"
+            value={host}
+            onChange={(e) => setHost(e.target.value)}
+            style={{ width: '100%', boxSizing: 'border-box', padding: '6px 8px' }}
+          >
+            <option value="">Workspace default</option>
+            {hostChoices.map((h) => <option key={h} value={h}>{h}</option>)}
+          </select>
+          <div style={{ marginTop: '4px', fontSize: '12px', color: 'var(--ink-3)' }}>
+            Only a dispatcher on this machine runs the task's workers. Reviews run anywhere.
+          </div>
         </div>
       )}
       <div style={{ marginBottom: '12px' }}>

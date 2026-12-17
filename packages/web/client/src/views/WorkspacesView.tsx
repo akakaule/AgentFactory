@@ -5,6 +5,7 @@ import { wsColor } from '../wsColor.js';
 import { I } from '../icons.js';
 import { attentionLabel } from '../components/WorkspaceSwitcher.js';
 import { WorkspaceSettings, type WorkspaceSection } from '../components/WorkspaceSettings.js';
+import { useWorkerHosts } from '../useSupervisors.js';
 
 type Chip = 'all' | 'attention' | 'azdo' | 'github';
 
@@ -67,6 +68,7 @@ export function WorkspacesView(props: Props) {
   const [filter, setFilter] = useState('');
   const [chip, setChip] = useState<Chip>('all');
   const [created, setCreated] = useState<string | null>(null); // just created, until the list refetch brings it
+  const hosts = useWorkerHosts();
 
   const credentialOf = (name: string) => credentials.find((c) => c.workspace === name);
   const needsAttention = (w: Workspace) => attentionLabel(credentialOf(w.name)) !== null;
@@ -138,6 +140,7 @@ export function WorkspacesView(props: Props) {
             onDirtyChange={props.onDirtyChange}
             switchBlocked={props.switchBlocked}
             initialSection={props.section}
+            hosts={hosts}
           />
         ) : (
           <div className="af-wsp-form af-wsf-hint">
