@@ -342,7 +342,22 @@ describe('posting verdicts', () => {
     expect(t.aiReview?.verdict).toBe('clean');
   });
 
-  it('findings on a DOC stage post and keep the task in_review', async () => {
+  it('error findings on a DOC stage post and keep the task in_review', async () => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Plan it', 'plan');
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(makeConfig(), makeDeps(core, spawn, { readOutput: () => aiReviewBody(2, 'codex', 'error'), console: makeFakeConsole() }));
+
+    await r.tick();
+    await calls[0]!.child.exit(0);
+
+    const t = core.getTask(key);
+    expect(t.status).toBe('in_review'); // a must-fix finding escalates to a human
+    expect(t.aiReview?.verdict).toBe('findings');
+    expect(t.aiReview?.findings).toBe(2);
+  });
+
+  it('warnings on a DOC stage post and the task still advances', async () => {
     const core = makeCore();
     const key = seedInReview(core, 'ws', 'Plan it', 'plan');
     const { spawn, calls } = makeFakeSpawn();
@@ -352,9 +367,8 @@ describe('posting verdicts', () => {
     await calls[0]!.child.exit(0);
 
     const t = core.getTask(key);
-    expect(t.status).toBe('in_review'); // findings escalate to a human
-    expect(t.aiReview?.verdict).toBe('findings');
-    expect(t.aiReview?.findings).toBe(2);
+    expect(t.status).toBe('queued');
+    expect(t.stage).toBe('implementation');
   });
 
   it('prepends the ai-review/v1 marker when the engine output lacks it', async () => {

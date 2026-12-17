@@ -132,7 +132,7 @@ describe('buildReviewPrompt', () => {
     expect(p).toMatch(/do not ask for more criteria/i);
     expect(p).toContain('=== SPEC (the deliverable under review) ===');
     expect(p).not.toContain('=== DIFF ===');
-    expect(p).toContain('advances the task to its next stage automatically');
+    expect(p).toContain('advances to its next stage automatically unless you report an `error`');
   });
 
   it('plan: reviews the plan body, interpolates the engine into the contract', () => {

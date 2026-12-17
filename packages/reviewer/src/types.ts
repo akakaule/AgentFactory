@@ -6,7 +6,7 @@ import type { ReviewEngine } from './config.js';
  * importing the concrete `Core`) lets tests pass a real in-memory core OR a fake, and
  * documents exactly which ops the supervisor touches. The reviewer is ADVISORY: it reads
  * tasks and posts one agent comment per review; it never approves, requests changes, or
- * changes status (a clean doc-stage verdict auto-advances via core's add_comment hook).
+ * changes status (a doc-stage verdict with no error finding auto-advances via core's add_comment hook).
  */
 /** T or a promise of T — a sync core and the networked HttpCore both satisfy the slice (#45);
  *  the supervisor awaits every call. */

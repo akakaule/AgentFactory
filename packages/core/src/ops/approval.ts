@@ -103,8 +103,8 @@ function openIssuesPhrase(brief: ReviewBrief): string {
  * routes to 'delivering' instead of 'done' — done then means the watcher verified the PR
  * merged, with actual check results retained (or a human force-completed). Runs INSIDE an
  * already-open transaction: `transaction()` cannot nest, and this body is shared by
- * `reviewApprove` (human) and `addComment`'s auto-approve hook (agent, clean doc-stage
- * reviews — that path never passes a delivery seed).
+ * `reviewApprove` (human) and `addComment`'s auto-approve hook (agent, doc-stage reviews
+ * with no must-fix issue — that path never passes a delivery seed).
  *
  * `note` rides the status_change body, prefixing the stage-advance trail
  * (e.g. 'auto-approved: clean AI review; stage description → implementation').
@@ -117,14 +117,14 @@ export function applyApproval(db: DB, row: TaskRow, actor: Actor, ts: string, no
   // Break-glass audit trail: approving while the *current* AI review has open findings
   // logs an override comment. Derived, no schema change; the override-rate KPI reads the
   // same condition from the activity log (findingsAtApproval). Pending/clean ⇒ no override.
-  // The auto path can never hit this — a clean verdict is its precondition (so actorUserId
-  // is the approving human here, never the agent).
+  // Only a human overrides: the doc-stage policy may advance past warnings and notes, and its
+  // status_change note says so (so actorUserId is the approving human here, never the agent).
   const review = aiReviewFor(db, row.id);
   const brief = buildReviewBrief(review, row.acceptance_criteria, row.stage);
   const reason = overrideReason?.trim() || null;
   if (actor === 'human' && needsReason(row, brief) && reason === null)
     throw new ValidationError('approving over must-fix issues or open decisions needs a reason');
-  if (review && brief && (review.verdict === 'findings' || review.verdict === 'disputed')) {
+  if (actor === 'human' && review && brief && (review.verdict === 'findings' || review.verdict === 'disputed')) {
     appendActivity(db, {
       taskId: row.id, type: 'comment', actor: 'human',
       body: `override: approved over ${openIssuesPhrase(brief)}${reason === null ? '' : `\n\nReason: ${reason}`}`,

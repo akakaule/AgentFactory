@@ -145,9 +145,9 @@ export function seedInReview(
 }
 
 /** An `ai-review/v1` comment body with N findings (N=0 → clean). */
-export function aiReviewBody(n: number, reviewer = 'codex'): string {
+export function aiReviewBody(n: number, reviewer = 'codex', severity: 'error' | 'warning' | 'info' = 'warning'): string {
   const findings = Array.from({ length: n }, (_, i) => ({
-    severity: 'warning',
+    severity,
     file: 'a.ts',
     line: i + 1,
     title: `finding ${i + 1}`,

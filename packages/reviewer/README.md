@@ -14,8 +14,8 @@ ado-bridge `Run-ReviewerLoop.ps1` for in-repo use.
 ## Advisory only — the board does the rest
 
 The reviewer **only posts a verdict**; it never approves, requests changes, or moves a task.
-The leverage is the board's existing `add_comment` hook: a **clean verdict on a doc stage**
-(description/plan) **auto-advances** the task to its next stage, while **findings** and the
+The leverage is the board's existing `add_comment` hook: a **verdict with no `error` finding on a doc stage**
+(description/plan) **auto-advances** the task to its next stage, while an **`error` finding** and the
 **implementation** stage stay `in_review` for the human gate (the curated-findings flow is
 unchanged). So review is a pure function — read the task, run the engine, post the marker.
 
@@ -138,8 +138,8 @@ server's `/v1/logs` receiver with `task.key` set — see [`docs/token-telemetry.
 - **Spawns** the engine with the per-stage review prompt on STDIN, cwd = `logs/` (neutral),
   one session per task labelled `<ws>#<key>-r<attempt>`.
 - **Reaps** each exit: reads the verdict (codex output file / claude stdout), ensures the
-  `ai-review/v1` marker, and posts it via `add_comment` (actor `agent`). A clean doc-stage
-  verdict auto-advances; everything else stays `in_review`.
+  `ai-review/v1` marker, and posts it via `add_comment` (actor `agent`). A doc-stage
+  verdict with no `error` finding auto-advances; everything else stays `in_review`.
 - **Fails visibly** (advisory): a timeout, crash, or empty verdict posts a `failure/v1` note,
   burns an attempt, and skip-lists after `maxAttempts`. Restart resets that budget in place.
 - **Cleans up the full process tree** on timeout/shutdown, including Windows CLI shims. A completed
