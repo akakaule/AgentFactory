@@ -743,6 +743,7 @@ export class Dispatcher {
         reservation = await this.deps.core.reserveRetry(task.key, { operation: `dispatcher:${task.stage}`, maxAttempts: this.config.maxAttempts });
       }
       if (reservation === null) {
+        await this.reportSpentBudget(task);
         this.skipList(task.key);
         continue;
       }
@@ -1457,5 +1458,26 @@ export class Dispatcher {
 
   private skipList(key: string): void {
     this.skipped.set(key, this.deps.now());
+  }
+
+  /**
+   * The board offers Restart only for a task whose latest failure note says it is out of
+   * attempts. An attempt can be spent without such a note: a human moves a running task back to
+   * the queue, or the dispatcher restarts before it sees the session end. When the budget is
+   * spent but the board does not show it, post the note once so a human can restart the task.
+   */
+  private async reportSpentBudget(task: Task): Promise<void> {
+    if (task.failure?.skipListed === true) return;
+    const budget = await this.deps.core.getRetryBudget?.(task.key, `dispatcher:${task.stage}`);
+    const maxAttempts = budget?.maxAttempts ?? this.config.maxAttempts;
+    const attempt = budget?.attemptsUsed ?? maxAttempts;
+    await this.deps.core.addComment(task.key, { actor: 'agent', body: buildFailureComment({
+      source: 'dispatcher', reason: 'max_attempts',
+      detail: `all ${maxAttempts} attempts are spent; left queued for a human to restart`,
+      attempt, maxAttempts,
+      body: 'The last attempt ended without a failure note (the task was moved back to the queue, ' +
+        'or the dispatcher restarted while it ran), so the board did not show the task as out of attempts.',
+    }) });
+    this.console.warn(`[dispatcher] ${task.key} has no attempts left; posted a skip-list note — left queued for a human`);
   }
 }
