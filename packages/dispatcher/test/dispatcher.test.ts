@@ -937,6 +937,41 @@ describe('crash path', () => {
     expect(calls.length).toBe(2);
   });
 
+  it('posts a skip-list note when the budget ran out without one, so the board can restart the task', async () => {
+    const core = makeCore();
+    const key = seedQueued(core, 'ws', 'Pulled back');
+    const first = makeFakeSpawn();
+    const d1 = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, first.spawn, { console: makeFakeConsole() }));
+
+    // attempt 1 crashes and leaves the usual note (attempt 1/2)
+    await d1.tick();
+    core.claimNextTask({ workspace: 'ws', claimedBy: workerLabel(first.calls[0]!.req.env) });
+    await first.calls[0]!.child.exit(1);
+    // attempt 2 is claimed, then a human moves the task back to the queue and the dispatcher
+    // restarts before it sees that session end: the attempt is spent, but no note says so
+    await d1.tick();
+    core.claimNextTask({ workspace: 'ws', claimedBy: workerLabel(first.calls[1]!.req.env) });
+    core.updateStatus(key, 'queued', 'human');
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2 });
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 1, skipListed: false });
+
+    const second = makeFakeSpawn();
+    const d2 = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, second.spawn, { console: makeFakeConsole() }));
+    await d2.tick();
+    expect(second.calls).toHaveLength(0);
+    expect(core.getTask(key).failure).toMatchObject({ source: 'dispatcher', reason: 'max_attempts', skipListed: true });
+
+    // one note, not one per tick
+    await d2.tick();
+    const notes = core.getTask(key).activity.filter((a) => a.body.includes('"reason":"max_attempts"'));
+    expect(notes).toHaveLength(1);
+
+    // the board's Restart now accepts it, and the dispatcher retries with a fresh budget
+    core.restartTask(key);
+    await d2.tick();
+    expect(second.calls).toHaveLength(1);
+  });
+
   it('retries a skip-listed task after an operator restart clears its failure', async () => {
     const core = makeCore();
     const key = seedQueued(core, 'ws', 'Stuck');
