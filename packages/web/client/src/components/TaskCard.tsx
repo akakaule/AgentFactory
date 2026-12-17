@@ -88,6 +88,11 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, draggi
         {/* branch exists by convention once a worker claims the task — but only at the
             implementation stage; doc-stage claims never touch the repo */}
         {task.claimedAt && task.stage === 'implementation' && <span className="af-chip">{I.branch({})}<span className="tx">{taskBranch(task.key, task.title)}</span></span>}
+        {task.workerHost && task.status !== 'done' && task.status !== 'cancelled' && (
+          <span className="af-chip" title={`Workers for this task run only on ${task.workerHost}${task.targetHost ? '' : ' (the workspace default)'}`}>
+            {I.bot({})}<span className="tx">{task.workerHost}</span>
+          </span>
+        )}
         {/* surfaces a supervisor failure (timeout/crash/denial/out-of-attempts) right on the card */}
         <FailureChip failure={task.failure} />
         <IntakeChip task={task} />

@@ -68,11 +68,12 @@ const executionReserveBody = z.object({
   maxAttempts: z.number().int().positive(),
   owner: z.string().nullable().optional(),
   startImmediately: z.boolean().optional(),
+  host: z.string().nullable().optional(), // the reserving supervisor's machine (worker host check)
 });
 
 type AgentOpsCore = Core & {
   reportProgress(key: string, input: { message: string; tokensIn?: number; tokensOut?: number; executionId?: string }): void;
-  reserveExecution(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean }): unknown;
+  reserveExecution(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null }): unknown;
   reconcileExecutions(graceMs: number): number;
   getCurrentExecution(key: string): unknown;
   touchExecution(id: string): boolean;
@@ -139,6 +140,7 @@ export function agentOpsRoutes(core: Core): Hono {
       maxAttempts: b.maxAttempts,
       ...(b.owner !== undefined ? { owner: b.owner } : {}),
       ...(b.startImmediately !== undefined ? { startImmediately: b.startImmediately } : {}),
+      ...(b.host !== undefined ? { host: b.host } : {}),
     }));
   });
 
@@ -147,7 +149,8 @@ export function agentOpsRoutes(core: Core): Hono {
 
   // agent-proposed follow-up work — backlog-only by core rule; actor pinned server-side
   r.post('/tasks', async (c) => {
-    const b = await body<Record<string, unknown>>(c);
+    // the worker host is a person's routing decision: an agent's follow-up task never carries one
+    const { targetHost: _ignored, ...b } = await body<Record<string, unknown>>(c);
     return c.json(core.createTask({ ...(b as object), actor: 'agent' } as Parameters<Core['createTask']>[0]), 201);
   });
 

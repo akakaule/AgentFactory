@@ -7,7 +7,7 @@ export type PrSwitch = 'on' | 'off' | '';
 export type LocalCiStatusSwitch = 'on' | 'off';
 
 /** The editable form of the repository profile: required checks as comma-separated text, '' = unset. */
-export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch; publishVerificationStatus: LocalCiStatusSwitch }
+export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch; publishVerificationStatus: LocalCiStatusSwitch; targetHost: string }
 
 const toPrSwitch = (v: boolean | null | undefined): PrSwitch => (v == null ? '' : v ? 'on' : 'off');
 const toLocalCiStatus = (v: boolean | null | undefined): LocalCiStatusSwitch => (v === true ? 'on' : 'off');
@@ -19,6 +19,7 @@ export function toProfileDraft(w: Workspace): ProfileDraft {
     ciMode: w.ciMode ?? '',
     createPullRequests: toPrSwitch(w.createPullRequests),
     publishVerificationStatus: toLocalCiStatus(w.publishVerificationStatus),
+    targetHost: w.targetHost ?? '',
   };
 }
 
@@ -32,10 +33,11 @@ export function normalizeProfileDraft(d: ProfileDraft): ProfileDraft {
     ciMode: d.ciMode,
     createPullRequests: d.createPullRequests,
     publishVerificationStatus: d.publishVerificationStatus,
+    targetHost: d.targetHost,
   };
 }
 
-export interface ProfilePatch { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null }
+export interface ProfilePatch { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null; targetHost?: string | null }
 
 /** The PATCH fields for the profile values the user changed (only those); '' / [] clears to null. */
 export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePatch {
@@ -46,6 +48,7 @@ export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePat
   if (d.ciMode !== initial.ciMode) out.ciMode = d.ciMode || null;
   if (d.createPullRequests !== initial.createPullRequests) out.createPullRequests = d.createPullRequests === '' ? null : d.createPullRequests === 'on';
   if (d.publishVerificationStatus !== initial.publishVerificationStatus) out.publishVerificationStatus = d.publishVerificationStatus === 'on';
+  if (d.targetHost !== initial.targetHost) out.targetHost = d.targetHost || null;
   return out;
 }
 
@@ -53,6 +56,7 @@ export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePat
 export const PROFILE_FIELD_LABEL: Record<keyof ProfilePatch, string> = {
   baseBranch: 'Base branch', requiredChecks: 'Required checks', ciMode: 'CI mode',
   createPullRequests: 'Watcher opens PRs', publishVerificationStatus: 'Publish local CI status',
+  targetHost: 'Default worker host',
 };
 
 const PROFILE_SOURCE: Record<EffectiveWorkspaceProfile[keyof EffectiveWorkspaceProfile]['source'], SourceKind | null> = {
@@ -148,6 +152,30 @@ const PR_OPTIONS: ReadonlyArray<{ value: PrSwitch; label: string }> = [
 ];
 
 /** Whether the watcher opens this workspace's delivery PRs. */
+/** The default worker host: only a dispatcher on that machine runs this workspace's workers. */
+export function WorkerHostField(props: FieldProps & { hosts: string[] }) {
+  const { workspace, draft, hosts } = props;
+  const set = setter(props);
+  const choices = [...new Set([...hosts, ...(draft.targetHost ? [draft.targetHost] : []), ...(workspace.targetHost ? [workspace.targetHost] : [])])];
+  return (
+    <div className="af-wsf">
+      <div className="af-wsf-head">
+        <label className="af-wsf-label" htmlFor={`ws-${workspace.id}-host`}>Default worker host</label>
+        <SourceBadge kind={workspace.targetHost ? 'set' : 'default'} testId="source-targetHost" />
+      </div>
+      <select id={`ws-${workspace.id}-host`} aria-label="Default worker host" value={draft.targetHost} onChange={(e) => set('targetHost', e.target.value)}>
+        <option value="">Any host</option>
+        {choices.map((h) => <option key={h} value={h}>{h}</option>)}
+      </select>
+      <div className="af-wsf-hint">
+        {draft.targetHost
+          ? `Only a dispatcher on ${draft.targetHost} runs this workspace's workers; a task can pick another host. Reviews run anywhere.`
+          : 'Any dispatcher that serves this workspace may run its workers.'}
+      </div>
+    </div>
+  );
+}
+
 export function PrCreationField(props: FieldProps) {
   const { workspace, draft } = props;
   const set = setter(props);

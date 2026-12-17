@@ -1,7 +1,7 @@
 import type { Task } from './types.js';
 
 /** What a task needs from the human. Ordered by how directly the human unblocks work. */
-export type NeedKind = 'question' | 'review' | 'attempts' | 'setup' | 'delivery' | 'spec';
+export type NeedKind = 'question' | 'review' | 'attempts' | 'setup' | 'host' | 'delivery' | 'spec';
 
 export interface Need {
   task: Task;
@@ -10,7 +10,7 @@ export interface Need {
   since: string;
 }
 
-const RANK: Record<NeedKind, number> = { question: 0, review: 1, attempts: 2, setup: 3, delivery: 4, spec: 5 };
+const RANK: Record<NeedKind, number> = { question: 0, review: 1, attempts: 2, setup: 3, host: 4, delivery: 5, spec: 6 };
 /** A review with no AI verdict after this long is waiting on a reviewer that is not coming (the notifier's default). */
 export const REVIEW_WAIT_MS = 30 * 60000;
 /** A delivery that has not changed state for this long is stuck (the notifier's default). */
@@ -28,6 +28,8 @@ function needOf(t: Task, now: number): Need | null {
   if (t.status === 'blocked') return { task: t, kind: 'question', since: t.block?.at ?? t.updatedAt };
   if (t.failure && needsSetup(t)) return { task: t, kind: 'setup', since: t.failure.at };
   if (t.failure?.skipListed) return { task: t, kind: 'attempts', since: t.failure.at };
+  // bound to a worker host where no healthy dispatcher serves its workspace: it waits for a person
+  if (t.status === 'queued' && t.hostHold && !t.hostHold.ready) return { task: t, kind: 'host', since: t.updatedAt };
   if (t.status === 'delivering') {
     const d = t.delivery;
     if (d?.repairExhausted) return { task: t, kind: 'attempts', since: d.stateChangedAt };

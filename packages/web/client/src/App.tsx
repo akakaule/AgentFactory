@@ -18,6 +18,7 @@ import { needsYou } from './needsYou.js';
 import { DetailPanel } from './components/DetailPanel.js';
 import { Modal } from './components/Modal.js';
 import { TaskForm } from './components/TaskForm.js';
+import { useWorkerHosts } from './useSupervisors.js';
 import { WorkspacesView } from './views/WorkspacesView.js';
 import type { WorkspaceSection } from './components/WorkspaceSettings.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
@@ -99,6 +100,7 @@ export function App() {
   const [rangeDays, setRangeDays] = useState<number | null>(7);
   const [selectedKey, setSelectedKey] = useState<string | null>(() => new URLSearchParams(window.location.search).get('task'));
   const [creating, setCreating] = useState(false);
+  const workerHosts = useWorkerHosts(creating);
   const [managingPrompts, setManagingPrompts] = useState(false); // global agent system-prompt editor
   const [managingIntake, setManagingIntake] = useState(false);
   const [wsFilter, setWsFilter] = useState('all');
@@ -375,6 +377,7 @@ export function App() {
         <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
           <TaskForm
             mode="create"
+            hosts={workerHosts}
             workspaces={workspaces.map((w) => w.name)}
             initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
             onSubmit={async (b, images) => {

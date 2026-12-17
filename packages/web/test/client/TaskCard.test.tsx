@@ -36,6 +36,17 @@ const task: Task = {
   updatedAt: '2026-01-01T00:00:00Z',
 };
 
+describe('TaskCard worker host', () => {
+  it('names the host its workers run on, and where that comes from', () => {
+    const { rerender } = render(<TaskCard task={{ ...task, status: 'queued', delivery: null, targetHost: 'CTX-WS1', workerHost: 'CTX-WS1' }} onOpen={vi.fn()} />);
+    expect(screen.getByTitle('Workers for this task run only on CTX-WS1')).toHaveTextContent('CTX-WS1');
+    rerender(<TaskCard task={{ ...task, status: 'queued', delivery: null, targetHost: null, workerHost: 'agentvm01' }} onOpen={vi.fn()} />);
+    expect(screen.getByTitle('Workers for this task run only on agentvm01 (the workspace default)')).toBeInTheDocument();
+    rerender(<TaskCard task={{ ...task, status: 'queued', delivery: null }} onOpen={vi.fn()} />);
+    expect(screen.queryByTitle(/run only on/)).toBeNull();
+  });
+});
+
 describe('TaskCard keyboard handling', () => {
   it('opens on Enter and Space on the card itself and prevents default scroll on Space', () => {
     const onOpen = vi.fn();

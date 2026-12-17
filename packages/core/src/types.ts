@@ -80,6 +80,8 @@ export interface Workspace {
   // Whether the watcher publishes proven local runner verifications as git-host commit statuses
   // (`agentfactory/local-ci`, migration #42); null / false = off (default).
   publishVerificationStatus: boolean | null;
+  // The host whose dispatcher runs this workspace's workers unless a task names its own (#43); null = any.
+  targetHost: string | null;
 }
 
 /** How the watcher treats CI on a delivery (stored here; honoured by the required-check parity work):
@@ -370,6 +372,9 @@ export interface DeliverySummary {
  *  question (decision/v1) it asked, if any. Derived from the latest move to blocked. */
 export interface BlockSummary { reason: string | null; decision: DecisionRequest | null; at: string; }
 
+/** A queued task bound to a worker host: `ready` when a healthy dispatcher on it serves the task's workspace. */
+export interface HostHold { host: string; ready: boolean; }
+
 export interface Task {
   id: number; key: string; title: string; spec: string; acceptanceCriteria: string;
   status: Status; stage: Stage; kind: TaskKind; resultSummary: string | null; stakeholderSummary?: string | null; seq: number;
@@ -391,6 +396,9 @@ export interface Task {
   submission?: { id: number; headSha: string | null } | null;
   costUsd?: number | null; // list rows: summed reported cost; null when nothing priced was reported
   credentialHold?: boolean; // list rows: queued implementation work held because the workspace's git credential is failing
+  targetHost?: string | null; // the task's own worker host (#43); null = follow the workspace default
+  workerHost?: string | null; // derived: the host its workers must run on (task, else workspace); null = any
+  hostHold?: HostHold | null; // derived for queued tasks with a workerHost: whether a dispatcher there can take it
   createdAt: string; updatedAt: string;
 }
 export const ACTIVITY_ROLES = ['worker', 'review', 'feedback', 'watcher', 'dispatcher', 'intake'] as const;
@@ -637,6 +645,7 @@ export interface CreateTaskInput {
   kind?: TaskKind | undefined; // default 'code'; 'pr-review' for an imported PR-review task
   links?: LinkInput[] | undefined; // links attached at creation (a PR-review task requires a head-branch link; the pr link is optional)
   workspace?: string | undefined;
+  targetHost?: string | null | undefined; // worker host override (#43); null/blank = follow the workspace
   actor?: Actor | undefined; // caller-set attribution for the seed activity; default 'human' (not part of createTaskSchema)
 }
 export interface CreateWorkspaceInput { name: string; repoPath: string; }
@@ -657,8 +666,10 @@ export interface UpdateWorkspaceInput {
   createPullRequests?: boolean | null | undefined;
   // watcher commit-status attestation for proven local verifications; null / false = off
   publishVerificationStatus?: boolean | null | undefined;
+  // worker host default (#43); null or blank clears it
+  targetHost?: string | null | undefined;
 }
-export interface UpdateTaskInput { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null; }
+export interface UpdateTaskInput { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null; targetHost?: string | null; }
 export interface LinkInput { kind: LinkKind; label: string; url: string; }
 export interface SubmitResultInput {
   summary: string;

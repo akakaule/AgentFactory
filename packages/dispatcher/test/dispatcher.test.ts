@@ -122,6 +122,27 @@ describe('spawn gating', () => {
     expect(env.AGENTFACTORY_HOST).toBe('agentvm01');
   });
 
+  it('leaves a task bound to another host alone and runs it on its own host', async () => {
+    const core = makeCore();
+    const key = seedQueued(core, 'ws', 'Workstation only');
+    core.updateTask(key, { targetHost: 'CTX-WS1' });
+
+    const elsewhere = makeFakeSpawn();
+    const log = makeFakeConsole();
+    const vm = new Dispatcher(makeConfig({ name: 'dispatcher-vm' }), { ...makeDeps(core, elsewhere.spawn, { console: log }), host: 'agentvm01' });
+    await vm.tick();
+    await vm.tick();
+    expect(elsewhere.calls).toHaveLength(0);
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toBeNull(); // no attempt spent
+    expect(log.logs.filter((l) => l.includes(`${key}: runs on host CTX-WS1`))).toHaveLength(1);
+
+    const here = makeFakeSpawn();
+    const ws1 = new Dispatcher(makeConfig({ name: 'dispatcher-ws1' }), { ...makeDeps(core, here.spawn, { console: makeFakeConsole() }), host: 'ctx-ws1' });
+    await ws1.tick();
+    expect(here.calls).toHaveLength(1);
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1 });
+  });
+
   it('board mode without an override warns once and falls back to the board path', async () => {
     const core = makeCore('ws', '/board-machine/ws');
     seedQueued(core, 'ws', 'One');

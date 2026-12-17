@@ -39,7 +39,7 @@ export interface DispatcherCore {
   // dedicated op so the supervisor never asserts actor:'human' itself (#45 actor-from-token rule)
   releaseClaim(key: string, now?: () => string, executionId?: string): Awaitable<TaskDetail>;
   completeDelivery(key: string, note: string): Awaitable<TaskDetail>;
-  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean }): Awaitable<ExecutionLike | null>;
+  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null }): Awaitable<ExecutionLike | null>;
   reconcileExecutions?(graceMs: number): Awaitable<number>;
   touchExecution?(id: string): Awaitable<boolean>;
   /** The claim's current execution — how a restarted supervisor fences the release of an orphan it never spawned. */

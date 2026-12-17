@@ -116,7 +116,7 @@ export const api = {
   fetchAttachmentBlob: (id: number) => rawFetch(attachmentUrl(id)).then((r) => r.blob()),
   deleteAttachment: (id: number) => req<void>(`/api/attachments/${id}`, { method: 'DELETE' }),
   postMetrics: (key: string, b: MetricsReport) => req<TaskDetail>(`/api/tasks/${key}/metrics`, body(b)),
-  createTask: (b: { title: string; spec: string; acceptanceCriteria?: string; stage?: Stage; workspace?: string }) => req<Task>('/api/tasks', body(b)),
+  createTask: (b: { title: string; spec: string; acceptanceCriteria?: string; stage?: Stage; workspace?: string; targetHost?: string | null }) => req<Task>('/api/tasks', body(b)),
   listWorkspaces: () => req<Workspace[]>('/api/workspaces'),
   createWorkspace: (b: { name: string; repoPath: string }) => req<Workspace>('/api/workspaces', body(b)),
   addPrFeedback: (key: string, b: { feedback: string; author?: string; url?: string }) => req<TaskDetail>(`/api/tasks/${key}/pr-feedback`, body(b)),
@@ -137,6 +137,7 @@ export const api = {
   updateWorkspace: (name: string, b: {
     repoPath?: string; policy?: string | null; verifyCommand?: string | null; pat?: string | null; promptOverrides?: Record<string, string>; adoSync?: AdoSyncSettings | null;
     baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null;
+    targetHost?: string | null;
   }) =>
     req<Workspace>(`/api/workspaces/${name}`, { method: 'PATCH', body: JSON.stringify(b) }),
   // read-only setup diagnosis (human-only); never carries the PAT, only whether one is set
@@ -144,7 +145,7 @@ export const api = {
   getCredentialHealth: () => req<CredentialHealthView[]>('/api/credential-health'),
   checkCredential: (name: string) =>
     req<{ credential: CredentialHealthView | null }>(`/api/workspaces/${encodeURIComponent(name)}/credential-check`, { method: 'POST' }),
-  updateTask: (key: string, b: { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null }) => req<Task>(`/api/tasks/${key}`, { method: 'PATCH', body: JSON.stringify(b) }),
+  updateTask: (key: string, b: { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null; targetHost?: string | null }) => req<Task>(`/api/tasks/${key}`, { method: 'PATCH', body: JSON.stringify(b) }),
   addTaskDependency: (dependentKey: string, dependencyKey: string) =>
     req<TaskDetail>(`/api/tasks/${encodeURIComponent(dependentKey)}/dependencies/${encodeURIComponent(dependencyKey)}`, { method: 'PUT' }),
   removeTaskDependency: (dependentKey: string, dependencyKey: string) =>
