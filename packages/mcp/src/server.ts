@@ -4,6 +4,7 @@ import { registerListTasks } from './tools/listTasks.js';
 import { registerGetNextTask } from './tools/getNextTask.js';
 import { registerGetTask } from './tools/getTask.js';
 import { registerCreateTask } from './tools/createTask.js';
+import { registerUpdateTask } from './tools/updateTask.js';
 import { registerAddComment } from './tools/addComment.js';
 import { registerSubmitResult } from './tools/submitResult.js';
 import { registerUpdateStatus } from './tools/updateStatus.js';
@@ -49,6 +50,7 @@ export function buildServer(core: McpCore, opts: ServerOptions = {}): McpServer 
   registerGetNextTask(server, core, scoped);
   registerGetTask(server, core, scoped);
   registerCreateTask(server, core, scoped);
+  registerUpdateTask(server, core, scoped);
   registerAddComment(server, core, scoped);
   registerSubmitResult(server, core, scoped);
   registerUpdateStatus(server, core, scoped);

@@ -7,7 +7,7 @@ describe('tool registry', () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ['add_comment', 'cancel_task', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'restart_task', 'submit_result', 'update_status'].sort(),
+      ['add_comment', 'cancel_task', 'create_task', 'get_next_task', 'get_task', 'list_tasks', 'report_progress', 'restart_task', 'submit_result', 'update_status', 'update_task'].sort(),
     );
   });
 
@@ -83,5 +83,14 @@ describe('tool registry', () => {
     const submit = tools.find((t) => t.name === 'submit_result');
     expect(submit?.description).toMatch(/metrics/);
     expect(submit?.description).toMatch(/best-effort/);
+  });
+
+  it('update_task advertises that it works only on backlog tasks and only on the brief', async () => {
+    const { client } = await makeClient();
+    const { tools } = await client.listTools();
+    const ut = tools.find((t) => t.name === 'update_task');
+    expect(ut).toBeTruthy();
+    expect(ut?.description).toMatch(/backlog/i);
+    expect(ut?.description).toMatch(/brief/i);
   });
 });

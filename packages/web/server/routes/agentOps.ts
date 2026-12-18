@@ -154,6 +154,13 @@ export function agentOpsRoutes(core: Core): Hono {
     return c.json(core.createTask({ ...(b as object), actor: 'agent' } as Parameters<Core['createTask']>[0]), 201);
   });
 
+  // agent backlog edit — backlog-only and brief-only by core rule; token label logged in activity
+  r.patch('/tasks/:key', async (c) => {
+    const p = principalOf(c);
+    const label = p.kind === 'service' ? p.label : undefined;
+    return c.json(core.updateTaskAsAgent(c.req.param('key'), await body<Parameters<Core['updateTaskAsAgent']>[1]>(c), label));
+  });
+
   // tracker import (the watcher's ADO work-item sync): created and queued as the human-configured
   // import, not as an agent — so supervisor tokens only. Core validates and dedups the body.
   r.post('/import-task', requireSupervisor, async (c) =>

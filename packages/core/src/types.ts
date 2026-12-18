@@ -670,6 +670,7 @@ export interface UpdateWorkspaceInput {
   targetHost?: string | null | undefined;
 }
 export interface UpdateTaskInput { title?: string; spec?: string; acceptanceCriteria?: string; workspace?: string; stakeholderSummary?: string | null; targetHost?: string | null; }
+export interface AgentUpdateTaskInput { title?: string; spec?: string; acceptanceCriteria?: string; }
 export interface LinkInput { kind: LinkKind; label: string; url: string; }
 export interface SubmitResultInput {
   summary: string;

@@ -8,7 +8,7 @@ export { NotFoundError, InvalidTransitionError, ValidationError } from './errors
 export { getVersion } from './version.js';
 export { createTask } from './ops/createTask.js';
 export { importTask, type ImportTaskInput } from './ops/importTask.js';
-export { updateTask } from './ops/updateTask.js';
+export { updateTask, updateTaskAsAgent } from './ops/updateTask.js';
 export { deleteTask } from './ops/deleteTask.js';
 export { archiveTask, unarchiveTask, archiveDoneTasks } from './ops/archiveTask.js';
 export { expectedRevisionOf } from './ops/approval.js';
@@ -114,7 +114,7 @@ import { runMigrations } from './migrate.js';
 import { getVersion } from './version.js';
 import { createTask } from './ops/createTask.js';
 import { importTask, type ImportTaskInput } from './ops/importTask.js';
-import { updateTask } from './ops/updateTask.js';
+import { updateTask, updateTaskAsAgent } from './ops/updateTask.js';
 import { deleteTask } from './ops/deleteTask.js';
 import { archiveTask, unarchiveTask, archiveDoneTasks } from './ops/archiveTask.js';
 import { listTasks } from './ops/listTasks.js';
@@ -179,7 +179,7 @@ import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSour
 import { nowIso } from './time.js';
 import type { ExpectedRevision, SubmissionSummary } from './types.js';
 import type { GitAuth, GitAuthScope } from './gitAuth.js';
-import type { Status, Actor, CreateTaskInput, UpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
+import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
 
 export interface CoreOptions {
   /** Injectable origin-URL resolver for the approve→delivering routing (tests pass a fake;
@@ -220,6 +220,8 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     /** Supervisor-side import from an external tracker (ADO work items): idempotent create + queue. */
     importTask: (input: ImportTaskInput) => importTask(db, input),
     updateTask: (key: string, fields: UpdateTaskInput) => updateTask(db, key, fields),
+    // Separate agent-only binding: backlog-only, brief-only, and logs the agent's name in activity.
+    updateTaskAsAgent: (key: string, fields: AgentUpdateTaskInput, agentName?: string | null) => updateTaskAsAgent(db, key, fields, agentName),
     deleteTask: (key: string) => deleteTask(db, key),
     archiveTask: (key: string) => archiveTask(db, key),
     unarchiveTask: (key: string) => unarchiveTask(db, key),

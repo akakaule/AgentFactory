@@ -163,4 +163,41 @@ describe('MCP over createHttpCore (remote-worker wiring)', () => {
     expect((res as { isError?: boolean }).isError).toBe(true);
     expect(textOf(res).toLowerCase()).toContain('not found');
   });
+
+  it('update_task edits a backlog task over HTTP, logs the service token label, and enforces backlog + brief rules', async () => {
+    const { client, core } = await makeHttpBackedClient({ workerLabel: 'ignored-on-http' });
+    const t = core.createTask({ title: 'Keep', spec: 'Old Spec', acceptanceCriteria: 'Old AC' });
+
+    const res = await client.callTool({
+      name: 'update_task',
+      arguments: { key: t.key, title: 'Keep', spec: 'New Spec', acceptanceCriteria: 'New AC' },
+    });
+    expect((res as { isError?: boolean }).isError).toBeFalsy();
+    expect(JSON.parse(textOf(res))).toMatchObject({ key: t.key, title: 'Keep', spec: 'New Spec', acceptanceCriteria: 'New AC' });
+
+    // On the HTTP backend, the activity entry carries the service token label ('remote-worker')
+    const comments = core.getTask(t.key).activity.filter((a) => a.type === 'comment');
+    expect(comments).toEqual([
+      expect.objectContaining({ type: 'comment', actor: 'agent', body: 'remote-worker edited spec, acceptance criteria' }),
+    ]);
+
+    // Refused once queued
+    core.updateStatus(t.key, 'queued', 'human');
+    const refused = await client.callTool({ name: 'update_task', arguments: { key: t.key, title: 'Nope' } });
+    expect((refused as { isError?: boolean }).isError).toBe(true);
+    expect(core.getTask(t.key).title).toBe('Keep');
+
+    // Refuses non-brief fields
+    const b = core.createTask({ title: 'Backlog', spec: 'S', acceptanceCriteria: 'A' });
+    let caught: unknown;
+    let badRes: any;
+    try {
+      badRes = await client.callTool({ name: 'update_task', arguments: { key: b.key, title: 'New', workspace: 'default' } });
+    } catch (err) {
+      caught = err;
+    }
+    if (caught !== undefined) expect(caught).toBeTruthy();
+    else expect(badRes.isError).toBe(true);
+    expect(core.getTask(b.key).title).toBe('Backlog');
+  });
 });

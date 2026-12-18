@@ -90,6 +90,13 @@ export const updateWorkspaceSchema = z
 export const updateTaskSchema = z
   .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional(), workspace: workspaceSlug.optional(), stakeholderSummary: clearable.optional(), targetHost: hostInput.optional() })
   .refine((o) => Object.keys(o).length > 0, 'at least one field required');
+export const agentUpdateTaskSchema = z
+  .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional() })
+  .strict()
+  .refine(
+    (o) => o.title !== undefined || o.spec !== undefined || o.acceptanceCriteria !== undefined,
+    'at least one of title, spec, acceptanceCriteria is required',
+  );
 /** A full git object id (SHA-1 or SHA-256), lowercase. */
 export const gitSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'expected a full lowercase git commit SHA');
 export const submitResultSchema = z.object({

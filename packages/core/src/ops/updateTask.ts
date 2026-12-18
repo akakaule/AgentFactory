@@ -1,8 +1,9 @@
 import type { DB } from '../db.js';
-import type { Task, UpdateTaskInput } from '../types.js';
+import type { AgentUpdateTaskInput, Task, UpdateTaskInput } from '../types.js';
 import { transaction } from '../transaction.js';
-import { updateTaskSchema, parse } from '../validate.js';
+import { updateTaskSchema, agentUpdateTaskSchema, parse } from '../validate.js';
 import { findRowByKey, findByKey, applyEdit } from '../repo/tasks.js';
+import { appendActivity } from '../repo/activity.js';
 import { requireWorkspaceByName } from '../repo/workspaces.js';
 import { NotFoundError, InvalidTransitionError } from '../errors.js';
 import { isBriefEditable } from '../transitions.js';
@@ -31,6 +32,40 @@ export function updateTask(db: DB, key: string, input: UpdateTaskInput, now: () 
       throw new InvalidTransitionError(`only backlog tasks can move workspace (got ${row.status})`);
     const ts = now();
     applyEdit(db, row.id, fields, ts, workspaceId);
+    return findByKey(db, key)!;
+  });
+}
+
+export function updateTaskAsAgent(
+  db: DB,
+  key: string,
+  input: AgentUpdateTaskInput,
+  agentName?: string | null,
+  now: () => string = nowIso,
+): Task {
+  const fields = parse(agentUpdateTaskSchema, input) as AgentUpdateTaskInput;
+  return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    if (row.status !== 'backlog')
+      throw new InvalidTransitionError(`agents can only edit backlog tasks (got ${row.status})`);
+    const changed: string[] = [];
+    if (fields.title !== undefined && fields.title !== row.title) changed.push('title');
+    if (fields.spec !== undefined && fields.spec !== row.spec) changed.push('spec');
+    if (fields.acceptanceCriteria !== undefined && fields.acceptanceCriteria !== row.acceptance_criteria) {
+      changed.push('acceptance criteria');
+    }
+    if (changed.length === 0) return findByKey(db, key)!;
+    const ts = now();
+    applyEdit(db, row.id, fields, ts);
+    const name = agentName?.trim() || 'unnamed agent';
+    appendActivity(db, {
+      taskId: row.id,
+      type: 'comment',
+      actor: 'agent',
+      body: `${name} edited ${changed.join(', ')}`,
+      createdAt: ts,
+    });
     return findByKey(db, key)!;
   });
 }

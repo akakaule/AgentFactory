@@ -41,7 +41,7 @@ export function assertBoardCapabilities(id: BoardIdentity): void {
  *  only exists on the wire — hence the intersection rather than a wider Pick. */
 export type HttpCore = Pick<
   Asyncified<SyncCore>,
-  | 'claimNextTask' | 'submitResult' | 'createTask' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution'
+  | 'claimNextTask' | 'submitResult' | 'createTask' | 'updateTaskAsAgent' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution'
   | 'reportProgress' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'releaseClaim' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
   | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
@@ -86,7 +86,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     throw errorFrom(res.status, message);
   };
 
-  const req = async (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, headers: Record<string, string> = {}): Promise<unknown> => {
+  const req = async (method: 'GET' | 'POST' | 'PUT' | 'PATCH', path: string, body?: unknown, headers: Record<string, string> = {}): Promise<unknown> => {
     const init: RequestInit = {
       method,
       headers: {
@@ -131,6 +131,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
       return res as never;
     },
     createTask: async (input) => (await req('POST', '/api/agent/tasks', input)) as never,
+    updateTaskAsAgent: async (key, input) => (await req('PATCH', `/api/agent/tasks/${enc(key)}`, input)) as never,
     importTask: async (input) => (await req('POST', '/api/agent/import-task', input)) as never,
 
     // ── narration / lifecycle ────────────────────────────────────────────────
