@@ -130,7 +130,7 @@ Rules that follow from this shape:
 
 ## Dynamic view: one code task
 
-The default path of a code task with default settings. Steps 4 to 6 repeat when the spec review asks for changes, and steps 8 to 11 repeat when the implementation review does.
+The default path of a code task. Step 2 happens only in a workspace that has Task Intelligence switched on. It is off by default: nothing is scored then, and step 3 queues the task without a gate. With it on, step 3 goes through the queue gate, which refuses a task the assessment flagged. Steps 4 to 6 repeat when the spec review asks for changes, and steps 8 to 11 repeat when the implementation review does.
 
 ```mermaid
 sequenceDiagram
@@ -146,16 +146,18 @@ sequenceDiagram
 
   Note over Op,G: Intake
   Op->>B: Create task (backlog, spec stage)
-  I->>B: Record intake/v1 (readiness, complexity, risk)
-  Op->>B: Queue it through the intake gate → queued
+  opt Task Intelligence is on for the workspace
+    I->>B: Record intake/v1 (readiness, complexity, risk)
+  end
+  Op->>B: Queue it → queued
   Note over Op,G: Spec
   D->>B: Claim next task → in_progress
-  D->>A: Spawn a session in the task worktree
+  D->>A: Spawn a session in the workspace repo (no branch, no worktree)
   A->>B: submit_result with spec + acceptance criteria → in_review
-  R->>B: Clean ai-review/v1 advances to implementation → queued
+  R->>B: ai-review/v1 with no error finding advances to implementation → queued
   Note over Op,G: Implementation
   D->>B: Claim again and spawn a worker → in_progress
-  A->>G: Push feature branch
+  A->>G: Work in the task worktree, push the feature branch
   A->>B: submit_result with the pushed head SHA → in_review
   R->>B: ai-review/v1 + change visualization
   Note over Op,G: Delivery
@@ -168,5 +170,5 @@ Paths not drawn:
 
 - **Approval binds a revision.** Step 12 names `{ submissionId, headSha }`. The web route refreshes the head with `git ls-remote` first, and core refuses a superseded submission or a moved head.
 - **Delivery can bounce back.** Failed CI or a PR closed unmerged sends the task back to `queued` with a `failure/v1` note; each delivery gets two repairs before it waits for a restart.
-- **Opt-in shortcuts.** Skip-spec moves a task rated simple straight to implementation after step 2. Auto-approve can replace step 12 for low-risk work whose AI review is clean and current.
+- **Opt-in shortcuts.** Both need Task Intelligence. Skip-spec moves a task rated simple straight to implementation after step 2. Auto-approve, switched on per workspace, can replace step 12 when the AI review is clean and current and the task's risk and complexity ratings are at or under the configured ceilings (both default to medium, the highest allowed).
 - **Agents can ask.** An agent that needs a human choice blocks with a decision; answering it on the Needs you view records binding feedback and re-queues the task.

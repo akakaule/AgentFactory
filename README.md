@@ -83,7 +83,9 @@ npm run mcp:dev
 
 ### Run the dispatcher (unattended workers)
 
-For a standing worker with no human in the loop, the dispatcher polls the DB for queued tasks and spawns **one fresh headless `claude -p` session per task** — the session claims via `get_next_task`, works to `submit_result`, and exits, so every attempt starts with the current MCP build and protocol. Crashed or timed-out sessions are released back to the queue with the log tail attached; token/cost metrics are parsed from the CLI's own JSON result.
+For a standing worker with no human in the loop, the dispatcher polls the DB for queued tasks and spawns **one fresh headless agent session per task** — the session claims via `get_next_task`, works to `submit_result`, and exits, so every attempt starts with the current MCP build and protocol. Crashed or timed-out sessions are released back to the queue with the log tail attached; token/cost metrics are parsed from the CLI's own JSON result.
+
+Three engines can do the work: **Claude** (`claude -p`, the default for every stage), **Codex** (`codex exec`) and **Antigravity** (`agy`, off until you enable it on the board under **Agents › Engines**). Choose the engine per stage with `stageEngines` in the config, or on the board under **Agents › Models**, which wins over the config. A stage whose engine is disabled on the board falls back to another enabled engine.
 
 ```bash
 npm run dispatcher -- path/to/dispatcher.config.json
@@ -93,7 +95,7 @@ See `packages/dispatcher/README.md` for the config reference (workspaces, concur
 
 ### Run the reviewer (unattended AI review)
 
-Beside the dispatcher, the **reviewer** turns the `in_review` column into automated first-pass review with no human in the loop. It polls for tasks that still need a review and spawns **one fresh headless engine session per task** — **codex** by default (an independent second opinion on the dispatcher's Claude work) or claude — feeding the diff (implementation) or deliverable (the spec, or a legacy plan) on STDIN and posting an `ai-review/v1` verdict back. It is advisory: a doc-stage verdict with no `error` finding auto-advances the task; an `error` finding and the implementation stage stay for the human gate.
+Beside the dispatcher, the **reviewer** turns the `in_review` column into automated first-pass review with no human in the loop. It polls for tasks that still need a review and spawns **one fresh headless engine session per task** — **codex** by default (an independent second opinion on the dispatcher's Claude work), **claude**, or **antigravity** (`agy`, once enabled on the board) — feeding the diff (implementation) or deliverable (the spec, or a legacy plan) on STDIN and posting an `ai-review/v1` verdict back. The reviewer only posts the verdict; the board decides what follows. A doc-stage verdict with no `error` finding auto-advances the task, and an `error` finding stays for the human gate. An implementation review waits for a human approval by default; a workspace can opt in to [auto-approval of clean reviews](#ai-first-pass-review-advisory).
 
 ```bash
 npm run reviewer -- path/to/reviewer.config.json
@@ -201,21 +203,44 @@ Every claim records who took it and when (workers identify via `AGENTFACTORY_WOR
 
 ### Reviewing changes (diff view)
 
-When a worker submits a result with a `branch` link (the convention: `feature/<key>-<kebab-title>`), the task's detail panel shows a **Changes** section — files changed and +/− counts — and a **View diff** button that opens the full per-file, line-level diff right on the board. The diff is computed live from the workspace repo (merge-base against the default branch), so commits that landed on main after the branch point never pollute the review. Approve or request changes without leaving the board.
+When a worker submits a result with a `branch` link (the convention: `feature/<key>-<kebab-title>`), the task's detail panel shows a **Changes** section — files changed and +/− counts — and a **View diff** button that opens the full per-file, line-level diff right on the board. The diff is computed live from the workspace repo (merge-base against the default branch), so commits that landed on main after the branch point never pollute the review. Each submission also records the head commit the worker pushed: if the branch moved after that, the view says so and offers **Show submitted revision**, the exact snapshot that was handed over. Approve or request changes without leaving the board. An approval names the submission and its head commit, and the board refuses it when the branch has moved since.
 
 ### AI first-pass review (advisory)
 
-A reviewer can examine each `in_review` task's diff (implementation) or deliverable (description/plan) and post its findings back as a comment using the **`ai-review/v1` marker convention** (marker line + summary + fenced JSON: `{ reviewer, verdict, findings }`). The board surfaces the verdict as a chip on the card (**clean** / **N findings** / **pending** after a resubmission), renders the findings as a checklist in the drawer, and **Request changes** composes the checked findings plus your own note into one attributed feedback body. Uncurated findings never reach the implementing agent — MCP payloads strip ai-review comments; only your curated feedback rides the re-claim. Approving past open findings stays one confirm away and is logged as an override.
+A reviewer can examine each `in_review` task's diff (implementation) or deliverable (description/plan) and post its findings back as a comment using the **`ai-review/v1` marker convention** (marker line + summary + fenced JSON: `{ reviewer, verdict, findings }`). The board surfaces the verdict as a chip on the card (**clean** / **N findings** / **pending** after a resubmission), renders the findings as a checklist in the drawer, and **Request changes** composes the checked findings plus your own note into one attributed feedback body. Uncurated findings never reach the implementing agent — MCP payloads strip ai-review comments; only your curated feedback rides the re-claim. Approving past open findings is logged as an override, and past must-fix findings or open decisions it needs a written reason.
 
-The board itself never runs the engine — a supervisor posts the verdict, and two are interchangeable: the in-repo **`reviewer`** supervisor (`npm run reviewer`, default engine **codex** — see [Run the reviewer](#run-the-reviewer-unattended-ai-review) above), or, outside this repo, `Run-ReviewerLoop.ps1` (`-Reviewer claude|codex`) in the **ado-bridge** repo (the third of its loops beside the `Run-AdoBridgeLoop.ps1` producer and the `Run-AgentFactoryLoop.ps1` worker). A verdict with no `error` finding on a **doc stage** auto-advances the task to its next stage (warnings and notes are recorded and do not stop it); an **`error` finding**, a disputed review and the **implementation** stage escalate to the human gate.
+The board itself never runs the engine — a supervisor posts the verdict, and two are interchangeable: the in-repo **`reviewer`** supervisor (`npm run reviewer`, default engine **codex** — see [Run the reviewer](#run-the-reviewer-unattended-ai-review) above), or, outside this repo, `Run-ReviewerLoop.ps1` (`-Reviewer claude|codex`) in the **ado-bridge** repo (the third of its loops beside the `Run-AdoBridgeLoop.ps1` producer and the `Run-AgentFactoryLoop.ps1` worker). A verdict with no `error` finding on a **doc stage** auto-advances the task to its next stage (warnings and notes are recorded and do not stop it); an **`error` finding** or a disputed review escalates to the human gate.
 
-### The PR loop (push, clean up, reopen)
+An **implementation** review waits for a human approval by default. Task Intelligence can approve it instead, as an opt-in per workspace: turn Task Intelligence on for the workspace (it is off by default), then pick the workspace under **Auto-approve clean implementation reviews** in the Task Intelligence settings. An implementation is auto-approved only when all of this holds:
 
-Workers start every task by creating a worktree on its feature branch (`feature/<key>-<kebab-title>`) **based on the latest default branch** — the server resolves the base (`origin/main`, fetched first) so work always begins from current main, not whatever the repo happened to have checked out. They finish by pushing that branch to `origin` and removing the worktree before `submit_result` — the branch is the durable record, and nothing piles up on disk. You review on the board, approve, and open the PR manually from the already-pushed branch (GitHub, Azure DevOps — anything on the remote). If the PR build fails, paste the failure as a comment on the task and hit **Reopen** (done → queued): the next claimant gets the full thread, continues on the same branch, and its push updates the same PR. Tip: enable *delete branch on merge* so merged feature branches clean themselves up.
+- the AI review is clean, not disputed, and bound to the current submission, which recorded a pushed head commit;
+- no must-fix finding or open decision remains, and every acceptance criterion is clear;
+- the task's current Task Intelligence assessment rates risk and complexity at or under the configured ceilings (both default to `medium`, which is also the highest you can set) and did not flag the task for attention;
+- the workspace `origin` is on GitHub or Azure DevOps, so the approval opens a PR and CI still gates the merge.
+
+Anything unknown, stale or unclear leaves the review for you. An auto-approval is recorded in the activity log as the agent's, with the ratings it relied on, and then goes through the same delivery loop as a human approval.
+
+### The PR loop (push, approve, deliver)
+
+An implementation worker starts by creating a worktree on the task's feature branch (`feature/<key>-<kebab-title>`) **based on the latest default branch** — the server resolves the base (`origin/main`, fetched first) so work always begins from current main, not whatever the repo happened to have checked out. It finishes by pushing that branch to `origin` and removing the worktree before `submit_result` — the branch is the durable record, and nothing piles up on disk. The worker never opens a pull request.
+
+You review on the board and approve. When the workspace `origin` is on GitHub or Azure DevOps, the **watcher** takes it from there:
+
+1. **The approval is bound to a commit.** It records the submission and its pushed head commit (`approvedHeadSha`) and moves the task to `delivering`.
+2. **The watcher opens the PR** when the approved branch has none (`createPullRequests`, default on; a workspace can override it with **Watcher opens PRs**).
+3. **The checks gate the delivery.** By default any red check on the PR counts. A workspace can instead list its **Required checks** so that only those count, or set **CI mode** to ignore CI.
+4. **On GitHub the watcher merges the PR** once the checks pass on exactly the approved commit (`mergePullRequests`, default on; `mergeMethod` picks merge, squash or rebase). The merge names that commit, so GitHub refuses it if the branch moved. A PR with no checks at all, a workspace that ignores CI, or a host refusal such as branch protection leaves the merge to you. An Azure DevOps PR is never merged by the watcher: complete it on the host.
+5. **A merged PR completes the task** (`done`), whoever merged it.
+
+When a check fails on the approved commit, the PR has merge conflicts, or the PR is closed without merging, the watcher sends the task back to the queue with a `failure/v1` note that carries the failing checks and, where the host exposes them, the build errors. The next worker gets the full thread and continues on the same branch, so its push updates the same PR; the fix is reviewed and approved again before delivery resumes. Each delivery gets **two** of these automatic repairs. Once they are spent the task stays in `delivering` with a `repair_exhausted` note and shows up under **Needs you**: hit **Restart task** to allow another repair, or fix and merge the PR by hand.
+
+The manual controls are still there. A delivering task offers **Open PR on GitHub** / **Open PR in Azure DevOps** while it has no PR, **Mark done** (no CI, or the watcher is down) and **Re-queue** (pull it back for rework). With any other `origin`, approving closes the task straight to `done` and the PR is yours to open; if its build then fails, paste the failure as a comment on the task and hit **Reopen** (done → queued) so the next worker continues on the same branch.
+
+The watcher reads its credential from the workspace PAT set on the board, or from `GITHUB_TOKEN` / `AZDO_PAT`. It needs write scope: on GitHub *Pull requests: Read and write* to open the PR plus *Contents: Read and write* to merge it, on Azure DevOps *Code (Read & write)*. Tip: enable *delete branch on merge* so merged feature branches clean themselves up.
 
 ### Images in specs
 
-Paste screenshots straight into the task form (Ctrl+V) while writing or editing a backlog task — they're downscaled client-side (max 1568px long edge, the model's effective resolution), stored in the shared SQLite, and shown as thumbnails on the task. When an agent claims the task, the images arrive in the MCP payload as **image content blocks**, so the agent sees the actual pixels alongside the spec. Attachments are frozen once a task is queued (the brief doesn't change mid-flight) and are deleted with the task.
+Paste screenshots straight into the task form (Ctrl+V) while writing a task, or while editing one that is still in backlog or queued — they're downscaled client-side (max 1568px long edge, the model's effective resolution), stored in the shared SQLite, and shown as thumbnails on the task. When an agent claims the task, the images arrive in the MCP payload as **image content blocks**, so the agent sees the actual pixels alongside the spec. Attachments are frozen once an agent claims the task (the brief doesn't change mid-flight) — until then, in backlog or queued, you can still add and remove them — and are deleted with the task.
 
 ### Analytics
 
@@ -227,7 +252,7 @@ Token usage is captured per task even for **interactive/streamed** sessions and 
 
 ### Live telemetry feed
 
-Beyond the durable per-task rollup, the OTLP receiver pushes **every** event into a small in-memory ring that the **Telemetry** view (header toggle) renders live — a table of recent events (**time · task · workspace · worker · agent · model · tokens in/out · cost**) with rolling totals by agent and model. It's the real-time companion to Analytics: watch usage flow as Claude/Codex export it, see which worker/model is spending, and catch **unattributed** events (telemetry arriving without a task key — shown here even though they're excluded from the per-task rollup). The feed is ephemeral (last ~500 events, gone on restart); the durable Metrics/Analytics numbers are untouched.
+Beyond the durable per-task rollup, the OTLP receiver pushes every **task-attributed** token event into a small in-memory ring that the **Telemetry** view (header toggle) renders live — a table of recent events (**time · task · workspace · worker · agent · model · tokens in/cached/out · cost**) with rolling totals by agent and model. It's the real-time companion to Analytics: watch usage flow as Claude/Codex export it and see which worker/model is spending. An event that arrives without a task key is dropped: it reaches neither this feed nor the per-task rollup. The feed keeps the last ~500 events in memory; after a restart it is refilled from the newest stored telemetry rows, which no longer carry the worker or the cached-token split. The durable Metrics/Analytics numbers are untouched.
 
 ### Archiving & deleting tasks
 
