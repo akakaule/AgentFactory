@@ -1,7 +1,7 @@
 # Permanent checks from faults, and replay of past tasks
 
 **Date:** 2026-12-18
-**Status:** Draft for review. Design only; nothing here is built. The owner confirmed on 2026-12-18 that replay is advice and not a gate, and that review replay comes first; section 17 marks both. Everything else is proposed.
+**Status:** Draft for review. Design only; nothing here is built. The owner confirmed on 2026-12-18 that replay is advice and not a gate; section 17 marks it. Everything else is proposed.
 **Companion:** the design *Feedback after deployment* (same date) defines the fault record this one builds on: a signal, its candidate changes, and the fault task opened for it.
 
 ## 1. Why
@@ -319,7 +319,7 @@ Part B does not wait for the companion design. Review cases from send-backs and 
 
 ## 17. Decisions
 
-Decisions 7 and 10 were confirmed by the owner on 2026-12-18. The others are proposed and open to review.
+Decision 10 was confirmed by the owner on 2026-12-18, for its last clause. The others are proposed and open to review.
 
 | # | Decision | Why | State |
 |---|---|---|---|
@@ -329,10 +329,10 @@ Decisions 7 and 10 were confirmed by the owner on 2026-12-18. The others are pro
 | 4 | Standing checks are structured, cited by id, accepted by a person and capped | Free text in the policy cannot be cited, traced or retired, and grows without limit. | Proposed |
 | 5 | A replay case is a frozen copy in the board's database, admitted by a person | Tasks change and disappear. Task text from real workspaces must not go into git. A person has to confirm a case is hermetic. | Proposed |
 | 6 | A case starts from the parent of the merge commit | That commit stays reachable. A branch head does not survive a squash merge. | Proposed |
-| 7 | Review replay is built first, implementation replay second, spec replay not yet | Review replay is cheap, needs no sandbox and answers the question that matters most while more approvals happen by rule. | **Confirmed 2026-12-18** for the order: review replay before implementation replay. Spec replay is still open (section 18, question 7). |
+| 7 | Review replay is built first, implementation replay second, spec replay not yet | Review replay is cheap, needs no sandbox and answers the question that matters most while more approvals happen by rule. | Proposed |
 | 8 | Replay runs on a second board with scratch origins and no credentials, using the real dispatcher, MCP server and reviewer | It must not be able to touch real branches or pull requests, and it must test what production runs. | Proposed |
 | 9 | Scoring is checks a script can run, then a fixed baseline reviewer. No judge model. | A score that changes with the judge cannot tell whether the instructions changed the result. | Proposed |
-| 10 | A candidate is compared with a cached baseline, differences are run twice, and the result is advice | One run per case is noisy. A hard gate on a noisy number would block good changes and teach people to ignore it. | **Confirmed 2026-12-18**: replay is advice and not a gate. |
+| 10 | A candidate is compared with a cached baseline, differences are run twice, and the result is advice | One run per case is noisy. A hard gate on a noisy number would block good changes and teach people to ignore it. | **Confirmed 2026-12-18** for the last clause: the result is advice and not a gate. The cached baseline and the second run of differing cases are proposed. |
 | 11 | Every real execution records what ran | Without it neither replay nor production can say which instructions produced a result. | Proposed |
 
 ## 18. Open questions for the owner

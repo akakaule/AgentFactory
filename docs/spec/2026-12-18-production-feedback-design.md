@@ -1,7 +1,7 @@
 # Feedback after deployment: from a production fault back to the task
 
 **Date:** 2026-12-18
-**Status:** Draft for review. Design only; nothing here is built. The owner confirmed three decisions on 2026-12-18; section 14 marks them. Everything else is proposed.
+**Status:** Draft for review. Design only; nothing here is built. The owner confirmed three decisions on 2026-12-18. Two are in this document (section 14, rows 5 and 7); the third, that replay is advice, is in the companion. Everything else is proposed.
 **Companion:** the design *Permanent checks from faults, and replay* (same date) builds on the fault record defined here.
 
 ## 1. Why
@@ -116,7 +116,7 @@ Recording is supervisor-only because a false deployment would corrupt the produc
 | **The watcher reads the git host** | Uses credentials and a poll loop that already exist. No pipeline change. Works for a board nobody can reach from outside. | Only sees what the host records as a deployment. |
 | A person enters it | Works for a hand deployment | Easy to forget |
 
-**Decision: one record shape, and the watcher is the first reader.** A pipeline that can reach the board (a self-hosted agent on the same network) may post the same record. A person may enter one. All three end in `recordDeployment`.
+**Proposed: one record shape, and the watcher is the first reader.** A pipeline that can reach the board (a self-hosted agent on the same network) may post the same record. A person may enter one. All three end in `recordDeployment`.
 
 What the watcher reads:
 
@@ -224,7 +224,7 @@ Known limit: a fault introduced weeks ago and triggered only now matches the wro
 
 ### 7.1 A new linked task, not a reopen
 
-**Decision, confirmed 2026-12-18: a fault always becomes a new task that links the candidates. The board never reopens a done task for it.**
+**Decision, confirmed 2026-12-18: a fault becomes a new linked task, never a reopen.** The new task links the candidates. Which signals get a task at all is not part of this decision (section 8).
 
 1. **A reopen destroys the record of the change that failed.** `done → queued` deletes the task's delivery row, and the next approval starts a new one.
 2. **The branch is spent.** A reopened task is claimed again under its original branch name, and that branch was already merged. If it still exists, the new work sits on commits the default branch already has in another form after a squash merge. If it was deleted, the name is reused for unrelated commits. The post-merge follow-up already avoids this the same way: a new task that depends on the original and carries the PR as a plain link.
@@ -261,7 +261,7 @@ Approving the implementation of a fault task asks one more thing of the person: 
 
 The published approach (the Maintain stage of <https://claude.com/resources/articles/the-ai-native-sdlc-playbook>) ties three bands to how far a metric has drifted: log only, diagnose read-only, act. It assumes something that watches a metric stream.
 
-**Decision, confirmed 2026-12-18: no statistical bands on the board. One setting per workspace with two levels, and fixed steps mapped to edges the state machine already has.**
+**Proposed: no statistical bands on the board. One setting per workspace with two levels, and fixed steps mapped to edges the state machine already has.**
 
 - The board has no metric stream and should not grow one. How unusual a signal is gets decided where the data is, by the producer, and arrives as `severity`.
 - AgentFactory enforces rules as edges with an actor, checked in core. A level per workspace and a fixed qualifying rule fit in one op. A band configuration would be a second rule system beside the state machine.
@@ -303,7 +303,7 @@ Confirmed 2026-12-18: a person stays in the loop at these four points, and a fau
 
 ## 9. A production gate
 
-**Decision: a derived mark on the task, not a status.**
+**Proposed: a derived mark on the task, not a status.**
 
 - `done` is where things already hang: the watcher's ownership ends, dependents become claimable, work items are written back, tasks are archived, cycle time stops. A status after `done` would have to be threaded through all of them.
 - Most workspaces will have no deployment facts for a long time. Their tasks would never reach the new status, or would need a bypass that makes it meaningless.
@@ -338,7 +338,7 @@ A **producer**:
 **The first producer is the watcher itself**, for the two things it can already see, both with an exact commit and no new credentials:
 
 - a deployment whose status is `failed` (kind `deployment`; the watcher names the changes it tried to carry);
-- red post-merge checks on a merge commit (kind `check`; the watcher names that one change). Today these create a follow-up task directly. They become a signal whose fault task is that follow-up, so there is one path instead of two. Such a signal keeps filing its task whatever the workspace level is, as it does today.
+- red post-merge checks on a merge commit (kind `check`; the watcher names that one change). Today these create a follow-up task directly. They become a signal whose fault task is that follow-up, so there is one path instead of two. Such a signal keeps filing its task whatever the workspace level is, as it does today. The follow-up's rules do change: today an agent may queue or cancel it, and its implementation may be approved by rule. As a fault task it can no longer be queued or cancelled by an agent, and its fix is never approved by rule (section 8.2).
 
 **The first producer outside the board** is a script, `scripts/sync-signals`, with one adapter per log store. An adapter answers one question: *which grouped errors were first seen since the last run, in which environment and version?* The first adapter I would write is a log-query adapter for the log store of the first workspace that turns this on. My assumption is an Azure-hosted service logging to Azure Monitor Logs, queried through the `az` CLI on the board's machine; that is to be confirmed (section 15).
 
@@ -395,7 +395,7 @@ The analytics loader needs the activity's actor, which it does not select today.
 
 ## 14. Decisions
 
-Decisions 5, 6 and 7 were confirmed by the owner on 2026-12-18. The others are proposed and open to review.
+Decisions 5 and 7 were confirmed by the owner on 2026-12-18. The others are proposed and open to review.
 
 | # | Decision | Why | State |
 |---|---|---|---|
@@ -404,7 +404,7 @@ Decisions 5, 6 and 7 were confirmed by the owner on 2026-12-18. The others are p
 | 3 | A deployment carries the changes whose merge commit is an ancestor of the deployed commit | It is exact for merge, squash and rebase merges and needs no pipeline to list pull requests. | Proposed |
 | 4 | Several pull requests in a deployment are all candidates | A timestamp cannot prove a cause. | Proposed |
 | 5 | A fault becomes a new linked task, never a reopen | A reopen deletes the failed change's delivery record, reuses a merged branch, cannot hold several candidates and blurs the measures. | **Confirmed 2026-12-18** |
-| 6 | Two response levels per workspace instead of statistical bands; the spec stage is the read-only diagnosis | The board has no metric stream. Levels map onto existing edges and work with every engine. | **Confirmed 2026-12-18** |
+| 6 | Two response levels per workspace instead of statistical bands; the spec stage is the read-only diagnosis | The board has no metric stream. Levels map onto existing edges and work with every engine. | Proposed |
 | 7 | A person starts the fault task, approves its fix, names the cause and dismisses. A fault fix is never approved by rule | These are the points where untrusted text reaches an agent, where code reaches production again, and where the measures get their truth. | **Confirmed 2026-12-18** |
 | 8 | The production gate is a derived mark with a `quiet` rule that requires coverage | A status would touch everything that hangs off `done` and would be empty for most workspaces. Silence without a listener is not evidence. | Proposed |
 | 9 | Producers are scripts that pull; no webhook receiver yet | Reachability, and no signature check exists to protect one. | Proposed |
@@ -416,10 +416,11 @@ Settled on 2026-12-18 and no longer questions: a fault fix is never approved by 
 
 1. **Which workspace goes first, and where does it deploy and log?** The first host reader (GitHub or Azure DevOps) and the first log adapter follow from the answer.
 2. **Are there environments deployed by hand or by classic release pipelines?** They need the hand entry or the post route from day one.
-3. **Should the mark ever hold something back?** Candidates: pause auto-approve in a workspace while it has a confirmed fault from a rule-approved change with no fix merged; or let a dependent task wait for `quiet`.
-4. **`quietHours`: is 48 a sensible default,** or should it follow the workspace's release rhythm?
-5. **Is the watcher the right home for the readers,** or should deployments and signals get a supervisor of their own once there is more than one adapter?
-6. **Retention.** How long are signals and their evidence kept after the fault task is done?
+3. **Should the fix start before a person has read the diagnosis?** A person starts the fault task and approves its fix. In between, a spec with no `error` finding advances on its own today, and that holds for a fault task too: its implementation would start before anyone has read the diagnosis.
+4. **Should the mark ever hold something back?** Candidates: pause auto-approve in a workspace while it has a confirmed fault from a rule-approved change with no fix merged; or let a dependent task wait for `quiet`.
+5. **`quietHours`: is 48 a sensible default,** or should it follow the workspace's release rhythm?
+6. **Is the watcher the right home for the readers,** or should deployments and signals get a supervisor of their own once there is more than one adapter?
+7. **Retention.** How long are signals and their evidence kept after the fault task is done?
 
 ## 16. Tasks, in build order
 
