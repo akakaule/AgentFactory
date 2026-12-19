@@ -262,7 +262,7 @@ To remove a task permanently, open it and use **Delete task** at the bottom of t
 
 ### Versions and releases
 
-The version lives only in a git tag, `vX.Y.Z` on `main`. `npm run build` stamps the build with what git says about the checkout: `0.2.0` on the tagged commit, `0.2.0-3-gabc1234` three commits after it, and "unversioned build" where no release tag can be reached. Every process reports the build it started from, and the board shows it at the foot of every page, so a checkout that was pulled but not rebuilt, or a process that was not restarted, still shows the old version.
+The version lives only in a git tag, `vX.Y.Z` on `main`. `npm run build` stamps the build with what git says about the checkout: `0.2.0` on the tagged commit, `0.2.0-3-g1a2b3c4d5e6f` three commits after it, either with `-dirty` when tracked files have uncommitted changes, and "unversioned build" where no release tag can be reached. Every process reports the build it started from, and the board shows it at the foot of every page, so a checkout that was pulled but not rebuilt, or a process that was not restarted, still shows the old version.
 
 To cut a version, tag the commit on `main` and push the tag, then pull, build and restart wherever AgentFactory runs:
 

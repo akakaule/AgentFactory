@@ -21,24 +21,40 @@ hold the placeholder `0.0.0`.
 
 | Build | Gets its version from |
 | --- | --- |
-| `npm run build` | What `git describe --tags` says about the checkout. The build's last step writes it to `packages/core/dist/build-version.json` |
+| `npm run build` | What `git describe` says about the checkout. The build writes it to `packages/core/dist/build-version.json` as soon as the code is compiled, before it builds the client |
 | `npm run build` with `AGENTFACTORY_BUILD_VERSION` set | That value. It wins over git, for a build where git cannot say: a source archive, a container without `.git` |
-| Any other build, such as `tsc -b` alone | Nothing new. A build that was never stamped is `0.0.0`, shown as "unversioned build" |
+| `npm run build` that fails in the compile | Nothing. The build removes the last stamp when it starts, so it is `0.0.0`, shown as "unversioned build" |
+| A compile on its own: `tsc -b`, one package's `build` script | Nothing. It writes no stamp, and code compiled after the stamp was written makes the build `0.0.0`: the stamp would name a build that is no longer the code beside it |
 
 `npm start`, `npm run af -- restart --build` and `start-board.ps1 -Build` build with `npm run build`,
 so they stamp too.
+
+A stamp counts as older than the code when a compiled file of any package is newer than it. A copy
+of a checkout that did not keep the file times can therefore read as unversioned: build it again.
 
 What git gives:
 
 | Checkout | Version |
 | --- | --- |
 | The tagged commit `v0.1.0` | `0.1.0` |
-| Three commits after it | `0.1.0-3-gabc1234`: the tag, the distance and the commit |
-| No release tag reachable, or no git | None. The build is `0.0.0` |
+| Three commits after it | `0.1.0-3-g1a2b3c4d5e6f`: the tag, the distance and the commit |
+| Either, with uncommitted changes to tracked files | The same with `-dirty` at the end: `0.1.0-dirty` |
+| No release tag reachable, no git, or a source tree that is not a checkout of its own | None. The build is `0.0.0` |
 
-No release tag is reachable before the first one is cut, and in a shallow clone that did not fetch
-it (`git fetch --unshallow --tags`, then build again). A tag of another kind is passed over, and the
-nearest release tag behind it is used. Nothing here can fail a build or stop a process from starting.
+- **The commit is always twelve digits.** Versions are compared as text, and left to itself git
+  picks the length from the size of each clone, so one commit would read differently on two machines.
+- **`-dirty` means the build is not exactly that commit.** Only files git tracks count: the local
+  config files it ignores do not. `watcher.config.json` is tracked, so a machine that edits it
+  builds as `-dirty`.
+- **Only a tag of the exact form `vX.Y.Z` is a release tag.** Any other tag is passed over, also one
+  that begins like a release tag (`v0.2.0rc1`, `v0.2.0-rc.1`, `v0.1.0.1`), and the nearest release
+  tag behind it is used.
+- **No release tag is reachable** before the first one is cut, and in a shallow clone that did not
+  fetch it (`git fetch --unshallow --tags`, then build again).
+- **The checkout must be the source tree's own.** A source tree without git history that lies inside
+  another repository does not take that repository's version.
+
+Nothing here can fail a build or stop a process from starting.
 
 ## A process reports the build it started from
 
@@ -58,7 +74,8 @@ report the version of the last `npm run build`.
 - **The board.** At the foot of every page: `AgentFactory 0.1.0`. The foot is set in capitals; its
   tooltip gives the version as git wrote it.
 - **The Live view.** A supervisor's tooltip names its version. A supervisor that runs another build
-  than the board shows its version on its chip.
+  than the board shows its version on its chip. A running supervisor that reports no version shows
+  "build not reported": it was started from a build from before builds had a version.
 - **The HTTP API.** `GET /api/build` answers `{ "version": "0.1.0" }`. `GET /health` answers it as
   `buildVersion`; its `version` is the change signal the page polls, which says when the data last
   changed and is not a version of the software.
@@ -67,7 +84,7 @@ report the version of the last `npm run build`.
   warns when the two differ.
 - **The MCP server.** It tells an agent host its version when the host connects.
 - **The CLI.** `npm run af -- --version` prints it. `npm run status` shows the build the board runs
-  and the one each supervisor last reported.
+  and the one each supervisor last reported, or "build not reported" for a running one that sent none.
 
 ## Version and compatibility
 
@@ -92,6 +109,7 @@ shown and logged, never refused.
 3. On every machine that runs AgentFactory: `git pull --tags`, `npm run build`, then restart the
    board, the supervisors and any open MCP session. Build even when the tagged commit was already
    built: the stamp is written by the build.
-4. Check the foot of the board: it shows the version that was tagged.
+4. Check the foot of the board: it shows the version that was tagged. `-dirty` after it means the
+   checkout on that machine has uncommitted changes to tracked files.
 
 A build from a commit after the tag is not a release: its version says how far from the tag it is.
