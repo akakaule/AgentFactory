@@ -383,7 +383,10 @@ export function isPortInUse(port: number, host = '127.0.0.1', timeoutMs = 400): 
 export interface HealthProbeResult {
   reachable: boolean;
   ok: boolean;
+  /** The board's change signal (when its data last changed). */
   version?: string | undefined;
+  /** The version of the build the board runs; absent on a board from before it reported one. */
+  buildVersion?: string | undefined;
   error?: string | undefined;
 }
 
@@ -394,12 +397,13 @@ export async function probeBoardHealth(port: number, timeoutMs = 1500): Promise<
     const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: controller.signal });
     const text = await res.text();
     try {
-      const json = JSON.parse(text) as { ok?: unknown; version?: unknown; error?: unknown };
+      const json = JSON.parse(text) as { ok?: unknown; version?: unknown; buildVersion?: unknown; error?: unknown };
       if (typeof json.ok === 'boolean') {
         return {
           reachable: true,
           ok: res.ok && json.ok,
           version: typeof json.version === 'string' ? json.version : undefined,
+          buildVersion: typeof json.buildVersion === 'string' ? json.buildVersion : undefined,
           error: typeof json.error === 'string' ? json.error : undefined,
         };
       }

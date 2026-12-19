@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { SupervisorStrip } from '../../client/src/components/SupervisorStrip.js';
 
-vi.mock('../../client/src/api.js', () => ({ api: { listSupervisors: vi.fn(), getAttention: vi.fn().mockResolvedValue({ occurrences: [], outbox: [] }) } }));
+vi.mock('../../client/src/api.js', () => ({ api: { listSupervisors: vi.fn(), getBuild: vi.fn().mockResolvedValue({ version: '0.3.0' }), getAttention: vi.fn().mockResolvedValue({ occurrences: [], outbox: [] }) } }));
 
 async function mockSupervisors(value: unknown) {
   const mod = await import('../../client/src/api.js');
@@ -30,6 +30,26 @@ describe('SupervisorStrip', () => {
     expect(screen.getByText('@ agentvm01')).toBeInTheDocument();
     expect(screen.getAllByText(/^@ /)).toHaveLength(1);
     expect(screen.getByText('dispatcher-vm').closest('.af-sup')!.getAttribute('title')).toContain('host: agentvm01');
+  });
+
+  it('names the build a supervisor runs, and marks one that is not the board\'s build', async () => {
+    await mockSupervisors([
+      sup({ name: 'dispatcher', version: '0.3.0' }),
+      sup({ name: 'dispatcher-vm', version: '0.2.0-4-gdeadbee' }),
+      sup({ name: 'reviewer', kind: 'reviewer', version: null }),
+    ]);
+    render(<SupervisorStrip />);
+    const chip = (name: string) => screen.getByText(name).closest('.af-sup')!;
+    expect(await screen.findByText('dispatcher-vm')).toBeInTheDocument();
+    // every chip that reported a build says so in its tooltip
+    expect(chip('dispatcher').getAttribute('title')).toContain('version: 0.3.0');
+    expect(chip('dispatcher-vm').getAttribute('title')).toContain('version: 0.2.0-4-gdeadbee');
+    expect(chip('reviewer').getAttribute('title')).not.toContain('version:');
+    // only the one on another build than the board (0.3.0) shows it on the chip
+    const other = await screen.findByText('0.2.0-4-gdeadbee');
+    expect(other.closest('.af-sup')).toBe(chip('dispatcher-vm'));
+    expect(other.getAttribute('title')).toContain('0.3.0');
+    expect(screen.getAllByText(/^0\.\d+\.\d+/)).toHaveLength(1);
   });
 
   it('shows a down marker for an unhealthy supervisor', async () => {

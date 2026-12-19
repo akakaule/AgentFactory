@@ -143,7 +143,11 @@ The board's **Needs you** view (`web/client/src/views/NeedsYouView.tsx`, nav bad
 
 ### The version / change-signal mechanism
 
-`getVersion()` (`src/version.ts`) returns `"<max timestamp>#<task count>"` derived from max `updated_at`/`created_at` across task/activity/workspace/task_metric. The web client and MCP `getVersion` use it for cheap change detection. If you add a mutable table whose changes should trigger UI refresh, fold it into this query.
+`getVersion()` (`src/version.ts`) returns `"<max timestamp>#<task count>"` derived from max `updated_at`/`created_at` across task/activity/workspace/task_metric. The web client and MCP `getVersion` use it for cheap change detection. If you add a mutable table whose changes should trigger UI refresh, fold it into this query. It says when the data changed; it is not the version of the software.
+
+### Build version
+
+The version of the software lives only in a release tag, `vX.Y.Z` (`docs/versioning.md`; the `package.json` files hold the placeholder `0.0.0`). `npm run build` ends by stamping the build with what `git describe --tags` says about the checkout (`core/src/bin/stampBuildVersion.ts` → `packages/core/dist/build-version.json`; `AGENTFACTORY_BUILD_VERSION` wins; no tag or no git ⇒ `0.0.0`, shown as "unversioned build"; never fails a build). Core reads the stamp once at load (`buildVersion()` in `core/src/buildVersion.ts`), so a process reports the build it started from until it is restarted. Everything that names a version uses it: the board's page foot (`GET /api/build`), `/health` as `buildVersion` (its `version` stays the change signal), the supervisor `whoami` answer, each supervisor's heartbeat (`supervisor_heartbeat.version`; the Live view marks a supervisor on another build than the board), the MCP server's `serverInfo` and `af --version`. It only informs: compatibility stays with `AGENT_CAPABILITIES` and the worker `PROTOCOL_VERSION`, and a version difference is logged and shown, never refused. Tests inject a version (`buildApp(core, { buildVersion })`, supervisor `deps.version`, MCP `opts.version`) and never assert on the ambient one.
 
 ### Attribution & derived data
 

@@ -10,7 +10,7 @@ import {
   writeSync,
   type WriteStream,
 } from 'node:fs';
-import { openCore } from '@agentfactory/core';
+import { openCore, versionLabel } from '@agentfactory/core';
 import { loadDotEnv } from '../env.js';
 import { formatDuration, formatTable, paint, servicePrefix } from '../format.js';
 import { loadManifest, resolveRunPlan, type ResolvedRunPlan } from '../manifest.js';
@@ -606,12 +606,12 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   const health = await probeBoardHealth(plan.port);
 
   // Best-effort read of supervisor heartbeats from local DB
-  const heartbeats = new Map<string, { lastSeenAt: string; inFlight: number; capacity: number }>();
+  const heartbeats = new Map<string, { lastSeenAt: string; inFlight: number; capacity: number; version: string | null }>();
   if (existsSync(plan.dbPath)) {
     try {
       const core = openCore(plan.dbPath);
       for (const s of core.listSupervisors()) {
-        heartbeats.set(s.name, { lastSeenAt: s.lastSeenAt, inFlight: s.inFlight, capacity: s.capacity });
+        heartbeats.set(s.name, { lastSeenAt: s.lastSeenAt, inFlight: s.inFlight, capacity: s.capacity, version: s.version });
       }
     } catch {
       // ignore if DB cannot be queried right now
@@ -651,12 +651,14 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
     }
 
     if (name === 'web') {
+      // which build answers on the port: the one the board process loaded when it started
+      const build = health.buildVersion ? ` · AgentFactory ${versionLabel(health.buildVersion)}` : '';
       if (state === 'stopped' && health.ok) {
         state = 'external';
-        detail = `http://localhost:${plan.port} (healthy, started outside af)`;
+        detail = `http://localhost:${plan.port} (healthy, started outside af)${build}`;
       } else if (state === 'running') {
         detail = health.ok
-          ? `http://localhost:${plan.port} (healthy, auth: ${plan.authMode})`
+          ? `http://localhost:${plan.port} (healthy, auth: ${plan.authMode})${build}`
           : `http://localhost:${plan.port} (starting/unhealthy)`;
       } else if (!detail) {
         detail = `port ${plan.port} (${enabled ? 'enabled' : 'disabled'})`;
@@ -666,7 +668,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
     } else {
       const hb = heartbeats.get(name);
       const hbText = hb
-        ? ` · heartbeat ${formatDuration(Date.now() - Date.parse(hb.lastSeenAt))} ago, busy ${hb.inFlight}/${hb.capacity}`
+        ? ` · heartbeat ${formatDuration(Date.now() - Date.parse(hb.lastSeenAt))} ago, busy ${hb.inFlight}/${hb.capacity}${hb.version ? ` · ${versionLabel(hb.version)}` : ''}`
         : '';
       if (!detail) {
         const cfg = plan.configPaths[name];

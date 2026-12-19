@@ -1,5 +1,18 @@
 import { describe, it, expect } from 'vitest';
+import { buildVersion } from '@agentfactory/core';
 import { makeClient } from './harness.js';
+
+describe('server identity', () => {
+  it('tells an agent host which AgentFactory build it is when the host connects', async () => {
+    const { client } = await makeClient({ version: '0.3.0-2-gabc1234' });
+    expect(client.getServerVersion()).toMatchObject({ name: 'agentfactory', version: '0.3.0-2-gabc1234' });
+  });
+
+  it('reports the build this process loaded when none is given', async () => {
+    const { client } = await makeClient();
+    expect(client.getServerVersion()?.version).toBe(buildVersion());
+  });
+});
 
 describe('tool registry', () => {
   it('exposes exactly the agent-facing tools', async () => {

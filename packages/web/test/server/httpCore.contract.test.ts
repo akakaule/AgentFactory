@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { openCore, createHttpCore, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
+import { openCore, createHttpCore, buildVersion, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 
 /**
@@ -282,14 +282,14 @@ describe('createHttpCore ⇄ buildApp contract', () => {
   });
 
   it('whoami reports the token identity and supervisor capability', async () => {
-    expect(await http.whoami()).toEqual({ label: 'remote-supervisor', supervisor: true, capabilities: ['execution-fence/v1'] });
+    expect(await http.whoami()).toEqual({ label: 'remote-supervisor', supervisor: true, capabilities: ['execution-fence/v1'], buildVersion: buildVersion() });
 
     const plain = core.createApiToken({ label: 'plain-worker', isService: true }).token;
     const app = buildApp(core, { auth: { mode: 'token' } });
     const asPlain = createHttpCore('http://board', plain, {
       fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
     });
-    expect(await asPlain.whoami()).toEqual({ label: 'plain-worker', supervisor: false, capabilities: ['execution-fence/v1'] });
+    expect(await asPlain.whoami()).toEqual({ label: 'plain-worker', supervisor: false, capabilities: ['execution-fence/v1'], buildVersion: buildVersion() });
   });
 
   it('whoami refuses user tokens (service-only surface)', async () => {

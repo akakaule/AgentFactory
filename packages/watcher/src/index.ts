@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { openCore, createHttpCore, resolveOriginUrl, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, installCrashGuard } from '@agentfactory/core';
+import { openCore, createHttpCore, resolveOriginUrl, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, installCrashGuard } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { sanitizeTokenCommandEnv } from './credentials.js';
 import { Watcher } from './watcher.js';
@@ -12,6 +12,7 @@ import type { WatcherDeps, WatcherCore } from './types.js';
 // All diagnostics go to stderr/stdout via console; this is a long-running supervisor.
 const configPath = resolve(process.argv[2] ?? 'watcher.config.json');
 const config = loadConfig(configPath, (p) => readFileSync(p, 'utf8'));
+console.log(`[watcher] AgentFactory ${versionLabel(buildVersion())}`);
 
 // Backend branch (#46): a board URL + supervisor token over HTTP — or the local SQLite file
 // as always. The config schema guarantees exactly one of the two is set.
@@ -32,6 +33,8 @@ if (config.board) {
       process.exit(1);
     }
     console.log(`[watcher] board ${config.board.url} as '${id.label}' (supervisor)`);
+    const drift = buildMismatchNote(id.buildVersion);
+    if (drift) console.warn(`[watcher] ${drift}`);
   } catch (err) {
     if (err instanceof NotFoundError) {
       console.error(`[watcher] board ${config.board.url} does not expose /api/agent/whoami — deploy a board build with #46`);

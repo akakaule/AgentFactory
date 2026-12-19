@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { openCore } from '@agentfactory/core';
+import { openCore, buildVersion, versionLabel } from '@agentfactory/core';
 import { buildApp } from './app.js';
 import { mountStatic } from './static.js';
 import { Notifier, notifierConfigFromEnv } from './notifier.js';
@@ -33,6 +33,7 @@ const credentialMonitor = new CredentialMonitor(core, { intervalMs: credentialIn
 credentialMonitor.start();
 
 const server = serve({ fetch: app.fetch, port }, (info) => {
+  console.log(`[agentfactory-web] AgentFactory ${versionLabel(buildVersion())}`);
   console.log(`[agentfactory-web] http://localhost:${info.port}  (db: ${dbPath}, auth: ${authMode})`);
   console.log(`[agentfactory-web] credential monitor ${credentialIntervalMs > 0 ? `on — every ${credentialIntervalMs / 60_000} min` : 'off'}`);
   if (notifyCfg) console.log(`[agentfactory-web] notifier on — ${notifyCfg.webhooks.length} webhook(s), events: ${[...notifyCfg.events].join(', ')}`);

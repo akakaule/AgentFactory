@@ -548,7 +548,7 @@ export interface SupervisorView {
   capacity: number;          // max concurrent it will run
   pollSeconds: number | null; // its poll interval (drives the staleness threshold)
   polls: number;             // cumulative poll cycles since it started
-  version: string | null;    // optional build/version string
+  version: string | null;    // the build it runs, as it last reported (null = not reported)
   host: string | null;       // the machine it runs on (null = not reported)
   startedAt: string;
   lastSeenAt: string;

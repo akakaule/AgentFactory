@@ -4,15 +4,20 @@ import { transaction } from '../transaction.js';
 import { upsertSupervisor, selectSupervisors, type UpsertSupervisor } from '../repo/supervisors.js';
 import { nowIso } from '../time.js';
 import { sanitizeHost } from '../host.js';
+import { normalizeVersion } from '../buildVersion.js';
 
 /** A supervisor is healthy if it beat within this many of its own poll intervals. */
 export const HEALTHY_MISSED_POLLS = 3;
 /** Staleness window (seconds) when a supervisor didn't report its poll interval. */
 export const DEFAULT_STALE_SECONDS = 90;
 
-/** Record (upsert) a supervisor's heartbeat. Called by the dispatcher/reviewer each poll. */
+/**
+ * Record (upsert) a supervisor's heartbeat. Called by every supervisor each poll. The host and the
+ * build version are the supervisor's own report and are never trusted: the host is sanitized, and
+ * anything that is not a version is stored as none.
+ */
 export function recordSupervisorHeartbeat(db: DB, input: UpsertSupervisor, now: () => string = nowIso): void {
-  transaction(db, () => upsertSupervisor(db, { ...input, host: sanitizeHost(input.host) }, now()));
+  transaction(db, () => upsertSupervisor(db, { ...input, host: sanitizeHost(input.host), version: normalizeVersion(input.version) }, now()));
 }
 
 /**

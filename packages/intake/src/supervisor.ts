@@ -1,11 +1,11 @@
-import { intakeRevision, resolveHost, type Core, type IntakeAssessmentV1, type Task, type TaskDetail, type TaskIntakeState } from '@agentfactory/core';
+import { intakeRevision, resolveHost, buildVersion, type Core, type IntakeAssessmentV1, type Task, type TaskDetail, type TaskIntakeState } from '@agentfactory/core';
 import type { IntakeConfig } from './config.js';
 import { IntakeProviderError, type TaskIntakeDecisionProvider } from './provider.js';
 
 type Awaitable<T> = T | Promise<T>;
 type AwaitableSlice<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Awaitable<Awaited<R>> : T[P] };
 export type IntakeCore = AwaitableSlice<Core, 'listTasks' | 'getTask' | 'listWorkspaces' | 'recordSupervisorHeartbeat' | 'intakeRuntimeSettings' | 'beginIntakeAssessment' | 'recordIntakeAssessment' | 'settleRetry'>;
-export interface IntakeSupervisorDeps { core: IntakeCore; provider: TaskIntakeDecisionProvider; host?: string | null | undefined; now?: () => number; console?: Pick<Console, 'log' | 'warn' | 'error'>; exit?: (code: number) => void; }
+export interface IntakeSupervisorDeps { core: IntakeCore; provider: TaskIntakeDecisionProvider; host?: string | null | undefined; /** The version of this supervisor's build, reported on the heartbeat. Default: core's buildVersion(). */ version?: string | undefined; now?: () => number; console?: Pick<Console, 'log' | 'warn' | 'error'>; exit?: (code: number) => void; }
 
 export class IntakeSupervisor {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -28,7 +28,7 @@ export class IntakeSupervisor {
     const settings = await this.deps.core.intakeRuntimeSettings();
     const workspaces = settings.workspaces;
     try {
-      await this.deps.core.recordSupervisorHeartbeat({ name: this.config.name, kind: 'intake', workspaces, inFlight: 0, capacity: this.config.maxPerTick, pollSeconds: this.config.pollSeconds, host: this.deps.host === undefined ? resolveHost() : this.deps.host });
+      await this.deps.core.recordSupervisorHeartbeat({ name: this.config.name, kind: 'intake', workspaces, inFlight: 0, capacity: this.config.maxPerTick, pollSeconds: this.config.pollSeconds, host: this.deps.host === undefined ? resolveHost() : this.deps.host, version: this.deps.version ?? buildVersion() });
     } catch (error) {
       this.deps.console?.warn('[intake] heartbeat failed:', error);
     }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildVersion, versionLabel } from '@agentfactory/core';
 import { readLastLines, runLogs, runRestart, runStart, runStatus, runStop } from '../src/commands/lifecycle.js';
 import { checkBuildState, probeBoardHealth } from '../src/runtime.js';
 import { readRuntimeState, reconcileState, setProcessState } from '../src/state.js';
@@ -169,6 +170,8 @@ describe('background service lifecycle integration (web)', () => {
 
     const health = await probeBoardHealth(port);
     expect(health.ok).toBe(true);
+    // the board says which build it runs, beside the change signal
+    expect(health.buildVersion).toBe(buildVersion());
 
     const stateAfterStart = readRuntimeState(fakeRoot);
     const firstPid = stateAfterStart.processes['web']?.pid;
@@ -197,6 +200,7 @@ describe('background service lifecycle integration (web)', () => {
       log: () => {},
     });
     expect(statusRows.find((r) => r.name === 'web')?.state).toBe('running');
+    expect(statusRows.find((r) => r.name === 'web')?.detail).toContain(`AgentFactory ${versionLabel(buildVersion())}`);
 
     // Logs contain the server startup line
     const logLines: string[] = [];

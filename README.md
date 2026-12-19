@@ -260,6 +260,19 @@ Completed or cancelled tasks can be **archived** (individually from the task dra
 
 To remove a task permanently, open it and use **Delete task** at the bottom of the drawer (it arms into a red *Confirm delete?* — second click deletes). The task and its whole activity/link history are gone for good. In-progress tasks are protected: release the claim first, then delete. Deletion is human-only — agents have no delete tool.
 
+### Versions and releases
+
+The version lives only in a git tag, `vX.Y.Z` on `main`. `npm run build` stamps the build with what git says about the checkout: `0.2.0` on the tagged commit, `0.2.0-3-gabc1234` three commits after it, and "unversioned build" where no release tag can be reached. Every process reports the build it started from, and the board shows it at the foot of every page, so a checkout that was pulled but not rebuilt, or a process that was not restarted, still shows the old version.
+
+To cut a version, tag the commit on `main` and push the tag, then pull, build and restart wherever AgentFactory runs:
+
+```bash
+git tag -a v0.2.0 -m "AgentFactory v0.2.0"
+git push origin v0.2.0
+```
+
+[`docs/versioning.md`](docs/versioning.md) has the rest: what a major, minor and patch mean, where the version is shown, and how a build without git gets one.
+
 ### Run tests
 
 ```bash

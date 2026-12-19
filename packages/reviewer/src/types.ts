@@ -80,6 +80,8 @@ export interface ReviewerDeps {
   core: ReviewerCore;
   /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
   host?: string | null | undefined;
+  /** The version of this supervisor's build, reported on the heartbeat. Default: core's buildVersion(). */
+  version?: string | undefined;
   spawn: SpawnFn;
   /** Resolves a review engine CLI command (cached per engine after first call); for antigravity, the agy executable. */
   resolveEngine: (engine: ReviewEngine) => string | ResolvedCommand;
