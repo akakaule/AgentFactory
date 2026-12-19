@@ -23,6 +23,12 @@ describe('BuildVersion (the page foot)', () => {
     expect(await screen.findByText('AgentFactory 0.3.0-2-gabc1234')).toBeInTheDocument();
   });
 
+  it('gives the version in its tooltip as git wrote it, since the foot is set in capitals', async () => {
+    getBuild.mockResolvedValue({ version: '0.3.0-2-gabc1234' });
+    render(<BuildVersion />);
+    expect(await screen.findByTitle('The board runs AgentFactory 0.3.0-2-gabc1234')).toBeInTheDocument();
+  });
+
   it('names a build that was given no version instead of showing 0.0.0', async () => {
     getBuild.mockResolvedValue({ version: '0.0.0' });
     render(<BuildVersion />);

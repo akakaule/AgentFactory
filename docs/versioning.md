@@ -55,7 +55,8 @@ report the version of the last `npm run build`.
 
 ## Where it is shown
 
-- **The board.** At the foot of every page: `AgentFactory 0.1.0`.
+- **The board.** At the foot of every page: `AgentFactory 0.1.0`. The foot is set in capitals; its
+  tooltip gives the version as git wrote it.
 - **The Live view.** A supervisor's tooltip names its version. A supervisor that runs another build
   than the board shows its version on its chip.
 - **The HTTP API.** `GET /api/build` answers `{ "version": "0.1.0" }`. `GET /health` answers it as
