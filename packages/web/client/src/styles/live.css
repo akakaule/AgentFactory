@@ -13,7 +13,7 @@
 .af-sup-name { font-weight: 600; color: var(--ink-1); }
 .af-sup-meta { color: var(--ink-3); }
 .af-sup-host { font-family: "IBM Plex Mono", monospace; color: var(--ink-3); }
-/* shown only on a supervisor that runs another build than the board */
+/* shown only on a supervisor that runs another build than the board, or reports none */
 .af-sup-ver { font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--active-2); border: 1px solid color-mix(in srgb, var(--active) 45%, var(--line)); border-radius: 99px; padding: 0 7px; }
 .af-sup-meta .down { color: var(--st-blocked); font-weight: 600; }
 .af-live-row {

@@ -594,6 +594,18 @@ export interface ServiceStatusRow {
   detail: string;
 }
 
+/** What `af status` knows of a supervisor from its last heartbeat. */
+export interface HeartbeatSummary { lastSeenAt: string; inFlight: number; capacity: number; version: string | null; healthy: boolean; }
+
+/**
+ * A supervisor's heartbeat on its status line, ending with the build it reported. A supervisor that
+ * is beating and reports none runs a build from before builds had a version, so that is said too.
+ */
+export function heartbeatText(hb: HeartbeatSummary, now: number = Date.now()): string {
+  const build = hb.version ? ` · ${versionLabel(hb.version)}` : hb.healthy ? ' · build not reported' : '';
+  return ` · heartbeat ${formatDuration(now - Date.parse(hb.lastSeenAt))} ago, busy ${hb.inFlight}/${hb.capacity}${build}`;
+}
+
 /**
  * Show live status of all AgentFactory services, board /health, and supervisor heartbeats.
  */
@@ -606,12 +618,12 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   const health = await probeBoardHealth(plan.port);
 
   // Best-effort read of supervisor heartbeats from local DB
-  const heartbeats = new Map<string, { lastSeenAt: string; inFlight: number; capacity: number; version: string | null }>();
+  const heartbeats = new Map<string, HeartbeatSummary>();
   if (existsSync(plan.dbPath)) {
     try {
       const core = openCore(plan.dbPath);
       for (const s of core.listSupervisors()) {
-        heartbeats.set(s.name, { lastSeenAt: s.lastSeenAt, inFlight: s.inFlight, capacity: s.capacity, version: s.version });
+        heartbeats.set(s.name, { lastSeenAt: s.lastSeenAt, inFlight: s.inFlight, capacity: s.capacity, version: s.version, healthy: s.healthy });
       }
     } catch {
       // ignore if DB cannot be queried right now
@@ -667,9 +679,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
       detail = state === 'running' ? 'http://localhost:5173 (Vite dev)' : 'stopped';
     } else {
       const hb = heartbeats.get(name);
-      const hbText = hb
-        ? ` · heartbeat ${formatDuration(Date.now() - Date.parse(hb.lastSeenAt))} ago, busy ${hb.inFlight}/${hb.capacity}${hb.version ? ` · ${versionLabel(hb.version)}` : ''}`
-        : '';
+      const hbText = hb ? heartbeatText(hb) : '';
       if (!detail) {
         const cfg = plan.configPaths[name];
         const cfgOk = existsSync(cfg);

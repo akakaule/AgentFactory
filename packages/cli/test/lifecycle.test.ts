@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildVersion, versionLabel } from '@agentfactory/core';
-import { readLastLines, runLogs, runRestart, runStart, runStatus, runStop } from '../src/commands/lifecycle.js';
+import { heartbeatText, readLastLines, runLogs, runRestart, runStart, runStatus, runStop } from '../src/commands/lifecycle.js';
 import { checkBuildState, probeBoardHealth } from '../src/runtime.js';
 import { readRuntimeState, reconcileState, setProcessState } from '../src/state.js';
 
@@ -109,6 +109,24 @@ describe('state, build check, and logs helpers', () => {
     expect(readLastLines(file, 2)).toEqual(['line3', 'line4']);
     expect(readLastLines(file, 10)).toEqual(['line1', 'line2', 'line3', 'line4']);
     expect(readLastLines(join(dir, 'missing.log'), 5)).toEqual([]);
+  });
+});
+
+describe('a supervisor heartbeat in af status', () => {
+  const now = Date.parse('2026-01-01T12:00:30Z');
+  const beat = { lastSeenAt: '2026-01-01T12:00:00Z', inFlight: 1, capacity: 2, healthy: true };
+
+  it('names the build the supervisor reported', () => {
+    expect(heartbeatText({ ...beat, version: '0.3.0-2-g1a2b3c4d5e6f' }, now)).toBe(' · heartbeat 30s ago, busy 1/2 · 0.3.0-2-g1a2b3c4d5e6f');
+    expect(heartbeatText({ ...beat, version: '0.0.0' }, now)).toContain(' · unversioned build');
+  });
+
+  it('says so when a running supervisor reports no build, as one started before builds had a version does', () => {
+    expect(heartbeatText({ ...beat, version: null }, now)).toBe(' · heartbeat 30s ago, busy 1/2 · build not reported');
+  });
+
+  it('says nothing about the build of a supervisor that is no longer beating', () => {
+    expect(heartbeatText({ ...beat, version: null, healthy: false }, now)).toBe(' · heartbeat 30s ago, busy 1/2');
   });
 });
 
