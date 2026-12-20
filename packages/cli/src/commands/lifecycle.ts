@@ -13,7 +13,14 @@ import {
 import { openCore, versionLabel } from '@agentfactory/core';
 import { loadDotEnv } from '../env.js';
 import { formatDuration, formatTable, paint, servicePrefix } from '../format.js';
-import { loadManifest, resolveRunPlan, unconfiguredSupervisors, type LoadedManifest, type ResolvedRunPlan } from '../manifest.js';
+import {
+  WATCHER_CONFIG_WAY_BACK,
+  loadManifest,
+  resolveRunPlan,
+  unconfiguredSupervisors,
+  type LoadedManifest,
+  type ResolvedRunPlan,
+} from '../manifest.js';
 import {
   buildServiceCommands,
   checkBuildState,
@@ -42,6 +49,7 @@ import {
   type RunMode,
   type ServiceName,
   type ServiceSelectionOptions,
+  type SupervisorName,
 } from '../types.js';
 
 export interface LifecycleOptions extends ServiceSelectionOptions {
@@ -73,28 +81,71 @@ export interface LogsOptions {
 }
 
 /**
- * A selected supervisor without its config file stops the start: nothing runs on settings nobody
- * chose. Says which files are missing and how to get them, and returns false.
+ * The selected supervisors whose config file is not there. One of them stops the start: nothing
+ * runs on settings nobody chose.
  */
-function selectedConfigsPresent(plan: ResolvedRunPlan, errLog: (line: string) => void): boolean {
-  const missing = plan.services.filter(isSupervisorName).filter((svc) => !existsSync(plan.configPaths[svc]));
-  if (missing.length === 0) return true;
-
-  const lines = missing.map((svc) => `${svc}: ${plan.configPaths[svc]} (example: packages/${svc}/${svc}.config.example.json)`);
-  errLog(`Missing supervisor config file(s):\n  - ${lines.join('\n  - ')}`);
-  errLog('Run "npm run init" to create starter configs, copy the example, or pass "--skip <service>".');
-  if (missing.includes('watcher')) {
-    // the one config that was a tracked file once: a pull past that point takes it out of the checkout
-    errLog('If a pull removed a watcher config this machine ran on, docs/versioning.md ("Local config files") says how to bring its settings back.');
-  }
-  return false;
+function missingConfigs(plan: ResolvedRunPlan): SupervisorName[] {
+  return plan.services.filter(isSupervisorName).filter((svc) => !existsSync(plan.configPaths[svc]));
 }
 
-/** Without `agentfactory.json`, say which supervisors are left out because they have no config file. */
+/**
+ * Says why a start is refused: which config files are missing, which supervisors are left out
+ * besides, and how to get a config. Both lists share one word of setup, so that the way back to a
+ * lost watcher config is read before it, whichever list the watcher is in.
+ */
+function sayRefused(
+  loaded: LoadedManifest,
+  plan: ResolvedRunPlan,
+  missing: SupervisorName[],
+  opts: LifecycleOptions,
+  errLog: (line: string) => void,
+): void {
+  const leftOut = unconfiguredSupervisors(loaded, opts);
+  if (leftOut.length > 0) errLog(`Not starting ${leftOut.join(', ')}: no config file.`);
+  const lines = missing.map((svc) => `${svc}: ${plan.configPaths[svc]} (example: packages/${svc}/${svc}.config.example.json)`);
+  errLog(`Missing supervisor config file(s):\n  - ${lines.join('\n  - ')}`);
+  const lostWatcher = missing.includes('watcher') || leftOut.includes('watcher');
+  if (lostWatcher) errLog(WATCHER_CONFIG_WAY_BACK);
+  errLog(`${lostWatcher ? 'Otherwise run' : 'Run'} "npm run init" to create starter configs, copy the example, or pass "--skip <service>".`);
+}
+
+/**
+ * Say which supervisors are left out because they have no config file and `agentfactory.json` does
+ * not name them. The start goes on, so this note is all that tells a machine it lost one.
+ */
 function noteUnconfigured(loaded: LoadedManifest, opts: LifecycleOptions, log: (line: string) => void): void {
   const leftOut = unconfiguredSupervisors(loaded, opts);
   if (leftOut.length === 0) return;
-  log(paint(`Not starting ${leftOut.join(', ')}: no config file. Run "npm run init" to set them up.`, 'yellow'));
+  log(paint(`Not starting ${leftOut.join(', ')}: no config file.`, 'yellow'));
+  const lostWatcher = leftOut.includes('watcher');
+  if (lostWatcher) log(paint(WATCHER_CONFIG_WAY_BACK, 'yellow'));
+  log(paint(`${lostWatcher ? 'Otherwise run' : 'Run'} "npm run init" to set them up.`, 'yellow'));
+}
+
+/**
+ * Whether the selected services can start. Says what stops them, and names the supervisors that
+ * are left out either way. A start that is refused names them on the error stream: a stack that ran
+ * nothing but such a supervisor ends here once its config file is gone, with nothing else to say why.
+ */
+function startable(
+  loaded: LoadedManifest,
+  plan: ResolvedRunPlan,
+  opts: LifecycleOptions,
+  log: (line: string) => void,
+  errLog: (line: string) => void,
+): boolean {
+  if (plan.services.length === 0) {
+    noteUnconfigured(loaded, opts, errLog);
+    errLog('No services selected. Run "npm run init" or pass "--only web,dispatcher".');
+    return false;
+  }
+  const missing = missingConfigs(plan);
+  if (missing.length > 0) {
+    sayRefused(loaded, plan, missing, opts, errLog);
+    return false;
+  }
+  noteUnconfigured(loaded, opts, log);
+  return true;
 }
 
 async function prepareBuildIfNeeded(
@@ -198,13 +249,7 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
   const loaded = loadManifest(opts.rootDir, loadedEnv.merged);
   const plan = resolveRunPlan(opts.rootDir, loaded.manifest, opts);
 
-  if (plan.services.length === 0) {
-    errLog('No services selected. Run "npm run init" or pass "--only web,dispatcher".');
-    return 1;
-  }
-
-  if (!selectedConfigsPresent(plan, errLog)) return 1;
-  noteUnconfigured(loaded, opts, log);
+  if (!startable(loaded, plan, opts, log, errLog)) return 1;
 
   await prepareBuildIfNeeded(plan, opts, loadedEnv.merged, log);
 
@@ -365,13 +410,7 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
   const loaded = loadManifest(opts.rootDir, loadedEnv.merged);
   const plan = resolveRunPlan(opts.rootDir, loaded.manifest, opts);
 
-  if (plan.services.length === 0) {
-    errLog('No services selected. Run "npm run init" or pass "--only web,dispatcher".');
-    return 1;
-  }
-
-  if (!selectedConfigsPresent(plan, errLog)) return 1;
-  noteUnconfigured(loaded, opts, log);
+  if (!startable(loaded, plan, opts, log, errLog)) return 1;
 
   await prepareBuildIfNeeded(plan, opts, loadedEnv.merged, log);
   ensureRuntimeDirs(opts.rootDir);
@@ -583,12 +622,18 @@ export async function runRestart(opts: LifecycleOptions): Promise<number> {
   // Checked before anything is stopped: a restart that could not start again would only take the
   // stack down. What runs keeps running on the config it read when it started.
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
-  const { manifest } = loadManifest(opts.rootDir, loadedEnv.merged);
-  const plan = resolveRunPlan(opts.rootDir, manifest, { ...opts, only: targetServices, dev: inferredDev });
-  if (!selectedConfigsPresent(plan, errLog)) {
+  const loaded = loadManifest(opts.rootDir, loadedEnv.merged);
+  const plan = resolveRunPlan(opts.rootDir, loaded.manifest, { ...opts, only: targetServices, dev: inferredDev });
+  const missing = missingConfigs(plan);
+  if (missing.length > 0) {
+    sayRefused(loaded, plan, missing, opts, errLog);
     errLog('Nothing was stopped.');
     return 1;
   }
+  // A restart starts only what runs, so the start it ends with names no supervisor that is left out.
+  // Said here, unless nothing runs: then that start brings up the whole stack and says it itself.
+  // Nothing is said for services the caller named with --only.
+  if (targetServices !== undefined) noteUnconfigured(loaded, opts, log);
 
   log(paint('Restarting AgentFactory services...', 'bold'));
   await runStop({ rootDir: opts.rootDir, services: targetServices, log });

@@ -164,9 +164,31 @@ describe('starting a supervisor whose config file is not there', () => {
       expect(said).toContain('packages/watcher/watcher.config.example.json');
       // a machine that lost its file in a pull is told where the way back is written down
       expect(said).toContain('docs/versioning.md');
+      // and before it is sent to setup, whose starter config is not the one it ran on
+      expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+      expect(said).toContain('serves every workspace');
       expect(existsSync(join(dir, '.agentfactory'))).toBe(false);
     });
   }
+
+  it('says nothing of a removed watcher config when another supervisor is the one without a file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-noconfig-'));
+    temps.push(dir);
+    // the watcher is turned off here: one that agentfactory.json does not name is left out, and named
+    writeFileSync(
+      join(dir, 'agentfactory.json'),
+      JSON.stringify({ version: 1, services: { web: { enabled: false }, intake: { enabled: true }, watcher: { enabled: false } } }),
+      'utf8',
+    );
+    const said: string[] = [];
+
+    const code = await runStart({ rootDir: dir, env: {}, log: (l) => said.push(l), errorLog: (l) => said.push(l) });
+
+    expect(code).toBe(1);
+    expect(said.join('\n')).toContain(join(dir, 'intake.config.json'));
+    expect(said.join('\n')).toContain('npm run init');
+    expect(said.join('\n')).not.toContain('docs/versioning.md');
+  });
 
   it('af restart stops nothing when the stack could not start again', async () => {
     const dir = stackWithWatcher();
@@ -190,6 +212,157 @@ describe('starting a supervisor whose config file is not there', () => {
     expect(errors.join('\n')).toContain('Nothing was stopped');
     expect(isPidAlive(running.pid!)).toBe(true);
     expect(reconcileState(dir)['watcher']?.alive).toBe(true);
+  });
+});
+
+describe('a supervisor that is left out because it has no config file', () => {
+  const temps: string[] = [];
+  afterEach(() => {
+    for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const stack = (manifest: unknown | null): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-leftout-'));
+    temps.push(dir);
+    if (manifest !== null) writeFileSync(join(dir, 'agentfactory.json'), JSON.stringify(manifest), 'utf8');
+    return dir;
+  };
+
+  /** What a start says up to its build step. The temp root has no build, so `--no-build` ends it there. */
+  const saidBeforeBuild = async (run: typeof runUp, dir: string): Promise<string> => {
+    const said: string[] = [];
+    await expect(
+      run({ rootDir: dir, env: {}, noBuild: true, log: (l) => said.push(l), errorLog: (l) => said.push(l) }),
+    ).rejects.toThrow(/Missing build artifacts/);
+    return said.join('\n');
+  };
+
+  for (const [name, run] of [['af up', runUp], ['af start', runStart]] as const) {
+    it(`${name} names a watcher that agentfactory.json does not mention, and where its settings come back from`, async () => {
+      // the stack config sets the port only: its watcher ran for as long as watcher.config.json was found
+      const said = await saidBeforeBuild(run, stack({ version: 1, port: 8790, services: { web: { enabled: true } } }));
+
+      expect(said).toContain('Not starting dispatcher, reviewer, watcher, intake: no config file');
+      expect(said).toContain('docs/versioning.md');
+      expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+    });
+
+    it(`${name} says the same without agentfactory.json`, async () => {
+      const said = await saidBeforeBuild(run, stack(null));
+
+      expect(said).toContain('Not starting dispatcher, reviewer, watcher, intake: no config file');
+      expect(said).toContain('docs/versioning.md');
+    });
+  }
+
+  it('does not name a watcher that agentfactory.json turned off, and then points at no way back', async () => {
+    const said = await saidBeforeBuild(runStart, stack({ version: 1, services: { web: { enabled: true }, watcher: { enabled: false } } }));
+
+    expect(said).toContain('Not starting dispatcher, reviewer, intake: no config file');
+    expect(said).toContain('npm run init');
+    expect(said).not.toContain('docs/versioning.md');
+  });
+
+  it('af restart names it too: it starts only what runs, so a watcher that dropped out earlier would go unsaid', async () => {
+    const dir = stack({ version: 1, services: { web: { enabled: false }, dispatcher: { enabled: true } } });
+    writeFileSync(join(dir, 'dispatcher.config.json'), '{"db":"./agentfactory.db"}\n', 'utf8');
+    // a stand-in for the one supervisor that still runs
+    const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    try {
+      setProcessState(dir, {
+        name: 'dispatcher',
+        pid: running.pid!,
+        mode: 'dist',
+        startedAt: new Date().toISOString(),
+        logFile: join(dir, 'dispatcher.log'),
+        foreground: false,
+      });
+
+      const said = await saidBeforeBuild(runRestart, dir);
+
+      expect(said).toContain('Not starting reviewer, watcher, intake: no config file');
+      expect(said).toContain('docs/versioning.md');
+      // said once, not again by the start that the restart ends with
+      expect(said.split('Not starting').length - 1).toBe(1);
+    } finally {
+      running.kill();
+    }
+  });
+
+  it('af restart names it once when nothing runs and it starts the whole stack', async () => {
+    const said = await saidBeforeBuild(runRestart, stack({ version: 1, services: { web: { enabled: true } } }));
+
+    expect(said.split('Not starting').length - 1).toBe(1);
+  });
+
+  /** What a command that is refused says on its error stream, which is what shows why it failed. */
+  const refused = async (run: typeof runUp, dir: string): Promise<string> => {
+    const errors: string[] = [];
+    const code = await run({ rootDir: dir, env: {}, log: () => {}, errorLog: (l) => errors.push(l) });
+    expect(code).toBe(1);
+    return errors.join('\n');
+  };
+
+  for (const [name, run] of [['af up', runUp], ['af start', runStart], ['af restart', runRestart]] as const) {
+    it(`${name} names a watcher that was all the stack ran, before it says that nothing is selected`, async () => {
+      // supervisors only, and agentfactory.json names none: the watcher ran for as long as its file was found
+      const said = await refused(run, stack({ version: 1, services: { web: { enabled: false } } }));
+
+      expect(said).toContain('Not starting dispatcher, reviewer, watcher, intake: no config file');
+      expect(said).toContain('No services selected');
+      expect(said.indexOf('docs/versioning.md')).toBeGreaterThan(-1);
+      expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('No services selected'));
+      expect(said.split('Not starting').length - 1).toBe(1);
+    });
+
+    it(`${name} names it also when the missing file of another supervisor stops the start`, async () => {
+      const dir = stack({ version: 1, services: { web: { enabled: true }, dispatcher: { enabled: true } } });
+
+      const said = await refused(run, dir);
+
+      expect(said).toContain(join(dir, 'dispatcher.config.json'));
+      expect(said).toContain('Not starting reviewer, watcher, intake: no config file');
+      expect(said).toContain('docs/versioning.md');
+      // the way back to the watcher's settings comes before the first word of setup, whose starter is another config
+      expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+      expect(said.split('Not starting').length - 1).toBe(1);
+    });
+  }
+
+  it('af restart names it also when a supervisor that runs has lost its file, and stops nothing', async () => {
+    const dir = stack({ version: 1, services: { web: { enabled: false }, dispatcher: { enabled: true } } });
+    const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    try {
+      setProcessState(dir, {
+        name: 'dispatcher',
+        pid: running.pid!,
+        mode: 'dist',
+        startedAt: new Date().toISOString(),
+        logFile: join(dir, 'dispatcher.log'),
+        foreground: false,
+      });
+
+      const said = await refused(runRestart, dir);
+
+      expect(said).toContain(join(dir, 'dispatcher.config.json'));
+      expect(said).toContain('Not starting reviewer, watcher, intake: no config file');
+      expect(said).toContain('Nothing was stopped');
+      expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+      expect(said.split('Not starting').length - 1).toBe(1);
+      expect(isPidAlive(running.pid!)).toBe(true);
+    } finally {
+      running.kill();
+    }
+  });
+
+  it('says nothing when agentfactory.json names every supervisor', async () => {
+    const off = { enabled: false };
+    const said = await saidBeforeBuild(
+      runStart,
+      stack({ version: 1, services: { web: { enabled: true }, dispatcher: off, reviewer: off, watcher: off, intake: off } }),
+    );
+
+    expect(said).not.toContain('Not starting');
   });
 });
 

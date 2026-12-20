@@ -3,7 +3,14 @@ import { dirname, join, resolve } from 'node:path';
 import { openCore } from '@agentfactory/core';
 import { loadDotEnv } from '../env.js';
 import { paint, statusBadge } from '../format.js';
-import { DEFAULT_CONFIG_FILES, loadManifest, resolveRunPlan } from '../manifest.js';
+import {
+  DEFAULT_CONFIG_FILES,
+  WATCHER_CONFIG_WAY_BACK,
+  loadManifest,
+  resolveRunPlan,
+  unconfiguredSupervisors,
+  type ResolvedRunPlan,
+} from '../manifest.js';
 import {
   checkBuildState,
   detectTools,
@@ -48,12 +55,14 @@ function validateSupervisorConfigFile(
   const checks: DoctorCheck[] = [];
 
   if (!existsSync(configPath)) {
+    const create = `"npm run init" or copy packages/${sup}/${sup}.config.example.json`;
     checks.push({
       id: `config:${sup}`,
       label: `${sup} config`,
       status: 'fail',
       detail: `Missing config file: ${configPath}`,
-      hint: `Run "npm run init" or copy packages/${sup}/${sup}.config.example.json`,
+      // the watcher's file is the one a pull or an older commit can take away: the way back comes first
+      hint: sup === 'watcher' ? `${WATCHER_CONFIG_WAY_BACK} Otherwise run ${create}` : `Run ${create}`,
     });
     return checks;
   }
@@ -232,8 +241,24 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
 
   // 3. Manifest & .env
   let manifestLoaded;
+  let plan: ResolvedRunPlan;
   try {
     manifestLoaded = loadManifest(opts.rootDir, env);
+    plan = resolveRunPlan(opts.rootDir, manifestLoaded.manifest, opts);
+    // Supervisors a start leaves out for want of a config file. Listed before every hint that sends
+    // to setup, and this is the first of them: where the watcher's file is gone, whether the watcher
+    // is left out or turned on, the way back to its settings is read first.
+    const leftOut = unconfiguredSupervisors(manifestLoaded, opts);
+    if (leftOut.length > 0) {
+      const lostWatcher = leftOut.includes('watcher') || (plan.services.includes('watcher') && !existsSync(plan.configPaths.watcher));
+      checks.push({
+        id: 'left-out',
+        label: 'Left out',
+        status: 'warn',
+        detail: `A start leaves out ${leftOut.join(', ')}: no config file, and agentfactory.json does not name ${leftOut.length === 1 ? 'it' : 'them'}`,
+        hint: `${lostWatcher ? `${WATCHER_CONFIG_WAY_BACK} Otherwise run` : 'Run'} "npm run init" to set them up.`,
+      });
+    }
     checks.push(
       manifestLoaded.exists
         ? { id: 'manifest', label: 'Stack config', status: 'ok', detail: `Loaded ${manifestLoaded.path}` }
@@ -271,8 +296,6 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
           detail: 'No .env file (using shell environment and defaults)',
         },
   );
-
-  const plan = resolveRunPlan(opts.rootDir, manifestLoaded.manifest, opts);
 
   // 4. Tools (git + agent CLIs)
   const tools = opts.tools ?? detectTools(env);

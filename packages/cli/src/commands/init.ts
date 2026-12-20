@@ -2,9 +2,9 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { openCore } from '@agentfactory/core';
-import { renderEnvTemplate } from '../env.js';
+import { loadDotEnv, renderEnvTemplate } from '../env.js';
 import { paint } from '../format.js';
-import { DEFAULT_CONFIG_FILES, loadManifest, saveManifest } from '../manifest.js';
+import { DEFAULT_CONFIG_FILES, loadManifest, resolveRunPlan, saveManifest } from '../manifest.js';
 import { detectTools, type DetectedTools } from '../runtime.js';
 import type { AgentFactoryManifest, AuthMode, SupervisorName } from '../types.js';
 
@@ -156,11 +156,15 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
     let dev = opts.dev ?? existing.dev;
 
     const hasAnyAgentCli = detectedList.length > 0;
-    let enableDispatcher = existing.services.dispatcher.enabled || hasAnyAgentCli;
-    let enableReviewer = existing.services.reviewer.enabled || hasAnyAgentCli;
+    // What a stack that is set up runs stands: setup turns on no worker or review sessions it did
+    // not run. Only a first setup starts them because an agent CLI is found.
+    const firstSetup = !loaded.exists;
+    let enableDispatcher = existing.services.dispatcher.enabled || (firstSetup && hasAnyAgentCli);
+    let enableReviewer = existing.services.reviewer.enabled || (firstSetup && hasAnyAgentCli);
     // A first setup runs the watcher: the default flow ends with it opening and merging the pull
-    // request. Once agentfactory.json exists, what it says about the watcher stands.
-    let enableWatcher = existing.services.watcher.enabled || !loaded.exists;
+    // request. So does a stack whose agentfactory.json does not name the watcher: it ran one for as
+    // long as watcher.config.json was found. What agentfactory.json says about the watcher stands.
+    let enableWatcher = existing.services.watcher.enabled || loaded.discovered.includes('watcher');
     let enableIntake = existing.services.intake.enabled;
     let createEnvFile = !existsSync(join(opts.rootDir, '.env'));
     let mintToken = false;
@@ -212,12 +216,14 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       port,
       authMode,
       dev,
+      // The board stays as the stack has it, and so does each config path: a machine may keep a
+      // config outside the checkout, and a starter written at the default path would take its place.
       services: {
-        web: { enabled: true },
-        dispatcher: { enabled: enableDispatcher, config: DEFAULT_CONFIG_FILES.dispatcher },
-        reviewer: { enabled: enableReviewer, config: DEFAULT_CONFIG_FILES.reviewer },
-        watcher: { enabled: enableWatcher, config: DEFAULT_CONFIG_FILES.watcher },
-        intake: { enabled: enableIntake, config: DEFAULT_CONFIG_FILES.intake },
+        web: { enabled: existing.services.web.enabled },
+        dispatcher: { enabled: enableDispatcher, config: existing.services.dispatcher.config ?? DEFAULT_CONFIG_FILES.dispatcher },
+        reviewer: { enabled: enableReviewer, config: existing.services.reviewer.config ?? DEFAULT_CONFIG_FILES.reviewer },
+        watcher: { enabled: enableWatcher, config: existing.services.watcher.config ?? DEFAULT_CONFIG_FILES.watcher },
+        intake: { enabled: enableIntake, config: existing.services.intake.config ?? DEFAULT_CONFIG_FILES.intake },
       },
     };
 
@@ -225,17 +231,22 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
     createdFiles.push(manifestPath);
 
     const force = Boolean(opts.force);
-    const configGenerators: Record<SupervisorName, () => Record<string, unknown>> = {
-      dispatcher: () => buildDispatcherConfig(db, tools),
-      reviewer: () => buildReviewerConfig(db, tools),
-      watcher: () => buildWatcherConfig(db),
-      intake: () => buildIntakeConfig(db),
+    const configGenerators: Record<SupervisorName, (configDb: string) => Record<string, unknown>> = {
+      dispatcher: (configDb) => buildDispatcherConfig(configDb, tools),
+      reviewer: (configDb) => buildReviewerConfig(configDb, tools),
+      watcher: (configDb) => buildWatcherConfig(configDb),
+      intake: (configDb) => buildIntakeConfig(configDb),
     };
+    // A supervisor reads a relative "db" from the folder its config is in. A starter in the root takes
+    // the path as the stack config has it; one in another folder takes the full path, or it would
+    // open a database of its own beside the config.
+    const root = resolve(opts.rootDir);
+    const dbFor = (cfgFile: string): string => (dirname(cfgFile) === root ? db : resolve(root, db));
 
     for (const sup of ['dispatcher', 'reviewer', 'watcher', 'intake'] as const) {
       if (!manifest.services[sup].enabled) continue;
       const cfgFile = resolve(opts.rootDir, manifest.services[sup].config ?? DEFAULT_CONFIG_FILES[sup]);
-      writeJsonIfNeeded(cfgFile, configGenerators[sup](), force, createdFiles, skippedFiles);
+      writeJsonIfNeeded(cfgFile, configGenerators[sup](dbFor(cfgFile)), force, createdFiles, skippedFiles);
     }
 
     if (createEnvFile) {
@@ -277,6 +288,35 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
     if (skippedFiles.length > 0) {
       log(paint('Kept existing (pass --force to overwrite):', 'dim'));
       for (const f of skippedFiles) log(`  · ${f}`);
+    }
+
+    const watcherConfig = resolve(opts.rootDir, manifest.services.watcher.config ?? DEFAULT_CONFIG_FILES.watcher);
+    if (createdFiles.includes(watcherConfig)) {
+      // Said because a machine that lost its watcher config is sent here, and the starter is not what it ran on.
+      log('');
+      log(paint('The watcher config is a starter: it serves every workspace. Narrow it with "workspaces" or "excludeWorkspaces".', 'yellow'));
+      log(
+        paint(
+          'If a pull or a switch to an older commit took away the watcher config this machine ran on, docs/versioning.md ("Local config files") says how to bring its settings back.',
+          'yellow',
+        ),
+      );
+    }
+
+    // Setup reads no .env, a start does, before agentfactory.json. Where the two name different
+    // databases, what was set up here is not on the database the board opens, and a supervisor on
+    // another database finds no work. Asked of the start's own reading, so the two cannot disagree.
+    const startDb = resolveRunPlan(opts.rootDir, loadManifest(opts.rootDir, loadDotEnv(opts.rootDir, env).merged).manifest).dbPath;
+    const setupDb = resolve(opts.rootDir, db);
+    if (startDb !== setupDb) {
+      log('');
+      log(
+        paint(
+          `A start opens ${startDb}, which .env or the shell names. What was set up here uses ${setupDb}. ` +
+            'Make the two agree, then run "npm run doctor": it shows which config points where.',
+          'yellow',
+        ),
+      );
     }
 
     if (mintedToken) {
