@@ -117,7 +117,32 @@ export function parseConfig(raw: unknown): WatcherConfig {
   return configSchema.parse(raw);
 }
 
-/** Load + validate the config file via an injected reader (production passes `fs.readFileSync`). */
+/**
+ * The config file is not there. The watcher then starts nothing: it never falls back to settings
+ * nobody chose, so a machine whose file went missing hears of it instead of running on defaults.
+ */
+export class MissingConfigError extends Error {
+  constructor(path: string) {
+    super(
+      `no config file at ${path}. It is this machine's own file and git ignores it: create it with "npm run init", ` +
+        'or copy packages/watcher/watcher.config.example.json. If a pull removed a file this machine ran on, ' +
+        'docs/versioning.md ("Local config files") says how to bring its settings back.',
+    );
+    this.name = 'MissingConfigError';
+  }
+}
+
+/**
+ * Load + validate the config file via an injected reader (production passes `fs.readFileSync`).
+ * A file that does not exist is a `MissingConfigError`; any other read error passes through.
+ */
 export function loadConfig(path: string, readFile: (p: string) => string): WatcherConfig {
-  return parseConfig(JSON.parse(readFile(path)));
+  let text: string;
+  try {
+    text = readFile(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new MissingConfigError(path);
+    throw err;
+  }
+  return parseConfig(JSON.parse(text));
 }

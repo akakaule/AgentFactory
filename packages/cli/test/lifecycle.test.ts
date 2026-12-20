@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -5,9 +6,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildVersion, versionLabel } from '@agentfactory/core';
-import { heartbeatText, readLastLines, runLogs, runRestart, runStart, runStatus, runStop } from '../src/commands/lifecycle.js';
+import { heartbeatText, readLastLines, runLogs, runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { checkBuildState, probeBoardHealth } from '../src/runtime.js';
-import { readRuntimeState, reconcileState, setProcessState } from '../src/state.js';
+import { isPidAlive, readRuntimeState, reconcileState, setProcessState } from '../src/state.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -127,6 +128,68 @@ describe('a supervisor heartbeat in af status', () => {
 
   it('says nothing about the build of a supervisor that is no longer beating', () => {
     expect(heartbeatText({ ...beat, version: null, healthy: false }, now)).toBe(' · heartbeat 30s ago, busy 1/2');
+  });
+});
+
+describe('starting a supervisor whose config file is not there', () => {
+  const temps: string[] = [];
+  const standIns: ChildProcess[] = [];
+  afterEach(() => {
+    for (const child of standIns.splice(0)) child.kill();
+    for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const stackWithWatcher = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-noconfig-'));
+    temps.push(dir);
+    writeFileSync(
+      join(dir, 'agentfactory.json'),
+      JSON.stringify({ version: 1, services: { web: { enabled: false }, watcher: { enabled: true, config: 'watcher.config.json' } } }),
+      'utf8',
+    );
+    return dir;
+  };
+
+  for (const [name, run] of [['af up', runUp], ['af start', runStart]] as const) {
+    it(`${name} starts nothing, names the file and says how to get one`, async () => {
+      const dir = stackWithWatcher();
+      const errors: string[] = [];
+
+      const code = await run({ rootDir: dir, env: {}, log: () => {}, errorLog: (l) => errors.push(l) });
+
+      expect(code).toBe(1);
+      const said = errors.join('\n');
+      expect(said).toContain(join(dir, 'watcher.config.json'));
+      expect(said).toContain('npm run init');
+      expect(said).toContain('packages/watcher/watcher.config.example.json');
+      // a machine that lost its file in a pull is told where the way back is written down
+      expect(said).toContain('docs/versioning.md');
+      expect(existsSync(join(dir, '.agentfactory'))).toBe(false);
+    });
+  }
+
+  it('af restart stops nothing when the stack could not start again', async () => {
+    const dir = stackWithWatcher();
+    // a stand-in for the watcher that is still running on the config it read when it started
+    const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    standIns.push(running);
+    setProcessState(dir, {
+      name: 'watcher',
+      pid: running.pid!,
+      mode: 'dist',
+      startedAt: new Date().toISOString(),
+      logFile: join(dir, 'watcher.log'),
+      foreground: false,
+    });
+    const errors: string[] = [];
+
+    const code = await runRestart({ rootDir: dir, env: {}, log: () => {}, errorLog: (l) => errors.push(l) });
+
+    expect(code).toBe(1);
+    expect(errors.join('\n')).toContain(join(dir, 'watcher.config.json'));
+    expect(errors.join('\n')).toContain('Nothing was stopped');
+    expect(isPidAlive(running.pid!)).toBe(true);
+    expect(reconcileState(dir)['watcher']?.alive).toBe(true);
   });
 });
 

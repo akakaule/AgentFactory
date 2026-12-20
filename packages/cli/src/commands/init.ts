@@ -127,7 +127,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   const log = opts.log ?? console.log;
   const env = opts.env ?? process.env;
   const tools = opts.tools ?? detectTools(env);
-  const existing = loadManifest(opts.rootDir, env).manifest;
+  const loaded = loadManifest(opts.rootDir, env);
+  const existing = loaded.manifest;
   const nonInteractive = Boolean(opts.yes) || (!opts.prompter && !process.stdin.isTTY);
   const prompter = nonInteractive ? null : (opts.prompter ?? createReadlinePrompter());
 
@@ -157,7 +158,9 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
     const hasAnyAgentCli = detectedList.length > 0;
     let enableDispatcher = existing.services.dispatcher.enabled || hasAnyAgentCli;
     let enableReviewer = existing.services.reviewer.enabled || hasAnyAgentCli;
-    let enableWatcher = existing.services.watcher.enabled;
+    // A first setup runs the watcher: the default flow ends with it opening and merging the pull
+    // request. Once agentfactory.json exists, what it says about the watcher stands.
+    let enableWatcher = existing.services.watcher.enabled || !loaded.exists;
     let enableIntake = existing.services.intake.enabled;
     let createEnvFile = !existsSync(join(opts.rootDir, '.env'));
     let mintToken = false;

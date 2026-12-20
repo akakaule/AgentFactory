@@ -105,7 +105,7 @@ Run it alongside the dispatcher and web server, all on the same DB. See `package
 
 ### Run the watcher, intake, or all supervisors together
 
-- **Watcher** (`npm run watcher -- path/to/watcher.config.json`): opens and merges PRs for approved deliveries, tracks CI/post-merge checks, and imports Azure DevOps work items.
+- **Watcher** (`npm run watcher -- path/to/watcher.config.json`): opens and merges PRs for approved deliveries, tracks CI/post-merge checks, and imports Azure DevOps work items. Its config is a file of your machine, like the other three: `npm run init` writes it, and `packages/watcher/watcher.config.example.json` shows the settings. Without the file the watcher does not start.
 - **Intake** (`npm run intake -- path/to/intake.config.json`): scores active tasks with Task Intelligence (readiness, complexity, risk) for opted-in workspaces.
 - **All four supervisors** (`npm run supervisors`, or `npm run supervisors:dev` via `tsx`): launches `dispatcher`, `reviewer`, `watcher`, and `intake` together with colour-tagged output.
 
@@ -263,6 +263,8 @@ To remove a task permanently, open it and use **Delete task** at the bottom of t
 ### Versions and releases
 
 The version lives only in a git tag, `vX.Y.Z` on `main`. `npm run build` stamps the build with what git says about the checkout: `0.2.0` on the tagged commit, `0.2.0-3-g1a2b3c4d5e6f` three commits after it, either with `-dirty` when tracked files have uncommitted changes, and "unversioned build" where no release tag can be reached. Every process reports the build it started from, and the board shows it at the foot of every page, so a checkout that was pulled but not rebuilt, or a process that was not restarted, still shows the old version.
+
+What a machine sets up for itself (`.env`, `agentfactory.json` and the four supervisor configs) is ignored by git and never marks a build `-dirty`. `watcher.config.json` was a tracked file once: a checkout from then takes [four steps in place of its next pull](docs/versioning.md#a-checkout-from-when-watcherconfigjson-was-tracked), or the pull removes the file.
 
 To cut a version, tag the commit on `main` and push the tag, then pull, build and restart wherever AgentFactory runs:
 

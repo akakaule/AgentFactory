@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
-import { parseConfig, loadConfig } from '../src/config.js';
+import { parseConfig, loadConfig, MissingConfigError } from '../src/config.js';
 
 describe('watcher config', () => {
   it('applies defaults', () => {
@@ -48,5 +50,46 @@ describe('watcher config', () => {
   it('loadConfig reads via the injected reader', () => {
     const c = loadConfig('watcher.config.json', () => JSON.stringify({ db: './db', workspaces: ['w'], pollSeconds: 30 }));
     expect(c.pollSeconds).toBe(30);
+  });
+});
+
+describe('a watcher whose config file is not there', () => {
+  const failingWith = (code: string) => (path: string): string => {
+    throw Object.assign(new Error(`${code}: cannot read '${path}'`), { code });
+  };
+
+  it('names the file and says how to make one, instead of starting on settings nobody chose', () => {
+    const load = (): unknown => loadConfig('/srv/af/watcher.config.json', failingWith('ENOENT'));
+    expect(load).toThrow(MissingConfigError);
+    expect(load).toThrow('/srv/af/watcher.config.json');
+    expect(load).toThrow('npm run init');
+    expect(load).toThrow('packages/watcher/watcher.config.example.json');
+  });
+
+  it('points a machine that lost its file in a pull at the way to bring it back', () => {
+    expect(() => loadConfig('/srv/af/watcher.config.json', failingWith('ENOENT'))).toThrow('docs/versioning.md');
+  });
+
+  it('passes any other read error on as it is', () => {
+    const load = (): unknown => loadConfig('/srv/af/watcher.config.json', failingWith('EACCES'));
+    expect(load).toThrow(/EACCES/);
+    expect(load).not.toThrow(MissingConfigError);
+  });
+});
+
+describe('the example watcher config in the repo', () => {
+  const examplePath = fileURLToPath(new URL('../watcher.config.example.json', import.meta.url));
+
+  it('is a valid config on the local database that serves every workspace', () => {
+    const c = loadConfig(examplePath, (p) => readFileSync(p, 'utf8'));
+    expect(c.db).toBe('./agentfactory.db');
+    expect(c.board).toBeUndefined();
+    expect(c.workspaces).toBeUndefined();
+    expect(c.excludeWorkspaces).toEqual([]);
+  });
+
+  it('spells out defaults only, so a copy of it runs like a config with nothing but the database', () => {
+    const c = loadConfig(examplePath, (p) => readFileSync(p, 'utf8'));
+    expect(c).toEqual(parseConfig({ db: './agentfactory.db' }));
   });
 });

@@ -156,6 +156,17 @@ export function loadManifest(rootDir: string, env: NodeJS.ProcessEnv = process.e
   return { path: manifestPath, exists: true, manifest };
 }
 
+/**
+ * Supervisors that a stack without `agentfactory.json` leaves out because their config file is not
+ * there. Such a stack runs whichever supervisors have a config, so one whose file went missing drops
+ * out without a word unless the start says so. Supervisors the caller left out itself are not named.
+ */
+export function unconfiguredSupervisors(loaded: LoadedManifest, opts: ServiceSelectionOptions = {}): SupervisorName[] {
+  if (loaded.exists || (opts.only && opts.only.length > 0)) return [];
+  const skipped = new Set<string>(opts.skip ?? []);
+  return SUPERVISOR_NAMES.filter((name) => !loaded.manifest.services[name].enabled && !skipped.has(name));
+}
+
 export function saveManifest(rootDir: string, manifest: AgentFactoryManifest): string {
   const manifestPath = join(rootDir, MANIFEST_FILENAME);
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
