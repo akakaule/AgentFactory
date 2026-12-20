@@ -108,7 +108,10 @@ supervisor:
 
 A watcher that is started on its own (`npm run watcher`, `npm run supervisors`) names the missing
 file and exits. `npm run doctor` names a missing file for a supervisor that is turned on, and lists
-the supervisors a start leaves out.
+the supervisors a start leaves out. Where the watcher is on or not named and its file is gone, each
+of these messages says where its settings come back from before it names `npm run init`, also when
+the command leaves the watcher out with `--skip` or `--only`: `npm run init` goes by the stack,
+not by the command.
 
 `npm run af -- restart` restarts what is running, whatever `agentfactory.json` says by then, and it
 looks only at the config files of what it restarts. It does not start a supervisor that had dropped
@@ -127,17 +130,21 @@ Starting the stack through the CLI beside it would run a second watcher.
 `npm run init` is made for a first setup. On a machine that already runs it keeps what is there,
 with the exceptions named here:
 
-- **Config files.** For a supervisor that is on it writes a config where none is found, at the path
-  `agentfactory.json` gives for it, and it lists what it wrote and what it kept. A starter in
-  another folder than the checkout gets the database as a full path. `--force` writes over the
-  config of every supervisor that is on, also one that is kept outside the checkout. Where two
-  supervisors share one config file, it then holds the starter that was written last, so give each
-  a file of its own before using `--force`. An `.env` that is there is written over only when
-  `--force` is given and the wizard's question is answered with yes.
+- **Config files.** It writes the file names it always wrote, in the checkout:
+  `agentfactory.json`, `.env` and the four `<name>.config.json`. For a supervisor that is on it
+  writes a starter where that file is missing, `--force` writes over the one that is there, and it
+  lists what it wrote and what it kept. A config that `agentfactory.json` keeps at another path is
+  the machine's own: `npm run init` writes nothing there, with `--force` or without. Where that
+  file is missing it says so: bring the file back, or copy the example there and give `db` as a
+  full path, because a relative `db` is read from the folder the config is in. The same goes for a
+  file that two supervisors that are on both read: a starter fits one supervisor only, so none is
+  written there. An `.env` that is there is written over only when `--force` is given
+  and the wizard's question is answered with yes.
 - **`agentfactory.json`.** It writes the file again with every supervisor named. What the file said
   stays: a supervisor that was off stays off, the board stays on or off, and a config path stays
   where it pointed. A supervisor the file did not name is written as it ran, on when its config file
-  is found and off when not. The watcher is the exception: where the file did not name it, it is
+  is found and off when not: to run one that is off, turn it on in the wizard. The watcher is the
+  exception: where the file did not name it, it is
   turned on, because such a stack ran a watcher for as long as `watcher.config.json` was a tracked
   file.
 - **Port, database and sign-in.** They are written as `agentfactory.json` has them, unless the
@@ -146,7 +153,8 @@ with the exceptions named here:
   `npm run init` does not read an `.env` that is there; a start reads it before
   `agentfactory.json`. So where `.env` names another database than `agentfactory.json`, a config
   that `npm run init` writes opens another database than the board, and a supervisor on it finds no
-  work. `npm run init` says so when it ends, and `npm run doctor` warns for each config that points
+  work. Where it wrote a config or a login token and the board runs on this machine,
+  `npm run init` says so when it ends. `npm run doctor` warns for each config that points
   elsewhere.
 - **Dispatcher and reviewer.** Only a first setup, where there is no `agentfactory.json`, turns them
   on because an agent CLI is found.
@@ -337,7 +345,8 @@ Three ways out:
   A relative `db` in a supervisor config is read from the folder the config is in, so give `db` as
   a full path when the file moves; `npm run doctor` warns when a supervisor config points at another
   database than the board. On an old commit the tracked file then shows up in the checkout again,
-  but nothing started through `npm start` or `npm run af` reads it. `npm run supervisors` always
+  but nothing started through `npm start` or `npm run af` reads it, and `npm run init` leaves a
+  file at such a path alone. `npm run supervisors` always
   reads the file in the checkout, and `npm run watcher` takes the path as its argument. This is the
   way for a machine that has to run an older commit. Do not run `npm run init` on that older
   commit: there it writes the path back to the file name in the checkout. A commit from before
