@@ -5,10 +5,12 @@ import { loadDotEnv } from '../env.js';
 import { paint, statusBadge } from '../format.js';
 import {
   DEFAULT_CONFIG_FILES,
+  LEFT_OUT_SETUP,
   WATCHER_CONFIG_WAY_BACK,
   loadManifest,
   resolveRunPlan,
   unconfiguredSupervisors,
+  watcherConfigLost,
   type ResolvedRunPlan,
 } from '../manifest.js';
 import {
@@ -46,23 +48,31 @@ function parseNodeMajor(version: string): number {
   return Number.isFinite(major) ? major : 0;
 }
 
+/**
+ * Words a hint that sends to setup. Every such hint of one report goes through the same one, so
+ * that the first of them can give the way back to a lost watcher config before its word of setup.
+ * `always` is for the hint on the watcher's own file, which gives it wherever it stands.
+ */
+type SetupHint = (rest: string, always?: boolean) => string;
+
 function validateSupervisorConfigFile(
   sup: SupervisorName,
   configPath: string,
   expectedDbPath: string,
   env: NodeJS.ProcessEnv,
+  setupHint: SetupHint,
 ): DoctorCheck[] {
   const checks: DoctorCheck[] = [];
 
   if (!existsSync(configPath)) {
-    const create = `"npm run init" or copy packages/${sup}/${sup}.config.example.json`;
     checks.push({
       id: `config:${sup}`,
       label: `${sup} config`,
       status: 'fail',
       detail: `Missing config file: ${configPath}`,
-      // the watcher's file is the one a pull or an older commit can take away: the way back comes first
-      hint: sup === 'watcher' ? `${WATCHER_CONFIG_WAY_BACK} Otherwise run ${create}` : `Run ${create}`,
+      // the watcher's file is the one a pull or an older commit can take away; setup writes a
+      // starter at the default file names and at no other path
+      hint: setupHint(`"npm run init" for a starter at the default file name, or copy packages/${sup}/${sup}.config.example.json to that path`, sup === 'watcher'),
     });
     return checks;
   }
@@ -242,21 +252,29 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
   // 3. Manifest & .env
   let manifestLoaded;
   let plan: ResolvedRunPlan;
+  // Where the watcher of this stack has no config file, the first hint of the report that sends to
+  // setup gives the way back to its settings before it, whichever check that hint belongs to.
+  let lostWatcher = false;
+  let wayBackGiven = false;
+  const setupHint: SetupHint = (rest, always = false) => {
+    if (!lostWatcher || (wayBackGiven && !always)) return `Run ${rest}`;
+    wayBackGiven = true;
+    return `${WATCHER_CONFIG_WAY_BACK} Otherwise run ${rest}`;
+  };
   try {
     manifestLoaded = loadManifest(opts.rootDir, env);
     plan = resolveRunPlan(opts.rootDir, manifestLoaded.manifest, opts);
-    // Supervisors a start leaves out for want of a config file. Listed before every hint that sends
-    // to setup, and this is the first of them: where the watcher's file is gone, whether the watcher
-    // is left out or turned on, the way back to its settings is read first.
+    lostWatcher = watcherConfigLost(manifestLoaded, plan);
+    // Supervisors a start leaves out for want of a config file. Listed ahead of the other checks
+    // that send to setup.
     const leftOut = unconfiguredSupervisors(manifestLoaded, opts);
     if (leftOut.length > 0) {
-      const lostWatcher = leftOut.includes('watcher') || (plan.services.includes('watcher') && !existsSync(plan.configPaths.watcher));
       checks.push({
         id: 'left-out',
         label: 'Left out',
         status: 'warn',
         detail: `A start leaves out ${leftOut.join(', ')}: no config file, and agentfactory.json does not name ${leftOut.length === 1 ? 'it' : 'them'}`,
-        hint: `${lostWatcher ? `${WATCHER_CONFIG_WAY_BACK} Otherwise run` : 'Run'} "npm run init" to set them up.`,
+        hint: setupHint(LEFT_OUT_SETUP),
       });
     }
     checks.push(
@@ -267,7 +285,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
             label: 'Stack config',
             status: 'ok',
             detail: 'No agentfactory.json (auto-discovering services from *.config.json)',
-            hint: 'Run "npm run init" to create a persistent agentfactory.json and starter configs.',
+            hint: setupHint('"npm run init" to create a persistent agentfactory.json and starter configs.'),
           },
     );
   } catch (err) {
@@ -276,7 +294,8 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
       label: 'Stack config',
       status: 'fail',
       detail: `Failed to parse agentfactory.json: ${(err as Error).message}`,
-      hint: 'Fix agentfactory.json or re-run "npm run init -- --force".',
+      // setup reads the same file first and stops on it the same way, so it is no way out here
+      hint: 'Fix agentfactory.json by hand: setup cannot read it either.',
     });
     return emitReport(checks, opts);
   }
@@ -460,7 +479,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
   for (const sup of SUPERVISOR_NAMES) {
     if (!plan.services.includes(sup)) continue;
     const cfgPath = plan.configPaths[sup] ?? resolve(opts.rootDir, DEFAULT_CONFIG_FILES[sup]);
-    checks.push(...validateSupervisorConfigFile(sup, cfgPath, plan.dbPath, env));
+    checks.push(...validateSupervisorConfigFile(sup, cfgPath, plan.dbPath, env, setupHint));
   }
 
   return emitReport(checks, opts);

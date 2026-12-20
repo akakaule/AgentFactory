@@ -237,16 +237,40 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       watcher: (configDb) => buildWatcherConfig(configDb),
       intake: (configDb) => buildIntakeConfig(configDb),
     };
-    // A supervisor reads a relative "db" from the folder its config is in. A starter in the root takes
-    // the path as the stack config has it; one in another folder takes the full path, or it would
-    // open a database of its own beside the config.
-    const root = resolve(opts.rootDir);
-    const dbFor = (cfgFile: string): string => (dirname(cfgFile) === root ? db : resolve(root, db));
+    // Setup writes a supervisor's default file name in the checkout, for the one supervisor that
+    // uses it, and no other file. A config that the stack keeps at a path of its own is the
+    // machine's, and so is a file that two supervisors that are on both read: a starter fits one
+    // supervisor only. No starter goes to either, with --force or without.
+    const enabledSups = (['dispatcher', 'reviewer', 'watcher', 'intake'] as const).filter((sup) => manifest.services[sup].enabled);
+    const configFileOf = (sup: SupervisorName): string => resolve(opts.rootDir, manifest.services[sup].config ?? DEFAULT_CONFIG_FILES[sup]);
+    const starters: SupervisorName[] = [];
+    const leftAlone: Array<{ sup: SupervisorName; path: string; found: boolean; sharedWith: SupervisorName[] }> = [];
+    for (const sup of enabledSups) {
+      const cfgFile = configFileOf(sup);
+      // compared without case: taking two names for one file leaves a starter unwritten, never the other way
+      const sharedWith = enabledSups.filter((other) => other !== sup && configFileOf(other).toLowerCase() === cfgFile.toLowerCase());
+      if (cfgFile !== resolve(opts.rootDir, DEFAULT_CONFIG_FILES[sup]) || sharedWith.length > 0) {
+        leftAlone.push({ sup, path: cfgFile, found: existsSync(cfgFile), sharedWith });
+        continue;
+      }
+      const writtenBefore = createdFiles.length;
+      writeJsonIfNeeded(cfgFile, configGenerators[sup](db), force, createdFiles, skippedFiles);
+      if (createdFiles.length > writtenBefore) starters.push(sup);
+    }
+    const wroteStarter = starters.length > 0;
 
-    for (const sup of ['dispatcher', 'reviewer', 'watcher', 'intake'] as const) {
-      if (!manifest.services[sup].enabled) continue;
-      const cfgFile = resolve(opts.rootDir, manifest.services[sup].config ?? DEFAULT_CONFIG_FILES[sup]);
-      writeJsonIfNeeded(cfgFile, configGenerators[sup](dbFor(cfgFile)), force, createdFiles, skippedFiles);
+    // Said as soon as the starter is on disk, not at the end: if a later step fails, the next run
+    // keeps the file and has no reason to say it. A machine that lost its watcher config is sent
+    // here, and the starter is not what it ran on.
+    if (starters.includes('watcher')) {
+      log('');
+      log(paint('The watcher config is a starter: it serves every workspace. Narrow it with "workspaces" or "excludeWorkspaces".', 'yellow'));
+      log(
+        paint(
+          'If a pull or a switch to an older commit took away the watcher config this machine ran on, docs/versioning.md ("Local config files") says how to bring its settings back.',
+          'yellow',
+        ),
+      );
     }
 
     if (createEnvFile) {
@@ -290,33 +314,49 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       for (const f of skippedFiles) log(`  · ${f}`);
     }
 
-    const watcherConfig = resolve(opts.rootDir, manifest.services.watcher.config ?? DEFAULT_CONFIG_FILES.watcher);
-    if (createdFiles.includes(watcherConfig)) {
-      // Said because a machine that lost its watcher config is sent here, and the starter is not what it ran on.
-      log('');
-      log(paint('The watcher config is a starter: it serves every workspace. Narrow it with "workspaces" or "excludeWorkspaces".', 'yellow'));
-      log(
-        paint(
-          'If a pull or a switch to an older commit took away the watcher config this machine ran on, docs/versioning.md ("Local config files") says how to bring its settings back.',
-          'yellow',
-        ),
-      );
+    if (leftAlone.length > 0) {
+      log(paint('Left alone (a config path of this machine\'s own, or a file two supervisors use; setup writes neither):', 'dim'));
+      for (const own of leftAlone) {
+        log(`  · ${own.sup}: ${own.path}${own.sharedWith.length > 0 ? ` (shared with ${own.sharedWith.join(', ')})` : ''}`);
+        // The example has a relative "db", and a supervisor reads that from the folder its config
+        // is in: copied as it is to another folder it would open a database of its own there. No
+        // path is named for it: the board's database is the one a start opens.
+        if (!own.found) {
+          log(
+            paint(
+              `      not there: bring the file back, or copy packages/${own.sup}/${own.sup}.config.example.json to it and give "db" as the full path of the board's database`,
+              'yellow',
+            ),
+          );
+        }
+      }
+      if (leftAlone.some((own) => own.sup === 'watcher' && !own.found)) {
+        log(paint('      docs/versioning.md ("Local config files") says how to bring the watcher\'s settings back.', 'yellow'));
+      }
     }
 
     // Setup reads no .env, a start does, before agentfactory.json. Where the two name different
-    // databases, what was set up here is not on the database the board opens, and a supervisor on
-    // another database finds no work. Asked of the start's own reading, so the two cannot disagree.
-    const startDb = resolveRunPlan(opts.rootDir, loadManifest(opts.rootDir, loadDotEnv(opts.rootDir, env).merged).manifest).dbPath;
-    const setupDb = resolve(opts.rootDir, db);
-    if (startDb !== setupDb) {
-      log('');
-      log(
-        paint(
-          `A start opens ${startDb}, which .env or the shell names. What was set up here uses ${setupDb}. ` +
-            'Make the two agree, then run "npm run doctor": it shows which config points where.',
-          'yellow',
-        ),
-      );
+    // databases, a starter config or a login token from this run is not on the database the board
+    // opens, and a supervisor on another database finds no work. Said only where this run wrote one
+    // of them and the board runs here. Asked of the start's own reading, so the two cannot disagree.
+    if (manifest.services.web.enabled && (wroteStarter || mintedToken !== undefined)) {
+      let startDb: string | undefined;
+      try {
+        startDb = resolveRunPlan(opts.rootDir, loadManifest(opts.rootDir, loadDotEnv(opts.rootDir, env).merged).manifest).dbPath;
+      } catch {
+        // Advice only: a .env that cannot be read must not end setup before the login token is shown.
+      }
+      const setupDb = resolve(opts.rootDir, db);
+      if (startDb !== undefined && startDb !== setupDb) {
+        log('');
+        log(
+          paint(
+            `A start opens ${startDb}, which .env or the shell names. What was set up here uses ${setupDb}. ` +
+              'Make the two agree, then run "npm run doctor": it shows which config points where.',
+            'yellow',
+          ),
+        );
+      }
     }
 
     if (mintedToken) {

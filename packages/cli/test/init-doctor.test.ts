@@ -347,8 +347,8 @@ describe('init and doctor', () => {
     expect(existsSync(join(dir, 'watcher.config.json'))).toBe(false);
   });
 
-  it('a starter that setup writes in another folder points at the database of the stack', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-config-db-'));
+  it('setup writes no starter at a config path of the machine\'s own, and says where the file is missing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-own-path-'));
     temps.push(dir);
     // the stack config names a watcher config in a folder of its own, and the file is not there
     writeFileSync(
@@ -356,18 +356,140 @@ describe('init and doctor', () => {
       JSON.stringify({ version: 1, db: './board.db', services: { web: { enabled: true }, watcher: { enabled: true, config: 'conf/watcher.json' } } }),
       'utf8',
     );
+    const logs: string[] = [];
 
     await runInit({
       rootDir: dir,
       yes: true,
       tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
       env: {},
+      log: (l) => logs.push(l),
+    });
+
+    // setup writes the default file names in the checkout and no other file
+    expect(existsSync(join(dir, 'conf'))).toBe(false);
+    expect(existsSync(join(dir, 'watcher.config.json'))).toBe(false);
+    const said = logs.join('\n');
+    expect(said).toContain(join(dir, 'conf', 'watcher.json'));
+    expect(said).toContain('packages/watcher/watcher.config.example.json');
+    // the example has a relative "db", which a supervisor reads from the folder its config is in:
+    // copied as it is to another folder it would open a database of its own there. Setup names no
+    // path for it: the board's database is the one a start opens, and the doctor shows that one.
+    expect(said).toContain('"db" as the full path');
+    expect(said).not.toContain(resolve(dir, 'board.db'));
+    expect(said).toContain('docs/versioning.md');
+    expect(said).not.toContain('The watcher config is a starter');
+  });
+
+  it('setup with --force writes over no config at a path of the machine\'s own', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-own-force-'));
+    temps.push(dir);
+    mkdirSync(join(dir, 'conf'));
+    const own = '{ "db": "../agentfactory.db", "excludeWorkspaces": ["sandbox"] }\n';
+    writeFileSync(join(dir, 'conf', 'watcher.json'), own, 'utf8');
+    writeFileSync(
+      join(dir, 'agentfactory.json'),
+      JSON.stringify({ version: 1, services: { web: { enabled: true }, watcher: { enabled: true, config: 'conf/watcher.json' } } }),
+      'utf8',
+    );
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      force: true,
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
       log: () => {},
     });
 
-    const written = JSON.parse(readFileSync(join(dir, 'conf', 'watcher.json'), 'utf8')) as { db: string };
-    // a supervisor reads a relative "db" from the folder its config is in
-    expect(resolve(join(dir, 'conf'), written.db)).toBe(resolve(dir, 'board.db'));
+    expect(readFileSync(join(dir, 'conf', 'watcher.json'), 'utf8')).toBe(own);
+  });
+
+  for (const [how, force] of [['where the file is missing', false], ['with --force where the file is there', true]] as const) {
+    it(`setup writes no starter into a default file name that another supervisor uses too, ${how}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-shared-default-'));
+      temps.push(dir);
+      // the watcher reads the dispatcher's file, to share its list of workspaces
+      const own = '{ "db": "./agentfactory.db", "excludeWorkspaces": ["sandbox"] }\n';
+      if (force) writeFileSync(join(dir, 'dispatcher.config.json'), own, 'utf8');
+      writeFileSync(
+        join(dir, 'agentfactory.json'),
+        JSON.stringify({
+          version: 1,
+          services: { web: { enabled: true }, dispatcher: { enabled: true }, watcher: { enabled: true, config: 'dispatcher.config.json' } },
+        }),
+        'utf8',
+      );
+      const logs: string[] = [];
+
+      await runInit({
+        rootDir: dir,
+        yes: true,
+        force,
+        tools: { git: '/usr/bin/git', claude: '/usr/bin/claude', codex: null, agy: null },
+        env: {},
+        log: (l) => logs.push(l),
+      });
+
+      // a dispatcher starter there would be the watcher's config too, and would serve every workspace
+      if (force) expect(readFileSync(join(dir, 'dispatcher.config.json'), 'utf8')).toBe(own);
+      else expect(existsSync(join(dir, 'dispatcher.config.json'))).toBe(false);
+      expect(logs.join('\n')).toContain('shared with watcher');
+    });
+  }
+
+  it('setup says that a watcher starter serves every workspace as soon as it is written, also when setup fails later', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-late-fail-'));
+    temps.push(dir);
+    // the database path is a folder, so minting the login token fails after the configs are written
+    const askAnswers = ['.', '8787', '', ''];
+    const confirmAnswers = [true, false, false, true, false, false, true];
+    let askIdx = 0;
+    let confirmIdx = 0;
+    const prompter: InitPrompter = {
+      async ask(_q, def) {
+        return askAnswers[askIdx++] ?? def;
+      },
+      async confirm(_q, def) {
+        return confirmAnswers[confirmIdx++] ?? def;
+      },
+      close() {},
+    };
+    const logs: string[] = [];
+
+    await expect(
+      runInit({ rootDir: dir, prompter, tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null }, env: {}, log: (l) => logs.push(l) }),
+    ).rejects.toThrow();
+
+    // the starter is on disk, and a second run would keep it without a word
+    expect(existsSync(join(dir, 'watcher.config.json'))).toBe(true);
+    expect(logs.join('\n')).toContain('The watcher config is a starter');
+  });
+
+  it('setup says that it wrote a watcher starter only when it wrote one for the watcher', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-notice-'));
+    temps.push(dir);
+    // the watcher is off, and its path is the file name that intake's starter goes to
+    writeFileSync(
+      join(dir, 'agentfactory.json'),
+      JSON.stringify({
+        version: 1,
+        services: { web: { enabled: true }, watcher: { enabled: false, config: 'intake.config.json' }, intake: { enabled: true } },
+      }),
+      'utf8',
+    );
+    const logs: string[] = [];
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: (l) => logs.push(l),
+    });
+
+    expect(existsSync(join(dir, 'intake.config.json'))).toBe(true);
+    expect(logs.join('\n')).not.toContain('The watcher config is a starter');
   });
 
   it('doctor names the way back before setup when the watcher is the one without a config file', async () => {
@@ -493,11 +615,157 @@ describe('init and doctor', () => {
       expect(check?.status).toBe('warn');
       expect(check?.detail).toContain(leftOut);
       expect(check?.hint).toContain('docs/versioning.md');
+      // setup turns on none of them by itself on a stack that is set up: the hint says what it does
+      expect(check?.hint).toContain('names the others as off');
       const said = lines.join('\n');
       expect(said).toContain('npm run init');
       expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
     });
   }
+
+  for (const [stack, manifest, only] of [
+    // every supervisor is named, so none is "left out": the first hint that sends to setup is the dispatcher's
+    [
+      'a stack config that names every supervisor, with the dispatcher and the watcher on',
+      { version: 1, dev: true, services: { web: { enabled: true }, dispatcher: { enabled: true }, reviewer: { enabled: false }, watcher: { enabled: true }, intake: { enabled: false } } },
+      undefined,
+    ],
+    // asked about the watcher alone, without a stack config: the first hint that sends to setup is the stack config's
+    ['no stack config and only the watcher asked about', null, ['watcher']],
+  ] as const) {
+    it(`doctor gives the way back before its first word of setup with ${stack}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'af-cli-doctor-order-'));
+      temps.push(dir);
+      mkdirSync(join(dir, 'node_modules'), { recursive: true });
+      if (manifest) writeFileSync(join(dir, 'agentfactory.json'), JSON.stringify(manifest), 'utf8');
+      const lines: string[] = [];
+
+      const report = await runDoctor({
+        rootDir: dir,
+        nodeVersion: 'v26.13.1',
+        probePort: false,
+        env: {},
+        tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+        ...(only ? { only: [...only] } : {}),
+        log: (l) => lines.push(l),
+      });
+
+      expect(report.checks.find((c) => c.id === 'config:watcher')?.status).toBe('fail');
+      const said = lines.join('\n');
+      expect(said).toContain('docs/versioning.md');
+      expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+    });
+  }
+
+  it('doctor does not send to setup for a stack config that cannot be read: setup cannot read it either', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-doctor-badjson-'));
+    temps.push(dir);
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    writeFileSync(join(dir, 'agentfactory.json'), '{ "version": 1, ', 'utf8');
+    const tools = { git: '/usr/bin/git', claude: null, codex: null, agy: null };
+
+    const report = await runDoctor({ rootDir: dir, nodeVersion: 'v26.13.1', probePort: false, env: {}, tools, log: () => {} });
+
+    const check = report.checks.find((c) => c.id === 'manifest');
+    expect(check?.status).toBe('fail');
+    expect(check?.hint).toContain('agentfactory.json');
+    // "--force" would also write over this machine's own supervisor configs, if setup got that far
+    expect(check?.hint).not.toContain('npm run init');
+    await expect(runInit({ rootDir: dir, yes: true, force: true, tools, env: {}, log: () => {} })).rejects.toThrow();
+  });
+
+  it('setup ends as usual where .env cannot be read: the note on databases is advice only', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-dotenv-dir-'));
+    temps.push(dir);
+    // a .env that is there and cannot be read as a file
+    mkdirSync(join(dir, '.env'));
+    const logs: string[] = [];
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: (l) => logs.push(l),
+    });
+
+    // what comes after the note, a login token among it, is still said
+    expect(logs.join('\n')).toContain('Next steps');
+  });
+
+  it('setup says nothing of databases where it wrote no config and no login token', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-dotenv-none-'));
+    temps.push(dir);
+    writeFileSync(join(dir, '.env'), 'AGENTFACTORY_DB=./production.db\n', 'utf8');
+    // the machine's own watcher config is there and opens the database .env names
+    writeFileSync(join(dir, 'watcher.config.json'), JSON.stringify({ db: './production.db' }), 'utf8');
+    const off = { enabled: false };
+    writeFileSync(
+      join(dir, 'agentfactory.json'),
+      JSON.stringify({ version: 1, services: { web: { enabled: true }, dispatcher: off, reviewer: off, watcher: { enabled: true }, intake: off } }),
+      'utf8',
+    );
+    const logs: string[] = [];
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: (l) => logs.push(l),
+    });
+
+    expect(logs.join('\n')).not.toContain('A start opens');
+  });
+
+  it('setup says nothing of databases where the board does not run on this machine', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-dotenv-noweb-'));
+    temps.push(dir);
+    writeFileSync(join(dir, '.env'), 'AGENTFACTORY_DB=./production.db\n', 'utf8');
+    writeFileSync(join(dir, 'agentfactory.json'), JSON.stringify({ version: 1, services: { web: { enabled: false }, watcher: { enabled: true } } }), 'utf8');
+    const logs: string[] = [];
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: (l) => logs.push(l),
+    });
+
+    // a starter was written, but a start opens no board database here
+    expect(existsSync(join(dir, 'watcher.config.json'))).toBe(true);
+    expect(logs.join('\n')).not.toContain('A start opens');
+  });
+
+  it('setup writes nothing into a file that two supervisors share at a path of their own', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-shared-'));
+    temps.push(dir);
+    const manifestText = JSON.stringify({
+      version: 1,
+      services: {
+        web: { enabled: true },
+        watcher: { enabled: true, config: 'conf/shared.json' },
+        intake: { enabled: true, config: 'conf/shared.json' },
+      },
+    });
+    writeFileSync(join(dir, 'agentfactory.json'), manifestText, 'utf8');
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      force: true,
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: () => {},
+    });
+
+    // one file cannot hold the starter of two supervisors, and setup writes neither
+    expect(existsSync(join(dir, 'conf', 'shared.json'))).toBe(false);
+    const manifest = JSON.parse(readFileSync(join(dir, 'agentfactory.json'), 'utf8')) as { services: Record<string, { config?: string }> };
+    expect(manifest.services['watcher']?.config).toBe('conf/shared.json');
+    expect(manifest.services['intake']?.config).toBe('conf/shared.json');
+  });
 
   it('setup leaves the board off where the stack config turned it off', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-web-off-'));

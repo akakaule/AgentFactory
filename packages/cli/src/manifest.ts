@@ -27,7 +27,7 @@ export const DEFAULT_CONFIG_FILES: Record<SupervisorName, string> = {
  */
 export const WATCHER_CONFIG_WAY_BACK =
   'If a pull or a switch to an older commit took away the watcher config this machine ran on, bring its settings back first: ' +
-  'docs/versioning.md ("Local config files") says how. "npm run init" writes a starter config in its place, which serves every workspace.';
+  'docs/versioning.md ("Local config files") says how. A starter config from "npm run init" or from the example is not that file: it serves every workspace.';
 
 const serviceEntrySchema = z
   .object({
@@ -180,6 +180,26 @@ export function unconfiguredSupervisors(loaded: LoadedManifest, opts: ServiceSel
   if (opts.only && opts.only.length > 0) return [];
   const skipped = new Set<string>(opts.skip ?? []);
   return loaded.discovered.filter((name) => !loaded.manifest.services[name].enabled && !skipped.has(name));
+}
+
+/**
+ * What follows "Run" in the note on supervisors that are left out. On a stack that is set up, setup
+ * turns on none of them by itself except the watcher, so the note says what setup does, not that it
+ * sets them up.
+ */
+export const LEFT_OUT_SETUP =
+  '"npm run init" in a terminal and turn on there the ones that should run: it writes a starter config for each of those and names the others as off.';
+
+/**
+ * Whether the watcher of this stack has no config file: it is on, or `agentfactory.json` does not
+ * name it, or this command selected it, and the file is not there. At the default file name that
+ * is where "npm run init" writes a watcher starter, and setup goes by the stack, not by what one
+ * command selects: `--only` and `--skip` change nothing here. Every message that names setup asks
+ * this first and gives `WATCHER_CONFIG_WAY_BACK` before it.
+ */
+export function watcherConfigLost(loaded: LoadedManifest, plan: ResolvedRunPlan): boolean {
+  if (existsSync(plan.configPaths.watcher)) return false;
+  return loaded.manifest.services.watcher.enabled || loaded.discovered.includes('watcher') || plan.services.includes('watcher');
 }
 
 export function saveManifest(rootDir: string, manifest: AgentFactoryManifest): string {

@@ -260,6 +260,8 @@ describe('a supervisor that is left out because it has no config file', () => {
 
     expect(said).toContain('Not starting dispatcher, reviewer, intake: no config file');
     expect(said).toContain('npm run init');
+    // setup turns on none of them by itself on a stack that is set up: the note says what it does
+    expect(said).toContain('names the others as off');
     expect(said).not.toContain('docs/versioning.md');
   });
 
@@ -353,6 +355,79 @@ describe('a supervisor that is left out because it has no config file', () => {
     } finally {
       running.kill();
     }
+  });
+
+  // Setup goes by the stack, not by what one command selects: it writes a watcher starter wherever
+  // the watcher is on or not named and has no file. So the way back comes before every word of setup
+  // in those stacks, also when this command leaves the watcher out itself.
+  it('gives the way back before setup when a start that skips the watcher is refused for another file', async () => {
+    const dir = stack({ version: 1, services: { web: { enabled: true }, dispatcher: { enabled: true } } });
+    const errors: string[] = [];
+
+    const code = await runStart({ rootDir: dir, env: {}, skip: ['watcher'], log: () => {}, errorLog: (l) => errors.push(l) });
+
+    const said = errors.join('\n');
+    expect(code).toBe(1);
+    expect(said).toContain(join(dir, 'dispatcher.config.json'));
+    expect(said).toContain('Not starting reviewer, intake: no config file');
+    // setup writes a starter at the default file names only, so the refusal does not promise more
+    expect(said).toContain('at a default file name');
+    expect(said).toContain('docs/versioning.md');
+    expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+  });
+
+  it('gives the way back before setup when a start that skips the watcher goes on without other supervisors', async () => {
+    const dir = stack({ version: 1, services: { web: { enabled: true } } });
+    const lines: string[] = [];
+
+    await expect(
+      runStart({ rootDir: dir, env: {}, noBuild: true, skip: ['watcher'], log: (l) => lines.push(l), errorLog: (l) => lines.push(l) }),
+    ).rejects.toThrow(/Missing build artifacts/);
+
+    const said = lines.join('\n');
+    expect(said).toContain('Not starting dispatcher, reviewer, intake: no config file');
+    expect(said).toContain('docs/versioning.md');
+    expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+  });
+
+  it('gives the way back before setup when everything is skipped and the watcher that is on has no file', async () => {
+    const off = { enabled: false };
+    const dir = stack({ version: 1, services: { web: { enabled: true }, dispatcher: off, reviewer: off, watcher: { enabled: true }, intake: off } });
+    const errors: string[] = [];
+
+    const code = await runStart({ rootDir: dir, env: {}, skip: ['web', 'watcher'], log: () => {}, errorLog: (l) => errors.push(l) });
+
+    const said = errors.join('\n');
+    expect(code).toBe(1);
+    expect(said).toContain('No services selected');
+    expect(said).toContain('docs/versioning.md');
+    expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
+  });
+
+  it('promises no starter from setup for a watcher config at a path of the machine\'s own', async () => {
+    // setup writes the default file names only, so it puts nothing in the place of this file
+    const dir = stack({ version: 1, services: { web: { enabled: true }, watcher: { enabled: true, config: 'conf/watcher.json' } } });
+    const errors: string[] = [];
+
+    const code = await runStart({ rootDir: dir, env: {}, log: () => {}, errorLog: (l) => errors.push(l) });
+
+    const said = errors.join('\n');
+    expect(code).toBe(1);
+    expect(said).toContain(join(dir, 'conf', 'watcher.json'));
+    expect(said).toContain('docs/versioning.md');
+    expect(said).toContain('serves every workspace');
+    expect(said).not.toContain('in its place');
+  });
+
+  it('points at no way back where the watcher has its config file', async () => {
+    const dir = stack({ version: 1, services: { web: { enabled: true } } });
+    writeFileSync(join(dir, 'watcher.config.json'), '{"db":"./agentfactory.db"}\n', 'utf8');
+
+    const said = await saidBeforeBuild(runStart, dir);
+
+    expect(said).toContain('Not starting dispatcher, reviewer, intake: no config file');
+    expect(said).toContain('npm run init');
+    expect(said).not.toContain('docs/versioning.md');
   });
 
   it('says nothing when agentfactory.json names every supervisor', async () => {
