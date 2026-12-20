@@ -1,14 +1,14 @@
 # A single launcher for AgentFactory
 
 **Date:** 2026-12-20
-**Status:** Draft for review. Design only: nothing here is built, and nothing is decided.
+**Status:** Draft for review. Design only: nothing here is built. The owner confirmed one decision on 2026-12-20: one owning process, built on the `af` CLI (reading B in section 1). Everything else is proposed.
 **Checked against:** `origin/main` at `437ad84`, by reading the code. Nothing was run. Section 9 lists what could not be checked.
 
 Sections 1 and 3 to 7 are the proposal. Section 2 is the evidence behind it.
 
-## 1. The recommendation and the first question
+## 1. The reading, settled, and what is proposed for it
 
-**The first question.** "A single launcher" can mean four things, and they are four different designs:
+**The reading.** "A single launcher" can mean four things, and they are four different designs:
 
 | | Reading | What it is |
 |---|---|---|
@@ -17,14 +17,16 @@ Sections 1 and 3 to 7 are the proposal. Section 2 is the evidence behind it.
 | C | One process | The board and the supervisors run inside one Node process. |
 | D | One installed app | AgentFactory is installed as a package or a desktop app instead of run from a checkout. |
 
-Which one is meant? This write-up recommends **B**, built by growing the `af` CLI that exists. It gives A on the way. It advises against C and D (section 5).
+Which one is meant was the first open question of this document. **The owner confirmed on 2026-12-20: one owning process, built on `af`.** That is reading B, built by growing the `af` CLI that exists. It gives A on the way. C and D are not pursued, and section 5 keeps the reasons.
 
-**The recommendation.**
+Nothing else is decided. What the launcher does in detail, the eight open questions in section 7 and the tasks in section 8 are proposals.
+
+**The proposal.**
 
 - `af` is already most of reading A: `af up` and `af start` start the board and the enabled supervisors from one file. Three things keep it from being the single launcher. Other entry points go around it and read their settings differently. It starts processes and then lets go of them. It does not look at which build it starts.
 - Make `af up` the one owning process on each machine: one machine file, restart of a part that dies, a build check at every start, and `af upgrade` for pull, build and restart in one step. The operating system starts only `af up`.
 - Keep the build stamp from #147 as the source of the version. The launcher checks it. It does not hand a version in.
-- No launcher reaches an agent host's MCP session or an open browser tab. Each needs its own small fix (tasks 10 and 11). One hazard found on the way needs one too: commands that only read can migrate the database (task 1). These three are worth doing under every reading, also "do nothing".
+- No launcher reaches an agent host's MCP session or an open browser tab. Each needs its own small fix (tasks 10 and 11). One hazard found on the way needs one too: commands that only read can migrate the database (task 1). These three do not depend on the launcher.
 
 ## 2. Today
 
@@ -54,7 +56,7 @@ A Windows machine has 1 to 6 and 8 to 12 on offer. A machine that runs superviso
 | `agentfactory.json` | No | Database path, port, auth mode, which supervisors run. Read by `af` only |
 | `.env` | No | Port, auth mode, database path, tokens. Loaded by `af` only (`cli/src/env.ts`) |
 | `dispatcher.config.json`, `reviewer.config.json`, `intake.config.json` | No | Each its own `db` or `board`, plus tuning |
-| `watcher.config.json` | **Yes** | The same for the watcher. A machine that edits it builds as `-dirty`. A change that stops tracking it is on its way; it was not a pull request when this was written |
+| `watcher.config.json` | **Yes** | The same for the watcher. A machine that edits it builds as `-dirty`. Pull request #149, open and not merged on 2026-12-20, stops tracking it |
 | `.mcp.json` | **Yes** | The interactive MCP server's command and one machine's database path |
 | `intake.env`, `start-intake.ps1`, `start-watcher.ps1` | No | Named in `.gitignore`: start scripts and environment files that exist on a machine and nowhere else |
 | The board's own settings | In the database | Engines, models, prices, intake and workspace settings. Already in one place |
@@ -116,9 +118,11 @@ Each row is read from the code. None was reproduced.
 
 The last two rows are the same in every column. Section 6 says what does reach them.
 
-## 5. Recommendation: B, built on `af`
+## 5. B, built on `af`: the choice and the proposal
 
-**Why.**
+The owner confirmed the choice of B, built on `af`, on 2026-12-20. The reasons below are the case that was made for it. What the launcher does, and what this write-up would not do, are proposals.
+
+**Why B.**
 
 1. The rows in 2.3 are problems of ownership: nothing restarts, nothing checks, nothing makes the settings agree. They are not problems of how many processes there are. B fixes ownership and leaves the process count. C changes the count and fixes ownership on the board machine only.
 2. `af` holds most of the pieces: the manifest, `.env`, the start order, logs per part, a status view, a check for stale output. What is missing is what happens after start.
@@ -126,7 +130,7 @@ The last two rows are the same in every column. Section 6 says what does reach t
 4. A parent can talk to its children. It can ask a dispatcher to finish its sessions before a restart. A unit file cannot.
 5. Each task in section 8 is useful alone. The work can stop after any of them.
 
-**What the launcher does.**
+**What the launcher does (proposed).**
 
 - Reads one machine file. The backend (the database file, or the board's address and a token) is named there once and passed to every part.
 - Starts the board when this machine has one, waits for `/health`, then starts the supervisors, as today.
@@ -135,12 +139,12 @@ The last two rows are the same in every column. Section 6 says what does reach t
 - `af upgrade`: pause claiming, fetch and fast-forward, build, then drain and restart every part, itself last. When the build fails it keeps the running parts, keeps claiming paused and says which step failed.
 - `af install` writes the one unit or logon task that starts `af up`.
 
-**What this write-up would not do.**
+**What this write-up would not do (proposed).**
 
-- **Not C and not D**, for the costs in section 3.
+- **Not C and not D**, for the costs in section 3. The owner's choice of B settles this one.
 - **Not hand the version in at launch.** Git describes the checkout. A process runs `dist/`, which can be older. The stamp written by the build stays the truth, and the launcher checks it.
 - **Not restart or pull by itself.** A build in the checkout must not end sessions in flight because a file changed. `af upgrade` is the one deliberate act.
-- **Not refuse a supervisor on another machine by its version** as part of this work. That needs both machines upgraded together and is question 2.
+- **Not refuse a supervisor on another machine by its version** as part of this work. That needs both machines upgraded together and is question 1.
 - **Not move supervisor tuning into the machine file.** Models, engines and intake settings already live on the board. The config files keep what is left.
 - **Not adopt a general process manager.** Windows and Linux would be supervised by different tools, and the build check and the drain would still have to be written. None was evaluated.
 
@@ -155,24 +159,25 @@ The last two rows are the same in every column. Section 6 says what does reach t
 
 ## 7. Open questions for the owner
 
-In the order in which they change the design.
+**Settled on 2026-12-20: which reading is meant.** The owner confirmed one owning process, built on `af` (reading B, section 1). It was question 1 of the first draft, so the questions below have each moved up by one.
 
-1. **Which reading is meant: A, B, C or D?** Recommended: B.
-2. **May a different build refuse work, and where?** Three places, each with its own answer:
+Eight remain, in the order in which they change the design.
+
+1. **May a different build refuse work, and where?** Three places, each with its own answer:
    - A part on another build than the launcher that started it. Recommended: it exits.
    - A worker's MCP server on another build than its dispatcher. Recommended: it exits before it opens the database, and the task waits without spending an attempt.
    - A supervisor on another machine than the board. Today: a warning. The choices are warn, hold (run, take no new work) or refuse. Recommended: keep the warning until `af upgrade` has run on two machines a few times.
-3. **Linux: what do today's units start, and should one unit run the launcher, or should `af install` write one unit per part?** Recommended: one unit. Units per part give `systemctl` per part and lose the drain and the shared build check.
-4. **May the launcher act by itself:** restart when it sees a new build on disk, or pull on a schedule? Recommended: no.
-5. **How long does a drain wait for sessions in flight** before it ends them? Proposed: 20 minutes, with a flag to skip the wait.
-6. **Should local supervisors go through the board** (board mode against `localhost`), so that only the board opens the database? It makes "only the board migrates" true by construction. The launcher would then have to mint and hold the service tokens. A yes changes task 2.
-7. **Windows: start at logon in the user's session, or as a service before logon?** Recommended: at logon. The agent CLIs use that user's sign-ins.
-8. **Which entry points stay?** Recommended: the `*:dev` scripts and `npm run <supervisor>` stay for development. `start-board.ps1` and `npm run supervisors` go once `af` covers them.
-9. **Is dev mode a way to run for real?** A part in dev mode is its source at start plus core's last build, so the build check cannot vouch for it. Recommended: the check applies to `dist` mode, and a dev-mode part reports "dev" as its build.
+2. **Linux: what do today's units start, and should one unit run the launcher, or should `af install` write one unit per part?** Recommended: one unit. Units per part give `systemctl` per part and lose the drain and the shared build check.
+3. **May the launcher act by itself:** restart when it sees a new build on disk, or pull on a schedule? Recommended: no.
+4. **How long does a drain wait for sessions in flight** before it ends them? Proposed: 20 minutes, with a flag to skip the wait.
+5. **Should local supervisors go through the board** (board mode against `localhost`), so that only the board opens the database? It makes "only the board migrates" true by construction. The launcher would then have to mint and hold the service tokens. A yes changes task 2.
+6. **Windows: start at logon in the user's session, or as a service before logon?** Recommended: at logon. The agent CLIs use that user's sign-ins.
+7. **Which entry points stay?** Recommended: the `*:dev` scripts and `npm run <supervisor>` stay for development. `start-board.ps1` and `npm run supervisors` go once `af` covers them.
+8. **Is dev mode a way to run for real?** A part in dev mode is its source at start plus core's last build, so the build check cannot vouch for it. Recommended: the check applies to `dist` mode, and a dev-mode part reports "dev" as its build.
 
 ## 8. Tasks, in build order
 
-For option B only. Tasks 1, 10 and 11 do not depend on the launcher and stand under every answer to question 1.
+For reading B, the one the owner confirmed. The tasks themselves are proposed. Tasks 1, 10 and 11 do not depend on the launcher.
 
 | # | Task | Done when |
 |---|---|---|
@@ -180,12 +185,12 @@ For option B only. Tasks 1, 10 and 11 do not depend on the launcher and stand un
 | 2 | **One machine file** | `agentfactory.json` names the backend once (`db`, or `board` with a token variable) and the host name, and `af` passes them to every part. A supervisor config may leave the backend out. One that names another backend is refused at start, and `af doctor` fails on it. `--db` and `--port` move every part or none |
 | 3 | **`af up` owns its children** | A part that exits is restarted with a growing wait, and after repeated quick failures is left down and reported. `af start` runs the same parent detached. The state file tells a process from a reused PID. `af status` shows the launcher and each part's restarts. `docs/architecture.md` draws the launcher |
 | 4 | **Build check at launch** | The stamp carries an identity of the build beside the version, so two unversioned builds differ. The launcher runs from `dist/` like the parts it starts; a first start with no build still works. Before each start it compares the stamp on disk with its own and hands the expected build to the board and the supervisors, and each exits on a difference. It warns when the checkout is ahead of the build |
-| 5 | **A worker's MCP server takes its dispatcher's build** | The dispatcher passes on the build it runs. An MCP server on another build exits before it opens the database. The dispatcher records a launch failure that names the restart and spends no attempt. Depends on question 2 |
+| 5 | **A worker's MCP server takes its dispatcher's build** | The dispatcher passes on the build it runs. An MCP server on another build exits before it opens the database. The dispatcher records a launch failure that names the restart and spends no attempt. Depends on question 1 |
 | 6 | **Drain** | On a message from the launcher a dispatcher and a reviewer stop claiming, finish their sessions and exit. `af stop` and `af restart` drain within a time limit. A flag keeps today's immediate stop |
 | 7 | **`af upgrade`** | One command does: pause claiming, fetch, fast-forward, build, drain, restart every part and the launcher, report the build before and after. A failed build leaves the running parts running and claiming paused, and says so |
 | 8 | **`af install` and `af uninstall`** | One systemd user unit on Linux, one logon task on Windows, each starting `af up` from this checkout. It prints what it wrote and never edits a unit it did not write |
-| 9 | **One entry point in scripts and docs** | README, `CLAUDE.md` and the site name `af` as the way to start, stop and upgrade. The entry points that question 8 retires are gone. A note says how a machine with its own units moves over |
-| 10 | **An MCP session says when it is behind** | On a tool call the MCP server compares its build with the one on disk or the board's and says so in its answer. Whether it also refuses a write follows question 2 |
+| 9 | **One entry point in scripts and docs** | README, `CLAUDE.md` and the site name `af` as the way to start, stop and upgrade. The entry points that question 7 retires are gone. A note says how a machine with its own units moves over |
+| 10 | **An MCP session says when it is behind** | On a tool call the MCP server compares its build with the one on disk or the board's and says so in its answer. Whether it also refuses a write follows question 1 |
 | 11 | **A browser tab says when it is behind** | The client bundle carries its build. The page compares it with the board's and shows a reload notice. A request for a script that no longer exists is not answered with `index.html` |
 
 ## 9. Not checked
@@ -193,7 +198,7 @@ For option B only. Tasks 1, 10 and 11 do not depend on the launcher and stand un
 - **The systemd user units.** None is in the repository on any branch. Their commands, environment files and restart policy are unknown here. Everything in this document about Linux is what the code offers a unit, not what the units do.
 - **Which entry point each machine uses today,** and whether the stack that does the daily work runs in dev mode.
 - **Behaviour.** Nothing was run. Section 2 is read from the code at `437ad84`. That holds in particular for the reused PID, a failed build in `af restart --build`, the lazily loaded part of the client after a rebuild, and the migration by a worker's MCP server after a rebuild.
-- **The change that stops tracking `watcher.config.json`.** It was not a pull request when this was written, so its content is not described.
+- **The change that stops tracking `watcher.config.json`.** It is pull request #149, open and not merged on 2026-12-20. This document describes the file as it is on `origin/main` and does not describe that change.
 - **What a failed build leaves in `dist/`.** Tasks 4 and 7 rest on the answer.
 - **macOS.** The CLI's README names it. This document covers Windows and Linux only.
 - **Third-party process managers.** Not evaluated.
