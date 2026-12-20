@@ -264,7 +264,7 @@ To remove a task permanently, open it and use **Delete task** at the bottom of t
 
 The version lives only in a git tag, `vX.Y.Z` on `main`. `npm run build` stamps the build with what git says about the checkout: `0.2.0` on the tagged commit, `0.2.0-3-g1a2b3c4d5e6f` three commits after it, either with `-dirty` when tracked files have uncommitted changes, and "unversioned build" where no release tag can be reached. Every process reports the build it started from, and the board shows it at the foot of every page, so a checkout that was pulled but not rebuilt, or a process that was not restarted, still shows the old version.
 
-What a machine sets up for itself (`.env`, `agentfactory.json` and the four supervisor configs) is ignored by git and never marks a build `-dirty`. `watcher.config.json` was a tracked file once: a checkout from then takes [four steps in place of its next pull](docs/versioning.md#a-checkout-from-when-watcherconfigjson-was-tracked), or the pull removes the file.
+What a machine sets up for itself (`.env`, `agentfactory.json` and the four supervisor configs) is ignored by git and never marks a build `-dirty`. `watcher.config.json` was a tracked file once: a checkout from then takes [five lines in place of its next pull](docs/versioning.md#a-checkout-from-when-watcherconfigjson-was-tracked), or the pull removes the file. The same part of the guide says how [a machine that has already pulled](docs/versioning.md#a-machine-that-has-already-pulled) checks its watcher and gets its settings back, and why `npm run init` is not the way back.
 
 To cut a version, tag the commit on `main` and push the tag, then pull, build and restart wherever AgentFactory runs:
 
