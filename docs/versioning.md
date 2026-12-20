@@ -78,7 +78,10 @@ report the version of the last `npm run build`.
   "build not reported": it was started from a build from before builds had a version.
 - **The HTTP API.** `GET /api/build` answers `{ "version": "0.1.0" }`. `GET /health` answers it as
   `buildVersion`; its `version` is the change signal the page polls, which says when the data last
-  changed and is not a version of the software.
+  changed and is not a version of the software. `/health` asks for no sign-in, also on a board that
+  asks for a token everywhere else, so the build version in it is public. That is on purpose:
+  `npm run status` and a watchdog read it without a token. `/api/build` sits behind the sign-in like
+  every route the page calls.
 - **The supervisors.** Each logs its version when it starts and sends it with every heartbeat. A
   supervisor that talks to a board over HTTP gets the board's version in the startup handshake and
   warns when the two differ.
