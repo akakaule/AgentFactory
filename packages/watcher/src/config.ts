@@ -123,10 +123,13 @@ export function parseConfig(raw: unknown): WatcherConfig {
  */
 export class MissingConfigError extends Error {
   constructor(path: string) {
+    // The way back comes first: setup and the example both give a config that serves every
+    // workspace, which is not what a machine that lost its file ran on.
     super(
-      `no config file at ${path}. It is this machine's own file and git ignores it: create it with "npm run init", ` +
-        'or copy packages/watcher/watcher.config.example.json. If a pull removed a file this machine ran on, ' +
-        'docs/versioning.md ("Local config files") says how to bring its settings back.',
+      `no config file at ${path}. If a pull or a switch to an older commit took away the file this machine ran on, ` +
+        'bring its settings back first: docs/versioning.md ("Local config files") says how. Otherwise create it with ' +
+        '"npm run init" or copy packages/watcher/watcher.config.example.json; both serve every workspace. ' +
+        'It is this machine\'s own file and git ignores it.',
     );
     this.name = 'MissingConfigError';
   }

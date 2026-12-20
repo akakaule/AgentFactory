@@ -70,6 +70,18 @@ describe('a watcher whose config file is not there', () => {
     expect(() => loadConfig('/srv/af/watcher.config.json', failingWith('ENOENT'))).toThrow('docs/versioning.md');
   });
 
+  it('names that way back before setup, whose starter config serves every workspace', () => {
+    let message = '';
+    try {
+      loadConfig('/srv/af/watcher.config.json', failingWith('ENOENT'));
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message.indexOf('docs/versioning.md')).toBeGreaterThan(-1);
+    expect(message.indexOf('docs/versioning.md')).toBeLessThan(message.indexOf('npm run init'));
+    expect(message).toContain('every workspace');
+  });
+
   it('passes any other read error on as it is', () => {
     const load = (): unknown => loadConfig('/srv/af/watcher.config.json', failingWith('EACCES'));
     expect(load).toThrow(/EACCES/);

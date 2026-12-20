@@ -20,6 +20,15 @@ export const DEFAULT_CONFIG_FILES: Record<SupervisorName, string> = {
   intake: 'intake.config.json',
 };
 
+/**
+ * Said first wherever the watcher's config file is the one that is missing. It was a tracked file
+ * once, so a pull past that point or a switch to an older commit takes it out of the checkout, and
+ * setup does not bring it back: the starter config it writes serves every workspace.
+ */
+export const WATCHER_CONFIG_WAY_BACK =
+  'If a pull or a switch to an older commit took away the watcher config this machine ran on, bring its settings back first: ' +
+  'docs/versioning.md ("Local config files") says how. A starter config from "npm run init" or from the example is not that file: it serves every workspace.';
+
 const serviceEntrySchema = z
   .object({
     enabled: z.boolean(),
@@ -78,6 +87,11 @@ export interface LoadedManifest {
   path: string;
   exists: boolean;
   manifest: AgentFactoryManifest;
+  /**
+   * Supervisors `agentfactory.json` does not name: all four when there is no such file. Each of them
+   * runs when its default config file is found, so nothing but that file says whether it runs.
+   */
+  discovered: SupervisorName[];
 }
 
 /**
@@ -117,7 +131,7 @@ export function loadManifest(rootDir: string, env: NodeJS.ProcessEnv = process.e
         },
       },
     };
-    return { path: manifestPath, exists: false, manifest };
+    return { path: manifestPath, exists: false, manifest, discovered: [...SUPERVISOR_NAMES] };
   }
 
   const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown;
@@ -153,18 +167,39 @@ export function loadManifest(rootDir: string, env: NodeJS.ProcessEnv = process.e
     },
   };
 
-  return { path: manifestPath, exists: true, manifest };
+  return { path: manifestPath, exists: true, manifest, discovered: SUPERVISOR_NAMES.filter((name) => !parsed.services[name]) };
 }
 
 /**
- * Supervisors that a stack without `agentfactory.json` leaves out because their config file is not
- * there. Such a stack runs whichever supervisors have a config, so one whose file went missing drops
- * out without a word unless the start says so. Supervisors the caller left out itself are not named.
+ * Supervisors that are left out because their config file is not there and `agentfactory.json` does
+ * not name them, or does not exist. Such a supervisor runs for as long as its file is found, so one
+ * whose file went missing drops out without a word unless the start says so. A supervisor that
+ * `agentfactory.json` turned off is not named, nor is one the caller left out itself.
  */
 export function unconfiguredSupervisors(loaded: LoadedManifest, opts: ServiceSelectionOptions = {}): SupervisorName[] {
-  if (loaded.exists || (opts.only && opts.only.length > 0)) return [];
+  if (opts.only && opts.only.length > 0) return [];
   const skipped = new Set<string>(opts.skip ?? []);
-  return SUPERVISOR_NAMES.filter((name) => !loaded.manifest.services[name].enabled && !skipped.has(name));
+  return loaded.discovered.filter((name) => !loaded.manifest.services[name].enabled && !skipped.has(name));
+}
+
+/**
+ * What follows "Run" in the note on supervisors that are left out. On a stack that is set up, setup
+ * turns on none of them by itself except the watcher, so the note says what setup does, not that it
+ * sets them up.
+ */
+export const LEFT_OUT_SETUP =
+  '"npm run init" in a terminal and turn on there the ones that should run: it writes a starter config for each of those and names the others as off.';
+
+/**
+ * Whether the watcher of this stack has no config file: it is on, or `agentfactory.json` does not
+ * name it, or this command selected it, and the file is not there. At the default file name that
+ * is where "npm run init" writes a watcher starter, and setup goes by the stack, not by what one
+ * command selects: `--only` and `--skip` change nothing here. Every message that names setup asks
+ * this first and gives `WATCHER_CONFIG_WAY_BACK` before it.
+ */
+export function watcherConfigLost(loaded: LoadedManifest, plan: ResolvedRunPlan): boolean {
+  if (existsSync(plan.configPaths.watcher)) return false;
+  return loaded.manifest.services.watcher.enabled || loaded.discovered.includes('watcher') || plan.services.includes('watcher');
 }
 
 export function saveManifest(rootDir: string, manifest: AgentFactoryManifest): string {
