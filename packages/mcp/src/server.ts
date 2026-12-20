@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { buildVersion } from '@agentfactory/core';
 import type { McpCore } from './types.js';
 import { registerListTasks } from './tools/listTasks.js';
 import { registerGetNextTask } from './tools/getNextTask.js';
@@ -27,6 +28,8 @@ export interface ServerOptions {
   repoPath?: string | undefined;
   /** task_git verify timeout; defaults to 20 minutes (tests shorten it). */
   verifyTimeoutMs?: number | undefined;
+  /** The version this server tells an agent host on connect. Default: the build this process loaded. */
+  version?: string | undefined;
 }
 
 export function taskGitEnabled(opts: ServerOptions): boolean {
@@ -44,7 +47,7 @@ export function buildServer(core: McpCore, opts: ServerOptions = {}): McpServer 
   let activeExecutionId = opts.executionId;
   const context = opts.executionContext ?? { get: () => activeExecutionId, set: (id: string | undefined) => { activeExecutionId = id; } };
   const scoped = { ...opts, executionContext: context };
-  const server = new McpServer({ name: 'agentfactory', version: '0.1.0' });
+  const server = new McpServer({ name: 'agentfactory', version: opts.version ?? buildVersion() });
   registerListTasks(server, core, scoped);
   registerGetNextTask(server, core, scoped);
   registerGetTask(server, core, scoped);

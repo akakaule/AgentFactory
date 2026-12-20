@@ -24,6 +24,8 @@ export interface BoardIdentity {
   supervisor: boolean;
   /** Wire capabilities the board speaks — absent on a board that predates them. */
   capabilities?: readonly string[] | undefined;
+  /** The version of the build the board runs — absent on a board that predates reporting it. */
+  buildVersion?: string | undefined;
 }
 
 /**

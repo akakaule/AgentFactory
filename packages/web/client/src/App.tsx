@@ -26,6 +26,7 @@ import { useCredentialHealth } from './useCredentialHealth.js';
 import { AgentPromptsModal } from './components/AgentPromptsModal.js';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher.js';
 import { TokenGate, USER_TOKEN_HINT } from './components/TokenGate.js';
+import { BuildVersion } from './components/BuildVersion.js';
 import { IntakeSettingsPanel } from './components/IntakeSettingsPanel.js';
 import { queueBlockMessage } from './queueGate.js';
 import { Mark, I } from './icons.js';
@@ -352,6 +353,8 @@ export function App() {
           onBack={() => switchView('board')}
         />
       )}
+
+      <BuildVersion />
 
       {/* Bottom tab bar — shown only on phones (CSS); the header switcher hides there */}
       <nav className="af-tabbar" aria-label="Views">

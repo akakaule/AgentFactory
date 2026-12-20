@@ -131,6 +131,17 @@ a.af-mini { display: inline-flex; align-items: center; text-decoration: none; }
   .af-search input, .af-search input:focus { width: 140px; }
 }
 
+/* Page foot: the version of the build the board runs. One quiet line under every view. */
+.af-foot {
+  flex: none; display: flex; align-items: center; min-height: 22px;
+  padding: 3px max(20px, env(safe-area-inset-right, 0px)) 3px max(20px, env(safe-area-inset-left, 0px));
+  border-top: 1px solid var(--line-soft);
+}
+.af-version {
+  font-family: "IBM Plex Mono", monospace; font-size: 10px; line-height: 1.5; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--ink-3); overflow-wrap: anywhere;
+}
+
 /* Bottom tab navigation — mobile only (the responsive block below reveals it; the
    header view-switcher hides there). Rendered always so it needs no JS media query. */
 .af-tabbar { display: none; }

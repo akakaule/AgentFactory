@@ -103,6 +103,8 @@ export const api = {
     return req<SpendMonth>(`/api/analytics/spend?${q.toString()}`);
   },
   whoami: () => req<WhoAmI>('/auth/whoami'),
+  // the version of the build the board runs (not the change signal the event stream carries)
+  getBuild: () => req<{ version: string }>('/api/build'),
   listAgents: () => req<AgentSessionView[]>('/api/agents'),
   listSupervisors: () => req<SupervisorView[]>('/api/supervisors'),
   listTelemetry: (opts: { limit?: number } = {}) => {

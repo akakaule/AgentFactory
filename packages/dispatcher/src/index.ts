@@ -5,7 +5,7 @@ import { createWriteStream, mkdirSync, readFileSync, writeFileSync, chmodSync, r
 import { resolve, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
+import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { Dispatcher } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
@@ -16,6 +16,7 @@ import type { DispatcherDeps, LogWriter, McpServerSpec, SpawnFn } from './types.
 // All diagnostics go to stderr/stdout via console; this is a long-running supervisor.
 const configPath = resolve(process.argv[2] ?? 'dispatcher.config.json');
 const config = loadConfig(configPath, (p) => readFileSync(p, 'utf8'));
+console.log(`[dispatcher] AgentFactory ${versionLabel(buildVersion())}`);
 
 // Backend branch (#46): a board URL + supervisor token (remote-capable, HTTP) — or the local
 // SQLite file as always. The config schema guarantees exactly one of the two is set.
@@ -42,6 +43,8 @@ if (config.board) {
       process.exit(1);
     }
     console.log(`[dispatcher] board ${config.board.url} as '${id.label}' (supervisor)`);
+    const drift = buildMismatchNote(id.buildVersion);
+    if (drift) console.warn(`[dispatcher] ${drift}`);
   } catch (err) {
     if (err instanceof NotFoundError) {
       console.error(`[dispatcher] board ${config.board.url} does not expose /api/agent/whoami — deploy a board build with #46`);

@@ -1,4 +1,4 @@
-import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, type ResolvedCommand } from '@agentfactory/core';
+import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
 import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
@@ -355,6 +355,7 @@ export class Dispatcher {
         capacity: this.config.maxConcurrent * served.length,
         pollSeconds: this.config.pollSeconds,
         host: this.host,
+        version: this.deps.version ?? buildVersion(),
       });
     } catch {
       /* health is advisory — never let a heartbeat write break the poll loop */

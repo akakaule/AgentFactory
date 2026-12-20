@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
+import { buildVersion, versionLabel } from '@agentfactory/core';
 import { runDoctor } from './commands/doctor.js';
 import { runInit } from './commands/init.js';
 import { runLogs, runRestart, runStart, runStatus, runStop, runUp } from './commands/lifecycle.js';
@@ -46,6 +47,7 @@ ${paint('Common Options:', 'bold')}
   -f, --follow        Follow log output live (logs)
   -n, --lines <num>   Number of log lines to display (logs, default: 50)
   -h, --help          Show this help
+  -v, --version       Show the version of this AgentFactory build
 
 ${paint('Quickstart:', 'bold')}
   npm run init                 # scaffold configs interactively
@@ -102,6 +104,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
     strict: false,
     options: {
       help: { type: 'boolean', short: 'h' },
+      version: { type: 'boolean', short: 'v' },
       yes: { type: 'boolean', short: 'y' },
       force: { type: 'boolean' },
       dev: { type: 'boolean' },
@@ -120,6 +123,11 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
 
   const command = positionals[0];
   const rest = positionals.slice(1);
+
+  if (values.version) {
+    console.log(`AgentFactory ${versionLabel(buildVersion())}`);
+    return 0;
+  }
 
   if (values.help || !command || command === 'help') {
     console.log(HELP_TEXT);

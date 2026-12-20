@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
 import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ReviewRevision, AgentModels, ModelProfile, ResolvedCommand } from '@agentfactory/core';
-import { formatReviewRevision, claudeOtelEnv, resolveHost, type AgentRole, type OtelSession } from '@agentfactory/core';
+import { formatReviewRevision, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type OtelSession } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
@@ -348,6 +348,7 @@ export class Reviewer {
         capacity: this.config.maxConcurrent * served.length,
         pollSeconds: this.config.pollSeconds,
         host: this.deps.host === undefined ? resolveHost() : this.deps.host,
+        version: this.deps.version ?? buildVersion(),
       });
     } catch {
       /* health is advisory — never let a heartbeat write break the poll loop */

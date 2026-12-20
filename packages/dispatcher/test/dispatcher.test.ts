@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { InvalidTransitionError, openCore, createHttpCore, type Core } from '@agentfactory/core';
+import { InvalidTransitionError, openCore, createHttpCore, buildVersion, type Core } from '@agentfactory/core';
 import { buildApp } from '../../web/server/app.js';
 import { Dispatcher } from '../src/dispatcher.js';
 import {
@@ -103,6 +103,19 @@ describe('spawn gating', () => {
     expect(env.AGENTFACTORY_TOKEN).toBe('worker-plain'); // NOT the supervisor token
     expect(env.AGENTFACTORY_DB).toBe(''); // blank = unset for the MCP entry
     expect(env.AGENTFACTORY_REPO_PATH).toBe(local);
+  });
+
+  it('reports the version of its own build on the heartbeat', async () => {
+    const core = makeCore();
+    const { spawn } = makeFakeSpawn();
+    const stamped = new Dispatcher(makeConfig({ name: 'dispatcher-vm' }), { ...makeDeps(core, spawn, { console: makeFakeConsole() }), version: '0.3.0-2-gabc1234' });
+    await stamped.tick();
+    expect(core.listSupervisors().find((s) => s.name === 'dispatcher-vm')?.version).toBe('0.3.0-2-gabc1234');
+
+    // without one given it reports the build this process loaded
+    const own = new Dispatcher(makeConfig({ name: 'dispatcher-own' }), makeDeps(core, spawn, { console: makeFakeConsole() }));
+    await own.tick();
+    expect(core.listSupervisors().find((s) => s.name === 'dispatcher-own')?.version).toBe(buildVersion());
   });
 
   it('reports its host on the heartbeat and hands the same host to its workers', async () => {

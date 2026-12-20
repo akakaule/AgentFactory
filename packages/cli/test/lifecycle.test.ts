@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readLastLines, runLogs, runRestart, runStart, runStatus, runStop } from '../src/commands/lifecycle.js';
+import { buildVersion, versionLabel } from '@agentfactory/core';
+import { heartbeatText, readLastLines, runLogs, runRestart, runStart, runStatus, runStop } from '../src/commands/lifecycle.js';
 import { checkBuildState, probeBoardHealth } from '../src/runtime.js';
 import { readRuntimeState, reconcileState, setProcessState } from '../src/state.js';
 
@@ -111,6 +112,24 @@ describe('state, build check, and logs helpers', () => {
   });
 });
 
+describe('a supervisor heartbeat in af status', () => {
+  const now = Date.parse('2026-01-01T12:00:30Z');
+  const beat = { lastSeenAt: '2026-01-01T12:00:00Z', inFlight: 1, capacity: 2, healthy: true };
+
+  it('names the build the supervisor reported', () => {
+    expect(heartbeatText({ ...beat, version: '0.3.0-2-g1a2b3c4d5e6f' }, now)).toBe(' · heartbeat 30s ago, busy 1/2 · 0.3.0-2-g1a2b3c4d5e6f');
+    expect(heartbeatText({ ...beat, version: '0.0.0' }, now)).toContain(' · unversioned build');
+  });
+
+  it('says so when a running supervisor reports no build, as one started before builds had a version does', () => {
+    expect(heartbeatText({ ...beat, version: null }, now)).toBe(' · heartbeat 30s ago, busy 1/2 · build not reported');
+  });
+
+  it('says nothing about the build of a supervisor that is no longer beating', () => {
+    expect(heartbeatText({ ...beat, version: null, healthy: false }, now)).toBe(' · heartbeat 30s ago, busy 1/2');
+  });
+});
+
 describe('background service lifecycle integration (web)', () => {
   const temps: string[] = [];
   const stateDirsToClean: string[] = [];
@@ -169,6 +188,8 @@ describe('background service lifecycle integration (web)', () => {
 
     const health = await probeBoardHealth(port);
     expect(health.ok).toBe(true);
+    // the board says which build it runs, beside the change signal
+    expect(health.buildVersion).toBe(buildVersion());
 
     const stateAfterStart = readRuntimeState(fakeRoot);
     const firstPid = stateAfterStart.processes['web']?.pid;
@@ -197,6 +218,7 @@ describe('background service lifecycle integration (web)', () => {
       log: () => {},
     });
     expect(statusRows.find((r) => r.name === 'web')?.state).toBe('running');
+    expect(statusRows.find((r) => r.name === 'web')?.detail).toContain(`AgentFactory ${versionLabel(buildVersion())}`);
 
     // Logs contain the server startup line
     const logLines: string[] = [];

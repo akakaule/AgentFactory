@@ -46,6 +46,7 @@ vi.mock('../../client/src/api.js', () => ({
     getCredentialHealth: vi.fn().mockResolvedValue([]),
     checkCredential: vi.fn().mockResolvedValue({ credential: null }),
     whoami: vi.fn().mockResolvedValue({ kind: 'user', userId: 1 }),
+    getBuild: vi.fn().mockResolvedValue({ version: '0.3.0-2-gabc1234' }),
   },
   eventsUrl: () => '/events',
   setUnauthorizedHandler: () => {},
@@ -94,6 +95,13 @@ describe('App', () => {
     expect(screen.queryByText(/service token/)).toBeNull();
     expect(storedToken.value).toBe('user');
     storedToken.value = null;
+  });
+
+  it('shows the version of the running build at the foot of the page', async () => {
+    render(<App />);
+    const version = await screen.findByText('AgentFactory 0.3.0-2-gabc1234');
+    expect(version.closest('footer')).not.toBeNull();
+    expect(api.getBuild).toHaveBeenCalled();
   });
 
   it('renders the header and the three-view toggle by default', () => {

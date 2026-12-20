@@ -107,6 +107,14 @@ describe('poll + spawn', () => {
     expect(calls.length).toBe(0);
   });
 
+  it('reports the version of its own build with its heartbeat', async () => {
+    const core = makeCore();
+    const { spawn } = makeFakeSpawn();
+    const r = new Reviewer(makeConfig({ name: 'reviewer-vm' }), { ...makeDeps(core, spawn, { console: makeFakeConsole() }), version: '0.3.0-2-gabc1234' });
+    await r.tick();
+    expect(core.listSupervisors().find((s) => s.name === 'reviewer-vm')?.version).toBe('0.3.0-2-gabc1234');
+  });
+
   it('reports the host it runs on with its heartbeat', async () => {
     const core = makeCore();
     const { spawn } = makeFakeSpawn();

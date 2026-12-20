@@ -117,6 +117,17 @@ describe('intake supervisor', () => {
     expect(attempts.every((a) => a.state === 'succeeded')).toBe(true);
   });
 
+  it('reports the version of its own build with its heartbeat', async () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    const supervisor = new IntakeSupervisor(parseConfig({ db: ':memory:', provider: { name: 'fixture' } }), {
+      core, provider: new FixtureTaskIntakeDecisionProvider(), console: { log() {}, warn() {}, error() {} }, version: '0.3.0-2-gabc1234',
+    });
+    await supervisor.tick();
+    expect(core.listSupervisors()[0]?.version).toBe('0.3.0-2-gabc1234');
+  });
+
   it('reports the host it runs on with its heartbeat', async () => {
     const db = openDb(':memory:');
     runMigrations(db);

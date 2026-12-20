@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, CI_MODES, COORDINATED_RESTART, ValidationError } from '@agentfactory/core';
+import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, CI_MODES, COORDINATED_RESTART, ValidationError, buildVersion } from '@agentfactory/core';
 import type { Core } from '../types.js';
 import { validated } from '../validate.js';
 import { requireService, requireSupervisor, principalOf } from '../auth.js';
@@ -100,7 +100,7 @@ type AgentOpsCore = Core & {
  * Reads (listTasks / getTask / listWorkspaces) are NOT duplicated here — service tokens use the
  * existing /api/tasks and /api/workspaces routes behind the same guard.
  */
-export function agentOpsRoutes(core: Core): Hono {
+export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {}): Hono {
   const r = new Hono();
   const agentCore = core as AgentOpsCore;
   r.use('*', requireService);
@@ -115,7 +115,9 @@ export function agentOpsRoutes(core: Core): Hono {
     const missing = AGENT_CAPABILITIES.filter((cap) => !offered.includes(cap));
     if (missing.length > 0) return c.json({ message: `this supervisor build lacks ${missing.join(', ')}; ${COORDINATED_RESTART}` }, 426);
     const p = principalOf(c); // requireService guarantees kind === 'service'
-    return c.json({ label: p.kind === 'service' ? p.label : '', supervisor: p.kind === 'service' && p.supervisor, capabilities: AGENT_CAPABILITIES });
+    // The capabilities decide whether the two may work together. The build version only says which
+    // build answers, so the supervisor can report a difference.
+    return c.json({ label: p.kind === 'service' ? p.label : '', supervisor: p.kind === 'service' && p.supervisor, capabilities: AGENT_CAPABILITIES, buildVersion: opts.buildVersion ?? buildVersion() });
   });
 
   const body = async <T = Record<string, unknown>>(c: { req: { json(): Promise<unknown> } }): Promise<T> => {
