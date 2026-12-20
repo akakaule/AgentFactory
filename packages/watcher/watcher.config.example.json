@@ -1,0 +1,14 @@
+{
+  "db": "./agentfactory.db",
+  "excludeWorkspaces": [],
+  "pollSeconds": 60,
+  "postMergeChecks": false,
+  "createPullRequests": true,
+  "mergePullRequests": true,
+  "mergeMethod": "merge",
+  "syncWorkItems": true,
+  "captureBuildErrors": true,
+  "maxBackoffSeconds": 900,
+  "github": { "tokenEnv": "GITHUB_TOKEN" },
+  "azdo": { "patEnv": "AZDO_PAT" }
+}

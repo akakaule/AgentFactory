@@ -43,9 +43,9 @@ What git gives:
 
 - **The commit is always twelve digits.** Versions are compared as text, and left to itself git
   picks the length from the size of each clone, so one commit would read differently on two machines.
-- **`-dirty` means the build is not exactly that commit.** Only files git tracks count: the local
-  config files it ignores do not. `watcher.config.json` is tracked, so a machine that edits it
-  builds as `-dirty`.
+- **`-dirty` means the build is not exactly that commit.** Only files git tracks count. What a
+  machine sets up for itself is ignored by git and never marks a build: see
+  [Local config files](#local-config-files).
 - **Only a tag of the exact form `vX.Y.Z` is a release tag.** Any other tag is passed over, also one
   that begins like a release tag (`v0.2.0rc1`, `v0.2.0-rc.1`, `v0.1.0.1`), and the nearest release
   tag behind it is used.
@@ -78,13 +78,83 @@ report the version of the last `npm run build`.
   "build not reported": it was started from a build from before builds had a version.
 - **The HTTP API.** `GET /api/build` answers `{ "version": "0.1.0" }`. `GET /health` answers it as
   `buildVersion`; its `version` is the change signal the page polls, which says when the data last
-  changed and is not a version of the software.
+  changed and is not a version of the software. `/health` asks for no sign-in, also on a board that
+  asks for a token everywhere else, so the build version in it is public. That is on purpose:
+  `npm run status` and a watchdog read it without a token. `/api/build` sits behind the sign-in like
+  every route the page calls.
 - **The supervisors.** Each logs its version when it starts and sends it with every heartbeat. A
   supervisor that talks to a board over HTTP gets the board's version in the startup handshake and
   warns when the two differ.
 - **The MCP server.** It tells an agent host its version when the host connects.
 - **The CLI.** `npm run af -- --version` prints it. `npm run status` shows the build the board runs
   and the one each supervisor last reported, or "build not reported" for a running one that sent none.
+
+## Local config files
+
+What one machine sets up stays out of git: `.env`, `agentfactory.json` and the four supervisor
+configs (`dispatcher.config.json`, `reviewer.config.json`, `watcher.config.json` and
+`intake.config.json`). `npm run init` writes them, and each supervisor has an example in
+`packages/<name>/<name>.config.example.json`. Editing them never marks a build `-dirty`.
+
+A supervisor does not start without its config file, and nothing falls back to settings nobody
+chose. `npm start`, `npm run af -- start` and `npm run af -- restart` name the missing file and
+start nothing, and a restart stops nothing either. A watcher that is started on its own says the
+same and exits.
+
+### A checkout from when `watcher.config.json` was tracked
+
+`watcher.config.json` was a tracked file once. The commit that stopped tracking it takes the file
+out of every checkout that pulls it. So a machine that runs a watcher takes four steps in place of
+a plain pull, the same four whether the file was edited there or not:
+
+```shell
+cp watcher.config.json watcher.config.keep.json   # 1. keep this machine's watcher settings
+git restore watcher.config.json                   # 2. lets the pull through when the file was edited
+git pull                                          # 3. takes the tracked file out of the checkout
+mv watcher.config.keep.json watcher.config.json   # 4. put the settings back: git ignores the file now
+```
+
+They work as written in a POSIX shell and in PowerShell. Then build and restart as after every
+pull. The watcher logs the settings it runs with when it starts (`[watcher] starting …`), and the
+build no longer reads `-dirty` for this file.
+
+If step 2 answers that the file is not known to git, the edit was hidden from git with
+`git update-index --skip-worktree`. Run `git update-index --no-skip-worktree watcher.config.json`
+and go on from step 2.
+
+What a plain pull does without these steps:
+
+- **The file was edited on this machine.** `git pull` refuses (`Your local changes to the following
+  files would be overwritten by merge: watcher.config.json`) and changes nothing. Take the four
+  steps. If the changes were stashed, as git suggests, `git stash pop` stops with a conflict and
+  leaves the edited file in place: finish with `git rm --cached watcher.config.json` and
+  `git stash drop`.
+- **The file was not edited.** The pull removes it without asking. A watcher that is running keeps
+  the settings it read when it started. From the next restart on it does not start, and says which
+  file is missing. A stack that has no `agentfactory.json` starts without the watcher: a build with
+  this change says so in one line, an older build says nothing. Bring the file back as it was:
+
+  ```shell
+  git restore --source="$(git rev-list -n 1 HEAD -- watcher.config.json)~1" -- watcher.config.json
+  ```
+
+  It held:
+
+  ```json
+  {
+    "db": "./agentfactory.db",
+    "excludeWorkspaces": ["default", "clawpatch-selftest", "reviewboard"],
+    "pollSeconds": 60,
+    "postMergeChecks": false
+  }
+  ```
+
+  `npm run init` writes a starter config in its place, which is not the same one: it serves every
+  workspace, the three above included.
+
+A build from before this change checks for the file only after `npm run af -- restart --build` has
+stopped the stack. If that left the board down, bring the file back and run
+`npm run af -- start --build`.
 
 ## Version and compatibility
 

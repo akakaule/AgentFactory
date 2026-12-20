@@ -1,10 +1,26 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openCore } from '@agentfactory/core';
 import { runDoctor } from '../src/commands/doctor.js';
-import { runInit, type InitPrompter } from '../src/commands/init.js';
+import { buildWatcherConfig, runInit, type InitPrompter } from '../src/commands/init.js';
+import { DEFAULT_CONFIG_FILES } from '../src/manifest.js';
+import { SUPERVISOR_NAMES } from '../src/types.js';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/** True when git sees REPO_ROOT as a checkout of its own. CI builds from a tree without `.git`. */
+function isOwnCheckout(): boolean {
+  try {
+    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return realpathSync.native(top) === realpathSync.native(REPO_ROOT);
+  } catch {
+    return false;
+  }
+}
 
 describe('init and doctor', () => {
   const temps: string[] = [];
@@ -172,5 +188,94 @@ describe('init and doctor', () => {
     const parsedJson = JSON.parse(lines.join('\n')) as { ok: boolean; checks: unknown[] };
     expect(parsedJson.ok).toBe(true);
     expect(parsedJson.checks.length).toBeGreaterThan(0);
+  });
+
+  it('a first setup runs the watcher and writes its starter config', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-watcher-'));
+    temps.push(dir);
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      db: './af.db',
+      authMode: 'none',
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: () => {},
+    });
+
+    const manifest = JSON.parse(readFileSync(join(dir, 'agentfactory.json'), 'utf8')) as {
+      services: { watcher: { enabled: boolean; config: string } };
+    };
+    expect(manifest.services.watcher).toEqual({ enabled: true, config: 'watcher.config.json' });
+    expect(JSON.parse(readFileSync(join(dir, 'watcher.config.json'), 'utf8'))).toEqual({
+      db: './af.db',
+      pollSeconds: 60,
+      postMergeChecks: false,
+    });
+  });
+
+  it('setup leaves the watcher off where the stack config turned it off', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-watcher-off-'));
+    temps.push(dir);
+    writeFileSync(
+      join(dir, 'agentfactory.json'),
+      JSON.stringify({ version: 1, services: { web: { enabled: true }, watcher: { enabled: false } } }),
+      'utf8',
+    );
+
+    await runInit({
+      rootDir: dir,
+      yes: true,
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: () => {},
+    });
+
+    const manifest = JSON.parse(readFileSync(join(dir, 'agentfactory.json'), 'utf8')) as {
+      services: { watcher: { enabled: boolean } };
+    };
+    expect(manifest.services.watcher.enabled).toBe(false);
+    expect(existsSync(join(dir, 'watcher.config.json'))).toBe(false);
+  });
+
+  it('setup keeps the watcher config a machine already has', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-init-watcher-keep-'));
+    temps.push(dir);
+    const own = '{ "db": "./af.db", "excludeWorkspaces": ["sandbox"], "pollSeconds": 45 }\n';
+    writeFileSync(join(dir, 'watcher.config.json'), own, 'utf8');
+
+    const res = await runInit({
+      rootDir: dir,
+      yes: true,
+      db: './af.db',
+      tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
+      env: {},
+      log: () => {},
+    });
+
+    expect(readFileSync(join(dir, 'watcher.config.json'), 'utf8')).toBe(own);
+    expect(res.skippedFiles).toContain(join(dir, 'watcher.config.json'));
+  });
+});
+
+describe('the supervisor configs are a machine\'s own files', () => {
+  it('every supervisor has the example config the doctor points at', () => {
+    for (const sup of SUPERVISOR_NAMES) {
+      expect(existsSync(join(REPO_ROOT, `packages/${sup}/${sup}.config.example.json`)), `${sup} example`).toBe(true);
+    }
+  });
+
+  it('the watcher example holds the settings setup writes', () => {
+    const example = JSON.parse(readFileSync(join(REPO_ROOT, 'packages/watcher/watcher.config.example.json'), 'utf8')) as unknown;
+    expect(example).toMatchObject(buildWatcherConfig('./agentfactory.db'));
+  });
+
+  // `git check-ignore` passes only for a path that an ignore rule matches and that is not tracked.
+  it.skipIf(!isOwnCheckout())('git ignores every one of them, so a machine that edits one still builds clean', () => {
+    for (const file of Object.values(DEFAULT_CONFIG_FILES)) {
+      const ignored = (): unknown => execFileSync('git', ['check-ignore', '-q', file], { cwd: REPO_ROOT, stdio: 'ignore' });
+      expect(ignored, `${file} is tracked or not ignored`).not.toThrow();
+    }
   });
 });

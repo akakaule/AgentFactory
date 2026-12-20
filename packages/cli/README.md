@@ -27,6 +27,12 @@ Run via npm scripts from the repo root (works even before `npm run build`):
 - `--db <path>` — override SQLite DB path (default `./agentfactory.db`)
 - `--auth <none|token>` — override web board auth mode
 
+## Supervisor config files
+
+`dispatcher.config.json`, `reviewer.config.json`, `watcher.config.json` and `intake.config.json` are files of your machine: git ignores them, `init` writes them, and each has an example in `packages/<name>/<name>.config.example.json`. A first `init` enables the watcher, since the default flow ends with it opening and merging the pull request.
+
+A supervisor never starts on settings nobody chose. When an enabled supervisor's config file is missing, `up`, `start` and `restart` name the file and start nothing, and `restart` stops nothing either. Without `agentfactory.json`, a supervisor that has no config file is left out and named in one line.
+
 ## Configuration Precedence
 
 1. Explicit CLI flags (`--port`, `--db`, `--auth`, `--only`, `--skip`, `--dev`)

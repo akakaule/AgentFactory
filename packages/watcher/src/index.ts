@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { openCore, createHttpCore, resolveOriginUrl, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, installCrashGuard } from '@agentfactory/core';
-import { loadConfig } from './config.js';
+import { loadConfig, MissingConfigError, type WatcherConfig } from './config.js';
 import { sanitizeTokenCommandEnv } from './credentials.js';
 import { Watcher } from './watcher.js';
 import { makeFetchJson } from './http.js';
@@ -11,7 +11,15 @@ import type { WatcherDeps, WatcherCore } from './types.js';
 
 // All diagnostics go to stderr/stdout via console; this is a long-running supervisor.
 const configPath = resolve(process.argv[2] ?? 'watcher.config.json');
-const config = loadConfig(configPath, (p) => readFileSync(p, 'utf8'));
+let config: WatcherConfig;
+try {
+  config = loadConfig(configPath, (p) => readFileSync(p, 'utf8'));
+} catch (err) {
+  if (!(err instanceof MissingConfigError)) throw err;
+  // One line that says what to do, not a stack trace: the file is local to the machine.
+  console.error(`[watcher] ${err.message}`);
+  process.exit(1);
+}
 console.log(`[watcher] AgentFactory ${versionLabel(buildVersion())}`);
 
 // Backend branch (#46): a board URL + supervisor token over HTTP — or the local SQLite file
