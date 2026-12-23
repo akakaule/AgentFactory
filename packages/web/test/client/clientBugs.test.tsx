@@ -6,8 +6,6 @@ import { IntakePanel } from '../../client/src/components/IntakePanel.js';
 import { AttachmentLink } from '../../client/src/components/AttachmentImg.js';
 import { useTasks } from '../../client/src/useTasks.js';
 import { App } from '../../client/src/App.js';
-import '../../client/src/components/Modal.js';
-import '../../client/src/components/TaskForm.js';
 import { api, setToken } from '../../client/src/api.js';
 import type { TaskDetail } from '../../client/src/types.js';
 

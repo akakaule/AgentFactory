@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
@@ -11,6 +11,7 @@ import { BoardView } from './views/BoardView.js';
 import { needsYou } from './needsYou.js';
 import { useWorkerHosts } from './useSupervisors.js';
 import type { WorkspaceSection } from './components/WorkspaceSettings.js';
+import { LazyBoundary } from './components/LazyBoundary.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher.js';
@@ -112,7 +113,8 @@ export function App() {
   const [lastWorkspace, setLastWorkspace] = useState('default');
   const { workspaces, refetch: refetchWorkspaces } = useWorkspaces();
   const credentials = useCredentialHealth();
-  const { tasks, refetch } = useTasks(undefined, query.trim().length === 0); // summary on initial load; full spec when searching
+  const searching = query.trim().length > 0;
+  const { tasks, trimmed, error: tasksError, refetch } = useTasks(undefined, !searching); // a search needs the full texts
   const ticker = useChangeTicker(tasks);
 
   // token-mode (remote) deployments: a 401 surfaces the sign-in gate. Inert in none-mode.
@@ -315,6 +317,17 @@ export function App() {
         </div>
       )}
 
+      {searching && trimmed && (view === 'board' || view === 'list') && (
+        <div className="af-lazy" role={tasksError ? 'alert' : 'status'}>
+          {tasksError ? (
+            <>
+              <span>The full task texts could not be loaded ({tasksError}). This search covers titles and the start of each text only.</span>
+              <button className="af-mini" onClick={refetch}>Try again</button>
+            </>
+          ) : 'Searching the full task texts…'}
+        </div>
+      )}
+
       {view === 'board' && (
         <BoardView
           tasks={visible}
@@ -331,7 +344,7 @@ export function App() {
           }}
         />
       )}
-      <Suspense fallback={null}>
+      <LazyBoundary content={view}>
         {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
         {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
         {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
@@ -357,7 +370,7 @@ export function App() {
             onBack={() => switchView('board')}
           />
         )}
-      </Suspense>
+      </LazyBoundary>
 
       <BuildVersion />
 
@@ -370,8 +383,8 @@ export function App() {
         ))}
       </nav>
 
-      <Suspense fallback={null}>
-        {selectedKey && (
+      {selectedKey && (
+        <LazyBoundary content={selectedKey} floating>
           <DetailPanel
             taskKey={selectedKey}
             tasks={tasks}
@@ -380,9 +393,11 @@ export function App() {
             onClose={closeTask}
             onChanged={refetch}
           />
-        )}
+        </LazyBoundary>
+      )}
 
-        {creating && (
+      {creating && (
+        <LazyBoundary floating>
           <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
             <TaskForm
               mode="create"
@@ -409,14 +424,14 @@ export function App() {
               onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
             />
           </Modal>
-        )}
+        </LazyBoundary>
+      )}
 
-        {managingIntake && <IntakeSettingsPanel workspaces={workspaces} onSaved={refetch} onClose={() => setManagingIntake(false)} />}
+      {managingIntake && <LazyBoundary floating><IntakeSettingsPanel workspaces={workspaces} onSaved={refetch} onClose={() => setManagingIntake(false)} /></LazyBoundary>}
 
-        {managingPrompts && <AgentPromptsModal onClose={() => setManagingPrompts(false)} />}
+      {managingPrompts && <LazyBoundary floating><AgentPromptsModal onClose={() => setManagingPrompts(false)} /></LazyBoundary>}
 
-        {authNeeded && <TokenGate reason={authReason} />}
-      </Suspense>
+      {authNeeded && <LazyBoundary floating><TokenGate reason={authReason} /></LazyBoundary>}
     </div>
   );
 }

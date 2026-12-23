@@ -2,15 +2,6 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vites
 import { act, configure, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../../client/src/App.js';
-// Preload App's code-split views/modals during test collection so React.lazy resolves immediately in tests.
-import '../../client/src/views/AnalyticsView.js';
-import '../../client/src/views/WorkspacesView.js';
-import '../../client/src/views/ListView.js';
-import '../../client/src/components/DetailPanel.js';
-import '../../client/src/components/Markdown.js';
-import '../../client/src/components/Modal.js';
-import '../../client/src/components/TaskForm.js';
-import '../../client/src/components/TokenGate.js';
 
 const storedToken = vi.hoisted(() => ({ value: null as string | null }));
 
@@ -71,6 +62,8 @@ const ws = (id: number, name: string, repoPath: string) =>
     createdAt: '2024-01-01T00:00:00Z',
   });
 
+// The first findBy* for a view also waits for vitest to compile that view's module, which takes seconds on a busy
+// machine. It is waiting time only: the lazy import really runs.
 beforeAll(() => { configure({ asyncUtilTimeout: 4000 }); });
 afterAll(() => { configure({ asyncUtilTimeout: 1000 }); });
 
@@ -385,10 +378,7 @@ describe('App', () => {
     });
     const drawerKey = () => document.querySelector('.af-drawer-head .af-key')?.textContent ?? null;
 
-    beforeAll(() => { configure({ asyncUtilTimeout: 4000 }); });
-afterAll(() => { configure({ asyncUtilTimeout: 1000 }); });
-
-beforeEach(() => {
+    beforeEach(() => {
       vi.mocked(api.getTask).mockImplementation(async (key: string) => {
         if (key === 'AF-999') throw Object.assign(new Error('task AF-999 not found'), { status: 404 });
         return detail(key) as Awaited<ReturnType<typeof api.getTask>>;
