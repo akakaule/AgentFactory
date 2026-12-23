@@ -147,15 +147,17 @@ describe('usage:prs core', () => {
 
     const res = await generatePrUsageReport({ repos: ['acme/alpha', 'acme/beta'], inDir: dir, runGh: runner });
 
-    // Verify gh called once per named repo with READ --method GET, --paginate, --jq, 100 per page
+    // Verify gh called once per named repo with --hostname github.com, READ --method GET, --paginate, --jq, sort=created&direction=asc&per_page=100
     expect(calls).toHaveLength(2);
     for (const args of calls) {
       expect(args).toContain('api');
+      expect(args).toContain('--hostname');
+      expect(args).toContain('github.com');
       expect(args).toContain('--method');
       expect(args).toContain('GET');
       expect(args).toContain('--paginate');
       expect(args).toContain('--jq');
-      expect(args.some((a) => a.includes('state=all&per_page=100'))).toBe(true);
+      expect(args.some((a) => a.includes('state=all&sort=created&direction=asc&per_page=100'))).toBe(true);
       expect(args).not.toContain('--slurp');
     }
 
@@ -173,7 +175,9 @@ describe('usage:prs core', () => {
     expect(pr10.byEngine.claude.listPriceUsd).toBeCloseTo(1.25, 6);
     expect(pr10.byEngine.codex.listPriceUsd).toBeCloseTo(0.5, 6);
     expect(pr10.byEngine.antigravity.tokens).toBe(300);
+    expect(pr10.byEngine.antigravity.unpricedTokens).toBe(300);
     expect(pr10.byEngine.antigravity.listPriceUsd).toBeNull();
+    expect(pr10.afterMerge).toEqual({ tokens: 200, unpricedTokens: 0, listPriceUsd: 0.2 });
     expect(pr10.probablyAlso).toEqual({ tokens: 777, unpricedTokens: 0, listPriceUsd: 0.777 });
 
     const pr11 = alpha.prs.find((p) => p.number === 11)!;
@@ -221,14 +225,46 @@ describe('usage:prs core', () => {
       expect(sumTokens).toBe(repoRep.expected.tokens);
       expect(repoRep.total.tokens).toBe(repoRep.expected.tokens);
     }
-    // Probably also is NEVER added to alpha total (alpha total is 3931, NOT 3931+777)
+    // Hand-written totals checked against BOTH summed parts and reported totals (Alpha: 3,931 / 700 / 3.481000; Beta: 800 / 0 / 0.800000; Beta #20: 800 / 0 / 0.800000)
+    const sumRepo = (repoRep: typeof alpha) => {
+      const items = [...repoRep.prs, ...repoRep.groups];
+      return {
+        tokens: items.reduce((s, x) => s + x.tokens, 0),
+        unpriced: items.reduce((s, x) => s + x.unpricedTokens, 0),
+        usd: items.reduce((s, x) => s + (x.listPriceUsd ?? 0), 0),
+      };
+    };
+    const alphaParts = sumRepo(alpha);
+    expect(alphaParts.tokens).toBe(3931);
+    expect(alphaParts.unpriced).toBe(700);
+    expect(alphaParts.usd.toFixed(6)).toBe('3.481000');
     expect(alpha.total.tokens).toBe(3931);
+    expect(alpha.total.unpricedTokens).toBe(700);
+    expect(alpha.total.listPriceUsd!.toFixed(6)).toBe('3.481000');
+    expect(alpha.expected.tokens).toBe(3931);
+    expect(alpha.expected.unpricedTokens).toBe(700);
+    expect(alpha.expected.listPriceUsd!.toFixed(6)).toBe('3.481000');
+
+    const betaParts = sumRepo(beta);
+    expect(betaParts.tokens).toBe(800);
+    expect(betaParts.unpriced).toBe(0);
+    expect(betaParts.usd.toFixed(6)).toBe('0.800000');
     expect(beta.total.tokens).toBe(800);
+    expect(beta.total.unpricedTokens).toBe(0);
+    expect(beta.total.listPriceUsd!.toFixed(6)).toBe('0.800000');
+    expect(beta.expected.tokens).toBe(800);
+    expect(beta.expected.unpricedTokens).toBe(0);
+    expect(beta.expected.listPriceUsd!.toFixed(6)).toBe('0.800000');
+    const pr20 = beta.prs.find((p) => p.number === 20)!;
+    expect(pr20.tokens).toBe(800);
+    expect(pr20.unpricedTokens).toBe(0);
+    expect(pr20.listPriceUsd!.toFixed(6)).toBe('0.800000');
+
     expect(res.unlistedRows).toBe(6);
     expect(res.unlistedTokens).toBe(900 + 777 + 333 + 444 + 55 + 88);
     expect(res.probablyAlsoTotal).toEqual({ tokens: 1110, unpricedTokens: 333, listPriceUsd: 0.777 });
 
-    // Terminal output checks: sanitized title, no "confirmed", "matched by branch", inferred count, unpriced never $0.00
+    // Terminal output checks: sanitized title, no "confirmed", "matched by branch", inferred count, unpriced never $0.00, '*' on partial control sum, After Merge column
     const terminal = formatPrUsageReport(res);
     expect(terminal).toContain('matched by branch');
     expect(terminal.toLowerCase()).not.toContain('confirmed');
@@ -238,15 +274,25 @@ describe('usage:prs core', () => {
     expect(terminal).toContain('1,100'); // inferred tokens for alpha
     expect(terminal).toContain('unpriced');
     expect(terminal).not.toMatch(/Open work[^\n]*\$0\.00/);
+    expect(terminal).toContain('After Merge');
+    expect(terminal).toContain('200 ($0.20)');
     expect(terminal).toContain('probably also');
+    expect(terminal).toContain('$3.481000* == $3.481000*');
+    expect(terminal).toContain('$0.800000 == $0.800000');
 
-    // CSV written beside usage.csv with proper escaping and no "confirmed"
+    // CSV written beside usage.csv with cleaned+quoted title, per-engine unpriced columns, after_merge columns, and no "confirmed"
     const csvPath = join(dir, 'usage-by-pr.csv');
     expect(existsSync(csvPath)).toBe(true);
     const csv = readFileSync(csvPath, 'utf8');
+    const csvHeader = csv.split('\n')[0]!;
+    expect(csvHeader).toContain('claude_unpriced_tokens,codex_unpriced_tokens,antigravity_unpriced_tokens');
+    expect(csvHeader).toContain('after_merge_tokens,after_merge_list_price_usd,after_merge_unpriced_tokens');
     expect(csv).toContain('matched by branch');
     expect(csv.toLowerCase()).not.toContain('confirmed');
-    expect(csv).toContain('"Feature, ""one""\nwith\x1b[31m ctrl\x07"');
+    expect(csv).toContain('"Feature, ""one"" with[31m ctrl"');
+    expect(csv).not.toContain('\x1b');
+    expect(csv).not.toContain('\x07');
+    expect(csv).toContain(',1.250000,0.500000,unpriced,0,0,300,200,0.200000,0,777,0.777000,0');
     expect(csv).toContain(',unpriced,');
   });
 
@@ -289,6 +335,34 @@ describe('usage:prs core', () => {
       }),
     ).rejects.toThrow(/missing|invalid/i);
     expect(existsSync(join(dir, 'usage-by-pr.csv'))).toBe(false);
+
+    const dupPr = JSON.stringify({ number: 5, title: 'Dup', state: 'open', author: 'a', created_at: '2026-12-12T00:00:00Z', merged_at: null, closed_at: null, head_ref: 'feat/dup', head_repo: 'acme/alpha' });
+    await expect(
+      generatePrUsageReport({ repos: ['acme/alpha'], inDir: dir, runGh: async () => `${dupPr}\n${dupPr}\n` }),
+    ).rejects.toThrow(/duplicate/i);
+    expect(existsSync(join(dir, 'usage-by-pr.csv'))).toBe(false);
+  });
+
+  it('lists a PR with only after-merge usage without double-counting it', async () => {
+    const dir = makeTempDir('af-usage-prs-after-only-');
+    writeUsageCsv(dir, [
+      { repo: 'github.com/acme/gamma', repoSource: 'file', branch: 'feat/merged-early', utcDay: '2026-12-15', engine: 'claude', total: 450, usd: '0.450000' },
+    ]);
+    const { runner } = fakeGh({
+      'acme/gamma': [
+        { number: 30, title: 'Merged early', state: 'closed', author: 'alice', created_at: '2026-12-08T00:00:00Z', merged_at: '2026-12-09T00:00:00Z', closed_at: '2026-12-09T00:00:00Z', head_ref: 'feat/merged-early', head_repo: 'acme/gamma' },
+      ],
+    });
+    const res = await generatePrUsageReport({ repos: ['acme/gamma'], inDir: dir, runGh: runner });
+    const gamma = res.repos[0]!;
+    expect(gamma.prs).toHaveLength(1);
+    expect(gamma.prs[0]!.number).toBe(30);
+    expect(gamma.prs[0]!.tokens).toBe(0);
+    expect(gamma.prs[0]!.afterMerge).toEqual({ tokens: 450, unpricedTokens: 0, listPriceUsd: 0.45 });
+    expect(gamma.groups.find((g) => g.group === 'after the merge')!.tokens).toBe(450);
+    expect(gamma.total.tokens).toBe(450);
+    expect(gamma.expected.tokens).toBe(450);
+    expect(formatPrUsageReport(res)).toContain('450 ($0.45)');
   });
 
   it('fails control sum check when tokens or 6th-decimal price do not match', async () => {

@@ -11,7 +11,8 @@ type NonPrGroup = 'on main or detached' | 'after the merge' | 'branch without pu
 type BucketCost = { tokens: number; unpricedTokens: number; listPriceUsd: number | null };
 type PrRow = BucketCost & {
   number: number; title: string; state: 'open' | 'merged' | 'closed'; author: string;
-  createdDay: string; mergedOrClosedDay: string; byEngine: Record<Engine, BucketCost>; probablyAlso: BucketCost;
+  createdDay: string; mergedOrClosedDay: string; byEngine: Record<Engine, BucketCost>;
+  afterMerge: BucketCost; probablyAlso: BucketCost;
 };
 type GhPr = {
   number: number; title: string; state: 'open' | 'closed'; author: string | null;
@@ -77,9 +78,11 @@ function parseUsageCsv(filePath: string) {
 }
 
 async function fetchRepoPrs(repo: string, runGh: GhRunner): Promise<GhPr[]> {
-  const raw = await runGh(['api', '--method', 'GET', '--paginate', `repos/${repo}/pulls?state=all&per_page=100`, '--jq', GH_JQ]);
+  const endpoint = `repos/${repo}/pulls?state=all&sort=created&direction=asc&per_page=100`;
+  const raw = await runGh(['api', '--hostname', 'github.com', '--method', 'GET', '--paginate', endpoint, '--jq', GH_JQ]);
   if (!raw.trim()) return [];
   const isDay = (v: unknown) => typeof v === 'string' && DAY_RE.test(v);
+  const seen = new Set<number>();
   return raw.replace(/\r?\n$/, '').split(/\r?\n/).map((line, i) => {
     let parsed: unknown;
     try { parsed = JSON.parse(line); } catch { throw new Error(`Invalid JSON from gh for ${repo} (line ${i + 1}).`); }
@@ -92,6 +95,8 @@ async function fetchRepoPrs(repo: string, runGh: GhRunner): Promise<GhPr[]> {
       Object.hasOwn(p, 'head_repo') && (p.head_repo === null || typeof p.head_repo === 'string') &&
       (p.state !== 'closed' || p.merged_at !== null || p.closed_at !== null);
     if (!ok) throw new Error(`Missing or invalid PR field from gh for ${repo} (line ${i + 1}).`);
+    if (seen.has(p.number as number)) throw new Error(`Duplicate PR #${p.number} from gh for ${repo}.`);
+    seen.add(p.number as number);
     return p as unknown as GhPr;
   });
 }
@@ -101,6 +106,7 @@ export function verifyControlSums(res: Awaited<ReturnType<typeof generatePrUsage
   for (const r of res.repos) {
     const sum = emptyBucket();
     for (const item of [...r.prs, ...r.groups]) addBucket(sum, item);
+    r.total = sum;
     const sameUsd = (sum.listPriceUsd === null) === (r.expected.listPriceUsd === null) &&
       (sum.listPriceUsd === null || sum.listPriceUsd.toFixed(6) === r.expected.listPriceUsd!.toFixed(6));
     if (sum.tokens !== r.expected.tokens || sum.unpricedTokens !== r.expected.unpricedTokens || !sameUsd) {
@@ -152,9 +158,10 @@ export async function generatePrUsageReport(options: { repos: string[]; inDir: s
     let row = st.prRows.get(pr.number);
     if (!row) {
       row = {
-        number: pr.number, title: pr.title, state: pr.merged_at ? 'merged' : pr.state,
+        number: pr.number, title: cleanTitle(pr.title), state: pr.merged_at ? 'merged' : pr.state,
         author: pr.author ?? 'unknown', createdDay: pr.created_at.slice(0, 10), mergedOrClosedDay: prEndDay(pr),
-        ...emptyBucket(), byEngine: { claude: emptyBucket(), codex: emptyBucket(), antigravity: emptyBucket() }, probablyAlso: emptyBucket(),
+        ...emptyBucket(), byEngine: { claude: emptyBucket(), codex: emptyBucket(), antigravity: emptyBucket() },
+        afterMerge: emptyBucket(), probablyAlso: emptyBucket(),
       };
       st.prRows.set(pr.number, row);
     }
@@ -191,28 +198,32 @@ export async function generatePrUsageReport(options: { repos: string[]; inDir: s
         const pRow = getPr(st, hits[0]!);
         addBucket(pRow, row.cost);
         addBucket(pRow.byEngine[row.engine], row.cost);
-      } else addBucket(st.groups.get('after the merge')!, row.cost);
+      } else {
+        addBucket(st.groups.get('after the merge')!, row.cost);
+        addBucket(getPr(st, hits[0]!).afterMerge, row.cost);
+      }
     }
   }
 
-  const repoReports = [...states.values()].map((st) => {
-    const prs = [...st.prRows.values()].sort((a, b) => b.tokens - a.tokens || b.probablyAlso.tokens - a.probablyAlso.tokens || b.number - a.number);
-    const groups = NON_PR_GROUPS.map((g) => st.groups.get(g)!);
-    const total = emptyBucket();
-    for (const item of [...prs, ...groups]) addBucket(total, item);
-    return { repo: st.repo, prs, groups, total, expected: st.exp, inferredTokens: st.inferredTokens, matchedRows: st.matchedRows };
-  });
+  const repoReports = [...states.values()].map((st) => ({
+    repo: st.repo,
+    prs: [...st.prRows.values()].sort((a, b) => b.tokens - a.tokens || b.afterMerge.tokens - a.afterMerge.tokens || b.probablyAlso.tokens - a.probablyAlso.tokens || b.number - a.number),
+    groups: NON_PR_GROUPS.map((g) => st.groups.get(g)!),
+    total: emptyBucket(), expected: st.exp, inferredTokens: st.inferredTokens, matchedRows: st.matchedRows,
+  }));
   const result = { inDir, repos: repoReports, unlistedRows, unlistedTokens, probablyAlsoTotal, totalInputRows: inputRows.length, totalInputTokens };
   verifyControlSums(result);
   if (options.writeFiles !== false) {
-    const header = 'repo,group,pr_number,title,state,author,created_day,merged_or_closed_day,tokens,list_price_equivalent_usd,unpriced_tokens,claude_usd,codex_usd,antigravity_usd,probably_also_tokens,probably_also_list_price_usd,probably_also_unpriced_tokens';
+    const header = 'repo,group,pr_number,title,state,author,created_day,merged_or_closed_day,tokens,list_price_equivalent_usd,unpriced_tokens,claude_usd,codex_usd,antigravity_usd,claude_unpriced_tokens,codex_unpriced_tokens,antigravity_unpriced_tokens,after_merge_tokens,after_merge_list_price_usd,after_merge_unpriced_tokens,probably_also_tokens,probably_also_list_price_usd,probably_also_unpriced_tokens';
     const csvRows = repoReports.flatMap((r) => [
       ...r.prs.map((p) => [
         r.repo, 'matched by branch', p.number, p.title, p.state, p.author, p.createdDay, p.mergedOrClosedDay,
-        p.tokens, csvUsd(p), p.unpricedTokens, csvUsd(p.byEngine.claude), csvUsd(p.byEngine.codex),
-        csvUsd(p.byEngine.antigravity), p.probablyAlso.tokens, csvUsd(p.probablyAlso), p.probablyAlso.unpricedTokens,
+        p.tokens, csvUsd(p), p.unpricedTokens, csvUsd(p.byEngine.claude), csvUsd(p.byEngine.codex), csvUsd(p.byEngine.antigravity),
+        p.byEngine.claude.unpricedTokens, p.byEngine.codex.unpricedTokens, p.byEngine.antigravity.unpricedTokens,
+        p.afterMerge.tokens, csvUsd(p.afterMerge), p.afterMerge.unpricedTokens,
+        p.probablyAlso.tokens, csvUsd(p.probablyAlso), p.probablyAlso.unpricedTokens,
       ]),
-      ...r.groups.map((g) => [r.repo, g.group, '', '', '', '', '', '', g.tokens, csvUsd(g), g.unpricedTokens, '', '', '', '', '', '']),
+      ...r.groups.map((g) => [r.repo, g.group, '', '', '', '', '', '', g.tokens, csvUsd(g), g.unpricedTokens, '', '', '', '', '', '', '', '', '', '', '', '']),
     ]);
     writeFileSync(join(inDir, 'usage-by-pr.csv'), [header, ...csvRows.map(csvLine)].join('\n') + '\n', 'utf8');
   }
@@ -220,15 +231,16 @@ export async function generatePrUsageReport(options: { repos: string[]; inDir: s
 }
 
 export function formatPrUsageReport(res: Awaited<ReturnType<typeof generatePrUsageReport>>): string {
-  const lines = ['Token Usage per Pull Request (* = partial price, some tokens unpriced; "probably also" is never added to any sum)'];
-  const ctrlUsd = (b: BucketCost) => (b.tokens === 0 ? '-' : b.listPriceUsd === null ? 'unpriced' : `$${b.listPriceUsd.toFixed(6)}`);
+  const lines = ['Token Usage per Pull Request (* = partial price, some tokens unpriced; "After Merge" is booked in the group and "probably also" is never added to any sum)'];
+  const ctrlUsd = (b: BucketCost) => (b.tokens === 0 ? '-' : b.listPriceUsd === null ? 'unpriced' : b.unpricedTokens > 0 ? `$${b.listPriceUsd.toFixed(6)}*` : `$${b.listPriceUsd.toFixed(6)}`);
+  const fmtSide = (b: BucketCost) => (b.tokens > 0 ? `${fmtInt(b.tokens)} (${fmtUsd(b)})` : '-');
   for (const r of res.repos) {
     lines.push('', `Repository: ${r.repo}  (inferred repository tokens: ${fmtInt(r.inferredTokens)})`, '  Pull Requests (matched by branch):', renderTable(
-      ['PR', 'Title', 'State', 'Author', 'Created', 'End', 'Tokens', 'List Price', 'Unpriced', 'Claude', 'Codex', 'Antigravity', 'Probably Also'],
+      ['PR', 'Title', 'State', 'Author', 'Created', 'End', 'Tokens', 'List Price', 'Unpriced', 'Claude', 'Codex', 'Antigravity', 'After Merge', 'Probably Also'],
       r.prs.map((p) => [
-        `#${p.number}`, cleanTitle(p.title), p.state, p.author, p.createdDay, p.mergedOrClosedDay || '-',
+        `#${p.number}`, p.title, p.state, p.author, p.createdDay, p.mergedOrClosedDay || '-',
         fmtInt(p.tokens), fmtUsd(p), fmtInt(p.unpricedTokens), fmtUsd(p.byEngine.claude), fmtUsd(p.byEngine.codex), fmtUsd(p.byEngine.antigravity),
-        p.probablyAlso.tokens > 0 ? `${fmtInt(p.probablyAlso.tokens)} (${fmtUsd(p.probablyAlso)})` : '-',
+        fmtSide(p.afterMerge), fmtSide(p.probablyAlso),
       ]), 6,
     ), '', '  Groups (no pull request):', renderTable(
       ['Group', 'Tokens', 'List Price', 'Unpriced'],
