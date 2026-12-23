@@ -252,7 +252,12 @@ it('af stop ends every part, also when it cannot write that the first one has en
   const root = checkout();
   await runStart({ rootDir: root, only: ['watcher', 'intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} });
   const parts = [await waitForCopy(root, 'watcher'), await waitForCopy(root, 'intake')];
-  failStateWrites(root);
+  let failed = false;
+  during.ending = async () => {
+    if (failed) return;
+    failed = true;
+    failStateWrites(root);
+  };
 
   await expect(stop(root)).rejects.toThrow('state.json');
 

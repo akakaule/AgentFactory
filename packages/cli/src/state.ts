@@ -82,12 +82,25 @@ export function setLauncher(rootDir: string, state: RuntimeState, launcher: Laun
   writeRuntimeState(rootDir, state);
 }
 
-/** Drops this entry. One that was written for another process in the meantime stays. */
+/** Whether an entry names a live OS process (restarting and given_up entries hold no process). */
+export function isProcessEntry(entry: LauncherState | ManagedProcessState): boolean {
+  return entry.name === 'af up' || (entry.status !== 'restarting' && entry.status !== 'given_up');
+}
+
+export function sameRecordedProcess(a: RecordedProcess | undefined, b: RecordedProcess): boolean {
+  return a?.pid === b.pid && a.osStart === b.osStart;
+}
+
+/** Drops this entry. One that was written for another process or state in the meantime stays. */
 export function removeEntry(rootDir: string, state: RuntimeState, entry: LauncherState | ManagedProcessState): void {
   const current = entry.name === 'af up' ? state.launcher : state.processes[entry.name];
-  if (current?.pid !== entry.pid || current.osStart !== entry.osStart) return;
+  if (!sameRecordedProcess(current, entry)) return;
   if (entry.name === 'af up') delete state.launcher;
-  else delete state.processes[entry.name];
+  else {
+    const proc = current as ManagedProcessState;
+    if (proc.status !== entry.status || proc.nextRestartAt !== entry.nextRestartAt) return;
+    delete state.processes[entry.name];
+  }
   writeRuntimeState(rootDir, state);
 }
 

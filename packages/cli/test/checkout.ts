@@ -10,6 +10,7 @@ import type { ManagedProcessState, ServiceName } from '../src/types.js';
 const roots: string[] = [];
 const strangers: ChildProcess[] = [];
 const running: Promise<unknown>[] = [];
+const aborts: AbortController[] = [];
 
 /**
  * A part that does nothing but stay alive. It writes down its id, so a second copy cannot hide, and
@@ -74,7 +75,9 @@ export interface Outcome {
 export async function run(command: typeof runUp, root: string, only?: ServiceName): Promise<Outcome> {
   const lines: string[] = [];
   const say = (line: string): void => void lines.push(line);
-  const work = command({ rootDir: root, only: only && [only], noBuild: true, env: {}, log: say, errorLog: say });
+  const abort = new AbortController();
+  aborts.push(abort);
+  const work = command({ rootDir: root, only: only && [only], noBuild: true, env: {}, signal: abort.signal, log: say, errorLog: say });
   running.push(work.catch(() => {}));
   const code = await Promise.race([work, sleep(15_000).then(() => 'still running' as const)]);
   return { code, said: lines.join('\n') };
@@ -112,6 +115,7 @@ export function failStateWrites(root: string): void {
 }
 
 export async function cleanUp(): Promise<void> {
+  for (const abort of aborts.splice(0)) abort.abort();
   for (const child of strangers.splice(0)) child.kill();
   for (const root of roots) for (const name of ['web', 'intake', 'watcher']) rmSync(join(root, `${name}.config.json`), { force: true });
   await Promise.all(running.splice(0));
