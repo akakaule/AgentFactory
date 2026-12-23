@@ -42,7 +42,7 @@ function addOrigin(repo: string): string {
 
 // Real git subprocesses (~0.5s each on Windows under antivirus); the 5s default is too tight
 // once other git-heavy suites run alongside.
-const GIT_SUITE = { timeout: 30_000 };
+const GIT_SUITE = { timeout: 60_000 };
 
 beforeEach(() => { temps.length = 0; });
 afterEach(() => {
@@ -228,7 +228,7 @@ describe('submit_result tool — guardrail wiring (integration)', GIT_SUITE, () 
     const ok = await client.callTool({ name: 'submit_result', arguments: { key: t.key, summary: 'done', links: [] } });
     expect(ok.isError).toBeFalsy();
     expect(core.getTask(t.key).status).toBe('in_review');
-  }, 15_000); // ~10 real git spawns (two submits) — slow on Windows under parallel load; 5s default is too tight
+  });
 
   it('doc-stage submits bypass the git guardrails entirely (nothing pushed, still accepted)', async () => {
     const repo = mainOnlyRepoWithOrigin(); // origin exists, nothing pushed — would block an implementation submit

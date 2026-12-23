@@ -51,7 +51,7 @@ describe('e2e: review diff over HTTP from a real workspace repo', () => {
   });
 
   // real git fixtures are slow under full-suite parallelism on Windows
-  it('serves the worker diff for review, and follows the branch of a re-submission', { timeout: 30000 }, async () => {
+  it('serves the worker diff for review, and follows the branch of a re-submission', { timeout: 60_000 }, async () => {
     dbHuman = openDb(DB_PATH);
     runMigrations(dbHuman);
     dbWorker = openDb(DB_PATH);

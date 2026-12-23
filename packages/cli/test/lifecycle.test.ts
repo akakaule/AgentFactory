@@ -558,5 +558,5 @@ describe('background service lifecycle integration (web)', () => {
     await runStop({ rootDir: fakeRoot, log: () => {} });
     expect(readRuntimeState(fakeRoot).processes['web']).toBeUndefined();
     expect((await probeBoardHealth(port)).ok).toBe(false);
-  }, 20_000);
+  }, 45_000); // starts and stops the real board twice
 });

@@ -2,6 +2,8 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../../client/src/App.js';
+// The task panel loads this on demand; loaded with the file, no test pays for it within its time limit.
+import '../../client/src/components/Markdown.js';
 
 const storedToken = vi.hoisted(() => ({ value: null as string | null }));
 const refused = vi.hoisted(() => ({ handler: () => {} }));
@@ -463,7 +465,8 @@ describe('App', () => {
 
     await user.click(screen.getByText('Repo-a task'));
     await user.click(await screen.findByRole('button', { name: 'Add dependency' }));
-    await user.type(screen.getByLabelText('Search tasks to depend on'), 'Default task');
+    await user.click(screen.getByLabelText('Search tasks to depend on'));
+    await user.paste('Default task'); // one change; typing renders the whole app once per letter
 
     expect(screen.getByRole('button', { name: /Add AF-1.*Default task/i })).toBeInTheDocument();
   });
