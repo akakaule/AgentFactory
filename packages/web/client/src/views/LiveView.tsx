@@ -30,6 +30,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   // must not inherit a draft, an armed button or an error.
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const focusDraft = useRef<string | null>(null);
+  const inDraft = useRef<string | null>(null);
   const [actionError, setActionError] = useState<{ session: string; key: string; message: string } | null>(null);
   const [confirmReassign, setConfirmReassign] = useState<string | null>(null);
   const live = new Set(agents.map(sessionId));
@@ -60,6 +61,17 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     focusDraft.current = session;
     setDraft(session, drafts[session] ? null : { key, text: '', sending: false, error: null });
   };
+  for (const [session, d] of Object.entries(drafts)) {
+    if (!live.has(session) && !d.sending && !d.text.trim()) setDraft(session, null);
+  }
+  // A note that closes, or leaves with its agent, takes the focused control along. Give the focus to
+  // its Note button, or to the expanded view when the station is gone; not if it is elsewhere by now.
+  useEffect(() => {
+    const session = inDraft.current;
+    if (!session || document.activeElement !== document.body || (drafts[session] && live.has(session))) return;
+    inDraft.current = null;
+    (document.getElementById('af-note-' + session) ?? document.querySelector<HTMLElement>('.af-line-expanded'))?.focus();
+  }, [drafts, agents]);
   const sendNote = async (session: string, draft: Draft) => {
     const body = draft.text.trim();
     if (!body || draft.sending) return;
@@ -82,6 +94,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
         <div className="af-live-actions">
           <button
             className="af-mini"
+            id={'af-note-' + session}
             aria-label={`Note for ${a.key}`}
             onClick={() => toggleNote(a.key, session)}
             disabled={draft?.sending}
@@ -99,7 +112,8 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
           </button>
         </div>
         {draft && (
-          <div className="af-live-note">
+          <div className="af-live-note" onFocus={() => { inDraft.current = session; }}
+            onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) inDraft.current = null; }}>
             <textarea
               // Focus only when Note was pressed: a switch of mode builds the field anew.
               ref={(el) => { if (el && focusDraft.current === session) { focusDraft.current = null; el.focus(); } }}
@@ -124,17 +138,17 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   };
 
   // What is left to say about agents that are gone: a failed reassign, and notes that were not sent.
-  const notice = (id: string, key: string, message: string, dismiss: () => void) => (
+  const notice = (id: string, what: string, message: string, dismiss: () => void) => (
     <div className="af-err af-live-notice" role="alert" key={id}>
-      <span>{key} · {message}</span>
-      <button className="af-mini" aria-label={`Dismiss message for ${key}`} onClick={dismiss}>Dismiss</button>
+      <span id={'af-notice-' + id}>{message}</span>
+      <button className="af-mini" aria-label={'Dismiss ' + what} aria-describedby={'af-notice-' + id} onClick={dismiss}>Dismiss</button>
     </div>
   );
   const notices = <>
     {actionError && !live.has(actionError.session) &&
-      notice(actionError.session, actionError.key, actionError.message, () => setActionError(null))}
-    {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending && d.text.trim()).map(([session, d]) =>
-      notice('note/' + session, d.key, `${d.error ? `Note not sent (${d.error})` : 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
+      notice(actionError.session, `reassign error for ${actionError.key}`, `${actionError.key} · Reassign failed (${actionError.message})`, () => setActionError(null))}
+    {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending).map(([session, d]) =>
+      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ? `Note not sent (${d.error})` : 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
   </>;
 
   const answered = agents !== NO_ANSWER_YET;

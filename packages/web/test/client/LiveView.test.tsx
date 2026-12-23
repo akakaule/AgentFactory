@@ -399,6 +399,107 @@ describe('LiveView', () => {
       expect(mocked.setStatus).not.toHaveBeenCalled();
     });
 
+    it('keeps an armed reassign on its own agent when six agents change order', async () => {
+      const mocked = await getApiMock();
+      const six = fleet(1, 2, 3, 4, 5, 6);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      mocked.listAgents.mockResolvedValue(six);
+      render(<LiveView onOpen={vi.fn()} />);
+      const third = () => document.querySelectorAll('.af-live-actions')[2]!.querySelectorAll('button')[1]!;
+      await user.click(await screen.findByRole('button', { name: 'Reassign AF-3' }));
+      expect(third()).toHaveAccessibleName('Confirm reassign? AF-3');
+      mocked.listAgents.mockResolvedValue([...six].reverse());
+      await poll();
+      // another agent is under the pointer now: the second click arms it, and reassigns nobody
+      expect(third()).toHaveAccessibleName('Reassign AF-4');
+      expect(screen.getByRole('button', { name: /^Confirm reassign/ })).toHaveAccessibleName('Confirm reassign? AF-3');
+      await user.click(third());
+      expect(mocked.setStatus).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: /^Confirm reassign/ })).toHaveAccessibleName('Confirm reassign? AF-4');
+      // on the belt the button does not move at all
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      const spot = third();
+      await user.click(spot);
+      mocked.listAgents.mockResolvedValue(six);
+      await poll();
+      expect(third()).toBe(spot);
+      expect(spot).toHaveAccessibleName(/^Confirm reassign/);
+    });
+
+    it('gives a new agent on the same task an empty note, and drops an empty one with its agent', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      const next = agent({ key: 'AF-1', startedAt: '2026-03-01T10:00:00Z' });
+      const last = agent({ key: 'AF-1', startedAt: '2026-03-02T10:00:00Z' });
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      const field = () => screen.queryByRole('textbox', { name: 'Note text for AF-1' });
+      await user.click(await screen.findByRole('button', { name: 'Note for AF-1' }));
+      await user.type(field()!, 'first line{Enter}  second line');
+      await user.click(screen.getByRole('button', { name: 'Note for AF-2' }));
+      await user.type(screen.getByRole('textbox', { name: 'Note text for AF-2' }), '  ');
+
+      mocked.listAgents.mockResolvedValue([next]);
+      await poll();
+      expect(field()).toBeNull();
+      expect(screen.getByRole('alert').querySelector('span')!.textContent).toBe('AF-1 · The agent ended before this note was sent: first line\n  second line');
+      // the empty note of AF-2 is gone for good, also when the same session is listed again
+      mocked.listAgents.mockResolvedValue([next, two]);
+      await poll();
+      expect(screen.queryByRole('textbox')).toBeNull();
+
+      // two notes left on one task: each Dismiss is described by its own message
+      await user.click(screen.getByRole('button', { name: 'Note for AF-1' }));
+      expect(field()).toHaveValue('');
+      await user.type(field()!, 'from the second agent');
+      mocked.listAgents.mockResolvedValue([last]);
+      await poll();
+      const dismiss = screen.getAllByRole('button', { name: 'Dismiss note for AF-1' });
+      expect(dismiss).toHaveLength(2);
+      const second = dismiss.find((button) => document.getElementById(button.getAttribute('aria-describedby')!)!.textContent!.includes('from the second agent'))!;
+      expect(second).toHaveAccessibleDescription('AF-1 · The agent ended before this note was sent: from the second agent');
+      await user.click(second);
+      expect(screen.getByRole('alert')).toHaveTextContent('first line second line');
+    });
+
+    it('returns the focus to the Note button when a note closes, and keeps it in the expanded view', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      const note = (key: string) => screen.getByRole('button', { name: `Note for ${key}` });
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await user.click(await screen.findByRole('button', { name: 'Expand view' }));
+      await user.click(note('AF-1'));
+      await user.click(screen.getByRole('button', { name: 'Cancel note for AF-1' }));
+      expect(note('AF-1')).toHaveFocus();
+
+      await user.click(note('AF-1'));
+      await user.keyboard('hello');
+      await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
+      expect(note('AF-1')).toHaveFocus();
+
+      // sent while the person already writes the next one: the focus stays there
+      const answer = deferred();
+      mocked.addComment.mockReturnValueOnce(answer.promise);
+      await user.click(note('AF-1'));
+      await user.keyboard('again');
+      await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
+      await user.click(note('AF-2'));
+      await act(async () => answer.resolve({}));
+      expect(screen.getByRole('textbox', { name: 'Note text for AF-2' })).toHaveFocus();
+
+      // the agent leaves under the open note: the focus stays in the dialog
+      mocked.listAgents.mockResolvedValue([one]);
+      await poll();
+      expect(screen.getByRole('dialog')).toHaveFocus();
+    });
+
     it('shows a reassign error on its own row, and in view when that agent is gone or replaced', async () => {
       const mocked = await getApiMock();
       const [one, two] = fleet(1, 2);
@@ -424,7 +525,7 @@ describe('LiveView', () => {
       mocked.listAgents.mockResolvedValue([two]);
       await poll();
       await reject();
-      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('AF-1 · Cannot release claim');
+      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('AF-1 · Reassign failed (Cannot release claim)');
 
       // the task has a new agent: the old error is not that agent's
       mocked.listAgents.mockResolvedValue([agent({ key: 'AF-1', startedAt: '2026-03-01T10:00:00Z' }), two]);
@@ -433,7 +534,7 @@ describe('LiveView', () => {
       await user.keyboard('{Escape}');
       await user.click(screen.getByRole('button', { name: 'List' }));
       expect(screen.getByRole('alert').closest('.af-live-row')).toBeNull();
-      await user.click(screen.getByRole('button', { name: 'Dismiss message for AF-1' }));
+      await user.click(screen.getByRole('button', { name: 'Dismiss reassign error for AF-1' }));
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
@@ -510,13 +611,16 @@ describe('LiveView', () => {
     expect(screen.getByRole('textbox')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Assembly line' })).toHaveFocus();
     const pan = () => document.querySelector('.af-line-pan')!;
+    const scrollTo = (x: number) => act(() => { pan().scrollLeft = x; pan().dispatchEvent(new Event('scroll')); });
+    const expand = () => user.click(screen.getByRole('button', { name: 'Expand view' }));
+    scrollTo(2000); // the last station
     const old = pan();
     await expand();
     expect(pan()).not.toBe(old);
-    expect(pan().scrollLeft).toBe(2000);
-    await user.keyboard('{Escape}');
     expect(pan().scrollLeft).toBe(1600); // the last two
     act(() => { pan().dispatchEvent(new Event('scroll')); }); // a browser reports its own clamping too
+    await user.keyboard('{Escape}');
+    expect(pan().scrollLeft).toBe(2000);
     expect(screen.getByRole('button', { name: 'Expand view' })).toHaveFocus();
     // moved inside the dialog: that is the place to come back to
     await expand();
@@ -602,6 +706,3 @@ describe('LiveView', () => {
     expect(box.value).toBe('keep this draft');
   });
 });
-    const scrollTo = (x: number) => act(() => { pan().scrollLeft = x; pan().dispatchEvent(new Event('scroll')); });
-    const expand = () => user.click(screen.getByRole('button', { name: 'Expand view' }));
-    scrollTo(2000); // the last station
