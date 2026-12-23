@@ -108,6 +108,14 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
     if (wasExpanded.current && !expanded) expandButton.current!.focus();
     wasExpanded.current = expanded;
   }, [expanded]);
+  // A focused control that goes away, or is disabled, drops the focus out of the expanded view, and
+  // Tab then reaches the page behind it. Whatever the control was, the view takes the focus. After
+  // every render, because any render can remove one; not while a task is open over the view.
+  useLayoutEffect(() => {
+    const view = pan.current!.closest<HTMLElement>('[role="dialog"]');
+    if (!view || document.querySelectorAll('[role="dialog"]').length > 1) return;
+    if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) view.focus({ preventScroll: true });
+  });
   useEffect(() => {
     const el = pan.current!;
     const update = () => {

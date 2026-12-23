@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LiveView } from '../../client/src/views/LiveView.js';
+import { Modal } from '../../client/src/components/Modal.js';
 import { robotFor } from '../../client/src/components/FactoryArt.js';
 
 vi.mock('../../client/src/api.js', () => ({
@@ -544,6 +546,108 @@ describe('LiveView', () => {
       mocked.listAgents.mockResolvedValue([one, two]);
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const user = userEvent.setup();
+    it.each([['the first request fails first', 0], ['the last request fails first', 1]])('keeps two reassign errors apart when %s', async (_, first) => {
+      const mocked = await getApiMock();
+      const [one, two, three] = fleet(1, 2, 3);
+      mocked.listAgents.mockResolvedValue([one, two, three]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await screen.findByRole('button', { name: 'Reassign AF-1' });
+      const confirm = async (key: string) => {
+        const answer = deferred();
+        mocked.setStatus.mockReturnValueOnce(answer.promise);
+        await user.click(screen.getByRole('button', { name: `Reassign ${key}` }));
+        await user.click(screen.getByRole('button', { name: `Confirm reassign? ${key}` }));
+        return () => act(async () => answer.reject(new Error(`${key} refused`)));
+      };
+      const rejections = [await confirm('AF-1'), await confirm('AF-2')];
+      await rejections[first]!();
+      await rejections[1 - first]!();
+      const row = (n: number) => screen.getByText(`Task ${n}`).closest<HTMLElement>('.af-live-row')!;
+      expect(within(row(1)).getByRole('alert')).toHaveTextContent('AF-1 refused');
+      expect(within(row(2)).getByRole('alert')).toHaveTextContent('AF-2 refused');
+
+      // one of them ends; reassigning a third agent, or the other one again, leaves its message alone
+      mocked.listAgents.mockResolvedValue([two, three]);
+      await poll();
+      await confirm('AF-3');
+      expect(screen.getAllByRole('alert')).toHaveLength(2);
+      await confirm('AF-2');
+      expect(screen.getByRole('alert')).toHaveTextContent('AF-1 · Reassign failed (AF-1 refused)');
+      await user.click(screen.getByRole('button', { name: 'Dismiss reassign error for AF-1' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('keeps the focus in the expanded view when the focused control goes away or is disabled', async () => {
+      const mocked = await getApiMock();
+      const [one, two, three] = fleet(1, 2, 3);
+      mocked.listAgents.mockResolvedValue([one, two, three]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await user.click(await screen.findByRole('button', { name: 'Expand view' }));
+      const dialog = screen.getByRole('dialog');
+      const tabStaysInside = async () => { await user.tab(); expect(dialog).toContainElement(document.activeElement as HTMLElement); };
+
+      // reassigned, and the agent goes
+      const answer = deferred();
+      mocked.setStatus.mockReturnValueOnce(answer.promise);
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-1' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-1' }));
+      mocked.listAgents.mockResolvedValue([two, three]);
+      await poll();
+      expect(dialog).toHaveFocus();
+      await tabStaysInside();
+
+      // a message about an agent that is gone, dismissed
+      await act(async () => answer.reject(new Error('refused')));
+      await user.click(screen.getByRole('button', { name: 'Dismiss reassign error for AF-1' }));
+      expect(dialog).toHaveFocus();
+      await tabStaysInside();
+
+      // Send is disabled while the note is on its way, and then the note closes
+      const sent = deferred();
+      mocked.addComment.mockReturnValueOnce(sent.promise);
+      await user.click(screen.getByRole('button', { name: 'Note for AF-2' }));
+      await user.keyboard('hello');
+      await user.click(screen.getByRole('button', { name: 'Send note for AF-2' }));
+      expect(dialog).toHaveFocus();
+      await act(async () => sent.resolve({}));
+      expect(screen.getByRole('button', { name: 'Note for AF-2' })).toHaveFocus();
+    });
+
+    it('leaves the focus to a task opened over the expanded view, and takes it back when that closes', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      function Board() {
+        const [open, setOpen] = useState<string | null>(null);
+        const [step, setStep] = useState(true);
+        return <>
+          <LiveView onOpen={setOpen} />
+          {open && <Modal ariaLabel="Task" onClose={() => setOpen(null)}>
+            {step && <button onClick={() => setStep(false)}>Approve</button>}
+          </Modal>}
+        </>;
+      }
+      render(<Board />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await user.click(await screen.findByRole('button', { name: 'Expand view' }));
+      await user.click(screen.getByRole('button', { name: /AF-1, Task 1/ }));
+      expect(screen.getByRole('dialog', { name: 'Task' })).toHaveFocus();
+      await user.click(screen.getByRole('button', { name: 'Approve' })); // it removes itself
+      mocked.listAgents.mockResolvedValue([two]);
+      await poll();
+      expect(document.body).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog', { name: 'Task' })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Assembly line' })).toHaveFocus();
+    });
+
       render(<LiveView onOpen={vi.fn()} />);
       const send = async () => {
         const answer = deferred();

@@ -13,6 +13,12 @@ const MODE_KEY = 'af_live_mode';
 
 /** A note being written, and what became of sending it. */
 interface Draft { key: string; text: string; sending: boolean; error: string | null }
+interface ReassignError { key: string; message: string }
+
+/** The entries with one of them set, or taken out when there is no value; the others as they are. */
+function withEntry<T>(id: string, value: T | null) {
+  return ({ [id]: _, ...others }: Record<string, T>) => value ? { ...others, [id]: value } : others;
+}
 
 function initialAssembly() {
   try { return localStorage.getItem(MODE_KEY) === 'assembly'; } catch { return false; }
@@ -31,7 +37,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const focusDraft = useRef<string | null>(null);
   const inDraft = useRef<string | null>(null);
-  const [actionError, setActionError] = useState<{ session: string; key: string; message: string } | null>(null);
+  const [reassignErrors, setReassignErrors] = useState<Record<string, ReassignError>>({});
   const [confirmReassign, setConfirmReassign] = useState<string | null>(null);
   const live = new Set(agents.map(sessionId));
   if (confirmReassign && !live.has(confirmReassign)) setConfirmReassign(null);
@@ -46,17 +52,17 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     try { localStorage.setItem(MODE_KEY, enabled ? 'assembly' : 'list'); } catch { /* private browsing */ }
   };
 
+  const setReassignError = (session: string, error: ReassignError | null) => setReassignErrors(withEntry(session, error));
   // Reassign abandons the current worker, so it's two-click armed to avoid killing a healthy run.
   const reassign = (key: string, session: string) => {
     if (confirmReassign !== session) { setConfirmReassign(session); return; }
     setConfirmReassign(null);
-    setActionError(null);
+    setReassignError(session, null);
     api.setStatus(key, 'queued').catch((e: unknown) => {
-      setActionError({ session, key, message: e instanceof Error && e.message ? e.message : 'Could not reassign task.' });
+      setReassignError(session, { key, message: e instanceof Error && e.message ? e.message : 'Could not reassign task.' });
     });
   };
-  const setDraft = (session: string, draft: Draft | null) => setDrafts(({ [session]: _, ...others }) =>
-    draft ? { ...others, [session]: draft } : others);
+  const setDraft = (session: string, draft: Draft | null) => setDrafts(withEntry(session, draft));
   const toggleNote = (key: string, session: string) => {
     focusDraft.current = session;
     setDraft(session, drafts[session] ? null : { key, text: '', sending: false, error: null });
@@ -64,13 +70,13 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   for (const [session, d] of Object.entries(drafts)) {
     if (!live.has(session) && !d.sending && !d.text.trim()) setDraft(session, null);
   }
-  // A note that closes, or leaves with its agent, takes the focused control along. Give the focus to
-  // its Note button, or to the expanded view when the station is gone; not if it is elsewhere by now.
+  // A note that closes takes the focused control along: give the focus to its Note button. Not if it
+  // is elsewhere by now; the expanded view itself does not count, it only catches a lost focus.
   useEffect(() => {
     const session = inDraft.current;
-    if (!session || document.activeElement !== document.body || (drafts[session] && live.has(session))) return;
+    if (!session || (drafts[session] && live.has(session)) || !document.activeElement?.matches('body, .af-line-expanded')) return;
     inDraft.current = null;
-    (document.getElementById('af-note-' + session) ?? document.querySelector<HTMLElement>('.af-line-expanded'))?.focus();
+    document.getElementById('af-note-' + session)?.focus();
   }, [drafts, agents]);
   const sendNote = async (session: string, draft: Draft) => {
     const body = draft.text.trim();
@@ -90,7 +96,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     const confirming = confirmReassign === session;
     return (
       <>
-        {actionError?.session === session && <div className="af-err" role="alert">{actionError.message}</div>}
+        {reassignErrors[session] && <div className="af-err" role="alert">{reassignErrors[session].message}</div>}
         <div className="af-live-actions">
           <button
             className="af-mini"
@@ -113,7 +119,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
         </div>
         {draft && (
           <div className="af-live-note" onFocus={() => { inDraft.current = session; }}
-            onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) inDraft.current = null; }}>
+            onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && !e.relatedTarget.matches('.af-line-expanded')) inDraft.current = null; }}>
             <textarea
               // Focus only when Note was pressed: a switch of mode builds the field anew.
               ref={(el) => { if (el && focusDraft.current === session) { focusDraft.current = null; el.focus(); } }}
@@ -145,8 +151,8 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     </div>
   );
   const notices = <>
-    {actionError && !live.has(actionError.session) &&
-      notice(actionError.session, `reassign error for ${actionError.key}`, `${actionError.key} · Reassign failed (${actionError.message})`, () => setActionError(null))}
+    {Object.entries(reassignErrors).filter(([session]) => !live.has(session)).map(([session, { key, message }]) =>
+      notice(session, `reassign error for ${key}`, `${key} · Reassign failed (${message})`, () => setReassignError(session, null)))}
     {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending).map(([session, d]) =>
       notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ? `Note not sent (${d.error})` : 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
   </>;
