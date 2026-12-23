@@ -521,10 +521,10 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   const ids = rows.map((r) => r.id);
   const intakeSettings = storedIntakeSettings(db);
   const includeIntake = rows.some((r) => intakeEnabledFor(intakeSettings, r.workspace_name));
-  const includeBlocked = rows.some((r) => r.status === 'blocked');
-  const includeQueued = rows.some((r) => r.status === 'queued' && holdsStage(r.stage, intakeSettings) && intakeEnabledFor(intakeSettings, r.workspace_name));
+  const blockedRows = rows.filter((r) => r.status === 'blocked');
+  const holdable = rows.filter((r) => r.status === 'queued' && holdsStage(r.stage, intakeSettings) && intakeEnabledFor(intakeSettings, r.workspace_name));
   // One batched scan over activity replaces a scan per marker kind for the same task id set.
-  const markers = listActivityMarkers(db, ids, { includeIntake, includeBlocked, includeQueued });
+  const markers = listActivityMarkers(db, ids, { intake: includeIntake, blocked: blockedRows.map((r) => r.id), queued: holdable.map((r) => r.id) });
   const latestSubmissions = latestSubmissionsByTaskIds(db, ids);
   const reviews = aiReviewByTaskIds(db, rows, latestSubmissions, markers);
   const { failures, triage } = failureAndTriage(db, rows, markers);
@@ -535,21 +535,12 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   }
   const now = nowIso();
   const holds = new Map<number, { until: string } | null>();
-  if (includeQueued) {
-    for (const r of rows) {
-      if (r.status === 'queued' && holdsStage(r.stage, intakeSettings) && intakeEnabledFor(intakeSettings, r.workspace_name)) {
-        holds.set(r.id, intakeHoldFor(r, intakes.get(r.id) ?? null, intakeSettings, markers.latestQueued.get(r.id), now));
-      }
-    }
-  }
+  for (const r of holdable) holds.set(r.id, intakeHoldFor(r, intakes.get(r.id) ?? null, intakeSettings, markers.latestQueued.get(r.id), now));
   const costs = costByTaskIds(db, ids);
   const blocks = new Map<number, BlockSummary>();
-  if (includeBlocked) {
-    for (const r of rows) {
-      if (r.status !== 'blocked') continue;
-      const found = markers.latestBlocked.get(r.id);
-      if (found) blocks.set(r.id, { ...parseBlockNote(found.body), at: found.at });
-    }
+  for (const r of blockedRows) {
+    const found = markers.latestBlocked.get(r.id);
+    if (found) blocks.set(r.id, { ...parseBlockNote(found.body), at: found.at });
   }
   const failingCredentials = failingCredentialWorkspaces(db);
   const hostHolds = hostHoldsByRows(db, rows);

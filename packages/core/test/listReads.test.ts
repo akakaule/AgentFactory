@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { createCore } from '../src/index.js';
-import { listRows } from '../src/repo/tasks.js';
+import { blockByRows, listRows, type TaskRow } from '../src/repo/tasks.js';
+import { intakeMarkerActivitiesByTaskIds, latestAiReviewComments, latestFailureNotePairs } from '../src/repo/activity.js';
+import { buildFailureComment } from '../src/failure.js';
 import type { DB } from '../src/db.js';
 import { makeTestDb } from './helpers.js';
 
@@ -48,5 +50,67 @@ FAILURE-${n}`);
     const read = JSON.stringify(reads.rows);
     expect(['codex-1', 'codex-2', 'codex-3', 'FAILURE-1', 'FAILURE-2', 'FAILURE-3'].filter((t) => read.includes(t)))
       .toEqual(['codex-3', 'FAILURE-2', 'FAILURE-3']); // the failure before the last one feeds its triage
+  });
+
+  it('gives every kind of marker the answer its own query gives, and reads no more texts', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], maxHoldMinutes: 1_440 });
+    const now = new Date().toISOString();
+    const add = db.prepare('INSERT INTO activity(task_id, type, actor, to_status, body, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    const review = (n: number) => `ai-review/v1 - clean (codex)\n\`\`\`json\n{"reviewer":"codex-${n}","verdict":"clean","findings":[]}\n\`\`\``;
+    // every task gets the same kinds of history; only its status decides which of it the list needs
+    for (const status of ['blocked', 'queued', 'backlog', 'in_review', 'done', 'done', 'cancelled']) {
+      for (const restarted of [false, true]) {
+        const { id } = core.createTask({ title: `${status} ${restarted}`, spec: 'S', acceptanceCriteria: 'A' });
+        for (const n of [1, 2, 3]) {
+          add.run(id, 'status_change', 'human', 'queued', `QUEUED ${n}`, now);
+          add.run(id, 'status_change', 'agent', 'blocked', `BLOCKED ${n}`, now);
+          add.run(id, 'result', 'agent', null, `RESULT ${n}`, now);
+          add.run(id, 'comment', 'agent', null, review(n), now);
+          add.run(id, 'comment', 'agent', null, buildFailureComment({ reason: 'crash', detail: `attempt ${n}`, source: 'dispatcher' }), now);
+        }
+        add.run(id, 'comment', 'agent', null, 'intake-claim/v1 {}', now);
+        if (restarted) add.run(id, 'comment', 'human', null, 'restart/v1 - again', now);
+        db.prepare('UPDATE task SET status = ? WHERE id = ?').run(status, id);
+      }
+    }
+    const kindOf = (body: string) => /^(QUEUED|BLOCKED|RESULT|ai-review|failure|intake|restart)/.exec(body)?.[1] ?? 'other';
+    /** How many texts of each kind `read` brings into JavaScript. */
+    const texts = (read: () => unknown) => {
+      const reads = recordReads(db);
+      read();
+      reads.restore();
+      const count: Record<string, number> = { QUEUED: 0, BLOCKED: 0, RESULT: 0, 'ai-review': 0, failure: 0, intake: 0, restart: 0 };
+      for (const { body } of reads.rows as Array<{ body?: string }>) if (body !== undefined) count[kindOf(body)]! += 1;
+      return count;
+    };
+
+    const rows = db.prepare('SELECT id, status FROM task').all() as unknown as TaskRow[];
+    const ids = rows.map((r) => r.id);
+    const queued = rows.filter((r) => r.status === 'queued').map((r) => r.id);
+    const single = texts(() => {
+      latestAiReviewComments(db, ids);
+      latestFailureNotePairs(db, ids);
+      intakeMarkerActivitiesByTaskIds(db, ids);
+      blockByRows(db, rows);
+      db.prepare(`SELECT body FROM activity WHERE type = 'status_change' AND to_status = 'queued' AND task_id IN (${queued.join(',')})`).all();
+    });
+    const list = texts(() => listRows(db));
+    for (const [kind, n] of Object.entries(list)) expect(n, kind).toBeLessThanOrEqual(single[kind]!);
+
+    // one task on its own is still read with a query per kind
+    for (const row of listRows(db)) {
+      const alone = core.getTask(row.key);
+      for (const field of ['aiReview', 'failure', 'failureTriage', 'intake', 'intakeHold', 'block'] as const) {
+        expect(row[field], `${row.title}: ${field}`).toEqual(alone[field]);
+      }
+    }
+    const byTitle = new Map(listRows(db).map((t) => [t.title, t]));
+    expect(byTitle.get('blocked false')!.block).toMatchObject({ reason: 'BLOCKED 3' });
+    expect(byTitle.get('queued false')!.intakeHold).not.toBeNull();
+    expect(byTitle.get('backlog false')!.failure).not.toBeNull();
+    expect(byTitle.get('backlog true')!.failure).toBeNull();
+    expect(byTitle.get('done false')!.aiReview).not.toBeNull();
   });
 });

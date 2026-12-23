@@ -328,11 +328,13 @@ export interface ActivityMarkerBatch {
  * indexed scan over `idx_activity_task(task_id, id)` in reverse `id` order. Results are not part of it:
  * only their ids matter and their text is long, so latestResultIds reads those from the index. The scan
  * brings back the start of each marker; full texts are read afterwards, for the rows that are kept.
+ * `blocked` and `queued` name the tasks whose latest move into that status is wanted: every task has such
+ * moves in its history, and the others' are not looked at.
  */
 export function listActivityMarkers(
   db: DB,
   taskIds: number[],
-  opts: { includeIntake?: boolean; includeBlocked?: boolean; includeQueued?: boolean } = {},
+  want: { intake: boolean; blocked: number[]; queued: number[] },
 ): ActivityMarkerBatch {
   const latestAiReview = new Map<number, { id: number; body: string }>();
   const failurePairs = new Map<number, { latest: FailureNoteRow; previous: FailureNoteRow | null }>();
@@ -346,13 +348,7 @@ export function listActivityMarkers(
   }
 
   const placeholders = taskIds.map(() => '?').join(',');
-  const statusTargets: string[] = [];
-  if (opts.includeBlocked) statusTargets.push(`'blocked'`);
-  if (opts.includeQueued) statusTargets.push(`'queued'`);
-  const statusClause = statusTargets.length > 0
-    ? `OR (type = 'status_change' AND to_status IN (${statusTargets.join(',')}))`
-    : '';
-  const intakeClause = opts.includeIntake
+  const intakeClause = want.intake
     ? `OR lower(ltrim(body)) LIKE 'intake/v1%' OR lower(ltrim(body)) LIKE 'intake-override/v1%' OR lower(ltrim(body)) LIKE 'intake-claim/v1%'`
     : '';
 
@@ -369,10 +365,11 @@ export function listActivityMarkers(
             OR lower(body) LIKE 'restart/v1%'
             ${intakeClause}
           ))
-          ${statusClause}
+          OR (type = 'status_change' AND to_status = 'blocked' AND task_id IN (SELECT value FROM json_each(?)))
+          OR (type = 'status_change' AND to_status = 'queued' AND task_id IN (SELECT value FROM json_each(?)))
         )
       ORDER BY task_id, id DESC`,
-  ).all(...taskIds) as Array<{
+  ).all(...taskIds, JSON.stringify(want.blocked), JSON.stringify(want.queued)) as Array<{
     id: number; taskId: number; type: ActivityType; actor: Actor; toStatus: Status | null; head: string; createdAt: string;
   }>;
 
@@ -410,7 +407,7 @@ export function listActivityMarkers(
       continue;
     }
     if (
-      opts.includeIntake && (
+      want.intake && (
         r.head.startsWith('intake/v1')
         || r.head.startsWith('intake-override/v1')
         || r.head.startsWith('intake-claim/v1')
