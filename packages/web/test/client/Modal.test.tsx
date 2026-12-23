@@ -72,7 +72,7 @@ describe('Modal', () => {
     expect(opener).toHaveFocus();
   });
 
-  it('returns a lost focus to where it was, for a control that is removed or disabled', async () => {
+  it('takes a lost focus itself, on none of its controls, when one is removed or disabled', async () => {
     function Harness() {
       const [gone, setGone] = useState(false);
       const [off, setOff] = useState(false);
@@ -89,11 +89,13 @@ describe('Modal', () => {
       );
     }
     const user = userEvent.setup();
-    for (const [name, shift, next] of [['Remove', false, 'Middle'], ['Remove', true, 'First'], ['Send', false, 'First'], ['Send', true, 'Middle']] as const) {
+    for (const [name, shift, next] of [['Remove', false, 'First'], ['Remove', true, 'Send'], ['Send', false, 'First'], ['Send', true, 'Middle']] as const) {
       const { unmount } = render(<Harness />);
       screen.getByRole('button', { name }).focus();
       await user.keyboard('{Enter}');
       await user.tab({ shift });
+      expect(screen.getByRole('dialog')).toHaveFocus();
+      await user.tab({ shift }); // and from there as from the start
       expect(screen.getByRole('button', { name: next }), `${name}, ${shift ? 'Shift+Tab' : 'Tab'}`).toHaveFocus();
       unmount();
     }
@@ -130,7 +132,7 @@ describe('Modal', () => {
     expect(screen.getByRole('dialog', { name: 'Under' })).toHaveFocus();
     (document.activeElement as HTMLElement).blur();
     await user.tab();
-    expect(screen.getByRole('button', { name: 'Under one' })).toHaveFocus();
+    expect(screen.getByRole('dialog', { name: 'Under' })).toHaveFocus();
   });
 
   it('closes only the top-most layered modal on Escape', () => {

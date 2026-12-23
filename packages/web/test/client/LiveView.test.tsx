@@ -668,6 +668,50 @@ describe('LiveView', () => {
       expect(screen.getByRole('button', { name: 'Note for AF-2' })).toHaveFocus();
     });
 
+    it.each([['Tab', false], ['Shift+Tab', true]])('never puts a lost focus on the control of another agent, with %s', async (_, shift) => {
+      const mocked = await getApiMock();
+      mocked.addComment.mockClear();
+      mocked.setStatus.mockClear();
+      const [one, two, three] = fleet(1, 2, 3);
+      mocked.listAgents.mockResolvedValue([one, two, three]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await user.click(await screen.findByRole('button', { name: 'Expand view' }));
+      const dialog = screen.getByRole('dialog');
+      for (const n of [1, 2, 3]) {
+        await user.click(screen.getByRole('button', { name: `Note for AF-${n}` }));
+        await user.keyboard(`note ${n}`);
+      }
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-3' })); // armed
+      const pressed = async () => {
+        await user.tab({ shift });
+        expect(dialog).toHaveFocus();
+        await user.keyboard('{Enter} ');
+      };
+
+      // the note of AF-2 is on its way, which disables all its controls at once
+      const sent = deferred();
+      mocked.addComment.mockReturnValueOnce(sent.promise);
+      screen.getByRole('button', { name: 'Send note for AF-2' }).focus();
+      await user.keyboard('{Enter}');
+      await pressed();
+      await act(async () => sent.resolve({}));
+
+      // AF-1 ends while the focus is on its Send button
+      screen.getByRole('button', { name: 'Send note for AF-1' }).focus();
+      mocked.listAgents.mockResolvedValue([two, three]);
+      await poll();
+      await pressed();
+
+      expect(mocked.addComment).toHaveBeenCalledTimes(1);
+      expect(mocked.setStatus).not.toHaveBeenCalled();
+      expect(screen.getByRole('textbox', { name: 'Note text for AF-3' })).toHaveValue('note 3');
+      expect(screen.getByRole('button', { name: 'Confirm reassign? AF-3' })).toBeVisible();
+      expect(screen.getByRole('alert')).toHaveTextContent('note 1');
+    });
+
     it('leaves the focus to a task opened over the expanded view from elsewhere, and takes it back when that closes', async () => {
       const mocked = await getApiMock();
       const [one, two] = fleet(1, 2);

@@ -69,16 +69,13 @@ export function Modal({
 }: ModalProps) {
   useEscapeToClose(closeOnEscape && onClose ? onClose : NOOP);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const place = useRef(-1); // of the control that last had the focus, among the dialog's controls
 
   // On the document, not on the dialog: when the focused control is removed or disabled the focus is
   // outside the dialog, and so is the next key press.
   useEffect(() => {
     const dialog = dialogRef.current!;
     const onFocusIn = (e: FocusEvent) => {
-      if (topDialog() !== dialog) return;
-      if (dialog.contains(e.target as Node)) place.current = focusablesIn(dialog).indexOf(e.target as HTMLElement);
-      else dialog.focus({ preventScroll: true });
+      if (topDialog() === dialog && !dialog.contains(e.target as Node)) dialog.focus({ preventScroll: true });
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || e.defaultPrevented || topDialog() !== dialog) return;
@@ -89,11 +86,11 @@ export function Modal({
       const lost = !active || !dialog.contains(active) || active.matches(':disabled');
       const leaving = e.shiftKey ? active === first || active === dialog : active === last;
       if (!lost && !leaving) return;
-      // A lost focus goes on from where it was: what followed the control has moved to its place.
-      const next = (lost && items[e.shiftKey ? place.current - 1 : place.current]) || (e.shiftKey ? last : first);
       e.preventDefault();
-      next.focus();
-      if (document.activeElement !== next) dialog.focus(); // it cannot be focused, in a closed section for example
+      // A lost focus goes to the dialog itself. On a control, the next Enter would press something the
+      // person did not go to.
+      if (lost) dialog.focus({ preventScroll: true });
+      else (e.shiftKey ? last : first).focus();
     };
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('keydown', onKeyDown);
