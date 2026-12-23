@@ -13,60 +13,25 @@ import { eventsUrl } from './api.js';
  * on return. On stream errors the browser auto-reconnects; we poll all subscribers
  * every 3s until the stream recovers.
  */
-type Sub = { current: () => void };
+type Sub = { current: (version?: string) => void };
 const subs = new Set<Sub>();
 let es: EventSource | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let paused = false;
-// Track the latest version token delivered over SSE. The server immediately emits the current
-// version on connect as a handshake; ignoring that initial handshake avoids discarding and
-// duplicating the initial /api/tasks + /api/workspaces fetches that useEventQuery just kicked off.
-let lastVersion: string | null = null;
-let hadError = false;
 
-const bumpAll = () => { if (!paused) for (const s of subs) s.current(); };
-const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(bumpAll, 3000); };
+const bumpAll = (version?: string) => { if (!paused) for (const s of subs) s.current(version); };
+const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(() => bumpAll(), 3000); };
 const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
 const open = () => {
   if (paused || es) return;
   es = new EventSource(eventsUrl());
-  es.addEventListener('version', (ev?: Event) => {
-    stopPolling();
-    const raw = (ev as MessageEvent | undefined)?.data;
-    const ver = typeof raw === 'string' && raw.length > 0 ? raw : null;
-    if (ver === null) {
-      hadError = false;
-      bumpAll();
-      return;
-    }
-    if (lastVersion === null) {
-      lastVersion = ver;
-      if (hadError) {
-        hadError = false;
-        bumpAll();
-      }
-      return;
-    }
-    hadError = false;
-    if (ver !== lastVersion) {
-      lastVersion = ver;
-      bumpAll();
-    }
-  });
+  es.addEventListener('version', (e?: Event) => { stopPolling(); bumpAll((e as MessageEvent<string> | undefined)?.data); });
   es.addEventListener('open', () => stopPolling());
-  es.onerror = () => { hadError = true; startPolling(); }; // browser auto-reconnects EventSource; poll meanwhile
+  es.onerror = () => { startPolling(); }; // browser auto-reconnects EventSource; poll meanwhile
 };
-const close = (resetVersion = true) => {
-  es?.close();
-  es = null;
-  stopPolling();
-  if (resetVersion) {
-    lastVersion = null;
-    hadError = false;
-  }
-};
+const close = () => { es?.close(); es = null; stopPolling(); };
 const onVisibility = () => {
-  if (document.visibilityState === 'hidden') close(false);
+  if (document.visibilityState === 'hidden') close();
   else if (!paused) { open(); bumpAll(); }
 };
 
@@ -97,7 +62,9 @@ function subscribe(sub: Sub): () => void {
   };
 }
 
-export function useEventStream(onBump: () => void): void {
+/** `onBump` gets the board version when the stream sent one (also on every connect), and nothing when it
+ *  should simply refetch: while polling, on return to the tab, after a sign-in. */
+export function useEventStream(onBump: (version?: string) => void): void {
   const cb = useRef(onBump);
   cb.current = onBump;
   useEffect(() => subscribe(cb), []);

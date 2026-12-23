@@ -89,6 +89,18 @@ describe('the cached task list', () => {
 });
 
 describe('what the answers carry', () => {
+  it('names the board version the tasks and workspaces were read at, also on a 304', async () => {
+    const core = openCore(':memory:');
+    newTask(core, 'One');
+    const app = buildApp(core);
+    const res = await app.request('/api/tasks?summary=true');
+    expect(res.headers.get('x-board-version')).toBe(core.getVersion());
+    const again = await app.request('/api/tasks?summary=true', { headers: { 'if-none-match': res.headers.get('etag')! } });
+    expect(again.status).toBe(304);
+    expect(again.headers.get('x-board-version')).toBe(core.getVersion());
+    expect((await app.request('/api/workspaces')).headers.get('x-board-version')).toBe(core.getVersion());
+  });
+
   it('compresses only the list it keeps, and says that the encoding varies', async () => {
     const core = openCore(':memory:');
     const { key } = newTask(core, 'Big', { spec: 'word '.repeat(5000) });

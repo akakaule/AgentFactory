@@ -1,5 +1,6 @@
 import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView } from './types.js';
 import type { AnalyticsData, SpendMonth } from './metrics.js';
+import { noteDataVersion } from './dataVersion.js';
 
 export interface TaskDiff {
   branch: string; baseRef: string; diff: string; commits: number;
@@ -40,55 +41,44 @@ export function eventsUrl(): string { return token ? `/events?access_token=${enc
 // actionable error so the form re-enables and the user knows to reload.
 export const REQUEST_TIMEOUT_MS = 20_000;
 
+/** A request index.html sent before this bundle ran. It aborts itself after the same time as REQUEST_TIMEOUT_MS,
+ *  counted from when it was sent. */
 interface BootstrapEntry {
   token: string | null;
   promise: Promise<Response>;
+  controller: AbortController;
 }
 
 /** Consume a one-shot early fetch initiated by index.html if it matches the request + token. */
-function takeBootstrapFetch(path: string, init?: RequestInit): Promise<Response> | null {
+function takeBootstrapFetch(path: string, init?: RequestInit): BootstrapEntry | null {
   if (init && ((init.method && init.method !== 'GET') || init.body !== undefined || init.headers !== undefined)) return null;
   const boot = (globalThis as { __afBootstrap?: Record<string, BootstrapEntry> }).__afBootstrap;
   if (!boot) return null;
   const entry = boot[path];
   if (!entry) return null;
   delete boot[path];
-  if (entry.token !== token) return null;
-  return entry.promise;
+  if (entry.token !== token) { entry.controller.abort(); return null; }
+  return entry;
 }
 
 // Shared fetch: applies the auth header + timeout + 401 gate + error-message extraction, and
 // returns the ok Response. req() parses it as JSON; callers that want raw text (e.g. the stored
 // visualization HTML) read .text() off it.
 async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
-  const bootstrapPromise = takeBootstrapFetch(path, init);
+  const early = takeBootstrapFetch(path, init);
   const headers: Record<string, string> = { ...((init?.headers as Record<string, string> | undefined) ?? {}) };
   if (init?.body) headers['content-type'] = 'application/json';
   if (token) headers['authorization'] = `Bearer ${token}`;
-  const ctrl = new AbortController();
-  let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ctrl = early?.controller ?? new AbortController();
+  const timer = early ? undefined : setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
   let res: Response;
   try {
-    if (bootstrapPromise) {
-      res = await Promise.race([
-        bootstrapPromise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            reject(new Error('timeout'));
-          }, REQUEST_TIMEOUT_MS);
-        }),
-      ]);
-    } else {
-      timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, REQUEST_TIMEOUT_MS);
-      res = await fetch(path, { ...init, headers, signal: ctrl.signal });
-    }
+    res = await (early?.promise ?? fetch(path, { ...init, headers, signal: ctrl.signal }));
   } catch (e) {
-    if (timedOut || ctrl.signal.aborted) throw new Error('Request timed out — the server is unreachable or too many board tabs are open. Reload the page and try again.');
+    if (ctrl.signal.aborted) throw new Error('Request timed out — the server is unreachable or too many board tabs are open. Reload the page and try again.');
     throw e;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
   }
   if (res.status === 401) onUnauthorized?.();
   if (!res.ok) {
@@ -101,7 +91,10 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await rawFetch(path, init);
-  return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+  if (res.status === 204) return undefined as T;
+  const data = (await res.json()) as T;
+  noteDataVersion(data, res.headers.get('x-board-version'));
+  return data;
 }
 const body = (b: unknown) => ({ method: 'POST', body: JSON.stringify(b) });
 

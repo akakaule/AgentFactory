@@ -21,12 +21,14 @@
           var h = t ? { authorization: 'Bearer ' + t } : undefined;
           var boot = {};
           var urls = ['/api/tasks?summary=true', '/api/workspaces', '/api/credential-health', '/api/display-currency'];
-          for (var i = 0; i < urls.length; i++) {
-            var u = urls[i];
-            var p = fetch(u, h ? { headers: h } : undefined);
-            p.catch(function () {});
-            boot[u] = { token: t || null, promise: p };
-          }
+          urls.forEach(function (u) {
+            var c = new AbortController();
+            var timer = setTimeout(function () { c.abort(); }, 20000); // as REQUEST_TIMEOUT_MS in api.ts
+            var done = function () { clearTimeout(timer); };
+            var p = fetch(u, { headers: h, signal: c.signal });
+            p.then(done, done);
+            boot[u] = { token: t || null, promise: p, controller: c };
+          });
           window.__afBootstrap = boot;
         } catch (e) {}
       })();

@@ -55,6 +55,15 @@ export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: Auth
   const guard = authMiddleware(core, auth);
   app.use('/api/*', guard);
   app.use('/events', guard);
+  // The change signal these lists were read at, so the client can tell whether they are older than the
+  // first version the event stream sends. Read BEFORE the list: a list may be newer than it says, never older.
+  for (const path of ['/api/tasks', '/api/workspaces']) {
+    app.use(path, async (c, next) => {
+      const version = core.getVersion();
+      await next();
+      c.header('x-board-version', version);
+    });
+  }
   app.use('/v1/*', guard); // OTLP ingest — token mode requires a (service) token in OTLP headers
   const originCache = createOriginCache(opts.resolveOrigin);
   app.route('/auth', authRoutes(core, auth));
