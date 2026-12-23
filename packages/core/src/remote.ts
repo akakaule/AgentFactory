@@ -6,10 +6,8 @@
  * (ops/reviewApprove.ts and the watcher's self-heal both take it as an injected resolver).
  */
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
-import { readOriginUrlFast } from './gitMeta.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -91,9 +89,7 @@ export function resolveOriginUrl(repoPath: string): string | null {
 
 /** Non-blocking variant of resolveOriginUrl for HTTP request handlers — never throws. */
 export async function resolveOriginUrlAsync(repoPath: string): Promise<string | null> {
-  if (!isAbsolute(repoPath) || !existsSync(repoPath)) return null;
-  const fast = await readOriginUrlFast(repoPath);
-  if (fast.resolved) return fast.url;
+  if (!isAbsolute(repoPath)) return null;
   try {
     const { stdout } = await execFileAsync('git', ['remote', 'get-url', 'origin'], {
       cwd: repoPath, encoding: 'utf8', timeout: 5_000, windowsHide: true,

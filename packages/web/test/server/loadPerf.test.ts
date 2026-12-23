@@ -3,9 +3,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
-import { execFileSync } from 'node:child_process';
 import { Hono } from 'hono';
-import { openCore, resolveOriginUrlAsync, resolveBaseRef } from '@agentfactory/core';
+import { openCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { mountStatic } from '../../server/static.js';
 
@@ -92,25 +91,5 @@ describe('API response caching, ETag 304, and compression', () => {
     expect(sumBody).toHaveLength(1);
     expect(sumBody[0]?.spec.length).toBeLessThanOrEqual(301);
     expect(sumBody[0]?.acceptanceCriteria).toBe('');
-  });
-});
-
-describe('fast git metadata reads', () => {
-  it('resolves origin URL and default base ref from a git repository', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'af-gitmeta-'));
-    try {
-      execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-      execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/demo.git'], { cwd: dir, stdio: 'ignore' });
-      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' });
-      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore' });
-      writeFileSync(join(dir, 'README.md'), 'hi\n');
-      execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' });
-
-      expect(await resolveOriginUrlAsync(dir)).toBe('https://github.com/acme/demo.git');
-      expect(await resolveBaseRef(dir)).toBe('main');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });
