@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { RepoResolver } from './repo.js';
+import { normalizeRepoUrl, type RepoResolver } from './repo.js';
 import type { ReadStats, ResolvedRepo, SessionKind } from './types.js';
 
 export const ANTIGRAVITY_VERIFIED_VERSION = '1.6.3';
@@ -104,7 +104,7 @@ function parseUsage(fs: PbField[]) {
 function parseConvDb(db: DatabaseSync) {
   try {
     const all = <T>(sql: string) => db.prepare(sql).all() as T[];
-    const minTsMs = Date.UTC(2020, 0, 1), maxTsMs = Date.now() + 86_400_000;
+    const minTsMs = Date.UTC(2020, 0, 1), maxTsMs = Date.now() + 86_400_000, normRepos = new Set<string>();
     let parentId: string | undefined, picked: { cwd: string | undefined; gitUrl: string | undefined; branch: string | undefined } | undefined;
     for (const r of all<{ data: Uint8Array | null }>('SELECT data FROM trajectory_metadata_blob')) {
       if (!r.data?.length) continue;
@@ -114,6 +114,8 @@ function parseConvDb(db: DatabaseSync) {
         if (x.w !== 2) throw 0;
         if (!x.raw?.length) continue;
         const ws = decodePb(x.raw), cwd = uriToPath(pbStr(ws, 1)), g = pbSub(ws, 3), gitUrl = g ? pbStr(g, 2) : undefined, branch = pbStr(ws, 4);
+        const norm = gitUrl ? normalizeRepoUrl(gitUrl) : null;
+        if (norm) normRepos.add(norm.startsWith('github.com/') || norm.startsWith('dev.azure.com/') ? norm.toLowerCase() : norm);
         if (!picked && (cwd || gitUrl)) picked = { cwd, gitUrl, branch };
       }
     }
@@ -149,7 +151,7 @@ function parseConvDb(db: DatabaseSync) {
       if (st.stepType === 15) throw 0;
       compactions++;
     }
-    return { parentId, cwd: picked?.cwd, gitUrl: picked?.gitUrl, branch: picked?.branch, withoutUsage, compactions, rows };
+    return { parentId, cwd: picked?.cwd, gitUrl: picked?.gitUrl, branch: picked?.branch, multiRepo: normRepos.size > 1, withoutUsage, compactions, rows };
   } catch { return 'unknown_format' as const; }
 }
 export async function readAntigravitySessions(opts: {
@@ -188,7 +190,8 @@ export async function readAntigravitySessions(opts: {
       fail(fp, res.status === 'ok' ? 'unknownFormatFiles' : res.status === 'incomplete' ? 'incompleteFiles' : 'unreadableFiles', res.status === 'ok' ? 'unknown_format' : res.kind);
       continue;
     }
-    const v = res.value, kind: SessionKind = v.parentId ? 'subagent' : 'main', repo = opts.resolver.fromUrlOrCwd(v.gitUrl, v.cwd);
+    const v = res.value, kind: SessionKind = v.parentId ? 'subagent' : 'main', baseRepo = opts.resolver.fromUrlOrCwd(v.gitUrl, v.cwd);
+    const repo: ResolvedRepo = v.multiRepo && baseRepo.source === 'file' ? { repo: baseRepo.repo, source: 'inferred' } : baseRepo;
     opts.stats.filesRead++;
     opts.stats.withoutUsage += v.withoutUsage;
     opts.stats.notCountedEvents += v.compactions;

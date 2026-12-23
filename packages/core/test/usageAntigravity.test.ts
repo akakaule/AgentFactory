@@ -685,6 +685,39 @@ describe('Antigravity usage reader', () => {
       steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'nm-2', usage: { modelEnum: 1532, input: 200, output: 20, respId: 'nm-2' } }) }],
     });
 
+    // Two workspace entries with DIFFERENT normalised git addresses -> keep first, mark source 'inferred'
+    const blob3 = Buffer.concat([
+      pbMsg(1, [pbStr(1, pathToFileURL(base).href), pbMsg(3, [pbStr(2, 'https://github.com/acme/first.git')]), pbStr(4, 'main')]),
+      pbMsg(1, [pbStr(1, pathToFileURL(base).href), pbMsg(3, [pbStr(2, 'https://github.com/acme/second.git')]), pbStr(4, 'dev')]),
+    ]);
+    createConvDb(join(convDir, 'ws-multi-diff.db'), {
+      trajBlob: blob3,
+      gens: [{ idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'm-diff', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'md-1' } }) }],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'md-1', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'md-1' } }) }],
+    });
+
+    // Two workspace entries with the SAME normalised git address (different spelling) -> stays 'file'
+    const blob4 = Buffer.concat([
+      pbMsg(1, [pbMsg(3, [pbStr(2, 'https://github.com/Acme/Same.git')]), pbStr(4, 'main')]),
+      pbMsg(1, [pbMsg(3, [pbStr(2, 'git@github.com:acme/same.git')]), pbStr(4, 'feat/x')]),
+    ]);
+    createConvDb(join(convDir, 'ws-multi-same.db'), {
+      trajBlob: blob4,
+      gens: [{ idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'm-same', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'ms-1' } }) }],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'ms-1', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'ms-1' } }) }],
+    });
+
+    // Entry 1 has git URL, Entry 2 is a scratch folder without a git URL -> stays 'file'
+    const blob5 = Buffer.concat([
+      pbMsg(1, [pbMsg(3, [pbStr(2, 'https://github.com/acme/only.git')]), pbStr(4, 'main')]),
+      pbMsg(1, [pbStr(1, pathToFileURL(base).href)]),
+    ]);
+    createConvDb(join(convDir, 'ws-multi-scratch.db'), {
+      trajBlob: blob5,
+      gens: [{ idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'm-scratch', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'mx-1' } }) }],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'mx-1', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'mx-1' } }) }],
+    });
+
     const res = await generateUsageReport({
       outDir,
       claudeDir: join(base, 'no-c'),
@@ -700,6 +733,10 @@ describe('Antigravity usage reader', () => {
     const r2 = res.usageRows.find((r) => r.model === 'm-2')!;
     expect(r2.repo).toBe('github.com/acme/picked');
     expect(r2.branch).toBe('main');
+
+    expect(res.usageRows.find((r) => r.model === 'm-diff')).toMatchObject({ repo: 'github.com/acme/first', repoSource: 'inferred', branch: 'main' });
+    expect(res.usageRows.find((r) => r.model === 'm-same')).toMatchObject({ repo: 'github.com/Acme/Same', repoSource: 'file', branch: 'main' });
+    expect(res.usageRows.find((r) => r.model === 'm-scratch')).toMatchObject({ repo: 'github.com/acme/only', repoSource: 'file', branch: 'main' });
   });
 
   it('does not load node:sqlite when no Antigravity conversation DB files exist', () => {
