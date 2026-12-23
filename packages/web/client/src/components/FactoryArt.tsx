@@ -12,14 +12,23 @@ type Member = typeof crew[number]['name'];
 export const BAY_SIZE = crew.length;
 export type StationState = 'working' | 'quiet' | 'idle';
 
-export function stationInfo(index: number) {
-  const member = crew[index % BAY_SIZE]!;
-  const name = index < BAY_SIZE ? member.name : member.name + ' ' + (Math.floor(index / BAY_SIZE) + 1);
-  const style = {
+/** What stands at a station: which of the crew it looks like, and its name while it has a task. */
+export interface Robot { look: number; name: string | null; state: StationState }
+
+/** The robot for a task. It follows from the task number alone, so other agents, the station and a
+ *  reload never change it; the number in the name keeps two robots of the same look apart. */
+export function robotFor(key: string): { look: number; name: string } {
+  const number = Number(/\d+$/.exec(key)?.[0] ?? 0);
+  const look = number % BAY_SIZE;
+  return { look, name: `${crew[look]!.name} ${number}` };
+}
+
+export function lookStyle(look: number): CSSProperties {
+  const member = crew[look]!;
+  return {
     '--paint': member.paint, '--base': member.base, '--shade': member.shade,
-    '--delay': `-${index * 1.16}s`,
+    '--delay': `-${look * 1.16}s`,
   } as CSSProperties;
-  return { member, name, style };
 }
 
 // Each station has its own silhouette and tool. Local origin is the top of the helmet.
@@ -118,24 +127,24 @@ const tools = {
     </g></g>
 };
 
-export function Avatar({ index }: { index: number }) {
-  const { member, style } = stationInfo(index);
+export function Avatar({ look }: { look: number }) {
   return (
-    <svg className="af-line-avatar" style={style} aria-hidden="true" viewBox="-76 -22 152 152">
-      <Helmet name={member.name}/>
+    <svg className="af-line-avatar" style={lookStyle(look)} aria-hidden="true" viewBox="-76 -22 152 152">
+      <Helmet name={crew[look]!.name}/>
     </svg>
   );
 }
 
-function Worker({ index, state }: { index: number; state: StationState }) {
-  const { member, name, style } = stationInfo(index);
+function Worker({ index, robot: { look, name, state } }: { index: number; robot: Robot }) {
+  const member = crew[look]!;
+  const plate = Math.max(92, (name?.length ?? 0) * 11 + 20);
   return (
-    <g className={`worker ${state}`} transform={`translate(${140 + (index % BAY_SIZE) * 280} 155)`} style={style}>
-      <g className="name">
-        <rect x="-46" y="-64" width="92" height="33" rx="11" fill="#0c1024" fillOpacity=".95" stroke="var(--paint)" strokeWidth="1.8"/>
+    <g className={`worker ${state}`} transform={`translate(${140 + index * 280} 155)`} style={lookStyle(look)}>
+      {name && <g className="name">
+        <rect x={-plate / 2} y="-64" width={plate} height="33" rx="11" fill="#0c1024" fillOpacity=".95" stroke="var(--paint)" strokeWidth="1.8"/>
         <path d="M-6-25H6L0-18Z" fill="var(--paint)"/>
         <text x="0" y="-41" textAnchor="middle" fill="var(--paint)" fontSize="19" fontWeight="700">{name}</text>
-      </g>
+      </g>}
       <ellipse cx="0" cy="157" rx="80" ry="12" fill="#0c1026" opacity=".65"/>
       <g stroke="#090c1d" strokeWidth="5">
         <path d="M-35 127h29v28h-36v-10q0-6 7-7zM35 127H6v28h36v-10q0-6-7-7z" fill="var(--shade)"/>
@@ -363,31 +372,31 @@ const conveyor = (
   </g>
 );
 
-// The elapsed timers update every second. Only repaint a bay when occupancy changes.
-const Bay = memo(function Bay({ offset, states }: { offset: number; states: StationState[] }) {
+// The elapsed timers update every second. Only repaint a bay when one of its robots changes.
+const Bay = memo(function Bay({ offset, robots }: { offset: number; robots: Robot[] }) {
   return (
     <svg x={offset * 280} width="1400" height="440" overflow="hidden">
       {backdrop}
-      {states.map((state, index) => <Worker key={index} index={offset + index} state={state}/>)}
+      {robots.map((robot, index) => <Worker key={index} index={index} robot={robot}/>)}
       {conveyor}
-      {states.map((state, index) => (
-        <path key={index} d={`M${280 * index + 112} 431h56`} stroke={state === 'idle' ? '#475569' : stationInfo(index).member.paint} strokeWidth="5"/>
+      {robots.map(({ look, state }, index) => (
+        <path key={index} d={`M${280 * index + 112} 431h56`} stroke={state === 'idle' ? '#475569' : crew[look]!.paint} strokeWidth="5"/>
       ))}
     </svg>
   );
-}, (a, b) => a.offset === b.offset && a.states.join() === b.states.join());
+}, (a, b) => a.offset === b.offset && JSON.stringify(a.robots) === JSON.stringify(b.robots));
 
-export function FactoryArt({ states }: { states: StationState[] }) {
+export function FactoryArt({ robots }: { robots: Robot[] }) {
   return (
-    <svg className="af-line-art" viewBox={`0 0 ${280 * states.length} 440`} aria-hidden="true">
+    <svg className="af-line-art" viewBox={`0 0 ${280 * robots.length} 440`} aria-hidden="true">
       {definitions}
-      {Array.from({ length: Math.ceil(states.length / BAY_SIZE) }, (_, i) => (
-        <Bay key={i} offset={i * BAY_SIZE} states={states.slice(i * BAY_SIZE, (i + 1) * BAY_SIZE)}/>
+      {Array.from({ length: Math.ceil(robots.length / BAY_SIZE) }, (_, i) => (
+        <Bay key={i} offset={i * BAY_SIZE} robots={robots.slice(i * BAY_SIZE, (i + 1) * BAY_SIZE)}/>
       ))}
       {/* One moving strip across all bays, including one extra station for the wrap. */}
       <g className="cargo">
-        <rect x="-280" y="340" width={280 * (states.length + 1)} height="27" fill="url(#factory-tread)"/>
-        {Array.from({ length: states.length + 2 }, (_, i) => (
+        <rect x="-280" y="340" width={280 * (robots.length + 1)} height="27" fill="url(#factory-tread)"/>
+        {Array.from({ length: robots.length + 2 }, (_, i) => (
           <use key={i} href="#factory-parcel" x={(i - 1) * 280} y="352"/>
         ))}
       </g>

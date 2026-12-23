@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
-import '../styles/live.css';
+import { useEffect, useState } from 'react';
 import { useLiveAgents } from '../useLiveAgents.js';
+import { AssemblyLine, useStations } from '../components/AssemblyLine.js';
 import { SupervisorStrip } from '../components/SupervisorStrip.js';
 import { api } from '../api.js';
 import { STAGE_LABELS, STAGE_COLORS } from '../status.js';
@@ -9,7 +9,6 @@ import { elapsed, fmtTokens, ALIVE_MS } from '../liveFormat.js';
 import { I } from '../icons.js';
 import type { AgentSessionView } from '../types.js';
 
-const AssemblyLine = lazy(() => import('../components/AssemblyLine.js'));
 const MODE_KEY = 'af_live_mode';
 
 function initialAssembly() {
@@ -23,6 +22,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const agents = useLiveAgents();
   const [assembly, setAssembly] = useState(initialAssembly);
   const [now, setNow] = useState(() => Date.now());
+  const stations = useStations(agents);
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [noteText, setNoteText] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
@@ -129,9 +129,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
         <div className="af-err" role="alert">{actionError.key} · {actionError.message}</div>
       )}
       {assembly && (
-        <Suspense fallback={<div className="af-live-empty">Loading assembly line…</div>}>
-          <AssemblyLine agents={agents} now={now} onOpen={onOpen} renderActions={renderActions} />
-        </Suspense>
+        <AssemblyLine stations={stations} now={now} onOpen={onOpen} renderActions={renderActions} />
       )}
       {agents.length === 0 ? (
         <div className="af-live-empty">

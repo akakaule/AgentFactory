@@ -1,48 +1,52 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { I } from '../icons.js';
-import { elapsed, fmtTokens, ALIVE_MS } from '../liveFormat.js';
+import { elapsed, fmtTokens, sessionId, ALIVE_MS } from '../liveFormat.js';
 import { STAGE_LABELS } from '../status.js';
 import { timeAgo } from '../time.js';
 import type { AgentSessionView } from '../types.js';
-import { Avatar, BAY_SIZE, FactoryArt, stationInfo, type StationState } from './FactoryArt.js';
+import { Avatar, BAY_SIZE, FactoryArt, lookStyle, robotFor, type Robot } from './FactoryArt.js';
 import { Modal } from './Modal.js';
-import '../styles/assembly.css';
 
 interface Props {
-  agents: AgentSessionView[];
+  stations: Station[];
   now: number;
   onOpen: (key: string) => void;
   renderActions: (agent: AgentSessionView) => ReactNode;
 }
 
-type Station = AgentSessionView | null;
+/** A place on the belt: the session working there, or the look of the robot asleep there. */
+export interface Station { agent: AgentSessionView | null; look: number }
 
-// Keep a worker at its station across polls. Reuse empty stations before extending the belt.
-function useStations(agents: AgentSessionView[]): Station[] {
-  const [keys, setKeys] = useState<(string | null)[]>([]);
-  const remaining = new Map(agents.map(a => [a.key, a]));
-  const slots = Array.from({ length: Math.max(BAY_SIZE, agents.length) }, (_, i) => {
-    const key = keys[i];
-    if (!key) return null;
-    const session = remaining.get(key);
-    remaining.delete(key);
-    return session ?? null;
+/** Gives each session a station and keeps it there until the session ends. A new session takes the
+ *  first empty station; only empty ones at the end, beyond the first five, are removed. */
+export function useStations(agents: AgentSessionView[]): Station[] {
+  const [places, setPlaces] = useState<{ id: string | null; look: number }[]>(
+    () => Array.from({ length: BAY_SIZE }, (_, look) => ({ id: null, look })));
+  const waiting = new Map(agents.map(a => [sessionId(a), a]));
+  const stations: Station[] = places.map(({ id, look }) => {
+    const agent = (id && waiting.get(id)) || null;
+    if (id) waiting.delete(id);
+    return { agent, look };
   });
-  const unplaced = remaining.values();
-  const next = slots.map(a => a ?? unplaced.next().value ?? null);
-  if (keys.length !== next.length || next.some((a, i) => (a?.key ?? null) !== keys[i])) {
-    setKeys(next.map(a => a?.key ?? null));
+  for (const agent of waiting.values()) {
+    const station = { agent, look: robotFor(agent.key).look };
+    const empty = stations.findIndex(s => !s.agent);
+    if (empty < 0) stations.push(station);
+    else stations[empty] = station;
   }
-  return next;
+  while (stations.length > BAY_SIZE && !stations.at(-1)!.agent) stations.pop();
+  const next = stations.map(({ agent, look }) => ({ id: agent && sessionId(agent), look }));
+  if (next.length !== places.length || next.some((p, i) => p.id !== places[i]!.id)) setPlaces(next);
+  return stations;
 }
 
 function Activity({ stations, onOpen }: { stations: Station[]; onOpen: Props['onOpen'] }) {
   const [filter, setFilter] = useState('');
-  const workers = stations.flatMap((agent, index) => agent ? [{ agent, index }] : []);
-  const selected = workers.find(w => w.agent.key === filter);
+  const workers = stations.flatMap(({ agent }) => agent ? [{ agent, id: sessionId(agent), ...robotFor(agent.key) }] : []);
+  const selected = workers.find(w => w.id === filter);
   if (filter && !selected) setFilter('');
   const events = (selected ? [selected] : workers)
-    .flatMap(({ agent, index }) => agent.recent.map((event, seq) => ({ agent, index, event, seq })))
+    .flatMap(worker => worker.agent.recent.map((event, seq) => ({ ...worker, event, seq })))
     .sort((a, b) => Date.parse(b.event.at) - Date.parse(a.event.at) || b.seq - a.seq)
     .slice(0, 10);
 
@@ -57,39 +61,37 @@ function Activity({ stations, onOpen }: { stations: Station[]; onOpen: Props['on
         </h3>
         <select aria-label="Filter activity" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="">All agents</option>
-          {workers.map(({ agent, index }) => (
-            <option key={agent.key} value={agent.key}>{stationInfo(index).name} · {agent.key}</option>
-          ))}
+          {workers.map(({ agent, id, name }) => <option key={id} value={id}>{name} · {agent.key}</option>)}
         </select>
       </div>
       <div className="af-line-events">
         {events.length === 0 && <p>Waiting for the first progress update.</p>}
-        {events.map(({ agent, index, event, seq }) => {
-          const { name, style } = stationInfo(index);
-          return (
-            <button key={agent.key + '/' + event.at + '/' + seq} onClick={() => onOpen(agent.key)} style={style}>
-              <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString([], { hour12: false })}</time>
-              <b><Avatar index={index}/>{name}</b>
-              <span className="af-line-message">{event.msg}</span>
-              <span className="af-key">{agent.key}</span>
-              {I.chev({})}
-            </button>
-          );
-        })}
+        {events.map(({ agent, id, look, name, event, seq }) => (
+          <button key={id + '/' + event.at + '/' + seq} onClick={() => onOpen(agent.key)} style={lookStyle(look)}>
+            <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString([], { hour12: false })}</time>
+            <b><Avatar look={look}/>{name}</b>
+            <span className="af-line-message">{event.msg}</span>
+            <span className="af-key">{agent.key}</span>
+            {I.chev({})}
+          </button>
+        ))}
       </div>
     </section>
   );
 }
 
-export default function AssemblyLine({ agents, now, onOpen, renderActions }: Props) {
-  const stations = useStations(agents);
+export function AssemblyLine({ stations, now, onOpen, renderActions }: Props) {
   const [paused, setPaused] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const [expanded, setExpanded] = useState(false);
   const pan = useRef<HTMLDivElement>(null);
   const [arrows, setArrows] = useState({ prev: false, next: false });
   useEffect(() => {
     const el = pan.current!;
-    const update = () => setArrows({ prev: el.scrollLeft > 1, next: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+    const update = () => {
+      const prev = el.scrollLeft > 1;
+      const next = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setArrows(shown => shown.prev === prev && shown.next === next ? shown : { prev, next });
+    };
     update();
     el.addEventListener('scroll', update);
     window.addEventListener('resize', update);
@@ -103,9 +105,8 @@ export default function AssemblyLine({ agents, now, onOpen, renderActions }: Pro
     const el = pan.current!;
     el.scrollBy({ left: direction * el.scrollWidth / stations.length, behavior: paused ? 'instant' : 'smooth' });
   };
-  const states: StationState[] = stations.map(a =>
-    !a ? 'idle' : now - Date.parse(a.heartbeatAt) < ALIVE_MS ? 'working' : 'quiet'
-  );
+  const robots: Robot[] = stations.map(({ agent, look }) => !agent ? { look, name: null, state: 'idle' } :
+    { ...robotFor(agent.key), state: now - Date.parse(agent.heartbeatAt) < ALIVE_MS ? 'working' : 'quiet' });
   const animation = paused ? 'Resume animation' : 'Pause animation';
   const size = expanded ? 'Exit expanded view' : 'Expand view';
   const floor = (
@@ -123,19 +124,19 @@ export default function AssemblyLine({ agents, now, onOpen, renderActions }: Pro
       </div>
       <div className="af-line-pan" ref={pan}>
         <div className="af-line-track" style={{ '--stations': stations.length } as CSSProperties}>
-          <FactoryArt states={states}/>
+          <FactoryArt robots={robots}/>
           <div className="af-line-cells">
-            {stations.map((a, index) => {
-              const { name, style } = stationInfo(index);
+            {stations.map(({ agent: a }, index) => {
+              const { name, look, state } = robots[index]!;
               if (!a) return (
                 <div className="af-line-cell idle" key={index}>
                   {I.bot({})}Idle
                 </div>
               );
-              const quiet = states[index] === 'quiet';
+              const quiet = state === 'quiet';
               const identity = [a.label || a.workspace, a.host].filter(Boolean).join(' · ');
               return (
-                <div className="af-line-cell" key={a.key} style={style}>
+                <div className="af-line-cell" key={sessionId(a)} style={lookStyle(look)}>
                   <button className="af-line-task" onClick={() => onOpen(a.key)}
                     aria-label={`${name}, ${a.key}, ${a.title}, ${STAGE_LABELS[a.stage]}, ${quiet ? 'quiet' : 'live'}`}>
                     <span className="af-line-between">
@@ -177,7 +178,7 @@ export default function AssemblyLine({ agents, now, onOpen, renderActions }: Pro
           {floor}
         </Modal>
       ) : floor}
-      {agents.length > 0 && <Activity stations={stations} onOpen={onOpen}/>}
+      {stations.some(s => s.agent) && <Activity stations={stations} onOpen={onOpen}/>}
     </div>
   );
 }

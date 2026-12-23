@@ -29,6 +29,12 @@ const agent = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
+/** The belt from left to right: the robot's name and task, or 'Idle'. */
+const belt = () => [...document.querySelectorAll('.af-line-cell')].map((cell) =>
+  cell.querySelector('.af-line-task')?.getAttribute('aria-label')?.split(', ').slice(0, 2).join(' ') ?? 'Idle');
+const fleet = (...numbers: number[]) => numbers.map((n) => agent({ key: `AF-${n}`, title: `Task ${n}` }));
+const poll = () => act(() => vi.advanceTimersByTimeAsync(2500));
+
 describe('LiveView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -96,7 +102,7 @@ describe('LiveView', () => {
     await user.click(screen.getByRole('button', { name: 'Assembly line' }));
     const floor = within(await screen.findByRole('region', { name: 'Factory floor' }));
     expect(floor.getAllByRole('button', { name: 'Note' })).toHaveLength(6);
-    const sixth = floor.getByRole('button', { name: /AF-6/ });
+    const sixth = floor.getByRole('button', { name: /AF-6,/ });
     expect(sixth).toHaveTextContent('Spec');
     expect(sixth).toHaveTextContent(/quiet/i);
     const feed = within(screen.getByRole('region', { name: 'Live activity' }));
@@ -140,7 +146,7 @@ describe('LiveView', () => {
     expect(screen.queryByText('AF-12')).toBeNull();
     expect(screen.getByText('Latest progress')).toBeVisible();
     expect(screen.getByText('building now')).toBeVisible();
-    expect(screen.getByRole('button', { name: /Bolt, AF-13/ })).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Echo 13, AF-13/ })).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Resume animation' }));
     await user.click(screen.getByRole('button', { name: 'Expand view' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('Second');
@@ -164,6 +170,87 @@ describe('LiveView', () => {
     mocked.setStatus.mockRejectedValueOnce(new Error('Cannot release claim'));
     await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
     expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('Cannot release claim');
+  });
+
+  describe('stations and robots', () => {
+    it('keeps every station and name when an agent leaves, and gives the empty station to a new agent', async () => {
+      const mocked = await getApiMock();
+      const all = fleet(1, 2, 3, 4, 5, 6);
+      mocked.listAgents.mockResolvedValue(all);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await screen.findByRole('button', { name: /AF-6,/ });
+      const before = belt();
+      expect(new Set(before).size).toBe(6);
+
+      mocked.listAgents.mockResolvedValue(all.filter((a) => a.key !== 'AF-1'));
+      await poll();
+      expect(belt()).toEqual(['Idle', ...before.slice(1)]);
+
+      mocked.listAgents.mockResolvedValue([...fleet(9), ...all.filter((a) => a.key !== 'AF-1' && a.key !== 'AF-3')]);
+      await poll();
+      expect(belt()).toEqual([expect.stringContaining('AF-9'), before[1], 'Idle', ...before.slice(3)]);
+
+      // only empty stations at the end, beyond the first five, go
+      mocked.listAgents.mockResolvedValue(all.filter((a) => a.key === 'AF-2'));
+      await poll();
+      expect(belt()).toEqual(['Idle', before[1], 'Idle', 'Idle', 'Idle']);
+    });
+
+    it('keeps a robot and its station over a switch to List, and its name and look over a reload', async () => {
+      const mocked = await getApiMock();
+      const all = fleet(1, 2, 3, 4, 5, 6);
+      mocked.listAgents.mockResolvedValue(all);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      const paint = (key: string) => document.querySelector<HTMLElement>(`.af-line-cell:has([aria-label*="${key},"])`)!.style.getPropertyValue('--paint');
+      const first = render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await screen.findByRole('button', { name: /AF-6,/ });
+      mocked.listAgents.mockResolvedValue(all.slice(2));
+      await poll();
+      const before = belt();
+      const look = paint('AF-6');
+      await user.click(screen.getByRole('button', { name: 'List' }));
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      expect(belt()).toEqual(before);
+
+      first.unmount();
+      render(<LiveView onOpen={vi.fn()} />);
+      await screen.findByRole('button', { name: /AF-6,/ });
+      expect(belt().sort()).toEqual([...before.filter((b) => b !== 'Idle'), 'Idle'].sort());
+      expect(paint('AF-6')).toBe(look);
+      // the activity feed calls it by the same name
+      expect(screen.getByRole('option', { name: /AF-6/ })).toHaveTextContent(before.find((b) => b.includes('AF-6'))!.split(' AF-')[0]!);
+    });
+
+    it.each([[0, 5], [4, 1], [5, 0], [6, 0]])('with %i agents running shows %i sleeping robots', async (running, sleeping) => {
+      const mocked = await getApiMock();
+      mocked.listAgents.mockResolvedValue(fleet(...Array.from({ length: running }, (_, i) => i + 1)));
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await screen.findByRole('region', { name: 'Factory floor' });
+      expect(document.querySelectorAll('.worker.idle')).toHaveLength(sleeping);
+      expect(screen.queryAllByText('Idle')).toHaveLength(sleeping);
+    });
+
+    it('turns an agent quiet 90 seconds after its last heartbeat', async () => {
+      const mocked = await getApiMock();
+      mocked.listAgents.mockResolvedValue([agent({ heartbeatAt: new Date(Date.now() - 88_000).toISOString() })]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      expect(await screen.findByRole('button', { name: /AF-12.*, live$/ })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Live agents 1 active' })).toBeVisible();
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.getByRole('button', { name: /AF-12.*, quiet$/ })).toBeVisible();
+      expect(document.querySelectorAll('.worker.quiet')).toHaveLength(1);
+      expect(screen.getByRole('heading', { name: 'Live agents 0 active · 1 quiet' })).toBeVisible();
+    });
   });
 
   it('renders a row per running agent with its current phase', async () => {
