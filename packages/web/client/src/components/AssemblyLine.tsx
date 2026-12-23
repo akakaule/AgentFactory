@@ -170,26 +170,36 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
                 </div>
               );
               const quiet = state === 'quiet';
-              const describedBy = `af-line-phase-${a.key} af-line-owner-${a.key}`;
               const identity = [a.label || a.workspace, a.host].filter(Boolean).join(' · ');
+              const running = elapsed(a.startedAt, now);
+              const seen = 'seen ' + timeAgo(a.heartbeatAt);
+              const tokens = a.tokensIn != null || a.tokensOut != null;
+              // What the card shows, for a screen reader. Whole minutes: a text that changes every
+              // second could be read out every second.
+              const description = [
+                a.phase || 'working…', a.label, a.host, `workspace ${a.workspace}`,
+                `running for ${running.replace(/ ?\d+s$/, '') || 'less than 1m'}`,
+                quiet && seen, tokens && `${fmtTokens(a.tokensIn)} tokens in, ${fmtTokens(a.tokensOut)} out`,
+              ].filter(Boolean).join(', ');
               return (
                 <div className="af-line-cell" key={sessionId(a)} style={lookStyle(look)}>
-                  <button className="af-line-task" onClick={() => onOpen(a.key)} aria-describedby={describedBy}
+                  <button className="af-line-task" onClick={() => onOpen(a.key)} aria-describedby={`af-line-about-${a.key}`}
                     aria-label={`${name}, ${a.key}, ${a.title}, ${STAGE_LABELS[a.stage]}, ${quiet ? 'quiet' : 'live'}`}>
                     <span className="af-line-between">
                       <strong>{a.stage === 'implementation' ? I.branch({}) : I.pencil({})}{STAGE_LABELS[a.stage]}</strong>
-                      <span className="af-line-time">{I.clock({})}{elapsed(a.startedAt, now)}</span>
+                      <span className="af-line-time">{I.clock({})}{running}</span>
                     </span>
                     <b title={a.title}>{a.title}</b>
                     <span className="af-line-key">{a.key} · {a.workspace}</span>
-                    <span className="af-line-phase" id={`af-line-phase-${a.key}`} title={a.phase ?? undefined}>{a.phase || 'working…'}</span>
-                    <span className="af-line-owner" id={`af-line-owner-${a.key}`} title={identity}>{identity}</span>
+                    <span className="af-line-phase" title={a.phase ?? undefined}>{a.phase || 'working…'}</span>
+                    <span className="af-line-owner" title={identity}>{identity}</span>
                     <span className="af-line-between">
-                      {quiet ? <span className="af-line-quiet">Quiet · seen {timeAgo(a.heartbeatAt)}</span> :
+                      {quiet ? <span className="af-line-quiet">Quiet · {seen}</span> :
                         <span className="af-line-live">● Live</span>}
-                      {(a.tokensIn != null || a.tokensOut != null) &&
+                      {tokens &&
                         <span className="af-line-time">{fmtTokens(a.tokensIn)}↓ {fmtTokens(a.tokensOut)}↑</span>}
                     </span>
+                    <span hidden id={`af-line-about-${a.key}`}>{description}</span>
                   </button>
                   {renderActions(a)}
                 </div>

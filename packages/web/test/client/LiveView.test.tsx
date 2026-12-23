@@ -351,7 +351,10 @@ describe('LiveView', () => {
   describe('actions belong to a session', () => {
     it('names the repeated controls after their task and describes the task button', async () => {
       const mocked = await getApiMock();
-      mocked.listAgents.mockResolvedValue([agent({ host: 'builder' }), ...fleet(13)]);
+      const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+      mocked.listAgents.mockResolvedValue([agent({ host: 'builder' }), agent({
+        key: 'AF-13', label: 'worker-2', startedAt: ago(3870), heartbeatAt: ago(330), tokensIn: null, tokensOut: null,
+      })]);
       const user = userEvent.setup();
       render(<LiveView onOpen={vi.fn()} />);
       for (const mode of ['List', 'Assembly line']) {
@@ -363,7 +366,10 @@ describe('LiveView', () => {
         await user.click(screen.getByRole('button', { name: 'Reassign AF-13' }));
         expect(screen.getByRole('button', { name: 'Confirm reassign? AF-13' })).toBeVisible();
       }
-      expect(screen.getByRole('button', { name: /AF-12, Build the thing/ })).toHaveAccessibleDescription('running build worker-1 · builder');
+      expect(screen.getByRole('button', { name: /AF-12, Build the thing/ })).toHaveAccessibleDescription(
+        'running build, worker-1, builder, workspace repo-a, running for less than 1m, 4.1k tokens in, 900 out');
+      expect(screen.getByRole('button', { name: /AF-13, .*, quiet$/ })).toHaveAccessibleDescription(
+        'running build, worker-2, workspace repo-a, running for 1h 4m, seen 5m ago');
     });
 
     it('never carries an armed reassign over to another agent, another mode or a late answer', async () => {
@@ -540,12 +546,6 @@ describe('LiveView', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
-    it('settles a note in the draft it was sent from', async () => {
-      const mocked = await getApiMock();
-      const [one, two] = fleet(1, 2);
-      mocked.listAgents.mockResolvedValue([one, two]);
-      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-      const user = userEvent.setup();
     it.each([['the first request fails first', 0], ['the last request fails first', 1]])('keeps two reassign errors apart when %s', async (_, first) => {
       const mocked = await getApiMock();
       const [one, two, three] = fleet(1, 2, 3);
@@ -648,6 +648,12 @@ describe('LiveView', () => {
       expect(screen.getByRole('dialog', { name: 'Assembly line' })).toHaveFocus();
     });
 
+    it('settles a note in the draft it was sent from', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
       render(<LiveView onOpen={vi.fn()} />);
       const send = async () => {
         const answer = deferred();
