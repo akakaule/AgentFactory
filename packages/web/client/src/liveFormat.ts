@@ -1,8 +1,9 @@
 /** Shared formatters for the live-agent surfaces (fleet view + drawer panel). */
 
-/** One worker's run on one task. The task key alone outlives the worker: the next claim reuses it. */
-export function sessionId(a: { key: string; startedAt: string }): string {
-  return a.key + '/' + a.startedAt;
+/** One worker's run on one task. The task key alone outlives the worker: the next claim reuses it. The
+ *  start time tells sessions apart for an older board, which sends no id; two can share it. */
+export function sessionId(a: { key: string; startedAt: string; agentSessionId: number }): string {
+  return [a.key, a.startedAt, a.agentSessionId].join('/');
 }
 
 /** Compact elapsed since an ISO timestamp, relative to `now` (ms). */

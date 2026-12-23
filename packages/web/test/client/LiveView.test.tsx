@@ -1176,13 +1176,19 @@ describe('LiveView', () => {
     mocked.listAgents.mockResolvedValue([first]);
     await poll();
     expect(button()).toHaveAccessibleName('Reassign AF-12');
+    await user.click(screen.getByRole('button', { name: 'Note for AF-12' }));
+    await user.type(screen.getByRole('textbox'), 'for worker-1');
     await user.click(button());
-    mocked.listAgents.mockResolvedValue([agent({ agentSessionId: 13, startedAt: '2026-03-01T10:00:00Z', label: 'worker-2' })]);
+    // only the id tells the sessions apart: two can start in the same millisecond
+    mocked.listAgents.mockResolvedValue([{ ...first, agentSessionId: 13, label: 'worker-2' }]);
     await poll();
     await user.click(button());
     expect(mocked.reassign).not.toHaveBeenCalled();
     await user.click(button());
     expect(mocked.reassign.mock.calls).toEqual([['AF-12', 13]]);
+    // the note stays with the session it was written for
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('AF-12 · Draft from an ended session. for worker-1');
   });
 
   it('preserves steering note text and shows an inline error when addComment rejects', async () => {
