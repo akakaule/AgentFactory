@@ -64,7 +64,8 @@ const ws = (id: number, name: string, repoPath: string) =>
 
 // The first findBy* for a view also waits for vitest to compile that view's module, which takes seconds on a busy
 // machine. It is waiting time only: the lazy import really runs.
-beforeAll(() => { configure({ asyncUtilTimeout: 4000 }); });
+vi.setConfig({ testTimeout: 20_000 });
+beforeAll(() => { configure({ asyncUtilTimeout: 10_000 }); });
 afterAll(() => { configure({ asyncUtilTimeout: 1000 }); });
 
 beforeEach(() => {
