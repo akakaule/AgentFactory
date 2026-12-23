@@ -8,7 +8,7 @@ Run via npm scripts from the repo root. They run the compiled CLI, so the CLI an
 
 - **Never built:** the first command, whichever it is, runs `npm run build` and then does its work. If that build fails, nothing is run. With `--no-build` the command is refused.
 - **Built:** the build is used as it is, also when the source is newer. After a pull, or a change to the CLI, run `npm run build`.
-- **Compile not finished** (a build is running, or the last one failed), or **a build from before the CLI ran this way:** the command is refused and says to run `npm run build`. Only `npm run stop` and `npm run logs` still run.
+- **Compile not finished** (a build is running, or the last one failed), or **a build from before the CLI ran this way:** the command is refused and says to run `npm run build`. Only `npm run stop` and `npm run logs` still run, as long as the compiled CLI is there.
 
 | Command | Shortcut | Description |
 |---|---|---|

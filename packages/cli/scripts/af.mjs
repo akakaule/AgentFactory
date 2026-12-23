@@ -20,17 +20,19 @@ export function readCliCall(file) {
 }
 
 /**
- * What is compiled in the checkout at `root`. A compile that fails still writes its files, so the
- * entry files alone do not say that it finished. The version stamp does: `npm run build` removes it
- * first and writes it once the TypeScript compile is done. It says nothing about the web client,
- * which is built after it.
+ * What is compiled in the checkout at `root`. The compiler writes core first and the CLI last, so
+ * only a checkout without core was never built: core without the CLI is a first build at work, or
+ * one that lost its CLI. A compile that fails still writes its files, so the entry files alone do
+ * not say that it finished. The version stamp does: `npm run build` removes it first and writes it
+ * once the TypeScript compile is done. It says nothing about the web client, which is built after it.
  */
 export function look(root = ROOT) {
-  const entries = [cliEntry(root), join(root, 'packages/core/dist/index.js')].every((file) => existsSync(file));
+  const cli = existsSync(cliEntry(root));
   return {
-    entries,
-    compiled: entries && existsSync(join(root, 'packages/core/dist/build-version.json')),
-    cliCall: entries ? readCliCall(cliEntry(root)) : null,
+    core: existsSync(join(root, 'packages/core/dist/index.js')),
+    cli,
+    compiled: existsSync(join(root, 'packages/core/dist/build-version.json')),
+    cliCall: cli ? readCliCall(cliEntry(root)) : null,
   };
 }
 
@@ -39,23 +41,23 @@ export function look(root = ROOT) {
  * `logs` run on any compiled CLI, so a running stack can still be stopped. `status` does not: it
  * opens the database, and opening it migrates it.
  */
-export function decide(argv, { entries, compiled, cliCall }) {
-  if (!entries) return argv.includes('--no-build') ? 'missing' : 'build';
+export function decide(argv, { core, cli, compiled, cliCall }) {
+  if (!core) return argv.includes('--no-build') ? 'missing' : 'build';
+  if (!cli) return 'noCli';
   if (argv[0] === 'stop' || argv[0] === 'logs') return 'run';
   if (!compiled) return 'unfinished';
   return cliCall === CLI_CALL ? 'run' : 'older';
 }
 
+// tsc keeps its record of what it compiled beside dist/, and writes nothing when only dist/ was deleted.
+const DIST_DELETED = 'If dist/ was deleted by hand, run "npx tsc -b --force" and then "npm run build".';
 const STILL_WORK = 'Nothing was started or stopped. "npm run stop" and "npm run logs" still work.';
 const REFUSALS = {
   missing: 'AgentFactory is not built, and --no-build was passed. Run "npm run build" first.',
+  noCli: `The compiled CLI is missing: a build is running, or the last one did not finish. Wait for it, or run "npm run build".\n${DIST_DELETED}\nNothing was started or stopped.`,
   unfinished: `The compiled code is not complete: a build is running, or the last one did not finish. Wait for it, or run "npm run build".\n${STILL_WORK}`,
   older: `This build is older than the script that starts it. Run "npm run build".\n${STILL_WORK}`,
 };
-
-// tsc keeps its record of what it compiled beside dist/, and writes nothing when only dist/ was deleted.
-const NOTHING_WRITTEN =
-  'The build wrote no compiled CLI. If dist/ was deleted by hand, run "npx tsc -b --force" and then "npm run build". Nothing was started.';
 
 /** `npm run build`, with its output on stderr so that it does not mix into a command's `--json`. */
 function build() {
@@ -77,11 +79,13 @@ export async function launch(argv, deps = { look, build, load, say: console.erro
   if (next === 'build') {
     deps.say('AgentFactory is not built yet: running "npm run build"...');
     const built = deps.build();
-    if (built) next = decide(argv, deps.look());
-    if (!built || next === 'build') {
-      deps.say(built ? NOTHING_WRITTEN : 'The build failed. Nothing was started.');
+    const state = deps.look();
+    if (!built || !state.core) {
+      deps.say(`${built ? 'The build wrote no compiled code.' : 'The build failed.'} Nothing was started.`);
+      if (!state.core) deps.say(DIST_DELETED);
       return 1;
     }
+    next = decide(argv, state);
   }
   if (next !== 'run') {
     deps.say(REFUSALS[next]);

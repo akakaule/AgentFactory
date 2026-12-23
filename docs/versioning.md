@@ -259,8 +259,8 @@ after the pull. Two cases before that:
 
 - **The compiled CLI of a build from before the file was removed**
   (`node packages/cli/dist/index.js`, the `af` bin) still stops the stack first and finds the file
-  missing afterwards. If that left the board down, bring the file back and run
-  `npm run af -- start --build`.
+  missing afterwards. If that left the board down, bring the file back, run `npm run build`, and
+  then `npm run af -- start`.
 - **The same commands on a build from before they ran the compiled CLI** end with
   `This build is older than the script that starts it` and do nothing: what runs keeps running. Run
   `npm run build` first. Only `npm run stop` and `npm run logs` run on such a build.
