@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { linuxStartTicks, readStartTimes, readWithPs, wmiTimeToUtc } from '../src/processStart.js';
 import { sleep, terminatePid } from '../src/runtime.js';
-import { isPidAlive, readRuntimeState, removeEntry, setProcessState } from '../src/state.js';
+import { isPidAlive, readRuntimeState, removeEntries, setProcessState } from '../src/state.js';
 import { checkout, cleanUp, copiesOf, failStateWrites, run, stillRuns, stranger, waitForCopy, writeState } from './checkout.js';
 
 type Starts = Map<number, string | null>;
@@ -94,10 +94,10 @@ it('an entry is dropped only for the process it was read for, not for a later on
   writeState(root, { intake: { pid: 4242, startedAt: LONG_AGO, osStart: 'the later one' } });
   const later = readRuntimeState(root).processes['intake']!;
 
-  removeEntry(root, { ...later, osStart: 'the first one' });
+  removeEntries(root, readRuntimeState(root), [{ ...later, osStart: 'the first one' }]);
   expect(readRuntimeState(root).processes['intake']).toEqual(later);
 
-  removeEntry(root, later);
+  removeEntries(root, readRuntimeState(root), [later]);
   expect(readRuntimeState(root).processes).toEqual({});
 });
 
@@ -170,7 +170,7 @@ it('one id the system says nothing about does not keep a verified part from a re
   await run(runStart, root, 'intake');
   const first = await waitForCopy(root, 'intake');
   const other = stranger();
-  setProcessState(root, { name: 'watcher', pid: other.pid, mode: 'dist', startedAt: LONG_AGO, osStart: LONG_AGO, logFile: join(root, 'watcher.log') });
+  setProcessState(root, readRuntimeState(root), { name: 'watcher', pid: other.pid, mode: 'dist', startedAt: LONG_AGO, osStart: LONG_AGO, logFile: join(root, 'watcher.log') });
   system.read = (pids, real) => real(pids.filter((pid) => pid !== other.pid));
 
   expect((await run(runRestart, root, 'intake')).code).toBe(0);
@@ -184,7 +184,7 @@ it('one id the system says nothing about does not keep a verified part from a re
 it('af status says of a client that is not verified what it found', async () => {
   const root = checkout();
   const other = stranger();
-  setProcessState(root, { name: 'web-client', pid: other.pid, mode: 'dev', startedAt: LONG_AGO, logFile: join(root, 'web-client.log') });
+  setProcessState(root, readRuntimeState(root), { name: 'web-client', pid: other.pid, mode: 'dev', startedAt: LONG_AGO, logFile: join(root, 'web-client.log') });
 
   const row = (await runStatus({ rootDir: root, env: {}, log: () => {} })).find((r) => r.name === 'web-client');
 

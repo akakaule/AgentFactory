@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readStartTimes, type StartTimes } from './processStart.js';
 import type { LauncherState, ManagedProcessName, ManagedProcessState, RecordedProcess, RuntimeState } from './types.js';
@@ -26,20 +26,42 @@ export function ensureRuntimeDirs(rootDir: string): void {
   mkdirSync(logsDir(rootDir), { recursive: true });
 }
 
+/** A state file is there and what it records cannot be known. `readFailed`: another try may do. */
+export class StateFileError extends Error {
+  constructor(message: string, readonly readFailed = false) {
+    super(message);
+  }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * What is recorded for this checkout; empty when there is no state file. A command that writes calls
+ * this once, when it has the lock, and hands the result to the functions below. They write all of it
+ * back and never read, so a failed read cannot be followed by a write that drops entries.
+ */
 export function readRuntimeState(rootDir: string): RuntimeState {
   const path = stateFilePath(rootDir);
-  if (!existsSync(path)) {
-    return { version: 1, processes: {} };
-  }
+  let text: string;
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<RuntimeState>;
-    if (parsed && parsed.version === 1 && parsed.processes && typeof parsed.processes === 'object') {
-      return { version: 1, launcher: parsed.launcher, processes: { ...parsed.processes } };
-    }
-  } catch {
-    // Corrupted state file — start clean
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, processes: {} };
+    throw new StateFileError(`The state file ${path} cannot be read: ${(err as Error).message}.`, true);
   }
-  return { version: 1, processes: {} };
+  const notOurs = (found: string): StateFileError => new StateFileError(`The state file ${path} is not a state file of af: ${found}.`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw notOurs((err as Error).message);
+  }
+  if (!isObject(parsed)) throw notOurs('it holds no JSON object');
+  if (parsed['version'] === undefined) throw notOurs('it holds no "version"');
+  if (parsed['version'] !== 1) throw new StateFileError(`The state file ${path} has version ${JSON.stringify(parsed['version'])}, which this af does not know.`);
+  if (!isObject(parsed['processes'])) throw notOurs('it holds no "processes" object');
+  const { launcher, processes } = parsed as unknown as RuntimeState;
+  return { version: 1, launcher, processes };
 }
 
 export function writeRuntimeState(rootDir: string, state: RuntimeState): void {
@@ -50,23 +72,27 @@ export function writeRuntimeState(rootDir: string, state: RuntimeState): void {
   renameSync(tmpPath, path);
 }
 
-export function setProcessState(rootDir: string, entry: ManagedProcessState): void {
-  const state = readRuntimeState(rootDir);
+export function setProcessState(rootDir: string, state: RuntimeState, entry: ManagedProcessState): void {
   state.processes[entry.name] = entry;
   writeRuntimeState(rootDir, state);
 }
 
-export function setLauncher(rootDir: string, launcher: LauncherState): void {
-  writeRuntimeState(rootDir, { ...readRuntimeState(rootDir), launcher });
+export function setLauncher(rootDir: string, state: RuntimeState, launcher: LauncherState): void {
+  state.launcher = launcher;
+  writeRuntimeState(rootDir, state);
 }
 
-/** Drops this entry. One that was written for another process in the meantime stays. */
-export function removeEntry(rootDir: string, entry: LauncherState | ManagedProcessState): void {
-  const state = readRuntimeState(rootDir);
-  const current = entry.name === 'af up' ? state.launcher : state.processes[entry.name];
-  if (current?.pid !== entry.pid || current.osStart !== entry.osStart) return;
-  if (entry.name === 'af up') delete state.launcher;
-  else delete state.processes[entry.name];
+/** Drops these entries in one write. One that was written for another process in the meantime stays. */
+export function removeEntries(rootDir: string, state: RuntimeState, entries: readonly (LauncherState | ManagedProcessState)[]): void {
+  const found = entries.filter((entry) => {
+    const current = entry.name === 'af up' ? state.launcher : state.processes[entry.name];
+    return current?.pid === entry.pid && current.osStart === entry.osStart;
+  });
+  if (found.length === 0) return;
+  for (const { name } of found) {
+    if (name === 'af up') delete state.launcher;
+    else delete state.processes[name];
+  }
   writeRuntimeState(rootDir, state);
 }
 
@@ -126,8 +152,7 @@ export function judge<E extends RecordedProcess>(entries: readonly E[]): Judged<
   });
 }
 
-/** Every entry of the state file, the launcher first. */
-export function recordedEntries(rootDir: string): (LauncherState | ManagedProcessState)[] {
-  const { launcher, processes } = readRuntimeState(rootDir);
+/** Every entry of the state, the launcher first. */
+export function recordedEntries({ launcher, processes }: RuntimeState): (LauncherState | ManagedProcessState)[] {
   return [...(launcher ? [launcher] : []), ...Object.values(processes)];
 }

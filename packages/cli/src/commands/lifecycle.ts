@@ -43,11 +43,12 @@ import {
   judge,
   readRuntimeState,
   recordedEntries,
-  removeEntry,
+  removeEntries,
   serviceLogPath,
   setLauncher,
   setProcessState,
   stateFilePath,
+  StateFileError,
   type Judged,
 } from '../state.js';
 import {
@@ -60,6 +61,7 @@ import {
   type ManagedProcessState,
   type RecordedProcess,
   type RunMode,
+  type RuntimeState,
   type ServiceName,
   type ServiceSelectionOptions,
   type SupervisorName,
@@ -98,15 +100,34 @@ function sayBusy(rootDir: string, errLog: (line: string) => void): void {
   errLog(`Another af command is at work in this checkout (${rootDir}). Nothing was done. Try again when it has finished, or press Ctrl+C there.`);
 }
 
-/** Runs a command that starts or stops parts while no other one does. */
-async function locked(rootDir: string, errLog: (line: string) => void, work: () => Promise<number>): Promise<number> {
+const PARTS_UNKNOWN = 'So it is not known which parts of this checkout run.';
+
+/** The state for a command that changes it, or null, with the reason said, when it cannot be known. */
+function readForChange(rootDir: string, errLog: (line: string) => void): RuntimeState | null {
+  try {
+    return readRuntimeState(rootDir);
+  } catch (err) {
+    if (!(err instanceof StateFileError)) throw err;
+    errLog(err.message);
+    errLog(`${PARTS_UNKNOWN} Nothing was started and nothing was stopped.`);
+    errLog(`${err.readFailed ? 'Try again. If it stays so, make' : 'Make'} sure nothing of this checkout runs, then delete the file.`);
+    return null;
+  }
+}
+
+/**
+ * Runs a command that starts or stops parts while no other one does. It gets the state as read here:
+ * nobody else writes it while the lock is held.
+ */
+async function locked(rootDir: string, errLog: (line: string) => void, work: (state: RuntimeState) => Promise<number>): Promise<number> {
   const lock = tryLock(rootDir);
   if (!lock) {
     sayBusy(rootDir, errLog);
     return 1;
   }
   try {
-    return await work();
+    const state = readForChange(rootDir, errLog);
+    return state ? await work(state) : 1;
   } finally {
     lock.release();
   }
@@ -131,12 +152,12 @@ function sayUnverified(rootDir: string, found: readonly Judged[], errLog: (line:
 }
 
 /** Whether nothing of this checkout runs, which `up` and `start` need. Names what does. */
-function nothingRuns(rootDir: string, errLog: (line: string) => void): boolean {
-  const judged = judge(recordedEntries(rootDir));
+function nothingRuns(rootDir: string, state: RuntimeState, errLog: (line: string) => void): boolean {
+  const judged = judge(recordedEntries(state));
   const ours = judged.filter((found) => found.verdict === 'ours');
   const unverified = judged.filter((found) => found.verdict === 'unverified');
   if (ours.length + unverified.length === 0) {
-    for (const { entry } of judged) removeEntry(rootDir, entry);
+    removeEntries(rootDir, state, judged.map(({ entry }) => entry));
     return true;
   }
   if (ours.length > 0) {
@@ -170,13 +191,13 @@ async function endChild(child: ChildProcess): Promise<boolean> {
  * Nothing here waits in between, so node still holds the children and no id can have changed hands.
  * What cannot be recorded with a start time is ended again: no later command could stop it.
  */
-async function startAndRecord(rootDir: string, specs: readonly CommandSpec[], spawnPart: (spec: CommandSpec) => StartedPart): Promise<StartedPart[]> {
+async function startAndRecord(rootDir: string, state: RuntimeState, specs: readonly CommandSpec[], spawnPart: (spec: CommandSpec) => StartedPart): Promise<StartedPart[]> {
   const started: StartedPart[] = [];
   try {
     for (const spec of specs) {
       const part = spawnPart(spec);
       started.push(part);
-      setProcessState(rootDir, part.entry);
+      setProcessState(rootDir, state, part.entry);
     }
     if (started.length === 0) return started;
     const starts = readStartTimes(started.map(({ entry }) => entry.pid));
@@ -186,8 +207,8 @@ async function startAndRecord(rootDir: string, specs: readonly CommandSpec[], sp
         const start = starts.get(entry.pid);
         if (start === undefined && isPidAlive(entry.pid)) throw new Error(`no usable start time could be obtained for ${entry.name} (PID ${entry.pid})`);
         if (!start) continue; // it has ended already, which the caller looks for
-        setProcessState(rootDir, { ...entry, osStart: start });
         entry.osStart = start;
+        setProcessState(rootDir, state, entry);
       } catch (err) {
         problem ??= err; // first record the others: one that cannot be ended below can then be stopped later
       }
@@ -200,7 +221,7 @@ async function startAndRecord(rootDir: string, specs: readonly CommandSpec[], sp
       if (!(await endChild(child))) left.push(`${entry.name} (PID ${entry.pid})`);
       else {
         try {
-          removeEntry(rootDir, entry);
+          removeEntries(rootDir, state, [entry]);
         } catch {
           // the entry of an ended process is found gone later; the next child must still be ended
         }
@@ -388,7 +409,8 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
     return 1;
   }
   try {
-    return nothingRuns(opts.rootDir, errLog) ? await runForeground(opts, hold) : 1;
+    const state = readForChange(opts.rootDir, errLog);
+    return state && nothingRuns(opts.rootDir, state, errLog) ? await runForeground(opts, hold, state) : 1;
   } finally {
     giveBack(hold);
   }
@@ -402,7 +424,7 @@ function giveBack(hold: { lock: CheckoutLock | null }): void {
 }
 
 /** The work of `up`. It gives the lock back as soon as every part is started and recorded. */
-async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock | null }): Promise<number> {
+async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock | null }, state: RuntimeState): Promise<number> {
   const log = opts.log ?? console.log;
   const errLog = opts.errorLog ?? console.error;
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
@@ -445,18 +467,19 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   const osStart = readStartTimes([process.pid]).get(process.pid);
   if (!osStart) throw new Error(`No usable start time could be obtained for this process (PID ${process.pid}).`);
   const launcher: LauncherState = { name: 'af up', pid: process.pid, startedAt: new Date().toISOString(), osStart };
-  setLauncher(opts.rootDir, launcher);
+  setLauncher(opts.rootDir, state, launcher);
 
   const children = new Map<ManagedProcessName, StartedPart & { logStream: WriteStream }>();
   let shuttingDown = false;
 
   // While another command holds the lock the state is its to write. The entry then stays, and that
-  // command or the next one finds the process gone.
+  // command or the next one finds the process gone. Once this one has given the lock back, others may
+  // have written since: the state is then read again, and nothing is written when that fails.
   const forget = (entry: LauncherState | ManagedProcessState): void => {
     let own: CheckoutLock | null = null;
     try {
       own = hold.lock ? null : tryLock(opts.rootDir);
-      if (hold.lock || own) removeEntry(opts.rootDir, entry);
+      if (hold.lock || own) removeEntries(opts.rootDir, hold.lock ? state : readRuntimeState(opts.rootDir), [entry]);
     } catch {
       // an entry that stays is found gone later; failing here would leave the other parts alone
     } finally {
@@ -533,7 +556,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     // 1. Start web first (if selected) and wait for /health
     const [serverSpec, clientSpec] = plan.services.includes('web') ? expandServiceSpecs('web', plan, loadedEnv.merged) : [];
     if (serverSpec) {
-      const [web] = await startAndRecord(opts.rootDir, [serverSpec], spawnForeground);
+      const [web] = await startAndRecord(opts.rootDir, state, [serverSpec], spawnForeground);
       const health = await waitForBoardHealth(plan.port, 15_000, () => lives(web!.child));
       if (!health.ok) {
         errLog(`Web server failed to become healthy on http://localhost:${plan.port}: ${health.error ?? 'unknown error'}`);
@@ -545,7 +568,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
 
     // 2. Start the Vite client (dev mode) and the supervisors
     const supervisorSpecs = plan.services.filter(isSupervisorName).flatMap((svc) => expandServiceSpecs(svc, plan, loadedEnv.merged));
-    await startAndRecord(opts.rootDir, [...(clientSpec ? [clientSpec] : []), ...supervisorSpecs], spawnForeground);
+    await startAndRecord(opts.rootDir, state, [...(clientSpec ? [clientSpec] : []), ...supervisorSpecs], spawnForeground);
     if (clientSpec) log(paint('Vite dev client starting at http://localhost:5173', 'cyan'));
     giveBack(hold);
 
@@ -578,11 +601,11 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
  */
 export async function runStart(opts: LifecycleOptions): Promise<number> {
   const errLog = opts.errorLog ?? console.error;
-  return locked(opts.rootDir, errLog, async () => (nothingRuns(opts.rootDir, errLog) ? startDetached(opts) : 1));
+  return locked(opts.rootDir, errLog, async (state) => (nothingRuns(opts.rootDir, state, errLog) ? startDetached(opts, state) : 1));
 }
 
 /** The work of `start`, and of `restart` once it has stopped its parts. The caller holds the lock. */
-async function startDetached(opts: LifecycleOptions): Promise<number> {
+async function startDetached(opts: LifecycleOptions, state: RuntimeState): Promise<number> {
   const log = opts.log ?? console.log;
   const errLog = opts.errorLog ?? console.error;
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
@@ -642,7 +665,7 @@ async function startDetached(opts: LifecycleOptions): Promise<number> {
       log(`  ${servicePrefix('web')} ${paint(`already healthy externally at http://localhost:${plan.port}`, 'yellow')}`);
     } else {
       const [serverSpec, clientSpec] = expandServiceSpecs('web', plan, loadedEnv.merged);
-      const [web] = await startAndRecord(opts.rootDir, [serverSpec!], spawnDetached);
+      const [web] = await startAndRecord(opts.rootDir, state, [serverSpec!], spawnDetached);
       const { child, entry } = web!;
       const health = await waitForBoardHealth(plan.port, 15_000, () => lives(child));
       if (!health.ok) {
@@ -651,7 +674,7 @@ async function startDetached(opts: LifecycleOptions): Promise<number> {
         if (tail.length > 0) {
           errLog(tail.map((l) => `    ${l}`).join('\n'));
         }
-        if (await endChild(child)) removeEntry(opts.rootDir, entry);
+        if (await endChild(child)) removeEntries(opts.rootDir, state, [entry]);
         else errLog(`  ${servicePrefix('web')} still alive (PID ${entry.pid})`);
         return 1;
       }
@@ -662,7 +685,7 @@ async function startDetached(opts: LifecycleOptions): Promise<number> {
 
   // 2. Start the Vite client (dev mode) and the supervisors
   specs.push(...plan.services.filter(isSupervisorName).flatMap((svc) => expandServiceSpecs(svc, plan, loadedEnv.merged)));
-  const started = await startAndRecord(opts.rootDir, specs, spawnDetached);
+  const started = await startAndRecord(opts.rootDir, state, specs, spawnDetached);
 
   // Brief startup verification so instant crashes surface immediately
   if (started.length > 0) {
@@ -673,7 +696,7 @@ async function startDetached(opts: LifecycleOptions): Promise<number> {
         log(`  ${servicePrefix(entry.name)} ${paint('started', 'green')} (PID ${entry.pid})${where}`);
       } else {
         hadError = true;
-        removeEntry(opts.rootDir, entry);
+        removeEntries(opts.rootDir, state, [entry]);
         errLog(`  ${servicePrefix(entry.name)} ${paint('exited immediately after start', 'red')}`);
         const tail = readLastLines(entry.logFile, 15);
         if (tail.length > 0) {
@@ -699,10 +722,10 @@ async function startDetached(opts: LifecycleOptions): Promise<number> {
 export async function runStop(opts: StopOptions): Promise<number> {
   const log = opts.log ?? console.log;
   const errLog = opts.errorLog ?? console.error;
-  return locked(opts.rootDir, errLog, async () => {
+  return locked(opts.rootDir, errLog, async (state) => {
     const named = opts.services && opts.services.length > 0 ? expandStopTargets(opts.services) : undefined;
-    const { launcher } = readRuntimeState(opts.rootDir);
-    const settled = await stopParts(opts.rootDir, named, log, errLog);
+    const { launcher } = state;
+    const settled = await stopParts(opts.rootDir, state, named, log, errLog);
     if (named || !launcher) return settled ? 0 : 1;
 
     // `af up` ends by itself when its parts have; nothing here ends it
@@ -712,7 +735,7 @@ export async function runStop(opts: StopOptions): Promise<number> {
       found = judgeOne(launcher);
     }
     if (found.verdict === 'gone' || found.verdict === 'another') {
-      removeEntry(opts.rootDir, launcher);
+      removeEntries(opts.rootDir, state, [launcher]);
       return settled ? 0 : 1;
     }
     if (found.verdict === 'unverified') sayUnverified(opts.rootDir, [found], errLog);
@@ -723,17 +746,20 @@ export async function runStop(opts: StopOptions): Promise<number> {
 
 /**
  * Stops the named parts, or all of them. The caller holds the lock. Each one is looked at right
- * before it is ended, and its entry goes only when it no longer runs. Returns whether none is left.
+ * before it is ended. The entries of those that no longer run go in one write once all were looked
+ * at, so a write that fails keeps none of them from being ended. Returns whether none is left.
  */
 async function stopParts(
   rootDir: string,
+  state: RuntimeState,
   names: readonly ManagedProcessName[] | undefined,
   log: (line: string) => void,
   errLog: (line: string) => void,
 ): Promise<boolean> {
-  const entries = Object.values(readRuntimeState(rootDir).processes).filter((entry) => !names || names.includes(entry.name));
+  const entries = Object.values(state.processes).filter((entry) => !names || names.includes(entry.name));
   if (entries.length === 0) log(names ? 'No matching running services found.' : 'No AgentFactory services are currently tracked as running.');
   const unverified: Judged[] = [];
+  const over: ManagedProcessState[] = [];
   let left = 0;
 
   for (const entry of entries) {
@@ -754,10 +780,11 @@ async function stopParts(
       }
     }
     if (found.verdict === 'unverified') unverified.push(found);
-    if (found.verdict === 'gone' || found.verdict === 'another') removeEntry(rootDir, entry);
+    if (found.verdict === 'gone' || found.verdict === 'another') over.push(entry);
   }
 
   if (unverified.length > 0) sayUnverified(rootDir, unverified, errLog);
+  removeEntries(rootDir, state, over);
   return left + unverified.length === 0;
 }
 
@@ -775,12 +802,12 @@ function expandStopTargets(services: ServiceName[]): ManagedProcessName[] {
  */
 export async function runRestart(opts: LifecycleOptions): Promise<number> {
   const errLog = opts.errorLog ?? console.error;
-  return locked(opts.rootDir, errLog, () => restartParts(opts, errLog));
+  return locked(opts.rootDir, errLog, (state) => restartParts(opts, state, errLog));
 }
 
-async function restartParts(opts: LifecycleOptions, errLog: (line: string) => void): Promise<number> {
+async function restartParts(opts: LifecycleOptions, state: RuntimeState, errLog: (line: string) => void): Promise<number> {
   const log = opts.log ?? console.log;
-  const live = judge(Object.values(readRuntimeState(opts.rootDir).processes)).filter(({ verdict }) => verdict === 'ours' || verdict === 'unverified');
+  const live = judge(Object.values(state.processes)).filter(({ verdict }) => verdict === 'ours' || verdict === 'unverified');
 
   const runningServices: ServiceName[] = SERVICE_NAMES.filter((s) => live.some(({ entry }) => expandStopTargets([s]).includes(entry.name)));
   const inferredDev = opts.dev === undefined && live.length > 0 ? live.some(({ entry }) => entry.mode === 'dev') : opts.dev;
@@ -816,22 +843,18 @@ async function restartParts(opts: LifecycleOptions, errLog: (line: string) => vo
   if (targetServices !== undefined) noteUnconfigured(loaded, plan, opts, log);
 
   log(paint('Restarting AgentFactory services...', 'bold'));
-  if (!(await stopParts(opts.rootDir, targets, log, errLog))) {
+  if (!(await stopParts(opts.rootDir, state, targets, log, errLog))) {
     errLog('Nothing was started.');
     return 1;
   }
 
-  return startDetached({
-    ...opts,
-    only: targetServices,
-    dev: inferredDev,
-  });
+  return startDetached({ ...opts, only: targetServices, dev: inferredDev }, state);
 }
 
 export interface ServiceStatusRow {
   name: ManagedProcessName;
   enabled: boolean;
-  state: 'running' | 'external' | 'stopped' | 'crashed' | 'unverified';
+  state: 'running' | 'external' | 'stopped' | 'crashed' | 'unverified' | 'unknown';
   pid: number | null;
   uptime: string;
   mode: string;
@@ -858,7 +881,15 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
   const { manifest } = loadManifest(opts.rootDir, loadedEnv.merged);
   const plan = resolveRunPlan(opts.rootDir, manifest, {});
-  const judged = judge(Object.values(readRuntimeState(opts.rootDir).processes));
+  let recorded: RuntimeState['processes'] = {};
+  let stateError: string | undefined;
+  try {
+    recorded = readRuntimeState(opts.rootDir).processes;
+  } catch (err) {
+    if (!(err instanceof StateFileError)) throw err;
+    stateError = err.message;
+  }
+  const judged = judge(Object.values(recorded));
   const findPart = (name: ManagedProcessName): Judged<ManagedProcessState> | undefined => judged.find(({ entry }) => entry.name === name);
   const health = await probeBoardHealth(plan.port);
 
@@ -893,7 +924,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
           ? Boolean(info)
           : manifest.services[name].enabled;
 
-    let state: ServiceStatusRow['state'] = 'stopped';
+    let state: ServiceStatusRow['state'] = stateError === undefined ? 'stopped' : 'unknown';
     let pid: number | null = null;
     let uptime = '-';
     let mode = '-';
@@ -922,6 +953,8 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
       if (state === 'stopped' && health.ok) {
         state = 'external';
         detail = `http://localhost:${plan.port} (healthy, started outside af)${build}`;
+      } else if (state === 'unknown' && health.ok) {
+        detail = `http://localhost:${plan.port} (healthy)${build}`;
       } else if (state === 'running') {
         detail = health.ok
           ? `http://localhost:${plan.port} (healthy, auth: ${plan.authMode})${build}`
@@ -947,7 +980,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   }
 
   if (opts.json) {
-    log(JSON.stringify({ port: plan.port, db: plan.dbPath, health, services: rows }, null, 2));
+    log(JSON.stringify({ port: plan.port, db: plan.dbPath, stateError, health, services: rows }, null, 2));
     return rows;
   }
 
@@ -961,12 +994,15 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
         return paint('crashed', 'red');
       case 'unverified':
         return paint('unverified', 'yellow');
+      case 'unknown':
+        return paint('unknown', 'yellow');
       case 'stopped':
         return paint('stopped', 'dim');
     }
   };
 
   log('');
+  if (stateError !== undefined) log(`${stateError}\n${PARTS_UNKNOWN}\n`);
   log(
     formatTable(
       ['SERVICE', 'STATE', 'PID', 'UPTIME', 'MODE', 'DETAIL'],
