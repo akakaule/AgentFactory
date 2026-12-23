@@ -49,6 +49,7 @@ describe('usage CLI', () => {
           claudeDir: join(base, 'empty-c'),
           codexSessionsDir: join(base, 'empty-s'),
           codexArchivedDir: join(base, 'empty-a'),
+          antigravityDir: join(base, 'empty-agy'),
         }),
       ).toBe(1);
       expect(errs.join('\n')).toMatch(/git work tree/i);
@@ -96,6 +97,7 @@ describe('usage CLI', () => {
         claudeDir: join(base, 'empty-c'),
         codexSessionsDir: codexSess,
         codexArchivedDir: join(base, 'empty-a'),
+        antigravityDir: join(base, 'empty-agy'),
       });
       expect(code).toBe(0);
     } finally {
@@ -108,6 +110,8 @@ describe('usage CLI', () => {
     expect(out).toMatch(/not money spent/i);
     expect(out).toMatch(/board/i);
     expect(out).toMatch(/Antigravity/i);
+    expect(out).toMatch(/undocumented/i);
+    expect(out).toContain('1.6.3');
     expect(existsSync(join(outDir, 'usage.csv'))).toBe(true);
     expect(existsSync(join(outDir, 'active-sessions.csv'))).toBe(true);
     expect(existsSync(join(outDir, 'read-counts.csv'))).toBe(true);

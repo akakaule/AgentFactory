@@ -1,4 +1,4 @@
-export type Engine = 'claude' | 'codex';
+export type Engine = 'claude' | 'codex' | 'antigravity';
 export type SessionKind = 'main' | 'subagent' | 'exec';
 export type ActiveKind = SessionKind | 'all';
 export type RepoSource = 'file' | 'inferred' | 'unknown';
@@ -31,10 +31,12 @@ export type ReadStats = {
   filesSkippedBySince: number;
   unreadableFiles: number;
   incompleteFiles: number;
+  unknownFormatFiles: number;
   badLines: number;
   repeatsDropped: number;
   notCountedEvents: number;
   withoutId: number;
+  withoutUsage: number;
   rejected: number;
   conflicts: number;
   fileIssues: FileIssue[];
@@ -57,6 +59,7 @@ export type UsageReportOptions = {
   claudeDir?: string;
   codexSessionsDir?: string;
   codexArchivedDir?: string;
+  antigravityDir?: string;
   writeFiles?: boolean;
 };
 
