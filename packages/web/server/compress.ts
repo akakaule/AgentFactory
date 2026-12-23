@@ -28,17 +28,18 @@ export function negotiateEncoding(acceptEncoding: string | undefined | null): Co
 }
 
 /** Compress a buffer. Synchronous, so it is only for bytes that are kept and sent again: the cached task
- *  list and the static files. Compressing every API answer here would hold up all other requests. */
+ *  list and the static files. Every database write drops the list, so it gets the quickest level; the static
+ *  files are compressed once. */
 export function compressPayload(raw: Buffer, encoding: 'br' | 'gzip', staticAsset = false): Buffer {
   if (encoding === 'br') {
     return brotliCompressSync(raw, {
       params: {
-        [zlibConstants.BROTLI_PARAM_QUALITY]: staticAsset ? 6 : 4,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: staticAsset ? 6 : 1,
         [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
       },
     });
   }
-  return gzipSync(raw, { level: staticAsset ? 6 : 5 });
+  return gzipSync(raw, { level: staticAsset ? 6 : 1 });
 }
 
 /** Check whether an `If-None-Match` header matches a given ETag (weak comparison per RFC 9110). */

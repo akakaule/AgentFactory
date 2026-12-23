@@ -40,15 +40,6 @@ export function eventsUrl(): string { return token ? `/events?access_token=${enc
 // actionable error so the form re-enables and the user knows to reload.
 export const REQUEST_TIMEOUT_MS = 20_000;
 
-/** The answer to the task list index.html asked for before this bundle ran. Given out once, for the same sign-in. */
-function takeEarlyTasks(path: string, init?: RequestInit): Promise<Response> | null {
-  const g = globalThis as { __afEarlyTasks?: { token: string | null; response: Promise<Response> } | null };
-  const early = g.__afEarlyTasks;
-  if (!early || path !== '/api/tasks' || init) return null;
-  g.__afEarlyTasks = null;
-  return early.token === token ? early.response : null;
-}
-
 // Shared fetch: applies the auth header + timeout + 401 gate + error-message extraction, and
 // returns the ok Response. req() parses it as JSON; callers that want raw text (e.g. the stored
 // visualization HTML) read .text() off it.
@@ -58,10 +49,9 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
   if (token) headers['authorization'] = `Bearer ${token}`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
-  const send = () => fetch(path, { ...init, headers, signal: ctrl.signal });
   let res: Response;
   try {
-    res = await (takeEarlyTasks(path, init)?.catch(send) ?? send());
+    res = await fetch(path, { ...init, headers, signal: ctrl.signal });
   } catch (e) {
     if (ctrl.signal.aborted) throw new Error('Request timed out — the server is unreachable or too many board tabs are open. Reload the page and try again.');
     throw e;
