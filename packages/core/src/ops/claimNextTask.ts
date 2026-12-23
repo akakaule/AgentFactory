@@ -55,6 +55,8 @@ export function claimNextTask(db: DB, opts: ClaimOptions = {}, now: () => string
           taskId: held.id, taskKey: held.key, stage: held.stage, operation: `worker:${held.stage}`,
           generation: 1, attempt: 1, maxAttempts: 1, owner: opts.claimedBy, now: now(),
         });
+        // A new execution is a new session: a reassign meant for the one before must not hit it.
+        if (!current) startSession(db, { taskId: held.id, label: opts.claimedBy, workspace: held.workspace_name, stage: held.stage, host: sanitizeHost(opts.host), now: now() });
         return { ...toDetail(db, held), branchCreated: false, executionId: execution.id };
       }
     }

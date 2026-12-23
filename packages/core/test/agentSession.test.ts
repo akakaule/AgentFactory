@@ -5,6 +5,10 @@ import { createTask } from '../src/ops/createTask.js';
 import { updateStatus } from '../src/ops/updateStatus.js';
 import { claimNextTask } from '../src/ops/claimNextTask.js';
 import { submitResult } from '../src/ops/submitResult.js';
+import { releaseClaim } from '../src/ops/releaseClaim.js';
+import { answerBlock } from '../src/ops/answerBlock.js';
+import { reserveExecution } from '../src/ops/execution.js';
+import { settleExecution } from '../src/repo/execution.js';
 import { reportProgress, touchAgentSession, endAgentSession, listLiveAgents } from '../src/ops/agentSession.js';
 import { addTaskMetrics } from '../src/ops/addTaskMetrics.js';
 import { getVersion } from '../src/version.js';
@@ -125,5 +129,129 @@ describe('agent_session live tracking', () => {
     reportProgress(db, t.key, { message: 'still working', executionId });
     touchAgentSession(db, t.key);
     expect(getVersion(db)).toBe(v); // agent_session is outside getVersion()'s tables
+  });
+});
+
+describe('a reassign that names its agent session', () => {
+  const claim = (db: DB, claimedBy: string) => claimNextTask(db, { claimedBy })!.executionId;
+  const liveId = (db: DB) => (db.prepare('SELECT id FROM agent_session WHERE ended_at IS NULL').get() as { id: number }).id;
+  const executionState = (db: DB, id: string) => (db.prepare('SELECT state FROM task_execution WHERE id = ?').get(id) as { state: string }).state;
+  const statusOf = (db: DB, key: string) => (db.prepare('SELECT status FROM task WHERE key = ?').get(key) as { status: string }).status;
+  const activityCount = (db: DB) => (db.prepare('SELECT count(*) AS n FROM activity').get() as { n: number }).n;
+  const reassign = (db: DB, key: string, agentSessionId: number) =>
+    updateStatus(db, key, 'queued', 'human', undefined, null, undefined, undefined, null, null, agentSessionId);
+
+  it('releases the session it names', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const executionId = claim(db, 'worker-1');
+    expect(listLiveAgents(db)[0]!.agentSessionId).toBe(liveId(db));
+
+    reassign(db, t.key, liveId(db));
+    expect(statusOf(db, t.key)).toBe('queued');
+    expect(listLiveAgents(db)).toHaveLength(0);
+    expect(executionState(db, executionId)).toBe('cancelled');
+  });
+
+  it('is refused when another worker has claimed the task since, and leaves that worker alone', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    const shown = liveId(db);
+    releaseClaim(db, t.key, undefined, first);
+    const second = claim(db, 'worker-2');
+    const before = activityCount(db);
+
+    expect(() => reassign(db, t.key, shown)).toThrow(`${t.key} was not reassigned: the session you chose is no longer current. Another session has the task now.`);
+    expect(statusOf(db, t.key)).toBe('in_progress');
+    expect(listLiveAgents(db).map((s) => s.label)).toEqual(['worker-2']);
+    expect(executionState(db, second)).toBe('running');
+    expect(activityCount(db)).toBe(before);
+  });
+
+  it('is refused when the worker has submitted since, and the task stays in review', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const executionId = claim(db, 'worker-1');
+    const shown = liveId(db);
+    submitResult(db, t.key, { summary: 'done', executionId });
+    const before = activityCount(db);
+
+    expect(() => reassign(db, t.key, shown)).toThrow(`${t.key} was not reassigned: it is no longer in progress (now in_review).`);
+    expect(statusOf(db, t.key)).toBe('in_review');
+    expect(activityCount(db)).toBe(before);
+  });
+
+  it('is refused for a blocked task, which may be waiting for an answer', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const executionId = claim(db, 'worker-1');
+    updateStatus(db, t.key, 'blocked', 'agent', undefined, null, 'which API?', executionId);
+
+    expect(() => reassign(db, t.key, liveId(db))).toThrow('(now blocked)');
+    expect(statusOf(db, t.key)).toBe('blocked');
+  });
+
+  it('is refused when the next worker is on the task but has not claimed it, with the old session still open', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    const shown = liveId(db);
+    updateStatus(db, t.key, 'blocked', 'agent', undefined, null, 'which API?', first);
+    answerBlock(db, t.key, { answer: 'the new one' });
+    const second = reserveExecution(db, t.key, { operation: 'worker:implementation', maxAttempts: 2, owner: 'worker-2', startImmediately: true })!.id;
+    updateStatus(db, t.key, 'in_progress', 'agent', undefined, null, undefined, second);
+    expect(liveId(db)).toBe(shown);
+
+    for (const id of [shown, shown + 1]) // nobody has claimed it, so no other session has the task either
+      expect(() => reassign(db, t.key, id)).toThrow(/the session you chose is no longer current\.$/);
+    expect(statusOf(db, t.key)).toBe('in_progress');
+    expect(executionState(db, second)).toBe('running');
+  });
+
+  it('is refused when the same worker has claimed the task again under a new execution', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    const shown = liveId(db);
+    settleExecution(db, first, 'failed', new Date().toISOString());
+    const second = claim(db, 'worker-1');
+    expect(second).not.toBe(first);
+
+    expect(() => reassign(db, t.key, shown)).toThrow('Another session has the task now.');
+    expect(executionState(db, second)).toBe('running');
+    expect(listLiveAgents(db)).toHaveLength(1);
+  });
+
+  it('keeps the session when a worker repeats its claim', () => {
+    const db = makeTestDb();
+    queued(db);
+    const executionId = claim(db, 'worker-1');
+    const shown = liveId(db);
+    expect(claim(db, 'worker-1')).toBe(executionId);
+    expect(liveId(db)).toBe(shown);
+  });
+
+  it('is refused for the session of another task', () => {
+    const db = makeTestDb();
+    const a = queued(db);
+    const b = queued(db);
+    claimNextTask(db, { claimedBy: 'worker-1', taskKey: a.key });
+    claimNextTask(db, { claimedBy: 'worker-2', taskKey: b.key });
+    const idOfB = listLiveAgents(db).find((s) => s.key === b.key)!.agentSessionId;
+
+    expect(() => reassign(db, a.key, idOfB)).toThrow(`${a.key} was not reassigned`);
+    expect(listLiveAgents(db)).toHaveLength(2);
+  });
+
+  it('is refused when the session has ended while the task is still in progress', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    claim(db, 'worker-1');
+    const shown = liveId(db);
+    endAgentSession(db, t.key);
+
+    expect(() => reassign(db, t.key, shown)).toThrow(/is no longer current\.$/);
+    expect(statusOf(db, t.key)).toBe('in_progress');
   });
 });

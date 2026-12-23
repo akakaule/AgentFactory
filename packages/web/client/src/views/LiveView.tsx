@@ -18,18 +18,19 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const [noteError, setNoteError] = useState<string | null>(null);
   const [sendingNote, setSendingNote] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [confirmReassign, setConfirmReassign] = useState<string | null>(null);
+  const [confirmReassign, setConfirmReassign] = useState<number | null>(null); // the armed session
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
   // Reassign abandons the current worker, so it's two-click armed to avoid killing a healthy run.
-  const reassign = (key: string) => {
-    if (confirmReassign !== key) { setConfirmReassign(key); return; }
+  // Armed for the session, not the task: the task's next worker needs two clicks of its own.
+  const reassign = (key: string, session: number) => {
+    if (confirmReassign !== session) { setConfirmReassign(session); return; }
     setConfirmReassign(null);
     setActionError(null);
-    api.setStatus(key, 'queued').catch((e: unknown) => {
+    api.reassign(key, session).catch((e: unknown) => {
       setActionError(e instanceof Error && e.message ? e.message : 'Could not reassign task.');
     });
   };
@@ -63,6 +64,8 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
       <div className="af-live-inner">
         {agents.map((a) => {
           const alive = now - new Date(a.heartbeatAt).getTime() < ALIVE_MS;
+          const canReassign = a.agentSessionId != null && a.status === 'in_progress'; // an older board sends no id
+          const armed = canReassign && confirmReassign === a.agentSessionId;
           return (
             <div key={a.key} className="af-live-row">
               <button className="af-live-open" onClick={() => onOpen(a.key)}>
@@ -102,11 +105,12 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
                   Note
                 </button>
                 <button
-                  className={'af-mini' + (confirmReassign === a.key ? ' armed' : '')}
-                  onClick={() => reassign(a.key)}
+                  className={'af-mini' + (armed ? ' armed' : '')}
+                  onClick={() => reassign(a.key, a.agentSessionId)}
+                  disabled={!canReassign}
                   title="Release the claim back to the queue so a fresh agent picks it up. History is preserved."
                 >
-                  {confirmReassign === a.key ? 'Confirm reassign?' : 'Reassign'}
+                  {armed ? 'Confirm reassign?' : 'Reassign'}
                 </button>
               </div>
               {noteFor === a.key && (

@@ -88,6 +88,7 @@ describe('TaskCard keyboard handling', () => {
         task={inProgress}
         onOpen={vi.fn()}
         liveAgent={{
+          agentSessionId: 1,
           key: 'AF-10',
           title: inProgress.title,
           status: 'in_progress',
@@ -112,6 +113,7 @@ describe('TaskCard keyboard handling', () => {
         task={inProgress}
         onOpen={vi.fn()}
         liveAgent={{
+          agentSessionId: 1,
           key: 'AF-10',
           title: inProgress.title,
           status: 'in_progress',

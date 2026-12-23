@@ -6,7 +6,7 @@ import { findRowByKey, intakeForTask, toDetail, setStatus, type TaskRow } from '
 import { intakeQueueGate } from '../intake.js';
 import { getIntakeSettings } from './intakeSettings.js';
 import { appendActivity } from '../repo/activity.js';
-import { endSession } from '../repo/agentSessions.js';
+import { endSession, liveSessionId } from '../repo/agentSessions.js';
 import { NotFoundError, InvalidTransitionError, ValidationError } from '../errors.js';
 import { nowIso } from '../time.js';
 import { assertExecutionOwnership, currentExecution, liveExecutions, operationPhase, settleExecution } from '../repo/execution.js';
@@ -16,9 +16,9 @@ import { latestPrLinkUrl } from '../repo/links.js';
 import { advanceRetryBudget, settleRetry } from '../repo/retry.js';
 import { approvalNeedsReason, assertApprovableRevision, auditUnknownFreshness } from './approval.js';
 
-export function updateStatus(db: DB, key: string, status: Status, actor: Actor, now: () => string = nowIso, actorUserId: number | null = null, note?: string, executionId?: string, expected: ExpectedRevision | null = null, actorDelegate: string | null = null): TaskDetail {
+export function updateStatus(db: DB, key: string, status: Status, actor: Actor, now: () => string = nowIso, actorUserId: number | null = null, note?: string, executionId?: string, expected: ExpectedRevision | null = null, actorDelegate: string | null = null, agentSessionId: number | null = null): TaskDetail {
   const requestedFrom = findRowByKey(db, key)?.status;
-  return transaction(db, () => updateStatusWithinTransaction(db, key, status, actor, now, actorUserId, note, requestedFrom, executionId, expected, actorDelegate));
+  return transaction(db, () => updateStatusWithinTransaction(db, key, status, actor, now, actorUserId, note, requestedFrom, executionId, expected, actorDelegate, agentSessionId));
 }
 
 /**
@@ -28,10 +28,12 @@ export function updateStatus(db: DB, key: string, status: Status, actor: Actor, 
  * `expected` names the submission (and head) a human closing a review by status looked at; a
  * replacement submission or another head is refused, exactly as on the approve action. It is
  * required whenever the review has a tracked submission (only historical tasks may omit it).
+ * `agentSessionId` names the session a human reassigns: refused unless that session holds the task now.
  */
-export function updateStatusWithinTransaction(db: DB, key: string, status: Status, actor: Actor, now: () => string = nowIso, actorUserId: number | null = null, note?: string, requestedFrom?: Status, executionId?: string, expected: ExpectedRevision | null = null, actorDelegate: string | null = null): TaskDetail {
+export function updateStatusWithinTransaction(db: DB, key: string, status: Status, actor: Actor, now: () => string = nowIso, actorUserId: number | null = null, note?: string, requestedFrom?: Status, executionId?: string, expected: ExpectedRevision | null = null, actorDelegate: string | null = null, agentSessionId: number | null = null): TaskDetail {
     const row = findRowByKey(db, key);
     if (!row) throw new NotFoundError(`task not found: ${key}`);
+    if (agentSessionId !== null) assertSessionHoldsTask(db, row, agentSessionId);
     // An agent cancelling work that has not begun acts on a task it does not own, so no execution
     // fence applies (a worker's own fence names its claimed task); the task must be untouched instead.
     if (actor === 'agent' && status === 'cancelled') assertAgentCancellable(db, row, note);
@@ -122,6 +124,18 @@ export function updateStatusWithinTransaction(db: DB, key: string, status: Statu
     if (status === 'queued' && actor === 'human' && (row.status === 'blocked' || row.status === 'done' || row.status === 'cancelled'))
       advanceRetryBudget(db, row.id, `dispatcher:${row.stage}`, ts, 'human re-queue');
     return toDetail(db, findRowByKey(db, key)!);
+}
+
+/**
+ * A reassign releases the session the person saw, not whoever has the task by now. The claim counts
+ * too: an answered block leaves the old session open while the next worker is starting.
+ */
+function assertSessionHoldsTask(db: DB, row: TaskRow, agentSessionId: number): void {
+  if (row.status !== 'in_progress')
+    throw new InvalidTransitionError(`${row.key} was not reassigned: it is no longer in progress (now ${row.status}).`);
+  const live = liveSessionId(db, row.id);
+  if (row.claimed_at === null || live !== agentSessionId)
+    throw new InvalidTransitionError(`${row.key} was not reassigned: the session you chose is no longer current.${row.claimed_at !== null && live !== undefined ? ' Another session has the task now.' : ''}`);
 }
 
 /**

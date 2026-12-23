@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { validated } from '../validate.js';
 import type { Core } from '../types.js';
 import { NotFoundError, ValidationError, type UpdateTaskInput, type AddTaskMetricsInput } from '@agentfactory/core';
-import { createBody, updateBody, commentBody, statusBody, feedbackBody, answerBody, approveBody, markDoneBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
+import { createBody, updateBody, commentBody, statusBody, reassignBody, feedbackBody, answerBody, approveBody, markDoneBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
 import { branchDiff } from '../git.js';
 import { refFromLabel, fetchRemoteRef, revisionDiff, parseRemoteUrl, pullRequestCreateUrl, type TaskDetail } from '@agentfactory/core';
 import { createOriginCache, type OriginUrlResolver, type SharedOriginCache } from '../originCache.js';
@@ -224,6 +224,11 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     const expected = b.submissionId === undefined ? null : { submissionId: b.submissionId, headSha: b.headSha };
     return c.json(core.updateStatus(c.req.param('key'), b.status, 'human', actorUserIdOf(c), b.note, undefined, expected, actorDelegateOf(c)));
   });
+
+  // Its own route, not a field of /status: an older server would drop a field it does not know and
+  // release whoever has the task, but it answers 404 here.
+  r.post('/:key/reassign', rejectService, validated('json', reassignBody), (c) =>
+    c.json(core.updateStatus(c.req.param('key'), 'queued', 'human', actorUserIdOf(c), undefined, undefined, null, actorDelegateOf(c), c.req.valid('json').agentSessionId)));
 
   r.post('/:key/metrics', validated('json', metricsBody), (c) => {
     const b = c.req.valid('json');
