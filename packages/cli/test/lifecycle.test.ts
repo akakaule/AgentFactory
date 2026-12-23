@@ -35,7 +35,7 @@ describe('state, build check, and logs helpers', () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-cli-state-'));
     temps.push(dir);
 
-    setProcessState(dir, {
+    setProcessState(dir, readRuntimeState(dir), {
       name: 'web',
       pid: process.pid,
       mode: 'dist',
@@ -44,7 +44,7 @@ describe('state, build check, and logs helpers', () => {
       logFile: join(dir, 'web.log'),
       port: 8787,
     });
-    setProcessState(dir, {
+    setProcessState(dir, readRuntimeState(dir), {
       name: 'dispatcher',
       pid: 999_999_991,
       mode: 'dist',
@@ -197,7 +197,7 @@ describe('starting a supervisor whose config file is not there', () => {
     // a stand-in for the watcher that is still running on the config it read when it started
     const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     standIns.push(running);
-    setProcessState(dir, {
+    setProcessState(dir, readRuntimeState(dir), {
       name: 'watcher',
       pid: running.pid!,
       mode: 'dist',
@@ -274,7 +274,7 @@ describe('a supervisor that is left out because it has no config file', () => {
     // a stand-in for the one supervisor that still runs
     const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     try {
-      setProcessState(dir, {
+      setProcessState(dir, readRuntimeState(dir), {
         name: 'dispatcher',
         pid: running.pid!,
         mode: 'dist',
@@ -339,7 +339,7 @@ describe('a supervisor that is left out because it has no config file', () => {
     const dir = stack({ version: 1, services: { web: { enabled: false }, dispatcher: { enabled: true } } });
     const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     try {
-      setProcessState(dir, {
+      setProcessState(dir, readRuntimeState(dir), {
         name: 'dispatcher',
         pid: running.pid!,
         mode: 'dist',
