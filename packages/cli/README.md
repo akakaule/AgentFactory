@@ -59,3 +59,16 @@ On a machine that is set up, `init` keeps what `agentfactory.json` says: which s
 3. `.env` file at repo root (auto-loaded, never overrides shell env)
 4. `agentfactory.json` manifest (or auto-discovery of existing `*.config.json` files when absent)
 5. Built-in defaults (`port: 8787`, `db: "./agentfactory.db"`, `authMode: "none"`)
+
+## Local Token Usage Report (`npm run usage`)
+
+Standalone report of local Claude Code and Codex session files (never opens the board, database, or network; runs compiled `packages/cli/dist/usage.js` directly without `af.mjs`):
+
+```bash
+npm run usage -- [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--prices <file.json>] [--out <folder>]
+```
+
+- **Inputs:** `~/.claude/projects/**/*.jsonl` (including `subagents/`), `~/.codex/sessions/**/rollout-*.jsonl{,.zst}`, and `~/.codex/archived_sessions/*.jsonl{,.zst}`. Reads counts, model, timestamps, folder, branch, and IDs only; prompt and answer text are never stored or logged.
+- **Outputs:** Terminal tables (per repository, per repository and branch, daily active sessions, and read/audit counts) plus three CSVs (`usage.csv`, `active-sessions.csv`, `read-counts.csv`) in `--out` (default `~/.agentfactory-usage/`). Refuses any `--out` inside a git work tree.
+- **Prices (`--prices`):** JSON `{ "asOf": "YYYY-MM-DD", "models": { "<model id>": { "input": n, "cacheRead": n, "cacheWrite5m": n, "cacheWrite1h": n, "output": n } } }` in USD per 1M tokens. No built-in prices are shipped; missing models stay unpriced. Figures are **list price equivalent** (not money spent). **Not covered:** fast mode and long contexts.
+- **Notes:** Totals include AgentFactory board workers (do not add them to board figures). Active sessions count a 10-minute window after each response as a lower bound (kind `all` combines `main` + `exec` without sub-agents using its own concurrency peak; silent agents waiting on long commands and Antigravity are not included). Audit counts for `repeats dropped`, `conflicts`, `bad lines`, and `not counted` cover all files read before date filtering, while `responses` and token totals cover only the selected date range.
