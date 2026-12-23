@@ -1,11 +1,56 @@
 /* ============================== LIVE (agents) ============================== */
-.af-live { flex: 1; overflow-y: auto; }
+.af-live { --live-width: 920px; flex: 1; overflow-y: auto; }
+.af-live.assembly { --live-width: 1448px; }
+.af-live-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  max-width: var(--live-width); margin: 0 auto; padding: 20px 24px 0;
+}
+.af-live-toolbar h2 {
+  font: 700 26px "Space Grotesk", system-ui, sans-serif; letter-spacing: -.03em;
+  margin: 0; display: flex; align-items: center; gap: 12px;
+}
+.af-live-toolbar h2 span {
+  font: 600 12px "IBM Plex Sans", system-ui, sans-serif; letter-spacing: 0;
+  color: #67edbb; background: #102924; border: 1px solid #214039; border-radius: 20px; padding: 4px 10px;
+}
+.af-live-modes {
+  display: flex; gap: 3px; border-radius: 12px; background: var(--bg-deep);
+  border: 1px solid var(--line); padding: 4px;
+}
+.af-live-modes button {
+  display: flex; align-items: center; justify-content: center; gap: 8px; border: none;
+  background: none; font-weight: 600; color: var(--ink-2); padding: 9px 16px; border-radius: 8px;
+}
+.af-live-modes button:hover { color: white; background: var(--card); }
+.af-live-modes button[aria-pressed=true] { color: #17132a; background: #b7a5ff; }
+.af-live-modes svg { width: 18px; height: 18px; }
+.af-live.assembly .af-live-empty { padding-top: 26px; }
+.af-live .af-err { margin: 0 15px 10px; color: var(--warn, #f87171); overflow-wrap: anywhere; }
+.af-live-note .af-err { margin: 0; }
+.af-live .af-live-notice {
+  display: flex; align-items: center; gap: 12px;
+  max-width: calc(var(--live-width) - 48px); margin: 12px auto 0; padding: 0 15px;
+}
+.af-live-notice span { white-space: pre-wrap; margin-right: auto; }
+.af-live-notice button { flex: none; }
+@media (max-width: 600px) {
+  .af-live-notice { flex-wrap: wrap; }
+  .af-live-notice span { flex-basis: 100%; }
+  .af-live-toolbar { padding: 14px 12px 0; }
+  .af-live-toolbar h2 { font-size: 23px; }
+  .af-live-modes { width: 100%; }
+  .af-live-modes button { flex: 1; padding-inline: 5px; font-size: 13px; white-space: nowrap; }
+}
 .af-live-inner { max-width: 920px; margin: 0 auto; padding: 16px 24px 40px; display: flex; flex-direction: column; gap: 10px; }
 
 /* Supervisor health strip — "is the loop alive?" at the top of the Live view */
-.af-sup-strip { max-width: 920px; margin: 0 auto; padding: 12px 24px 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.af-sup-strip { max-width: var(--live-width, 920px); margin: 0 auto; padding: 12px 24px 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .af-sup-strip.empty { align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-3); padding: 14px 24px 0; }
 .af-sup-strip.empty svg { width: 14px; height: 14px; flex: none; }
+@media (max-width: 600px) {
+  .af-live .af-sup-strip { padding-inline: 12px; }
+  .af-live .af-sup { max-width: 100%; flex-wrap: wrap; overflow-wrap: anywhere; }
+}
 .af-sup { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 99px; background: var(--card); border: 1px solid var(--line); font-size: 12px; }
 .af-sup.down { border-color: color-mix(in srgb, var(--st-blocked) 45%, var(--line)); background: color-mix(in srgb, var(--st-blocked) 8%, var(--card)); }
 .af-sup-dot { width: 8px; height: 8px; border-radius: 99px; flex: none; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }

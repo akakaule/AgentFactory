@@ -113,6 +113,8 @@ Run it alongside the dispatcher and web server, all on the same DB. See `package
 
 While agents work, the **Live** view (header toggle) and each in-progress task's drawer show what's running right now — current phase, a rolling milestone feed, and so-far token counts — fed by a `report_progress` MCP tool the worker calls as it hits each milestone. It's ephemeral current-state (gone when the session ends), distinct from the durable activity log.
 
+The **List / Assembly line** switch at the top of the Live view shows the same agents as robots on a conveyor belt, each at its own station, with the same Note and Reassign actions. List is the default, and the browser remembers the choice.
+
 The Live view also carries a **supervisor health strip**: a green/red dot per dispatcher/reviewer with its busy count and last-seen, so you can tell at a glance the loop is alive without reading a console. Each supervisor heartbeats every poll; one that stops beating flips red on its own. A `GET /health` endpoint (public, no auth) is the liveness probe for a watchdog.
 
 ### Failure triage
