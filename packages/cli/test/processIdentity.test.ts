@@ -10,7 +10,7 @@ import { checkout, cleanUp, copiesOf, failStateWrites, run, stillRuns, stranger,
 
 type Starts = Map<number, string | null>;
 type Read = (pids: readonly number[]) => Starts;
-const system = vi.hoisted(() => ({ read: undefined as ((pids: readonly number[], real: Read) => Starts) | undefined, cannotEnd: false }));
+const system = vi.hoisted(() => ({ read: undefined as ((pids: readonly number[], real: Read) => Starts) | undefined, cannotEnd: undefined as ((pid: number) => boolean) | undefined }));
 
 vi.mock('../src/processStart.js', async (original) => {
   const real = await original<typeof import('../src/processStart.js')>();
@@ -19,12 +19,12 @@ vi.mock('../src/processStart.js', async (original) => {
 vi.mock('../src/runtime.js', async (original) => {
   const real = await original<typeof import('../src/runtime.js')>();
   const endNothing = async (): Promise<boolean> => false;
-  return { ...real, terminatePid: (...args: Parameters<typeof real.terminatePid>) => (system.cannotEnd ? endNothing() : real.terminatePid(...args)) };
+  return { ...real, terminatePid: (...args: Parameters<typeof real.terminatePid>) => (system.cannotEnd?.(args[0]) ? endNothing() : real.terminatePid(...args)) };
 });
 
 afterEach(async () => {
   system.read = undefined;
-  system.cannotEnd = false;
+  system.cannotEnd = undefined;
   await cleanUp();
 });
 
@@ -108,7 +108,7 @@ describe('a live id that nothing verifies', { timeout: 60_000 }, () => {
   const cases: [what: string, osStart: string | undefined, read: Read | undefined, expected: string][] = [
     ['recorded without a start time', undefined, undefined, 'without a start time; the process with this id started '],
     ['whose start time cannot be read', LONG_AGO, failing, 'its start time could not be read: WMI did not answer'],
-    ['the system says nothing about', LONG_AGO, () => new Map(), 'the system reports no start time for it'],
+    ['the system says nothing about', LONG_AGO, () => new Map(), 'no usable start time could be obtained for it'],
   ];
 
   for (const [what, osStart, read, expected] of cases) {
@@ -199,8 +199,8 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
   for (const [name, command, what, read, expected] of [
     ['af start', runStart, 'cannot be read', failed, 'WMI did not answer'],
     ['af up', runUp, 'cannot be read', failed, 'WMI did not answer'],
-    ['af start', runStart, 'the system leaves out', (): Starts => new Map(), 'the system reports no start time for intake'],
-    ['af up', runUp, 'the system leaves out', (): Starts => new Map(), 'the system reports no start time for intake'],
+    ['af start', runStart, 'the system leaves out', (): Starts => new Map(), 'no usable start time could be obtained for intake'],
+    ['af up', runUp, 'the system leaves out', (): Starts => new Map(), 'no usable start time could be obtained for intake'],
   ] as const) {
     it(`${name} ends a part again whose start time ${what}, and fails`, async () => {
       const root = checkout();
@@ -237,6 +237,28 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
     expect(started.map(isPidAlive)).toEqual([false, false]);
   });
 
+  it('a part that got a start time can be stopped, also when the start failed for another and could not end it', async () => {
+    const root = checkout();
+    let second = 0;
+    system.read = (pids, real) => {
+      second = pids[1]!;
+      return real([second]);
+    };
+    system.cannotEnd = (pid) => pid === second;
+    const failure = await runStart({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} }).catch(String);
+    expect(failure).toContain('no usable start time could be obtained for watcher');
+    expect(failure).toContain(`Still running: intake (PID ${second}).`);
+    expect(isPidAlive(second)).toBe(true);
+    system.read = undefined;
+    system.cannotEnd = undefined;
+
+    const { code } = await stop(root);
+
+    expect(code).toBe(0);
+    expect(isPidAlive(second)).toBe(false);
+    expect(readRuntimeState(root).processes).toEqual({});
+  });
+
   it('is not signalled by its bare id when ending its tree failed and the id has changed hands', async () => {
     const other = stranger(); // leads no process group, so on Linux and macOS the first signal finds nothing
     const { SystemRoot } = process.env;
@@ -254,7 +276,7 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
     const root = checkout();
     await run(runStart, root, 'intake');
     const pid = await waitForCopy(root, 'intake');
-    system.cannotEnd = true;
+    system.cannotEnd = () => true;
 
     const stopped = await stop(root);
     const restarted = await run(runRestart, root, 'intake');

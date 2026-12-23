@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { runUp } from '../src/commands/lifecycle.js';
+import { readStartTimes } from '../src/processStart.js';
 import { sleep } from '../src/runtime.js';
 import type { ManagedProcessState, ServiceName } from '../src/types.js';
 
@@ -84,6 +85,13 @@ export function stranger(): ChildProcess & { pid: number } {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   strangers.push(child);
   return child as ChildProcess & { pid: number };
+}
+
+/** The start time `af` would have recorded for a living process. */
+export function startOf(pid: number): string {
+  const start = readStartTimes([pid]).get(pid);
+  if (!start) throw new Error(`no start time for PID ${pid}`);
+  return start;
 }
 
 /** Whether the process this test holds still runs, whatever the state file says. */

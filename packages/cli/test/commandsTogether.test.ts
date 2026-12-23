@@ -6,10 +6,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { tryLock } from '../src/lock.js';
-import { readStartTimes } from '../src/processStart.js';
 import { sleep } from '../src/runtime.js';
 import { isPidAlive, readRuntimeState } from '../src/state.js';
-import { checkout, cleanUp, copiesOf, failStateWrites, run, stillRuns, stranger, waitForCopy, writeState, type Outcome } from './checkout.js';
+import { checkout, cleanUp, copiesOf, failStateWrites, run, startOf, stillRuns, stranger, waitForCopy, writeState, type Outcome } from './checkout.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -137,7 +136,7 @@ describe('beside a running af up', { timeout: 60_000 }, () => {
   it('af stop does not end an af up that stays, names it and exits 1', async () => {
     const root = checkout();
     const standIn = stranger();
-    writeState(root, { launcher: { name: 'af up', pid: standIn.pid, startedAt: new Date().toISOString(), osStart: readStartTimes([standIn.pid]).get(standIn.pid) } });
+    writeState(root, { launcher: { name: 'af up', pid: standIn.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn.pid) } });
 
     const said: string[] = [];
     const code = await runStop({ rootDir: root, log: () => {}, errorLog: (l) => said.push(l) });

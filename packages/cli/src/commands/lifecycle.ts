@@ -119,7 +119,7 @@ function judgeOne<E extends RecordedProcess>(entry: E): Judged<E> {
 function whatWasFound({ entry, systemStart, readError }: Judged): string {
   const recorded = entry.osStart === undefined ? 'without a start time' : `with start time ${entry.osStart}`;
   if (readError !== undefined) return `recorded ${recorded}; its start time could not be read: ${readError}`;
-  return `recorded ${recorded}; ${systemStart ? `the process with this id started ${systemStart}` : 'the system reports no start time for it'}`;
+  return `recorded ${recorded}; ${systemStart ? `the process with this id started ${systemStart}` : 'no usable start time could be obtained for it'}`;
 }
 
 /** Names what was found of processes that are neither ended nor replaced, and what a person can do. */
@@ -179,13 +179,19 @@ async function startAndRecord(rootDir: string, specs: readonly CommandSpec[], sp
     }
     if (started.length === 0) return started;
     const starts = readStartTimes(started.map(({ entry }) => entry.pid));
+    let problem: unknown;
     for (const { entry } of started) {
-      const start = starts.get(entry.pid);
-      if (start === undefined && isPidAlive(entry.pid)) throw new Error(`the system reports no start time for ${entry.name} (PID ${entry.pid})`);
-      if (!start) continue; // it has ended already, which the caller looks for
-      entry.osStart = start;
-      setProcessState(rootDir, entry);
+      try {
+        const start = starts.get(entry.pid);
+        if (start === undefined && isPidAlive(entry.pid)) throw new Error(`no usable start time could be obtained for ${entry.name} (PID ${entry.pid})`);
+        if (!start) continue; // it has ended already, which the caller looks for
+        setProcessState(rootDir, { ...entry, osStart: start });
+        entry.osStart = start;
+      } catch (err) {
+        problem ??= err; // first record the others: one that cannot be ended below can then be stopped later
+      }
     }
+    if (problem) throw problem;
     return started;
   } catch (err) {
     const left: string[] = [];
@@ -436,7 +442,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   );
 
   const osStart = readStartTimes([process.pid]).get(process.pid);
-  if (!osStart) throw new Error(`The system reports no start time for this process (PID ${process.pid}).`);
+  if (!osStart) throw new Error(`No usable start time could be obtained for this process (PID ${process.pid}).`);
   const launcher: LauncherState = { name: 'af up', pid: process.pid, startedAt: new Date().toISOString(), osStart };
   setLauncher(opts.rootDir, launcher);
 
@@ -733,7 +739,7 @@ async function stopParts(
     const say = (text: string): void => log(`  ${servicePrefix(entry.name)} ${text}`);
     let found = judgeOne(entry);
     if (found.verdict === 'gone') {
-      say(`already stopped (no process has PID ${entry.pid})`);
+      say(`already stopped (PID ${entry.pid})`);
     } else if (found.verdict === 'another') {
       say(`not running: PID ${entry.pid} is a process that started ${found.systemStart}, the part started ${entry.osStart}. That process was left alone`);
     } else if (found.verdict === 'ours') {

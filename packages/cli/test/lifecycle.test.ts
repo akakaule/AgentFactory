@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildVersion, versionLabel } from '@agentfactory/core';
 import { heartbeatText, readLastLines, runLogs, runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
-import { readStartTimes } from '../src/processStart.js';
 import { checkBuildState, probeBoardHealth } from '../src/runtime.js';
 import { isPidAlive, judge, readRuntimeState, setProcessState } from '../src/state.js';
+import { startOf } from './checkout.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -40,7 +40,7 @@ describe('state, build check, and logs helpers', () => {
       pid: process.pid,
       mode: 'dist',
       startedAt: new Date().toISOString(),
-      osStart: readStartTimes([process.pid]).get(process.pid),
+      osStart: startOf(process.pid),
       logFile: join(dir, 'web.log'),
       port: 8787,
     });
@@ -202,7 +202,7 @@ describe('starting a supervisor whose config file is not there', () => {
       pid: running.pid!,
       mode: 'dist',
       startedAt: new Date().toISOString(),
-      osStart: readStartTimes([running.pid!]).get(running.pid!),
+      osStart: startOf(running.pid!),
       logFile: join(dir, 'watcher.log'),
       foreground: false,
     });
@@ -279,7 +279,7 @@ describe('a supervisor that is left out because it has no config file', () => {
         pid: running.pid!,
         mode: 'dist',
         startedAt: new Date().toISOString(),
-        osStart: readStartTimes([running.pid!]).get(running.pid!),
+        osStart: startOf(running.pid!),
         logFile: join(dir, 'dispatcher.log'),
         foreground: false,
       });
@@ -344,7 +344,7 @@ describe('a supervisor that is left out because it has no config file', () => {
         pid: running.pid!,
         mode: 'dist',
         startedAt: new Date().toISOString(),
-        osStart: readStartTimes([running.pid!]).get(running.pid!),
+        osStart: startOf(running.pid!),
         logFile: join(dir, 'dispatcher.log'),
         foreground: false,
       });
