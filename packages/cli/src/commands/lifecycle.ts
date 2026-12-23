@@ -513,9 +513,9 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     }
   };
   const onPollError = (what: string, err: unknown): void => {
-    if (err instanceof StateFileError && !err.readFailed) { dropWaits(); errLog(`${what} (${err.message}); stopping restarts.`); return; }
+    if (err instanceof StateFileError && !err.readFailed) { dropWaits(); pollFailed = true; errLog(`${what} (${err.message}); stopping restarts.`); return; }
     if (++pollErrors === 1) errLog(`${what} (${(err as Error).message}); retrying.`);
-    if (pollErrors >= MAX_POLL_ERRORS) { dropWaits(); pollFailed = true; errLog(`${what} failed ${pollErrors} times in a row; giving up pending restarts.`); }
+    if (pollErrors >= MAX_POLL_ERRORS && children.size === 0) { dropWaits(); pollFailed = true; errLog(`${what} failed ${pollErrors} times in a row with no running parts; giving up.`); }
   };
   const queueExit = (pending: ExitInfo): void => {
     if (shuttingDown) return;
@@ -688,7 +688,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     } finally {
       if (newlySpawned.length > 0) armParts(newlySpawned);
       polling = false;
-      if (pendingExits.size > 0 && !shuttingDown) void pollTick();
+      ensurePoll();
       checkDone();
     }
   };

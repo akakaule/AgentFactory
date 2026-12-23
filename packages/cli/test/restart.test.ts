@@ -678,7 +678,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     writeFileSync(stateFilePath(root), HALF, 'utf8');
 
     clock.advance(1_000);
-    expect(await up).toBe(0);
+    expect(await up).toBe(1);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(() => readRuntimeState(root)).toThrow(/is not a state file of af/);
   });
@@ -834,5 +834,79 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(lockErrLines).toHaveLength(2);
     expect(lockErrLines[0]).toContain('SQLITE_IOERR');
     expect(lockErrLines[1]).toContain('20 times');
+  });
+
+  it('restarts a part that dies while another command holds the lock across multiple polls', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 0, exitCode: 1 });
+    const clock = createFakeClock(undefined, 20);
+    const abort = new AbortController();
+
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+
+    await waitForCopy(root, 'intake', 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.osStart !== undefined);
+
+    // Hold the checkout lock across multiple poll ticks while intake dies
+    let busyPolls = 0;
+    let holdLock = true;
+    mocks.lock = (r, real) => {
+      if (holdLock) {
+        busyPolls++;
+        return null;
+      }
+      return real(r);
+    };
+
+    writeFileSync(join(root, 'intake.config.json.crash'), 'boom\n', 'utf8');
+    await waitUntil(() => busyPolls >= 3, 5_000, 'at least 3 busy polls while lock is held');
+    expect(busyPolls).toBeLessThan(100); // must poll on timer, never spin recursively
+
+    // Release lock -> af up records restarting, then restarts intake when due
+    holdLock = false;
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
+    clock.advance(1_000);
+    const second = await waitForCopy(root, 'intake', 2);
+    expect(isPidAlive(second)).toBe(true);
+
+    abort.abort();
+    expect(await up).toBe(0);
+  });
+
+  it('keeps retrying silently past 20 poll errors while another part lives, and restarts once readable again', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
+    writePart(root, 'watcher', { failTimes: 0 });
+    const clock = createFakeClock(undefined, 10);
+    const abort = new AbortController();
+    const errors: string[] = [];
+
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: (l) => errors.push(l) });
+
+    await waitForCopy(root, 'intake', 1);
+    const watcherPid = await waitForCopy(root, 'watcher', 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
+
+    let failCount = 0;
+    let failing = true;
+    mocks.lock = (r, real) => {
+      if (failing) {
+        failCount++;
+        throw new Error('SQLITE_IOERR');
+      }
+      return real(r);
+    };
+
+    clock.advance(1_000);
+    await waitUntil(() => failCount >= 25, 5_000, '25 failed polls while watcher lives');
+    expect(errors.filter((l) => l.includes('Could not lock checkout'))).toHaveLength(1);
+    expect(isPidAlive(watcherPid)).toBe(true);
+
+    failing = false;
+    const second = await waitForCopy(root, 'intake', 2);
+    expect(isPidAlive(second)).toBe(true);
+
+    abort.abort();
+    expect(await up).toBe(0);
   });
 });
