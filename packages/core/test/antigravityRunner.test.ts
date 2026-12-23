@@ -145,7 +145,7 @@ describe('Antigravity ACP runner', { timeout: 20_000 }, () => {
     expect(events.at(-1)).toMatchObject({ type: 'result', stopReason: 'end_turn' });
   });
 
-  it('fails promptly when agy stops reading its input but keeps running', async () => {
+  it('fails promptly when agy stops reading its input but keeps running', { timeout: 5_000 }, async () => {
     const started = Date.now();
     const { code, events } = await run({ setupTimeoutMs: 500 }, 'close-stdin');
     expect(code).not.toBe(0);

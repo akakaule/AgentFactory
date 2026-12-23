@@ -35,7 +35,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-// These cases run real git, which is slow to start on Windows.
+// Real git is slow to start on Windows. Not for the hanging origin below: that one checks a deadline.
 const REAL_GIT = { timeout: 12_000 };
 
 describe('remoteBranchHead', REAL_GIT, () => {
@@ -78,7 +78,7 @@ describe('remoteBranchHead', REAL_GIT, () => {
   });
 });
 
-describe('remoteBranchHead against a hanging origin', REAL_GIT, () => {
+describe('remoteBranchHead against a hanging origin', () => {
   it('gives up after its timeout and reports the origin as timed out, never hanging the caller', async () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => { sockets.push(socket); }); // accepts, never answers
