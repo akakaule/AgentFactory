@@ -27,6 +27,10 @@
 .af-live.assembly .af-live-empty { padding-top: 26px; }
 .af-live .af-err { margin: 0 15px 10px; color: var(--warn, #f87171); overflow-wrap: anywhere; }
 .af-live-note .af-err { margin: 0; }
+.af-live .af-live-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  max-width: calc(var(--live-width) - 48px); margin: 12px auto 0; padding: 0 15px;
+}
 @media (max-width: 600px) {
   .af-live-toolbar { padding: 14px 12px 0; }
   .af-live-toolbar h2 { font-size: 23px; }

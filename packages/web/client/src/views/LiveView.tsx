@@ -1,15 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLiveAgents } from '../useLiveAgents.js';
 import { AssemblyLine, useStations } from '../components/AssemblyLine.js';
 import { SupervisorStrip } from '../components/SupervisorStrip.js';
 import { api } from '../api.js';
 import { STAGE_LABELS, STAGE_COLORS } from '../status.js';
 import { timeAgo } from '../time.js';
-import { elapsed, fmtTokens, ALIVE_MS } from '../liveFormat.js';
+import { elapsed, fmtTokens, sessionId, ALIVE_MS } from '../liveFormat.js';
 import { I } from '../icons.js';
 import type { AgentSessionView } from '../types.js';
 
 const MODE_KEY = 'af_live_mode';
+
+/** A note being written, and what became of sending it. */
+interface Draft { key: string; text: string; sending: boolean; error: string | null }
 
 function initialAssembly() {
   try { return localStorage.getItem(MODE_KEY) === 'assembly'; } catch { return false; }
@@ -23,12 +26,14 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const [assembly, setAssembly] = useState(initialAssembly);
   const [now, setNow] = useState(() => Date.now());
   const stations = useStations(agents);
-  const [noteFor, setNoteFor] = useState<string | null>(null);
-  const [noteText, setNoteText] = useState('');
-  const [noteError, setNoteError] = useState<string | null>(null);
-  const [sendingNote, setSendingNote] = useState(false);
-  const [actionError, setActionError] = useState<{ key: string; message: string } | null>(null);
+  // Everything a person does to an agent is kept per session, never per task: the task's next agent
+  // must not inherit a draft, an armed button or an error.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const focusDraft = useRef<string | null>(null);
+  const [actionError, setActionError] = useState<{ session: string; key: string; message: string } | null>(null);
   const [confirmReassign, setConfirmReassign] = useState<string | null>(null);
+  const live = new Set(agents.map(sessionId));
+  if (confirmReassign && !live.has(confirmReassign)) setConfirmReassign(null);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
@@ -46,61 +51,70 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     setConfirmReassign(null);
     setActionError(null);
     api.setStatus(key, 'queued').catch((e: unknown) => {
-      setActionError({ key, message: e instanceof Error && e.message ? e.message : 'Could not reassign task.' });
+      setActionError({ session, key, message: e instanceof Error && e.message ? e.message : 'Could not reassign task.' });
     });
   };
-  const sendNote = async (key: string) => {
-    const body = noteText.trim();
-    if (!body || sendingNote) return;
-    setSendingNote(true);
-    setNoteError(null);
+  const setDraft = (session: string, draft: Draft | null) => setDrafts(({ [session]: _, ...others }) =>
+    draft ? { ...others, [session]: draft } : others);
+  const toggleNote = (key: string, session: string) => {
+    focusDraft.current = session;
+    setDraft(session, drafts[session] ? null : { key, text: '', sending: false, error: null });
+  };
+  const sendNote = async (session: string, draft: Draft) => {
+    const body = draft.text.trim();
+    if (!body || draft.sending) return;
+    setDraft(session, { ...draft, sending: true, error: null });
     try {
-      await api.addComment(key, body);
-      setNoteFor(null);
-      setNoteText('');
+      await api.addComment(draft.key, body);
+      setDraft(session, null);
     } catch (e) {
-      setNoteError(e instanceof Error && e.message ? e.message : 'Could not send note.');
-    } finally {
-      setSendingNote(false);
+      setDraft(session, { ...draft, error: e instanceof Error && e.message ? e.message : 'Could not send note.' });
     }
   };
 
   const renderActions = (a: AgentSessionView) => {
-    const session = a.key + '/' + a.startedAt;
+    const session = sessionId(a);
+    const draft = drafts[session];
+    const confirming = confirmReassign === session;
     return (
       <>
-        {actionError?.key === a.key && <div className="af-err" role="alert">{actionError.message}</div>}
+        {actionError?.session === session && <div className="af-err" role="alert">{actionError.message}</div>}
         <div className="af-live-actions">
           <button
             className="af-mini"
-            onClick={() => { setNoteFor(noteFor === a.key ? null : a.key); setNoteText(''); setNoteError(null); }}
+            aria-label={`Note for ${a.key}`}
+            onClick={() => toggleNote(a.key, session)}
+            disabled={draft?.sending}
             title="Leave a steering note — delivered to the next agent that claims this task."
           >
             Note
           </button>
           <button
-            className={'af-mini' + (confirmReassign === session ? ' armed' : '')}
+            className={'af-mini' + (confirming ? ' armed' : '')}
+            aria-label={`${confirming ? 'Confirm reassign?' : 'Reassign'} ${a.key}`}
             onClick={() => reassign(a.key, session)}
             title="Release the claim back to the queue so a fresh agent picks it up. History is preserved."
           >
-            {confirmReassign === session ? 'Confirm reassign?' : 'Reassign'}
+            {confirming ? 'Confirm reassign?' : 'Reassign'}
           </button>
         </div>
-        {noteFor === a.key && (
+        {draft && (
           <div className="af-live-note">
             <textarea
-              value={noteText}
-              onChange={(e) => { setNoteText(e.target.value); if (noteError) setNoteError(null); }}
+              // Focus only when Note was pressed: a switch of mode builds the field anew.
+              ref={(el) => { if (el && focusDraft.current === session) { focusDraft.current = null; el.focus(); } }}
+              aria-label={`Note text for ${a.key}`}
+              value={draft.text}
+              onChange={(e) => setDraft(session, { ...draft, text: e.target.value, error: null })}
               placeholder="Note for the next agent to claim this task…"
               rows={2}
-              disabled={sendingNote}
-              autoFocus
+              disabled={draft.sending}
             />
-            {noteError && <div className="af-err" role="alert">{noteError}</div>}
+            {draft.error && <div className="af-err" role="alert">{draft.error}</div>}
             <div className="af-live-note-actions">
-              <button className="af-mini" onClick={() => { setNoteFor(null); setNoteError(null); }} disabled={sendingNote}>Cancel</button>
-              <button className="af-mini go" onClick={() => void sendNote(a.key)} disabled={!noteText.trim() || sendingNote}>
-                {sendingNote ? 'Sending…' : 'Send note'}
+              <button className="af-mini" aria-label={`Cancel note for ${a.key}`} onClick={() => setDraft(session, null)} disabled={draft.sending}>Cancel</button>
+              <button className="af-mini go" aria-label={`Send note for ${a.key}`} onClick={() => void sendNote(session, draft)} disabled={!draft.text.trim() || draft.sending}>
+                {draft.sending ? 'Sending…' : 'Send note'}
               </button>
             </div>
           </div>
@@ -108,6 +122,20 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
       </>
     );
   };
+
+  // What is left to say about agents that are gone: a failed reassign, and notes that were not sent.
+  const notice = (id: string, key: string, message: string, dismiss: () => void) => (
+    <div className="af-err af-live-notice" role="alert" key={id}>
+      <span>{key} · {message}</span>
+      <button className="af-mini" aria-label={`Dismiss message for ${key}`} onClick={dismiss}>Dismiss</button>
+    </div>
+  );
+  const notices = <>
+    {actionError && !live.has(actionError.session) &&
+      notice(actionError.session, actionError.key, actionError.message, () => setActionError(null))}
+    {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending && d.text.trim()).map(([session, d]) =>
+      notice('note/' + session, d.key, `${d.error ? `Note not sent (${d.error})` : 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
+  </>;
 
   const active = agents.filter(a => now - Date.parse(a.heartbeatAt) < ALIVE_MS).length;
   return (
@@ -125,11 +153,9 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
         </div>
       </div>
       <SupervisorStrip />
-      {actionError && !agents.some(a => a.key === actionError.key) && (
-        <div className="af-err" role="alert">{actionError.key} · {actionError.message}</div>
-      )}
+      {!assembly && notices}
       {assembly && (
-        <AssemblyLine stations={stations} now={now} onOpen={onOpen} renderActions={renderActions} />
+        <AssemblyLine stations={stations} now={now} onOpen={onOpen} renderActions={renderActions} notices={notices} />
       )}
       {agents.length === 0 ? (
         <div className="af-live-empty">

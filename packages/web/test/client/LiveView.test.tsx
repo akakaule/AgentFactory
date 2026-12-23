@@ -29,6 +29,14 @@ const agent = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
+/** A promise settled by hand, so an answer can arrive late. */
+function deferred<T = unknown>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 /** The belt from left to right: the robot's name and task, or 'Idle'. */
 const belt = () => [...document.querySelectorAll('.af-line-cell')].map((cell) =>
   cell.querySelector('.af-line-task')?.getAttribute('aria-label')?.split(', ').slice(0, 2).join(' ') ?? 'Idle');
@@ -83,7 +91,7 @@ describe('LiveView', () => {
     const floor = await screen.findByRole('region', { name: 'Factory floor' });
     expect(within(floor).queryByRole('button', { name: /AF-/ })).toBeNull();
     expect(screen.getByText('No agents running')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Reassign' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Reassign/ })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'List' }));
     expect(screen.getByText('No agents running')).toBeVisible();
   });
@@ -101,7 +109,7 @@ describe('LiveView', () => {
     render(<LiveView onOpen={onOpen} />);
     await user.click(screen.getByRole('button', { name: 'Assembly line' }));
     const floor = within(await screen.findByRole('region', { name: 'Factory floor' }));
-    expect(floor.getAllByRole('button', { name: 'Note' })).toHaveLength(6);
+    expect(floor.getAllByRole('button', { name: /^Note for/ })).toHaveLength(6);
     const sixth = floor.getByRole('button', { name: /AF-6,/ });
     expect(sixth).toHaveTextContent('Spec');
     expect(sixth).toHaveTextContent(/quiet/i);
@@ -119,15 +127,15 @@ describe('LiveView', () => {
     mocked.listAgents.mockResolvedValue([agent()]);
     const user = userEvent.setup();
     render(<LiveView onOpen={vi.fn()} />);
-    await user.click(await screen.findByRole('button', { name: 'Note' }));
+    await user.click(await screen.findByRole('button', { name: /^Note for/ }));
     await user.type(screen.getByRole('textbox'), 'check the logs');
     await user.click(screen.getByRole('button', { name: 'Assembly line' }));
     expect(await screen.findByRole('textbox')).toHaveValue('check the logs');
-    await user.click(screen.getByRole('button', { name: 'Send note' }));
+    await user.click(screen.getByRole('button', { name: /^Send note/ }));
     expect(mocked.addComment).toHaveBeenCalledWith('AF-12', 'check the logs');
-    await user.click(screen.getByRole('button', { name: 'Reassign' }));
+    await user.click(screen.getByRole('button', { name: /^Reassign/ }));
     expect(mocked.setStatus).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
+    await user.click(screen.getByRole('button', { name: /^Confirm reassign\?/ }));
     expect(mocked.setStatus).toHaveBeenCalledWith('AF-12', 'queued');
   });
 
@@ -162,13 +170,13 @@ describe('LiveView', () => {
     render(<LiveView onOpen={vi.fn()} />);
     await user.click(screen.getByRole('button', { name: 'Assembly line' }));
     await user.click(await screen.findByRole('button', { name: 'Expand view' }));
-    await user.click(screen.getByRole('button', { name: 'Reassign' }));
+    await user.click(screen.getByRole('button', { name: /^Reassign/ }));
     mocked.listAgents.mockResolvedValue([agent({ startedAt: '2026-03-01T10:00:00Z' })]);
     await act(() => vi.advanceTimersByTimeAsync(2500));
-    await user.click(screen.getByRole('button', { name: 'Reassign' }));
+    await user.click(screen.getByRole('button', { name: /^Reassign/ }));
     expect(mocked.setStatus).not.toHaveBeenCalled();
     mocked.setStatus.mockRejectedValueOnce(new Error('Cannot release claim'));
-    await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
+    await user.click(screen.getByRole('button', { name: /^Confirm reassign\?/ }));
     expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('Cannot release claim');
   });
 
@@ -253,6 +261,148 @@ describe('LiveView', () => {
     });
   });
 
+  describe('actions belong to a session', () => {
+    it('names the repeated controls after their task and describes the task button', async () => {
+      const mocked = await getApiMock();
+      mocked.listAgents.mockResolvedValue([agent({ host: 'builder' }), ...fleet(13)]);
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      for (const mode of ['List', 'Assembly line']) {
+        await user.click(screen.getByRole('button', { name: mode }));
+        await user.click(await screen.findByRole('button', { name: 'Note for AF-12' }));
+        expect(screen.getByRole('textbox', { name: 'Note text for AF-12' })).toHaveFocus();
+        expect(screen.getByRole('button', { name: 'Send note for AF-12' })).toBeVisible();
+        await user.click(screen.getByRole('button', { name: 'Cancel note for AF-12' }));
+        await user.click(screen.getByRole('button', { name: 'Reassign AF-13' }));
+        expect(screen.getByRole('button', { name: 'Confirm reassign? AF-13' })).toBeVisible();
+      }
+      expect(screen.getByRole('button', { name: /AF-12, Build the thing/ })).toHaveAccessibleDescription('running build worker-1 · builder');
+    });
+
+    it('never carries an armed reassign over to another agent, another mode or a late answer', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      const armed = () => screen.queryByRole('button', { name: /^Confirm reassign/ });
+
+      // armed in one mode, switched to the other: both directions
+      await user.click(await screen.findByRole('button', { name: 'Reassign AF-1' }));
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      expect(armed()).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-1' }));
+      await user.click(screen.getByRole('button', { name: 'List' }));
+      expect(armed()).toBeNull();
+
+      // the armed agent leaves and the other moves up; a poll sent before that answers last
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-1' }));
+      const late = deferred<unknown[]>();
+      mocked.listAgents.mockReturnValueOnce(late.promise);
+      await poll();
+      mocked.listAgents.mockResolvedValue([two]);
+      await poll();
+      expect(screen.queryByText('AF-1')).toBeNull();
+      expect(armed()).toBeNull();
+      await act(async () => late.resolve([one, two]));
+      expect(screen.queryByText('AF-1')).toBeNull();
+      // even when the same session is listed again, it has to be armed again
+      mocked.listAgents.mockResolvedValue([one, two]);
+      await poll();
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-1' }));
+      expect(mocked.setStatus).not.toHaveBeenCalled();
+    });
+
+    it('shows a reassign error on its own row, and in view when that agent is gone or replaced', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      const fail = async () => {
+        const answer = deferred();
+        mocked.setStatus.mockReturnValueOnce(answer.promise);
+        await user.click(await screen.findByRole('button', { name: 'Reassign AF-1' }));
+        await user.click(screen.getByRole('button', { name: /^Confirm reassign/ }));
+        return () => act(async () => answer.reject(new Error('Cannot release claim')));
+      };
+      await (await fail())();
+      expect(screen.getByRole('alert').closest('.af-live-row')).toHaveTextContent('Task 1');
+      expect(screen.getByRole('heading', { name: 'Live agents 2 active' })).toBeVisible();
+
+      // gone while the request ran, seen from the expanded view
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await user.click(screen.getByRole('button', { name: 'Expand view' }));
+      const reject = await fail();
+      mocked.listAgents.mockResolvedValue([two]);
+      await poll();
+      await reject();
+      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('AF-1 · Cannot release claim');
+
+      // the task has a new agent: the old error is not that agent's
+      mocked.listAgents.mockResolvedValue([agent({ key: 'AF-1', startedAt: '2026-03-01T10:00:00Z' }), two]);
+      await poll();
+      expect(screen.getByRole('alert').closest('.af-line-cell')).toBeNull();
+      await user.keyboard('{Escape}');
+      await user.click(screen.getByRole('button', { name: 'List' }));
+      expect(screen.getByRole('alert').closest('.af-live-row')).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Dismiss message for AF-1' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('settles a note in the draft it was sent from', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      const send = async () => {
+        const answer = deferred();
+        mocked.addComment.mockReturnValueOnce(answer.promise);
+        await user.click(await screen.findByRole('button', { name: 'Note for AF-1' }));
+        await user.type(screen.getByRole('textbox', { name: /AF-1$/ }), 'check the logs');
+        await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
+        return answer;
+      };
+      const first = await send();
+      await user.click(screen.getByRole('button', { name: 'Note for AF-2' }));
+      await user.type(screen.getByRole('textbox', { name: /AF-2$/ }), 'other');
+      await act(async () => first.resolve({}));
+      expect(screen.queryByRole('textbox', { name: /AF-1$/ })).toBeNull();
+      expect(screen.getByRole('textbox', { name: /AF-2$/ })).toHaveValue('other');
+
+      const second = await send();
+      await act(async () => second.reject(new Error('Network down')));
+      expect(screen.getByRole('textbox', { name: /AF-1$/ })).toHaveValue('check the logs');
+      expect(screen.getByRole('alert').closest('.af-live-row')).toHaveTextContent('Task 1');
+      expect(screen.getByRole('textbox', { name: /AF-2$/ })).toHaveValue('other');
+
+      // the text is still there to copy when its agent leaves
+      mocked.listAgents.mockResolvedValue([two]);
+      await poll();
+      expect(screen.getByRole('alert')).toHaveTextContent('AF-1 · Note not sent (Network down): check the logs');
+    });
+
+    it('drops the activity filter when the task gets a new agent', async () => {
+      const mocked = await getApiMock();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      const filter = await screen.findByRole('combobox');
+      await user.selectOptions(filter, screen.getByRole('option', { name: /AF-1/ }));
+      expect(filter).not.toHaveValue('');
+      mocked.listAgents.mockResolvedValue([agent({ key: 'AF-1', startedAt: '2026-03-01T10:00:00Z' }), two]);
+      await poll();
+      expect(filter).toHaveValue('');
+    });
+  });
+
   it('renders a row per running agent with its current phase', async () => {
     const mocked = await getApiMock();
     mocked.listAgents.mockResolvedValue([agent()]);
@@ -292,9 +442,9 @@ describe('LiveView', () => {
     const user = userEvent.setup();
 
     render(<LiveView onOpen={vi.fn()} />);
-    await user.click(await screen.findByRole('button', { name: 'Note' }));
+    await user.click(await screen.findByRole('button', { name: /^Note for/ }));
     await user.type(screen.getByPlaceholderText(/Note for the next agent/), 'try the other API');
-    await user.click(screen.getByRole('button', { name: 'Send note' }));
+    await user.click(screen.getByRole('button', { name: /^Send note/ }));
 
     expect(mocked.addComment).toHaveBeenCalledWith('AF-12', 'try the other API');
   });
@@ -305,10 +455,10 @@ describe('LiveView', () => {
     const user = userEvent.setup();
 
     render(<LiveView onOpen={vi.fn()} />);
-    await user.click(await screen.findByRole('button', { name: 'Reassign' }));
+    await user.click(await screen.findByRole('button', { name: /^Reassign/ }));
     expect(mocked.setStatus).not.toHaveBeenCalled(); // armed, not fired
 
-    await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
+    await user.click(screen.getByRole('button', { name: /^Confirm reassign\?/ }));
     expect(mocked.setStatus).toHaveBeenCalledWith('AF-12', 'queued');
   });
 
@@ -319,10 +469,10 @@ describe('LiveView', () => {
     const user = userEvent.setup();
 
     render(<LiveView onOpen={vi.fn()} />);
-    await user.click(await screen.findByRole('button', { name: 'Note' }));
+    await user.click(await screen.findByRole('button', { name: /^Note for/ }));
     const box = screen.getByPlaceholderText(/Note for the next agent/) as HTMLTextAreaElement;
     await user.type(box, 'keep this draft');
-    await user.click(screen.getByRole('button', { name: 'Send note' }));
+    await user.click(screen.getByRole('button', { name: /^Send note/ }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Network down');
     expect(box.value).toBe('keep this draft');

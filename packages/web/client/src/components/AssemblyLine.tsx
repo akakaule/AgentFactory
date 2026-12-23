@@ -12,6 +12,8 @@ interface Props {
   now: number;
   onOpen: (key: string) => void;
   renderActions: (agent: AgentSessionView) => ReactNode;
+  /** Messages about agents that are gone. Shown on the floor, so the expanded view has them too. */
+  notices: ReactNode;
 }
 
 /** A place on the belt: the session working there, or the look of the robot asleep there. */
@@ -80,7 +82,7 @@ function Activity({ stations, onOpen }: { stations: Station[]; onOpen: Props['on
   );
 }
 
-export function AssemblyLine({ stations, now, onOpen, renderActions }: Props) {
+export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: Props) {
   const [paused, setPaused] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const [expanded, setExpanded] = useState(false);
   const pan = useRef<HTMLDivElement>(null);
@@ -122,6 +124,7 @@ export function AssemblyLine({ stations, now, onOpen, renderActions }: Props) {
           {expanded ? I.collapse({}) : I.expand({})}
         </button>
       </div>
+      {notices}
       <div className="af-line-pan" ref={pan}>
         <div className="af-line-track" style={{ '--stations': stations.length } as CSSProperties}>
           <FactoryArt robots={robots}/>
@@ -134,10 +137,11 @@ export function AssemblyLine({ stations, now, onOpen, renderActions }: Props) {
                 </div>
               );
               const quiet = state === 'quiet';
+              const describedBy = `af-line-phase-${a.key} af-line-owner-${a.key}`;
               const identity = [a.label || a.workspace, a.host].filter(Boolean).join(' · ');
               return (
                 <div className="af-line-cell" key={sessionId(a)} style={lookStyle(look)}>
-                  <button className="af-line-task" onClick={() => onOpen(a.key)}
+                  <button className="af-line-task" onClick={() => onOpen(a.key)} aria-describedby={describedBy}
                     aria-label={`${name}, ${a.key}, ${a.title}, ${STAGE_LABELS[a.stage]}, ${quiet ? 'quiet' : 'live'}`}>
                     <span className="af-line-between">
                       <strong>{a.stage === 'implementation' ? I.branch({}) : I.pencil({})}{STAGE_LABELS[a.stage]}</strong>
@@ -145,8 +149,8 @@ export function AssemblyLine({ stations, now, onOpen, renderActions }: Props) {
                     </span>
                     <b title={a.title}>{a.title}</b>
                     <span className="af-line-key">{a.key} · {a.workspace}</span>
-                    <span className="af-line-phase" title={a.phase ?? undefined}>{a.phase || 'working…'}</span>
-                    <span className="af-line-owner" title={identity}>{identity}</span>
+                    <span className="af-line-phase" id={`af-line-phase-${a.key}`} title={a.phase ?? undefined}>{a.phase || 'working…'}</span>
+                    <span className="af-line-owner" id={`af-line-owner-${a.key}`} title={identity}>{identity}</span>
                     <span className="af-line-between">
                       {quiet ? <span className="af-line-quiet">Quiet · seen {timeAgo(a.heartbeatAt)}</span> :
                         <span className="af-line-live">● Live</span>}
