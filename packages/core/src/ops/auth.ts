@@ -69,7 +69,9 @@ export function authenticateToken(db: DB, rawToken: string, now: () => string = 
   const row = findTokenByHash(db, hashToken(rawToken));
   if (!row) return null;
   const at = now();
-  if (row.last_used_at === null || Date.parse(at) - Date.parse(row.last_used_at) >= TOUCH_INTERVAL_MS) touchToken(db, row.id, at);
+  const cutoff = new Date(Date.parse(at) - TOUCH_INTERVAL_MS).toISOString();
+  // Asked here only to save reads the wait for the write lock; the condition that counts is in the UPDATE.
+  if (row.last_used_at === null || row.last_used_at <= cutoff) touchToken(db, row.id, at, cutoff);
   return {
     tokenId: row.id, userId: row.user_id,
     email: row.email, displayName: row.display_name,

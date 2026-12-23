@@ -24,6 +24,7 @@ export function findTokenByHash(db: DB, tokenHash: string): TokenAuthRow | undef
   ).get(tokenHash) as TokenAuthRow | undefined;
 }
 
-export function touchToken(db: DB, id: number, ts: string): void {
-  db.prepare('UPDATE api_token SET last_used_at = ? WHERE id = ?').run(ts, id);
+/** Writes only over a time at or before `cutoff`, so two processes cannot write twice or move it back. */
+export function touchToken(db: DB, id: number, ts: string, cutoff: string): void {
+  db.prepare('UPDATE api_token SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)').run(ts, id, cutoff);
 }

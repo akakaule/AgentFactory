@@ -23,4 +23,20 @@ describe('token use bookkeeping', () => {
     db.exec('DELETE FROM api_token');
     expect(authenticateToken(db, token, () => '2026-01-01T00:01:01.000Z')).toBeNull();
   });
+
+  it('keeps the later time when two processes check the same token at once', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const { token } = core.createApiToken({ label: 'svc', isService: true });
+    let stamp = '';
+    // the clock is read after the token's row: another process checks the token in between
+    const authed = authenticateToken(db, token, () => {
+      authenticateToken(db, token, () => '2026-01-01T00:00:05.000Z');
+      stamp = core.getCacheStamp();
+      return '2026-01-01T00:00:00.000Z';
+    });
+    expect(authed).toMatchObject({ label: 'svc' });
+    expect(db.prepare('SELECT last_used_at AS at FROM api_token').get()).toEqual({ at: '2026-01-01T00:00:05.000Z' });
+    expect(core.getCacheStamp()).toBe(stamp);
+  });
 });
