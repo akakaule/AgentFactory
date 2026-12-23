@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../../client/src/App.js';
+// The task panel loads this on demand; loaded with the file, no test pays for it within its time limit.
+import '../../client/src/components/Markdown.js';
 
 const storedToken = vi.hoisted(() => ({ value: null as string | null }));
 

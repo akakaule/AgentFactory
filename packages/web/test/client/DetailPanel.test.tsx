@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DetailPanel, isSafeHttpUrl } from '../../client/src/components/DetailPanel.js';
+// The task panel loads this on demand; loaded with the file, no test pays for it within its time limit.
+import '../../client/src/components/Markdown.js';
 import type { TaskDetail } from '../../client/src/types.js';
 import { v1Brief } from './fixtures/reviewBrief.js';
 import { nextAction } from '../../client/src/reviewConcerns.js';
@@ -176,9 +178,6 @@ describe('DetailPanel', () => {
   });
 
   it('renders a Markdown spec and acceptance criteria as formatted text, not raw markup', async () => {
-    // The drawer lazy-loads the Markdown chunk; load it first so the first transform of
-    // react-markdown under vitest doesn't race findByRole's timeout.
-    await import('../../client/src/components/Markdown.js');
     const mocked = await getApiMock();
     mocked.getTask.mockResolvedValue({
       ...backlogTask,
