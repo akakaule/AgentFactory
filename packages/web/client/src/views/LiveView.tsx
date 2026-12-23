@@ -65,8 +65,11 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   };
   const setDraft = (session: string, draft: Draft | null) => setDrafts(withEntry(session, draft));
   const toggleNote = (key: string, session: string) => {
+    const draft = drafts[session];
     focusDraft.current = session;
-    setDraft(session, drafts[session] ? null : { key, text: '', sending: false, error: null });
+    if (!draft) setDraft(session, { key, text: '', sending: false, error: null });
+    // Only Cancel throws a text away. The copy renders the field again, and it takes the focus.
+    else setDraft(session, draft.text.trim() ? { ...draft } : null);
   };
   for (const [session, d] of Object.entries(drafts)) {
     if (!live.has(session) && !d.sending && !d.text.trim()) setDraft(session, null);

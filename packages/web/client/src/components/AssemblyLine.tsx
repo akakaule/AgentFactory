@@ -49,7 +49,7 @@ function Activity({ stations, onOpen }: { stations: Station[]; onOpen: Props['on
   if (filter && !selected) setFilter('');
   const events = (selected ? [selected] : workers)
     // Stored as free JSON: one broken entry must not take down the view.
-    .flatMap(worker => worker.agent.recent.filter(e => typeof e?.msg === 'string' && Date.parse(e.at) > 0).map((event, seq, all) => ({
+    .flatMap(worker => worker.agent.recent.filter(e => typeof e?.msg === 'string' && typeof e.at === 'string' && Date.parse(e.at) > 0).map((event, seq, all) => ({
       ...worker, event, seq,
       // Not the place in the list: only the newest ten are kept, so every new one moves the others.
       row: [worker.id, event.at, event.msg, all.slice(seq + 1).filter(e => e.at === event.at && e.msg === event.msg).length].join('/'),

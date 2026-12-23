@@ -287,7 +287,7 @@ describe('LiveView', () => {
       const at = new Date().toISOString();
       mocked.listAgents.mockResolvedValue([
         agent({ key: 'AF-1', recent: [null] }),
-        agent({ key: 'AF-2', recent: [{ msg: 'no time' }, { msg: 'bad time', at: 'soon' }, { at }, 'text', { msg: 'tests pass', at }] }),
+        agent({ key: 'AF-2', recent: [{ msg: 'no time' }, { msg: 'bad time', at: 'soon' }, { msg: 'no text for a time', at: { toString: null } }, { at }, 'text', { msg: 'tests pass', at }] }),
       ]);
       const user = userEvent.setup();
       render(<LiveView onOpen={vi.fn()} />);
@@ -487,6 +487,42 @@ describe('LiveView', () => {
       expect(second).toHaveAccessibleDescription('AF-1 · The agent ended before this note was sent: from the second agent');
       await user.click(second);
       expect(screen.getByRole('alert')).toHaveTextContent('first line second line');
+    });
+
+    it('goes back to a note with text when Note is pressed again, and only Cancel discards it', async () => {
+      const mocked = await getApiMock();
+      mocked.listAgents.mockResolvedValue(fleet(1, 2));
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      const note = (n: number) => user.click(screen.getByRole('button', { name: `Note for AF-${n}` }));
+      const field = (n: number) => screen.queryByRole('textbox', { name: `Note text for AF-${n}` });
+      await screen.findByRole('button', { name: 'Note for AF-1' });
+      await note(1);
+      await user.keyboard('for one');
+      await note(2);
+      await user.keyboard('for two');
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await note(1);
+      expect(field(1)).toHaveValue('for one');
+      expect(field(1)).toHaveFocus();
+      expect(field(2)).toHaveValue('for two');
+
+      // a note that could not be sent
+      mocked.addComment.mockRejectedValueOnce(new Error('offline'));
+      await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+      await note(1);
+      expect(field(1)).toHaveValue('for one');
+      expect(field(1)).toHaveFocus();
+      expect(screen.getByRole('alert')).toHaveTextContent('offline');
+
+      await user.click(screen.getByRole('button', { name: 'Cancel note for AF-1' }));
+      expect(field(1)).toBeNull();
+      await note(1);
+      expect(field(1)).toHaveValue('');
+      await note(1); // empty: Note closes it again
+      expect(field(1)).toBeNull();
+      expect(field(2)).toHaveValue('for two');
     });
 
     it('returns the focus to the Note button when a note closes, and keeps it in the expanded view', async () => {
