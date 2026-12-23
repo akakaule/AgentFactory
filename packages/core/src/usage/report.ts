@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeActiveSessions } from './active.js';
+import { ANTIGRAVITY_VERIFIED_VERSION } from './antigravity.js';
 import type { ReadAllResult } from './readers.js';
 import type { CompactRecord, ModelPrice, PriceTable, RepoBranchSummaryRow, RepoSummaryRow, TokenTotals, UsageReportResult, UsageRow } from './types.js';
 
@@ -138,8 +139,8 @@ export function writeCsvReports(outDir: string, res: UsageReportResult): void {
   const c = res.readCounts;
   const metricPairs: [string, number][] = [
     ['files_read', c.filesRead], ['files_skipped_by_since', c.filesSkippedBySince], ['unreadable_files', c.unreadableFiles],
-    ['incomplete_files', c.incompleteFiles], ['bad_lines', c.badLines], ['responses_counted', c.responsesCounted],
-    ['repeats_dropped', c.repeatsDropped], ['not_counted_events', c.notCountedEvents], ['without_id', c.withoutId],
+    ['incomplete_files', c.incompleteFiles], ['unknown_format_files', c.unknownFormatFiles], ['bad_lines', c.badLines], ['responses_counted', c.responsesCounted],
+    ['repeats_dropped', c.repeatsDropped], ['not_counted_events', c.notCountedEvents], ['without_id', c.withoutId], ['without_usage', c.withoutUsage],
     ['rejected', c.rejected], ['conflicts', c.conflicts], ['unknown_repo_responses', c.unknownRepoResponses],
     ['unknown_repo_tokens', c.unknownRepoTokens], ['main_or_detached_tokens', c.mainOrDetachedTokens],
     ['other_branch_tokens', c.otherBranchTokens], ['unpriced_tokens', c.unpricedTokens],
@@ -186,17 +187,18 @@ export function formatTerminalReport(res: UsageReportResult): string {
       ? `List price equivalent (as of ${res.priceAsOf}) — not money spent.`
       : 'No --prices file given — list price equivalent not computed (unpriced; not money spent).',
     'Note: Includes AgentFactory board workers; do not add these totals to the board\'s own figures.',
+    `Note: Antigravity figures rest on an undocumented local SQLite/protobuf format verified against agy ${ANTIGRAVITY_VERIFIED_VERSION}.`,
     '', 'Per Repository:',
     renderTable(['Repository', 'Resp', 'Input', 'CacheRead', 'CacheWrite', 'Output', 'Total', 'List Price Eq.'], [...res.byRepo.map((r) => repoRow(r.repo, r)), repoRow('TOTAL', res.totals)], 1),
     '', 'Per Repository and Branch:',
     renderTable(['Repository', 'Branch', 'Resp', 'Total', 'List Price Eq.'], res.byRepoBranch.map((r) => [r.repo, r.branch, fmtInt(r.responses), fmtInt(r.total), fmtPrice(r.listPriceUsd)]), 2),
     '', 'Active Sessions per UTC Day (10m window after each response; kind "all" = main + exec without subagents):',
-    'Note: An agent waiting for a long command is silent and not counted (lower bound); Antigravity is not included.',
+    'Note: An agent waiting for a long command is silent and not counted (lower bound).',
     renderTable(['UTC Day', 'Kind', 'Sessions', 'Peak Concurrent'], res.activeByDay.map((d) => [d.utcDay, d.kind, fmtInt(d.sessionsWithResponse), fmtInt(d.peakConcurrent)]), 2),
     '', 'Read & Audit Counts:',
-    '  Note: file, bad-line, repeats-dropped, not-counted, without-id, rejected, and conflict counts cover all files read; responses and tokens cover only the selected date range.',
-    `  All files read: files=${fmtInt(c.filesRead)} | skipped(--since)=${fmtInt(c.filesSkippedBySince)} | unreadable=${fmtInt(c.unreadableFiles)} | incomplete=${fmtInt(c.incompleteFiles)} | bad lines=${fmtInt(c.badLines)}`,
-    `  All files read: repeats dropped=${fmtInt(c.repeatsDropped)} | not counted=${fmtInt(c.notCountedEvents)} | without id=${fmtInt(c.withoutId)} | rejected=${fmtInt(c.rejected)} | conflicts=${fmtInt(c.conflicts)}`,
+    '  Note: file, bad-line, repeats-dropped, not-counted, without-id, without-usage, rejected, and conflict counts cover all files read; responses and tokens cover only the selected date range.',
+    `  All files read: files=${fmtInt(c.filesRead)} | skipped(--since)=${fmtInt(c.filesSkippedBySince)} | unreadable=${fmtInt(c.unreadableFiles)} | incomplete=${fmtInt(c.incompleteFiles)} | unknown format=${fmtInt(c.unknownFormatFiles)} | bad lines=${fmtInt(c.badLines)}`,
+    `  All files read: repeats dropped=${fmtInt(c.repeatsDropped)} | not counted=${fmtInt(c.notCountedEvents)} | without id=${fmtInt(c.withoutId)} | without usage=${fmtInt(c.withoutUsage)} | rejected=${fmtInt(c.rejected)} | conflicts=${fmtInt(c.conflicts)}`,
     `  Date range: responses=${fmtInt(c.responsesCounted)} | unknown repo=${fmtInt(c.unknownRepoResponses)} resp (${fmtInt(c.unknownRepoTokens)} tok) | main/detached=${fmtInt(c.mainOrDetachedTokens)} tok | other=${fmtInt(c.otherBranchTokens)} tok | unpriced=${fmtInt(c.unpricedTokens)} tok`,
     ...c.fileIssues.map((i) => `  Issue [${i.kind}] (${i.count}): ${i.file}`),
     `CSV output: ${res.outDir}`,

@@ -2,6 +2,7 @@ import { createReadStream, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { createZstdDecompress } from 'node:zlib';
+import { readAntigravitySessions } from './antigravity.js';
 import { RepoResolver } from './repo.js';
 import type { CompactRecord, FileIssue, ReadStats, ResolvedRepo, SessionKind } from './types.js';
 
@@ -126,6 +127,7 @@ export async function readAllSessions(opts: {
   claudeDir: string;
   codexSessionsDir: string;
   codexArchivedDir: string;
+  antigravityDir: string;
   sinceStartMs?: number;
 }): Promise<ReadAllResult> {
   const pools: Pools = { repos: [], branches: [], models: [] };
@@ -140,8 +142,8 @@ export async function readAllSessions(opts: {
   };
   const resolver = new RepoResolver();
   const stats: ReadStats = {
-    filesRead: 0, filesSkippedBySince: 0, unreadableFiles: 0, incompleteFiles: 0,
-    badLines: 0, repeatsDropped: 0, notCountedEvents: 0, withoutId: 0, rejected: 0, conflicts: 0, fileIssues: [],
+    filesRead: 0, filesSkippedBySince: 0, unreadableFiles: 0, incompleteFiles: 0, unknownFormatFiles: 0,
+    badLines: 0, repeatsDropped: 0, notCountedEvents: 0, withoutId: 0, withoutUsage: 0, rejected: 0, conflicts: 0, fileIssues: [],
   };
   const addIssue = (file: string, kind: string, count = 1) => stats.fileIssues.push({ file, kind, count });
   let fileSeq = 0;
@@ -306,7 +308,21 @@ export async function readAllSessions(opts: {
     }
   }
 
-  const records: CompactRecord[] = [...claudeMap.values(), ...codexRecords.values()];
+  // 3. Antigravity
+  const agyMap = new Map<string, CompactRecord>();
+  await readAntigravitySessions({
+    antigravityDir: opts.antigravityDir, ...(mtimeCutoff !== undefined ? { mtimeCutoff } : {}),
+    stats, resolver, nextFileIdx: () => ++fileSeq,
+    emit: (r) => dedupeRecord(agyMap, r.respId, {
+      engine: 'antigravity', kind: r.kind, fileIdx: r.fileIdx, tsMs: r.tsMs, stopFinal: true,
+      sessionIdx: internStr(sessionMap, null, r.kind === 'subagent' ? `antigravity:sub:${r.convId}` : `antigravity:${r.convId}`),
+      repoIdx: internRepo(r.repo), branchIdx: internStr(branchMap, pools.branches, normBranch(r.branch)),
+      modelIdx: internStr(modelMap, pools.models, r.model),
+      input: r.input, cacheRead: r.cacheRead, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: r.output,
+    }, stats, false),
+  });
+
+  const records: CompactRecord[] = [...claudeMap.values(), ...codexRecords.values(), ...agyMap.values()];
   for (const r of codexLegacy.values()) {
     if (codexRecordSessions.has(r.sessionIdx)) stats.notCountedEvents++;
     else records.push(r);
