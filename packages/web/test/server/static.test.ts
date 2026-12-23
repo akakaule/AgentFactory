@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
@@ -44,6 +44,16 @@ describe('serving the client folder', () => {
     expect(await cacheOf('index-BoT8iAU-.css')).toBe('public, max-age=31536000, immutable');
     expect(await cacheOf('logo.svg')).toBe('no-cache');
     expect(await cacheOf('user-document.txt')).toBe('no-cache');
+  });
+
+  it.each(['/', '/index.html'])('sees a rebuilt page of the same size and time at %s, and drops the old build with it', async (url) => {
+    const files = [join(dir, 'client', 'index.html'), join(dir, 'client', 'assets', 'app.js')];
+    const build = (...contents: string[]) => files.forEach((file, i) => { writeFileSync(file, contents[i]!); utimesSync(file, 1_700_000_000, 1_700_000_000); });
+    build('the shell', 'build one');
+    const text = async (path: string) => (await app.request(path)).text();
+    expect([await text(url), await text('/assets/app.js')]).toEqual(['the shell', 'build one']);
+    build('new shell', 'build two');
+    expect([await text(url), await text('/assets/app.js')]).toEqual(['new shell', 'build two']);
   });
 
   it('answers 404 when a file disappears between the check and the read', async () => {

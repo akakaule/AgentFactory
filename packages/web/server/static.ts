@@ -50,12 +50,12 @@ interface CachedStaticFile {
   compressible: boolean;
 }
 
-/** The file at `path`, or null when there is none or when its real location is outside `root`: a link
- *  in the client folder must not serve files from elsewhere. */
-function loadStaticFile(cache: Map<string, CachedStaticFile>, root: string, path: string): CachedStaticFile | null {
+/** What `read` makes of the file at `path`, or null when there is none or when its real location is outside
+ *  `root`: a link in the client folder must not serve files from elsewhere. */
+function loadStaticFile(root: string, path: string, read: (fullPath: string) => CachedStaticFile | null): CachedStaticFile | null {
   try {
     const fullPath = realpathSync.native(path);
-    return fullPath.startsWith(realpathSync.native(root) + sep) ? readStaticFile(cache, fullPath) : null;
+    return fullPath.startsWith(realpathSync.native(root) + sep) ? read(fullPath) : null;
   } catch {
     return null; // missing, or gone between the check and the read
   }
@@ -66,15 +66,20 @@ function readStaticFile(cache: Map<string, CachedStaticFile>, fullPath: string):
   if (!st.isFile()) return null;
   const hit = cache.get(fullPath);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+  const entry = { ...newEntry(fullPath), mtimeMs: st.mtimeMs, size: st.size };
+  cache.set(fullPath, entry);
+  return entry;
+}
 
+function newEntry(fullPath: string): CachedStaticFile {
   const raw = readFileSync(fullPath);
   const ext = extname(fullPath).toLowerCase();
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
   const compressible = COMPRESSIBLE_EXTS.has(ext) && raw.length >= MIN_COMPRESS_BYTES;
   const hash = createHash('sha1').update(raw).digest('base64url').slice(0, 16);
-  const entry: CachedStaticFile = {
-    mtimeMs: st.mtimeMs,
-    size: st.size,
+  return {
+    mtimeMs: 0,
+    size: raw.length,
     raw,
     br: null,
     gzip: null,
@@ -82,8 +87,6 @@ function readStaticFile(cache: Map<string, CachedStaticFile>, fullPath: string):
     contentType,
     compressible,
   };
-  cache.set(fullPath, entry);
-  return entry;
 }
 
 function serveCachedFile(c: Context, file: CachedStaticFile, cacheControl: string): Response {
@@ -121,13 +124,14 @@ export function mountStatic(app: Hono, clientDir: string = DEFAULT_CLIENT_DIR): 
   const indexPath = join(root, 'index.html');
   const cache = new Map<string, CachedStaticFile>();
   let shell: CachedStaticFile | null = null;
-  const loadShell = (): CachedStaticFile | null => {
-    const file = loadStaticFile(cache, root, indexPath);
-    // a rebuilt shell names new assets: drop the previous build's, so the cache holds one build
-    if (file && shell && file.etag !== shell.etag) cache.clear();
-    shell = file ?? shell;
-    return file;
-  };
+  // The shell is small and decides which build the browser runs, so it is read every time and compared by
+  // content. A changed one names new assets: drop the previous build's, so the cache holds one build.
+  const loadShell = (): CachedStaticFile | null => loadStaticFile(root, indexPath, (fullPath) => {
+    const file = newEntry(fullPath);
+    if (file.etag === shell?.etag) return shell;
+    cache.clear();
+    return (shell = file);
+  });
 
   const handle = (c: Context) => {
     let reqPath: string;
@@ -137,8 +141,9 @@ export function mountStatic(app: Hono, clientDir: string = DEFAULT_CLIENT_DIR): 
       return c.text('Bad Request', 400);
     }
     const rel = reqPath.replace(/^\/+/, '');
-    if (rel) {
-      const file = loadStaticFile(cache, root, resolve(root, rel));
+    const path = resolve(root, rel);
+    if (rel && path !== indexPath) {
+      const file = loadStaticFile(root, path, (fullPath) => readStaticFile(cache, fullPath));
       if (file) return serveCachedFile(c, file, HASHED_ASSET.test(reqPath) ? IMMUTABLE_CACHE : REVALIDATE_CACHE);
       // Missing hashed asset must 404 rather than returning HTML (prevents broken script execution).
       if (reqPath.startsWith('/assets/')) return c.notFound();
