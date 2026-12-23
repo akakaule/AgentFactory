@@ -7,11 +7,10 @@ import type { RepoResolver } from './repo.js';
 import type { ReadStats, ResolvedRepo, SessionKind } from './types.js';
 
 export const ANTIGRAVITY_VERIFIED_VERSION = '1.6.3';
-
 type PbField = { f: number; w: number; v?: number; raw?: Uint8Array };
 type SqliteRes<T> = { status: 'ok'; value: T } | { status: 'incomplete' | 'unreadable'; kind: string };
 type UsageRow = { respId: string; tsMs: number; model: string; input: number; cacheRead: number; output: number };
-
+type SqliteHooks = { onAfterDirectRead?: () => void; onAfterCopy?: (attempt: number) => void; onCleanupError?: (dir: string) => void; rm?: typeof rmSync };
 function decodePb(buf: Uint8Array): PbField[] {
   const out: PbField[] = [];
   let i = 0;
@@ -27,12 +26,9 @@ function decodePb(buf: Uint8Array): PbField[] {
   while (i < buf.length) {
     const tag = varint(), f = Number(tag >> 3n), w = Number(tag & 7n);
     if (f <= 0) throw 0;
-    if (w === 0) {
-      const v = varint();
-      out.push(v <= BigInt(Number.MAX_SAFE_INTEGER) ? { f, w, v: Number(v) } : { f, w });
-    } else if (w === 1 || w === 5) {
-      if ((i += w === 1 ? 8 : 4) > buf.length) throw 0;
-    } else if (w === 2) {
+    if (w === 0) out.push({ f, w, v: ((v) => (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : NaN))(varint()) });
+    else if (w === 1 || w === 5) { if ((i += w === 1 ? 8 : 4) > buf.length) throw 0; }
+    else if (w === 2) {
       const n = Number(varint());
       if (n < 0 || i + n > buf.length) throw 0;
       out.push({ f, w, raw: buf.subarray(i, i += n) });
@@ -40,9 +36,14 @@ function decodePb(buf: Uint8Array): PbField[] {
   }
   return out;
 }
-
-const pbOne = (fs: PbField[], f: number, w?: number) => fs.find((x) => x.f === f && (w === undefined || x.w === w));
-const pbRaw = (fs: PbField[], f: number) => pbOne(fs, f, 2)?.raw;
+function pbSingle(fs: PbField[], f: number, w: number): PbField | undefined {
+  const hits = fs.filter((x) => x.f === f);
+  if (!hits.length) return undefined;
+  if (hits.length > 1 || hits[0]!.w !== w || (w === 0 && !Number.isSafeInteger(hits[0]!.v))) throw 0;
+  return hits[0]!;
+}
+const pbInt = (fs: PbField[], f: number) => pbSingle(fs, f, 0)?.v;
+const pbRaw = (fs: PbField[], f: number) => pbSingle(fs, f, 2)?.raw;
 const pbSub = (fs: PbField[], f: number) => (pbRaw(fs, f)?.length ? decodePb(pbRaw(fs, f)!) : undefined);
 const pbStr = (fs: PbField[], f: number) => (pbRaw(fs, f) ? Buffer.from(pbRaw(fs, f)!).toString('utf8').trim() || undefined : undefined);
 const uriToPath = (u?: string) => { try { return u?.startsWith('file://') ? fileURLToPath(u) : undefined; } catch { return undefined; } };
@@ -55,17 +56,19 @@ const fileSnap = (p: string): string | null => {
     throw e;
   }
 };
-
-export async function readSqliteReadOnly<T>(dbPath: string, fn: (db: DatabaseSync) => T, hooks?: { onAfterCopy?: (attempt: number) => void }): Promise<SqliteRes<T>> {
+export async function readSqliteReadOnly<T>(dbPath: string, fn: (db: DatabaseSync) => T, hooks?: SqliteHooks): Promise<SqliteRes<T>> {
   const { DatabaseSync: Db } = await import('node:sqlite');
   const walPath = `${dbPath}-wal`;
-  const run = (db: DatabaseSync): SqliteRes<T> => {
-    try { return { status: 'ok', value: fn(db) }; } finally { db.close(); }
-  };
+  const run = (db: DatabaseSync): SqliteRes<T> => { try { return { status: 'ok', value: fn(db) }; } finally { db.close(); } };
   if (!existsSync(walPath) && !existsSync(`${dbPath}-shm`) && !hooks?.onAfterCopy) {
+    const bDb = fileSnap(dbPath), bWal = fileSnap(walPath);
     let db: DatabaseSync | undefined;
     try { db = new Db(`${pathToFileURL(dbPath).href}?mode=ro&immutable=1`, { readOnly: true }); } catch { /* copy fallback */ }
-    if (db) return run(db);
+    if (db) {
+      const res = run(db);
+      hooks?.onAfterDirectRead?.();
+      if (bDb && fileSnap(dbPath) === bDb && fileSnap(walPath) === bWal) return res;
+    }
   }
   for (let attempt = 0; ; attempt++) {
     let tmp: string | undefined;
@@ -85,52 +88,50 @@ export async function readSqliteReadOnly<T>(dbPath: string, fn: (db: DatabaseSyn
     } catch (e) {
       return { status: 'unreadable', kind: (e as NodeJS.ErrnoException).code ?? 'sqlite_error' };
     } finally {
-      if (tmp) rmSync(tmp, { recursive: true, force: true });
+      if (tmp) try { (hooks?.rm ?? rmSync)(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+      catch { hooks?.onCleanupError?.(tmp); }
     }
   }
 }
-
 function parseUsage(fs: PbField[]) {
-  if (pbOne(fs, 4)) throw 0;
-  const f2 = pbOne(fs, 2, 0)?.v, f3 = pbOne(fs, 3, 0)?.v, f5 = pbOne(fs, 5, 0)?.v, f7 = pbStr(fs, 7);
+  if (fs.some((x) => x.f === 4)) throw 0;
+  const f2 = pbInt(fs, 2), f3 = pbInt(fs, 3), f5 = pbInt(fs, 5), f7 = pbStr(fs, 7);
+  if (pbRaw(fs, 7) && !f7) throw 0;
   if (f2 === undefined && f3 === undefined && f5 === undefined && f7 === undefined) return { empty: true as const };
   if (f2 === undefined || f3 === undefined || f7 === undefined) throw 0;
   return { empty: false as const, input: f2, output: f3, cacheRead: f5 ?? 0, respId: f7 };
 }
-
 function parseConvDb(db: DatabaseSync) {
   try {
     const all = <T>(sql: string) => db.prepare(sql).all() as T[];
-    let parentId: string | undefined, cwd: string | undefined, gitUrl: string | undefined, branch: string | undefined;
+    const minTsMs = Date.UTC(2020, 0, 1), maxTsMs = Date.now() + 86_400_000;
+    let parentId: string | undefined, picked: { cwd: string | undefined; gitUrl: string | undefined; branch: string | undefined } | undefined;
     for (const r of all<{ data: Uint8Array | null }>('SELECT data FROM trajectory_metadata_blob')) {
       if (!r.data?.length) continue;
       const tf = decodePb(r.data);
       parentId ??= pbStr(tf, 5);
-      const ws = pbSub(tf, 1);
-      if (!ws) continue;
-      cwd ??= uriToPath(pbStr(ws, 1));
-      branch ??= pbStr(ws, 4);
-      const g = pbSub(ws, 3);
-      if (g) gitUrl ??= pbStr(g, 2);
+      for (const x of tf.filter((y) => y.f === 1)) {
+        if (x.w !== 2) throw 0;
+        if (!x.raw?.length) continue;
+        const ws = decodePb(x.raw), cwd = uriToPath(pbStr(ws, 1)), g = pbSub(ws, 3), gitUrl = g ? pbStr(g, 2) : undefined, branch = pbStr(ws, 4);
+        if (!picked && (cwd || gitUrl)) picked = { cwd, gitUrl, branch };
+      }
     }
-    const stepMap = new Map<string, { stepType: number; tsMs: number; input: number; cacheRead: number; output: number }>(), step15 = new Set<string>();
+    const stepMap = new Map<string, { stepType: number; tsMs: number; input: number; cacheRead: number; output: number }>();
     let withoutUsage = 0, compactions = 0;
     for (const s of all<{ step_type: number; metadata: Uint8Array | null }>('SELECT idx, step_type, metadata FROM steps ORDER BY idx')) {
-      const sf = s.metadata?.length ? decodePb(s.metadata) : [];
-      const f9 = pbSub(sf, 9);
+      const sf = s.metadata?.length ? decodePb(s.metadata) : [], f9 = pbSub(sf, 9);
       if (!f9) {
-        if (s.step_type === 15) withoutUsage++;
+        if (s.step_type === 15 || s.step_type === 23) withoutUsage++;
         continue;
       }
-      const u = parseUsage(f9), tsSec = pbOne(pbSub(sf, 1) ?? [], 1, 0)?.v;
-      if (u.empty || !tsSec || tsSec <= 0 || (s.step_type !== 15 && s.step_type !== 23) || stepMap.has(u.respId)) throw 0;
-      stepMap.set(u.respId, { stepType: s.step_type, tsMs: tsSec * 1000, input: u.input, cacheRead: u.cacheRead, output: u.output });
-      if (s.step_type === 15) step15.add(u.respId);
+      const u = parseUsage(f9), ts = pbSub(sf, 1), tsSec = ts ? pbInt(ts, 1) : undefined, tsMs = (tsSec ?? 0) * 1000;
+      if (u.empty || !tsSec || tsMs < minTsMs || tsMs > maxTsMs || (s.step_type !== 15 && s.step_type !== 23) || stepMap.has(u.respId)) throw 0;
+      stepMap.set(u.respId, { stepType: s.step_type, tsMs, input: u.input, cacheRead: u.cacheRead, output: u.output });
     }
     const matched = new Set<string>(), rows: UsageRow[] = [];
     for (const g of all<{ data: Uint8Array | null }>('SELECT idx, data FROM gen_metadata ORDER BY idx')) {
-      const m1 = g.data ? pbSub(decodePb(g.data), 1) : undefined;
-      const f4 = m1 ? pbSub(m1, 4) : undefined;
+      const m1 = g.data ? pbSub(decodePb(g.data), 1) : undefined, f4 = m1 ? pbSub(m1, 4) : undefined;
       if (!m1 || !f4) throw 0;
       const u = parseUsage(f4), model = pbStr(m1, 19);
       if (u.empty) {
@@ -139,29 +140,33 @@ function parseConvDb(db: DatabaseSync) {
         continue;
       }
       const st = stepMap.get(u.respId);
-      if (!model || !st || st.input !== u.input || st.cacheRead !== u.cacheRead || st.output !== u.output) throw 0;
+      if (!model || !st || matched.has(u.respId) || st.input !== u.input || st.cacheRead !== u.cacheRead || st.output !== u.output) throw 0;
       matched.add(u.respId);
       rows.push({ respId: u.respId, tsMs: st.tsMs, model, input: u.input, cacheRead: u.cacheRead, output: u.output });
     }
-    for (const id of step15) if (!matched.has(id)) throw 0;
-    for (const [id, st] of stepMap) if (st.stepType === 23 && !matched.has(id)) compactions++;
-    return { parentId, cwd, gitUrl, branch, withoutUsage, compactions, rows };
+    for (const [id, st] of stepMap) {
+      if (matched.has(id)) continue;
+      if (st.stepType === 15) throw 0;
+      compactions++;
+    }
+    return { parentId, cwd: picked?.cwd, gitUrl: picked?.gitUrl, branch: picked?.branch, withoutUsage, compactions, rows };
   } catch { return 'unknown_format' as const; }
 }
-
 export async function readAntigravitySessions(opts: {
   antigravityDir: string; mtimeCutoff?: number; stats: ReadStats; resolver: RepoResolver; nextFileIdx: () => number;
   emit: (r: UsageRow & { kind: SessionKind; convId: string; repo: ResolvedRepo; branch?: string; fileIdx: number }) => void;
 }): Promise<void> {
   const convDir = join(opts.antigravityDir, 'conversations');
+  const issue = (file: string, kind: string) => opts.stats.fileIssues.push({ file, kind, count: 1 });
   const fail = (file: string, key: 'unreadableFiles' | 'incompleteFiles' | 'unknownFormatFiles', kind: string) => {
     opts.stats[key]++;
-    opts.stats.fileIssues.push({ file, kind, count: 1 });
+    issue(file, kind);
   };
+  const errCode = (e: unknown) => (e as NodeJS.ErrnoException).code;
   let entries;
   try { entries = readdirSync(convDir, { withFileTypes: true }); }
   catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') opts.stats.fileIssues.push({ file: convDir, kind: (e as NodeJS.ErrnoException).code ?? 'unreadable_dir', count: 1 });
+    if (errCode(e) !== 'ENOENT') issue(convDir, errCode(e) ?? 'unreadable_dir');
     return;
   }
   for (const e of entries) {
@@ -174,13 +179,13 @@ export async function readAntigravitySessions(opts: {
         continue;
       }
     } catch (err) {
-      fail(fp, 'unreadableFiles', (err as NodeJS.ErrnoException).code ?? 'stat_error');
+      fail(fp, 'unreadableFiles', errCode(err) ?? 'stat_error');
       continue;
     }
-    const fileIdx = opts.nextFileIdx(), res = await readSqliteReadOnly(fp, parseConvDb);
+    const fileIdx = opts.nextFileIdx();
+    const res = await readSqliteReadOnly(fp, parseConvDb, { onCleanupError: (dir) => issue(dir, 'tmp_cleanup_failed') });
     if (res.status !== 'ok' || res.value === 'unknown_format') {
-      const key = res.status === 'ok' ? 'unknownFormatFiles' : res.status === 'incomplete' ? 'incompleteFiles' : 'unreadableFiles';
-      fail(fp, key, res.status === 'ok' ? 'unknown_format' : res.kind);
+      fail(fp, res.status === 'ok' ? 'unknownFormatFiles' : res.status === 'incomplete' ? 'incompleteFiles' : 'unreadableFiles', res.status === 'ok' ? 'unknown_format' : res.kind);
       continue;
     }
     const v = res.value, kind: SessionKind = v.parentId ? 'subagent' : 'main', repo = opts.resolver.fromUrlOrCwd(v.gitUrl, v.cwd);

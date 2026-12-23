@@ -447,9 +447,11 @@ describe('Antigravity usage reader', () => {
         { idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'dup-1', usage: { modelEnum: 1532, input: 100, cacheRead: 20, output: 15, respId: 'dup-1' } }) },
         // Aborted response step (status=8, no usage field 9)
         { idx: 2, stepType: 15, status: 8, metadata: encodeStepMeta({ tsSec: t + 5 }) },
+        // Compaction step (step_type=23) without usage -> counted under withoutUsage
+        { idx: 3, stepType: 23, status: 8, metadata: encodeStepMeta({ tsSec: t + 7 }) },
         // Two compaction steps (step_type=23) with usage in steps.metadata but no gen_metadata
-        { idx: 3, stepType: 23, metadata: encodeStepMeta({ tsSec: t + 10, respId: 'cmp-1', usage: { modelEnum: 1532, input: 500, cacheRead: 50000, output: 400, respId: 'cmp-1' } }) },
-        { idx: 4, stepType: 23, metadata: encodeStepMeta({ tsSec: t + 20, respId: 'cmp-2', usage: { modelEnum: 1532, input: 600, cacheRead: 51000, output: 450, respId: 'cmp-2' } }) },
+        { idx: 4, stepType: 23, metadata: encodeStepMeta({ tsSec: t + 10, respId: 'cmp-1', usage: { modelEnum: 1532, input: 500, cacheRead: 50000, output: 400, respId: 'cmp-1' } }) },
+        { idx: 5, stepType: 23, metadata: encodeStepMeta({ tsSec: t + 20, respId: 'cmp-2', usage: { modelEnum: 1532, input: 600, cacheRead: 51000, output: 450, respId: 'cmp-2' } }) },
       ],
     });
 
@@ -474,13 +476,13 @@ describe('Antigravity usage reader', () => {
 
     expect(res.readCounts.filesRead).toBe(2);
     expect(res.readCounts.unknownFormatFiles).toBe(0);
-    expect(res.readCounts.withoutUsage).toBe(2);
+    expect(res.readCounts.withoutUsage).toBe(3);
     expect(res.readCounts.notCountedEvents).toBe(2);
     expect(res.readCounts.repeatsDropped).toBe(1);
     expect(res.totals).toMatchObject({ responses: 1, input: 100, cacheRead: 20, output: 15, total: 135 });
 
     const countsCsv = readFileSync(join(outDir, 'read-counts.csv'), 'utf8');
-    expect(countsCsv).toContain('without_usage,2,');
+    expect(countsCsv).toContain('without_usage,3,');
     expect(countsCsv).toContain('not_counted_events,2,');
     expect(countsCsv).toContain('unknown_format_files,0,');
   });
@@ -529,6 +531,56 @@ describe('Antigravity usage reader', () => {
       steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'cw-1', usage: { modelEnum: 1532, input: 100, output: 10, cacheWrite: 50, respId: 'cw-1' } }) }],
     });
 
+    // 6. Present field with wrong wire type (cacheRead field 5 encoded as string wire type 2)
+    const wrongWireUsage = Buffer.concat([pbVarint(2, 100), pbVarint(3, 10), pbStr(5, 'oops'), pbStr(7, 'wt-1')]);
+    createConvDb(join(convDir, 'bad-wire-type.db'), {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/x.git' }),
+      gens: [{ idx: 0, data: pbMsg(1, [pbBytes(4, wrongWireUsage), pbStr(19, 'demo-m')]) }],
+      steps: [{ idx: 1, stepType: 15, metadata: Buffer.concat([pbMsg(1, [pbVarint(1, t)]), pbBytes(9, wrongWireUsage)]) }],
+    });
+
+    // 7. Present field with unsafe integer (> Number.MAX_SAFE_INTEGER)
+    const unsafeUsage = Buffer.concat([pbVarint(2, 100), pbVarint(3, 10), pbVarint(5, BigInt(Number.MAX_SAFE_INTEGER) + 10n), pbStr(7, 'us-1')]);
+    createConvDb(join(convDir, 'bad-unsafe-int.db'), {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/x.git' }),
+      gens: [{ idx: 0, data: pbMsg(1, [pbBytes(4, unsafeUsage), pbStr(19, 'demo-m')]) }],
+      steps: [{ idx: 1, stepType: 15, metadata: Buffer.concat([pbMsg(1, [pbVarint(1, t)]), pbBytes(9, unsafeUsage)]) }],
+    });
+
+    // 8. Present field repeated twice in usage (two input fields)
+    const dupFieldUsage = Buffer.concat([pbVarint(2, 100), pbVarint(2, 100), pbVarint(3, 10), pbStr(7, 'df-1')]);
+    createConvDb(join(convDir, 'bad-dup-field.db'), {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/x.git' }),
+      gens: [{ idx: 0, data: pbMsg(1, [pbBytes(4, dupFieldUsage), pbStr(19, 'demo-m')]) }],
+      steps: [{ idx: 1, stepType: 15, metadata: Buffer.concat([pbMsg(1, [pbVarint(1, t)]), pbBytes(9, dupFieldUsage)]) }],
+    });
+
+    // 9. Timestamp before 2020
+    const ts2019 = Math.floor(Date.UTC(2019, 11, 31) / 1000);
+    createConvDb(join(convDir, 'bad-ts-old.db'), {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/x.git' }),
+      gens: [{ idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'demo-m', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'old-1' } }) }],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: ts2019, respId: 'old-1', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'old-1' } }) }],
+    });
+
+    // 10. Timestamp more than 1 day in the future
+    const tsFuture = Math.floor((Date.now() + 3 * 86_400_000) / 1000);
+    createConvDb(join(convDir, 'bad-ts-future.db'), {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/x.git' }),
+      gens: [{ idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'demo-m', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'fut-1' } }) }],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: tsFuture, respId: 'fut-1', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'fut-1' } }) }],
+    });
+
+    // 11. Second gen_metadata row for an id already matched in the same file
+    createConvDb(join(convDir, 'bad-dup-gen-id.db'), {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/x.git' }),
+      gens: [
+        { idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'demo-m', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'same-id' } }) },
+        { idx: 1, data: encodeGenData({ modelEnum: 1532, model: 'demo-m', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'same-id' } }) },
+      ],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'same-id', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'same-id' } }) }],
+    });
+
     const res = await generateUsageReport({
       outDir,
       claudeDir: join(base, 'no-c'),
@@ -539,12 +591,115 @@ describe('Antigravity usage reader', () => {
 
     expect(res.readCounts.responsesCounted).toBe(0);
     expect(res.totals.total).toBe(0);
-    expect(res.readCounts.unknownFormatFiles).toBe(5);
+    expect(res.readCounts.unknownFormatFiles).toBe(11);
     const issues = res.readCounts.fileIssues.filter((i) => i.kind === 'unknown_format').map((i) => i.file);
-    expect(issues).toHaveLength(5);
-    for (const name of ['bad-missing-table.db', 'bad-protobuf.db', 'bad-mismatch.db', 'bad-unmatched.db', 'bad-unexpected-field.db']) {
+    expect(issues).toHaveLength(11);
+    for (const name of [
+      'bad-missing-table.db', 'bad-protobuf.db', 'bad-mismatch.db', 'bad-unmatched.db', 'bad-unexpected-field.db',
+      'bad-wire-type.db', 'bad-unsafe-int.db', 'bad-dup-field.db', 'bad-ts-old.db', 'bad-ts-future.db', 'bad-dup-gen-id.db',
+    ]) {
       expect(issues.some((f) => f.endsWith(name))).toBe(true);
     }
+  });
+
+  it('discards direct immutable read and falls back to copy path when a WAL appears during the read, and tolerates temp cleanup failure', async () => {
+    const base = makeTempDir('af-agy-wal-appear-');
+    const dbPath = join(base, 'quiet.db');
+    createConvDb(dbPath, {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/w.git', branch: 'main' }),
+      gens: [{ idx: 0, data: Buffer.from([1]) }],
+      steps: [],
+    });
+
+    let writer: DatabaseSync | undefined;
+    try {
+      let directHookCalls = 0;
+      const res = await readSqliteReadOnly(
+        dbPath,
+        (db) => (db.prepare('SELECT COUNT(*) as n FROM gen_metadata').get() as { n: number }).n,
+        {
+          onAfterDirectRead: () => {
+            directHookCalls++;
+            writer = new DatabaseSync(dbPath);
+            writer.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+            writer.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (1, ?, 1)').run(Buffer.from([2]));
+          },
+        },
+      );
+      expect(directHookCalls).toBe(1);
+      // Direct read saw 1 row, discarded it because -wal appeared, and copy path read 2 rows from db + -wal
+      expect(res).toEqual({ status: 'ok', value: 2 });
+
+      // Cleanup failure: rmSync receives maxRetries/retryDelay, error does not abort read, and folder is reported
+      const cleanupErrors: string[] = [];
+      let rmOpts: unknown;
+      const res2 = await readSqliteReadOnly(
+        dbPath,
+        (db) => (db.prepare('SELECT COUNT(*) as n FROM gen_metadata').get() as { n: number }).n,
+        {
+          rm: (p, opts) => {
+            rmOpts = opts;
+            rmSync(p, { recursive: true, force: true });
+            throw new Error('EBUSY');
+          },
+          onCleanupError: (dir) => cleanupErrors.push(dir),
+        },
+      );
+      expect(res2).toEqual({ status: 'ok', value: 2 });
+      expect(rmOpts).toMatchObject({ recursive: true, force: true, maxRetries: expect.any(Number), retryDelay: expect.any(Number) });
+      expect(cleanupErrors).toHaveLength(1);
+    } finally {
+      writer?.close();
+    }
+  });
+
+  it('takes folder, git address, and branch from the same first workspace row that has a folder or address without mixing', async () => {
+    const base = makeTempDir('af-agy-ws-nomix-');
+    const agyDir = join(base, 'agy');
+    const convDir = join(agyDir, 'conversations');
+    const localRepo = join(base, 'local-a');
+    const outDir = join(base, 'out');
+    mkdirSync(localRepo, { recursive: true });
+    execFileSync('git', ['init'], { cwd: localRepo, stdio: 'ignore' });
+    const t = Math.floor(Date.parse('2026-12-16T16:00:00Z') / 1000);
+
+    // Row 1 has folder only (no gitUrl, no branch); Row 2 has gitUrl + branch -> must NOT mix Row 2's gitUrl or branch!
+    const blob1 = Buffer.concat([
+      pbMsg(1, [pbStr(1, pathToFileURL(localRepo).href)]),
+      pbMsg(1, [pbStr(1, pathToFileURL(base).href), pbMsg(3, [pbStr(2, 'https://github.com/acme/second.git')]), pbStr(4, 'second-branch')]),
+    ]);
+    createConvDb(join(convDir, 'ws-nomix-1.db'), {
+      trajBlob: blob1,
+      gens: [{ idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'm-1', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'nm-1' } }) }],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'nm-1', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'nm-1' } }) }],
+    });
+
+    // Row 1 has ONLY branch (no folder, no gitUrl); Row 2 has gitUrl + branch -> must skip Row 1 and use Row 2's branch!
+    const blob2 = Buffer.concat([
+      pbMsg(1, [pbStr(4, 'orphan-branch')]),
+      pbMsg(1, [pbMsg(3, [pbStr(2, 'https://github.com/acme/picked.git')]), pbStr(4, 'main')]),
+    ]);
+    createConvDb(join(convDir, 'ws-nomix-2.db'), {
+      trajBlob: blob2,
+      gens: [{ idx: 0, data: encodeGenData({ modelEnum: 1532, model: 'm-2', usage: { modelEnum: 1532, input: 200, output: 20, respId: 'nm-2' } }) }],
+      steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'nm-2', usage: { modelEnum: 1532, input: 200, output: 20, respId: 'nm-2' } }) }],
+    });
+
+    const res = await generateUsageReport({
+      outDir,
+      claudeDir: join(base, 'no-c'),
+      codexSessionsDir: join(base, 'no-s'),
+      codexArchivedDir: join(base, 'no-a'),
+      antigravityDir: agyDir,
+    });
+
+    const r1 = res.usageRows.find((r) => r.model === 'm-1')!;
+    expect(r1.repo.startsWith('local:')).toBe(true);
+    expect(r1.branch).toBe('unknown');
+
+    const r2 = res.usageRows.find((r) => r.model === 'm-2')!;
+    expect(r2.repo).toBe('github.com/acme/picked');
+    expect(r2.branch).toBe('main');
   });
 
   it('does not load node:sqlite when no Antigravity conversation DB files exist', () => {
