@@ -170,7 +170,12 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     latestVerification: async (key, executionId) =>
       (await req('GET', `/api/agent/tasks/${enc(key)}/verifications/latest?executionId=${enc(executionId)}`)) as never,
     touchAgentSession: async (key) => { await req('POST', `/api/agent/tasks/${enc(key)}/session/touch`, {}); },
-    endAgentSession: async (key) => { await req('POST', `/api/agent/tasks/${enc(key)}/session/end`, {}); },
+    endAgentSession: async (key, executionId) => {
+      const path = executionId !== undefined
+        ? `/api/agent/tasks/${enc(key)}/executions/${enc(executionId)}/session/end`
+        : `/api/agent/tasks/${enc(key)}/session/end`;
+      await req('POST', path, {});
+    },
     listLiveAgents: async () => (await req('GET', '/api/agent/live-agents')) as never,
 
     // ── supervisor surface ───────────────────────────────────────────────────

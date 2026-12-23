@@ -5,6 +5,7 @@ import { createTask } from '../src/ops/createTask.js';
 import { updateStatus } from '../src/ops/updateStatus.js';
 import { claimNextTask } from '../src/ops/claimNextTask.js';
 import { releaseClaim } from '../src/ops/releaseClaim.js';
+import { settleExecution } from '../src/repo/execution.js';
 import { listLiveAgents } from '../src/ops/agentSession.js';
 import { findRowByKey } from '../src/repo/tasks.js';
 import { NotFoundError, InvalidTransitionError } from '../src/errors.js';
@@ -60,5 +61,14 @@ describe('releaseClaim (system recovery action)', () => {
   it('unknown key → NotFoundError', () => {
     const db = makeTestDb();
     expect(() => releaseClaim(db, 'AF-9999', fixedNow)).toThrow(NotFoundError);
+  });
+
+  it('refuses a given executionId when the task has no current execution', () => {
+    const db = makeTestDb();
+    const t = claimed(db);
+    settleExecution(db, t.executionId, 'failed', FIXED_TS, 'settled');
+
+    expect(() => releaseClaim(db, t.key, fixedNow, t.executionId)).toThrow(InvalidTransitionError);
+    expect(findRowByKey(db, t.key)!.status).toBe('in_progress');
   });
 });

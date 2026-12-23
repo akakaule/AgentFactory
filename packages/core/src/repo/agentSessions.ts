@@ -21,16 +21,21 @@ function parseRecent(raw: string | null): AgentMilestone[] {
 /** Start a live session for a task (on claim). Defensively ends any dangling live row first. */
 export function startSession(
   db: DB,
-  s: { taskId: number; label: string | null; workspace: string; stage: Stage; host?: string | null; now: string },
+  s: { taskId: number; label: string | null; workspace: string; stage: Stage; host?: string | null; executionId?: string | null; now: string },
 ): void {
   db.prepare('UPDATE agent_session SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL').run(s.now, s.taskId);
   db.prepare(
-    'INSERT INTO agent_session(task_id, label, workspace, stage, host, started_at, heartbeat_at) VALUES (?,?,?,?,?,?,?)',
-  ).run(s.taskId, s.label, s.workspace, s.stage, s.host ?? null, s.now, s.now);
+    'INSERT INTO agent_session(task_id, label, workspace, stage, host, execution_id, started_at, heartbeat_at) VALUES (?,?,?,?,?,?,?,?)',
+  ).run(s.taskId, s.label, s.workspace, s.stage, s.host ?? null, s.executionId ?? null, s.now, s.now);
 }
 
-/** End the live session for a task (submit / exit). Idempotent — no-op if none is live. */
-export function endSession(db: DB, taskId: number, now: string): void {
+/** End the live session for a task (submit / exit). Idempotent — no-op if none is live.
+ *  When `executionId` is given, only a live session opened by that exact execution ends. */
+export function endSession(db: DB, taskId: number, now: string, executionId?: string): void {
+  if (executionId !== undefined) {
+    db.prepare('UPDATE agent_session SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL AND execution_id = ?').run(now, taskId, executionId);
+    return;
+  }
   db.prepare('UPDATE agent_session SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL').run(now, taskId);
 }
 

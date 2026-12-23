@@ -395,4 +395,39 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     });
     expect(res.status).toBe(400);
   });
+
+  it('endAgentSession with executionId uses the execution-scoped route and never ends another worker session', async () => {
+    const t = core.createTask({ title: 'Scoped session end', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const first = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-1' })!;
+    core.updateStatus(t.key, 'queued', 'human');
+    const second = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-2' })!;
+
+    await http.endAgentSession(t.key, first.executionId);
+    expect(core.listLiveAgents().map((a) => a.label)).toEqual(['worker-2']);
+
+    await http.endAgentSession(t.key, second.executionId);
+    expect(core.listLiveAgents()).toHaveLength(0);
+  });
+
+  it('endAgentSession with executionId fails with NotFoundError against an older board without falling back to ending by key', async () => {
+    const t = core.createTask({ title: 'Older board', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const first = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-1' })!;
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-2' });
+
+    const seenPaths: string[] = [];
+    const olderHttp = createHttpCore('http://board', token, {
+      fetchImpl: (async (url: string | URL | Request) => {
+        const pathname = new URL(typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url).pathname;
+        seenPaths.push(pathname);
+        return Response.json({ message: 'Not Found' }, { status: 404 });
+      }) as typeof fetch,
+    });
+
+    await expect(olderHttp.endAgentSession(t.key, first.executionId)).rejects.toBeInstanceOf(NotFoundError);
+    expect(seenPaths).toEqual([`/api/agent/tasks/${encodeURIComponent(t.key)}/executions/${encodeURIComponent(first.executionId)}/session/end`]);
+    expect(core.listLiveAgents().map((a) => a.label)).toEqual(['worker-2']);
+  });
 });

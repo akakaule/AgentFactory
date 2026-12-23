@@ -255,3 +255,77 @@ describe('a reassign that names its agent session', () => {
     expect(statusOf(db, t.key)).toBe('in_progress');
   });
 });
+
+describe('endAgentSession scoped to an execution', () => {
+  const claim = (db: DB, claimedBy: string) => claimNextTask(db, { claimedBy })!.executionId;
+
+  it('ends the live session when executionId matches, including after a block or an answered block with a reserved next execution', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    updateStatus(db, t.key, 'blocked', 'agent', undefined, null, 'which API?', first);
+    answerBlock(db, t.key, { answer: 'the new one' });
+    reserveExecution(db, t.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'worker-2', startImmediately: true });
+    expect(listLiveAgents(db).map((s) => s.label)).toEqual(['worker-1']);
+
+    endAgentSession(db, t.key, undefined, first);
+    expect(listLiveAgents(db)).toHaveLength(0);
+  });
+
+  it('does not end another execution live session, even with the same worker label', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    updateStatus(db, t.key, 'blocked', 'agent', undefined, null, 'which API?', first);
+    answerBlock(db, t.key, { answer: 'the new one' });
+    const second = claim(db, 'worker-1');
+    expect(second).not.toBe(first);
+
+    endAgentSession(db, t.key, undefined, first);
+    expect(listLiveAgents(db).map((s) => s.label)).toEqual(['worker-1']);
+
+    endAgentSession(db, t.key, undefined, second);
+    expect(listLiveAgents(db)).toHaveLength(0);
+  });
+
+  it('does not end a session opened after requeue, submit, and request changes', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    updateStatus(db, t.key, 'queued', 'human');
+    const second = claim(db, 'worker-2');
+    submitResult(db, t.key, { summary: 'done', executionId: second });
+    updateStatus(db, t.key, 'queued', 'human');
+    const third = claim(db, 'worker-3');
+    updateStatus(db, t.key, 'blocked', 'agent', undefined, null, 'question', third);
+    answerBlock(db, t.key, { answer: 'answer' }); // claimed_at is now null while worker-3's session is still open
+
+    endAgentSession(db, t.key, undefined, first);
+    expect(listLiveAgents(db).map((s) => s.label)).toEqual(['worker-3']);
+  });
+
+  it('does not end a pre-migration session whose execution_id is null', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    db.prepare('UPDATE agent_session SET execution_id = NULL WHERE ended_at IS NULL').run();
+
+    endAgentSession(db, t.key, undefined, first);
+    expect(listLiveAgents(db)).toHaveLength(1);
+  });
+
+  it('records the new executionId when a repeated claim opens a new session after the prior execution settled', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const first = claim(db, 'worker-1');
+    settleExecution(db, first, 'failed', new Date().toISOString());
+    const second = claim(db, 'worker-1');
+    expect(second).not.toBe(first);
+
+    endAgentSession(db, t.key, undefined, first);
+    expect(listLiveAgents(db)).toHaveLength(1);
+
+    endAgentSession(db, t.key, undefined, second);
+    expect(listLiveAgents(db)).toHaveLength(0);
+  });
+});
