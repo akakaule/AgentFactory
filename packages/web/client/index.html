@@ -11,12 +11,40 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="AgentFactory" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <script>
+      // Kick off initial board API fetches immediately while JS/CSS bundles download and parse.
+      // Consumed once by api.ts on initial mount; harmless no-op in tests or after sign-in changes.
+      (function () {
+        try {
+          var t = null;
+          try { t = localStorage.getItem('af_token'); } catch (e) {}
+          var h = t ? { authorization: 'Bearer ' + t } : undefined;
+          var boot = {};
+          var urls = ['/api/tasks?summary=true', '/api/workspaces', '/api/credential-health', '/api/display-currency'];
+          for (var i = 0; i < urls.length; i++) {
+            var u = urls[i];
+            var p = fetch(u, h ? { headers: h } : undefined);
+            p.catch(function () {});
+            boot[u] = { token: t || null, promise: p };
+          }
+          window.__afBootstrap = boot;
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
   </head>
   <body>
     <div id="root"></div>

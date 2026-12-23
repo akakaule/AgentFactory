@@ -6,6 +6,8 @@ import { IntakePanel } from '../../client/src/components/IntakePanel.js';
 import { AttachmentLink } from '../../client/src/components/AttachmentImg.js';
 import { useTasks } from '../../client/src/useTasks.js';
 import { App } from '../../client/src/App.js';
+import '../../client/src/components/Modal.js';
+import '../../client/src/components/TaskForm.js';
 import { api, setToken } from '../../client/src/api.js';
 import type { TaskDetail } from '../../client/src/types.js';
 
@@ -163,7 +165,7 @@ describe('App duplicate task prevention on attachment retry', () => {
     render(<App />);
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    await user.type(screen.getByPlaceholderText('Task title'), 'My task');
+    await user.type(await screen.findByPlaceholderText('Task title', {}, { timeout: 5000 }), 'My task');
     await user.type(screen.getByPlaceholderText('Describe the task…'), 'Some spec');
 
     // Simulate a pasted image via clipboardData with a tiny fake image and mocked FileReader/downscale

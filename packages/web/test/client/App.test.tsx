@@ -1,7 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { act, configure, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../../client/src/App.js';
+// Preload App's code-split views/modals during test collection so React.lazy resolves immediately in tests.
+import '../../client/src/views/AnalyticsView.js';
+import '../../client/src/views/WorkspacesView.js';
+import '../../client/src/views/ListView.js';
+import '../../client/src/components/DetailPanel.js';
+import '../../client/src/components/Markdown.js';
+import '../../client/src/components/Modal.js';
+import '../../client/src/components/TaskForm.js';
+import '../../client/src/components/TokenGate.js';
 
 const storedToken = vi.hoisted(() => ({ value: null as string | null }));
 
@@ -61,6 +70,9 @@ const ws = (id: number, name: string, repoPath: string) =>
     id, name, repoPath, policy: null, verifyCommand: null, hasPat: false, promptOverrides: {},
     createdAt: '2024-01-01T00:00:00Z',
   });
+
+beforeAll(() => { configure({ asyncUtilTimeout: 4000 }); });
+afterAll(() => { configure({ asyncUtilTimeout: 1000 }); });
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
@@ -131,7 +143,7 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
 
-    expect(screen.getByText('New Task')).toBeInTheDocument();
+    expect(await screen.findByText('New Task')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Task title')).toBeInTheDocument();
   });
 
@@ -140,7 +152,7 @@ describe('App', () => {
     render(<App />);
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    expect(screen.getByText('New Task')).toBeInTheDocument();
+    expect(await screen.findByText('New Task')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByText('New Task')).not.toBeInTheDocument();
@@ -151,14 +163,14 @@ describe('App', () => {
     const { container } = render(<App />);
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    const dialog = screen.getByRole('dialog', { name: 'New task' });
+    const dialog = await screen.findByRole('dialog', { name: 'New task' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
 
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'New task' })).toBeInTheDocument();
     await user.click(container.querySelector('.af-overlay')!);
     expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
   });
@@ -221,7 +233,7 @@ describe('App', () => {
 
     await user.click(await screen.findByLabelText('Workspace filter'));
     await user.click(screen.getByRole('button', { name: /New workspace/ }));
-    await user.type(screen.getByPlaceholderText('workspace-slug'), 'repo-b');
+    await user.type(await screen.findByPlaceholderText('workspace-slug'), 'repo-b');
     await user.type(screen.getByPlaceholderText('Absolute repo path'), 'C:/Git/RepoB');
     await user.click(screen.getByRole('button', { name: 'Create workspace' }));
 
@@ -236,7 +248,7 @@ describe('App', () => {
     await user.click(await screen.findByLabelText('Workspace filter')); // open the switcher dropdown
     await user.click(screen.getByRole('button', { name: 'Settings for repo-a' }));
 
-    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
     expect(screen.getByDisplayValue('/a')).toBeInTheDocument();
     expect(window.location.hash).toBe('#workspace=repo-a');
     await user.click(screen.getByRole('button', { name: '← Back to board' }));
@@ -312,7 +324,7 @@ describe('App', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole('button', { name: 'Update PAT' }));
-    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
     expect(window.location.hash).toBe('#workspace=repo-a');
   });
 
@@ -373,7 +385,10 @@ describe('App', () => {
     });
     const drawerKey = () => document.querySelector('.af-drawer-head .af-key')?.textContent ?? null;
 
-    beforeEach(() => {
+    beforeAll(() => { configure({ asyncUtilTimeout: 4000 }); });
+afterAll(() => { configure({ asyncUtilTimeout: 1000 }); });
+
+beforeEach(() => {
       vi.mocked(api.getTask).mockImplementation(async (key: string) => {
         if (key === 'AF-999') throw Object.assign(new Error('task AF-999 not found'), { status: 404 });
         return detail(key) as Awaited<ReturnType<typeof api.getTask>>;

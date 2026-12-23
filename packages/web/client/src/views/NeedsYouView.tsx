@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import '../styles/needs-you.css';
+import '../styles/review.css';
 import type { Task } from '../types.js';
 import { api } from '../api.js';
 import { needsYou, canQuickApprove, type Need, type NeedKind } from '../needsYou.js';

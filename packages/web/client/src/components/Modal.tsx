@@ -1,4 +1,5 @@
 import { useEffect, useRef, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import '../styles/detail.css';
 import { useEscapeToClose } from '../useEscapeToClose.js';
 
 const FOCUSABLE_SELECTOR = [

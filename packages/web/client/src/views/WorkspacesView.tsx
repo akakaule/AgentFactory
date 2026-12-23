@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import '../styles/workspaces.css';
+import '../styles/detail.css';
 import type { CredentialHealthView, Workspace } from '../types.js';
 import { api } from '../api.js';
 import { wsColor } from '../wsColor.js';

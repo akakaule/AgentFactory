@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import '../styles/list.css';
 import type { Task } from '../types.js';
 import { api } from '../api.js';
 import { matchesTaskFilter, useEventQuery } from '../useQuery.js';

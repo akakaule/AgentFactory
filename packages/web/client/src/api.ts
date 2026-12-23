@@ -40,23 +40,55 @@ export function eventsUrl(): string { return token ? `/events?access_token=${enc
 // actionable error so the form re-enables and the user knows to reload.
 export const REQUEST_TIMEOUT_MS = 20_000;
 
+interface BootstrapEntry {
+  token: string | null;
+  promise: Promise<Response>;
+}
+
+/** Consume a one-shot early fetch initiated by index.html if it matches the request + token. */
+function takeBootstrapFetch(path: string, init?: RequestInit): Promise<Response> | null {
+  if (init && ((init.method && init.method !== 'GET') || init.body !== undefined || init.headers !== undefined)) return null;
+  const boot = (globalThis as { __afBootstrap?: Record<string, BootstrapEntry> }).__afBootstrap;
+  if (!boot) return null;
+  const entry = boot[path];
+  if (!entry) return null;
+  delete boot[path];
+  if (entry.token !== token) return null;
+  return entry.promise;
+}
+
 // Shared fetch: applies the auth header + timeout + 401 gate + error-message extraction, and
 // returns the ok Response. req() parses it as JSON; callers that want raw text (e.g. the stored
 // visualization HTML) read .text() off it.
 async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
+  const bootstrapPromise = takeBootstrapFetch(path, init);
   const headers: Record<string, string> = { ...((init?.headers as Record<string, string> | undefined) ?? {}) };
   if (init?.body) headers['content-type'] = 'application/json';
   if (token) headers['authorization'] = `Bearer ${token}`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers, signal: ctrl.signal });
+    if (bootstrapPromise) {
+      res = await Promise.race([
+        bootstrapPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error('timeout'));
+          }, REQUEST_TIMEOUT_MS);
+        }),
+      ]);
+    } else {
+      timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, REQUEST_TIMEOUT_MS);
+      res = await fetch(path, { ...init, headers, signal: ctrl.signal });
+    }
   } catch (e) {
-    if (ctrl.signal.aborted) throw new Error('Request timed out — the server is unreachable or too many board tabs are open. Reload the page and try again.');
+    if (timedOut || ctrl.signal.aborted) throw new Error('Request timed out — the server is unreachable or too many board tabs are open. Reload the page and try again.');
     throw e;
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
   }
   if (res.status === 401) onUnauthorized?.();
   if (!res.ok) {
@@ -79,11 +111,12 @@ export const api = {
   getAttention: (taskKey?: string) => req<AttentionState>(`/api/attention${taskKey ? `?task=${encodeURIComponent(taskKey)}` : ''}`),
   resolveAttention: (id: number) => req<{ resolved: boolean }>(`/api/attention/${id}/resolve`, body({})),
   snoozeAttention: (id: number, until: string) => req<{ snoozed: boolean }>(`/api/attention/${id}/snooze`, body({ until })),
-  listTasks: (opts: { status?: Status; workspace?: string; archived?: boolean } = {}) => {
+  listTasks: (opts: { status?: Status; workspace?: string; archived?: boolean; summary?: boolean } = {}) => {
     const q = new URLSearchParams();
     if (opts.status) q.set('status', opts.status);
     if (opts.workspace) q.set('workspace', opts.workspace);
     if (opts.archived) q.set('archived', 'true');
+    if (opts.summary) q.set('summary', 'true');
     const qs = q.toString();
     return req<Task[]>(`/api/tasks${qs ? `?${qs}` : ''}`);
   },

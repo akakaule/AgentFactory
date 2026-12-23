@@ -314,6 +314,120 @@ export function activitySince(db: DB, sinceId: number, limit = 200): ActivityFee
   ).all(sinceId, limit) as unknown as ActivityFeedRow[];
 }
 
+export interface ActivityMarkerBatch {
+  latestAiReview: Map<number, { id: number; body: string }>;
+  latestResultId: Map<number, number>;
+  failurePairs: Map<number, { latest: FailureNoteRow; previous: FailureNoteRow | null }>;
+  latestRestartId: Map<number, number>;
+  intakeMarkers: Map<number, MarkerActivity[]>;
+  latestBlocked: Map<number, { body: string; at: string }>;
+  latestQueued: Map<number, { at: string; body: string }>;
+}
+
+/**
+ * Single-pass activity scan for `listRows()`: replaces 7–10 separate `activity` queries with one
+ * indexed scan over `idx_activity_task(task_id, id)` in reverse `id` order.
+ */
+export function listActivityMarkers(
+  db: DB,
+  taskIds: number[],
+  opts: { includeIntake?: boolean; includeBlocked?: boolean; includeQueued?: boolean } = {},
+): ActivityMarkerBatch {
+  const latestAiReview = new Map<number, { id: number; body: string }>();
+  const latestResultId = new Map<number, number>();
+  const failurePairs = new Map<number, { latest: FailureNoteRow; previous: FailureNoteRow | null }>();
+  const latestRestartId = new Map<number, number>();
+  const intakeMarkers = new Map<number, MarkerActivity[]>();
+  const latestBlocked = new Map<number, { body: string; at: string }>();
+  const latestQueued = new Map<number, { at: string; body: string }>();
+  const latestQueuedId = new Map<number, number>();
+  if (taskIds.length === 0) {
+    return { latestAiReview, latestResultId, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
+  }
+
+  const placeholders = taskIds.map(() => '?').join(',');
+  const statusTargets: string[] = [];
+  if (opts.includeBlocked) statusTargets.push(`'blocked'`);
+  if (opts.includeQueued) statusTargets.push(`'queued'`);
+  const statusClause = statusTargets.length > 0
+    ? `OR (type = 'status_change' AND to_status IN (${statusTargets.join(',')}))`
+    : '';
+  const intakeClause = opts.includeIntake
+    ? `OR lower(ltrim(body)) LIKE 'intake/v1%' OR lower(ltrim(body)) LIKE 'intake-override/v1%' OR lower(ltrim(body)) LIKE 'intake-claim/v1%'`
+    : '';
+
+  const rows = db.prepare(
+    `SELECT id, task_id AS taskId, type, actor, to_status AS toStatus, body, created_at AS createdAt
+       FROM activity
+      WHERE task_id IN (${placeholders})
+        AND (
+          type = 'result'
+          ${statusClause}
+          OR (type = 'comment' AND (
+            lower(ltrim(body)) LIKE 'ai-review/v1%'
+            OR lower(ltrim(body)) LIKE 'ai-review/v2%'
+            OR lower(body) LIKE 'failure/v1%'
+            OR lower(body) LIKE 'restart/v1%'
+            ${intakeClause}
+          ))
+        )
+      ORDER BY task_id, id DESC`,
+  ).all(...taskIds) as Array<{
+    id: number; taskId: number; type: ActivityType; actor: Actor; toStatus: Status | null; body: string; createdAt: string;
+  }>;
+
+  for (const r of rows) {
+    if (r.type === 'result') {
+      if (!latestResultId.has(r.taskId)) latestResultId.set(r.taskId, r.id);
+      continue;
+    }
+    if (r.type === 'status_change') {
+      if (r.toStatus === 'blocked') {
+        if (!latestBlocked.has(r.taskId)) latestBlocked.set(r.taskId, { body: r.body, at: r.createdAt });
+      } else if (r.toStatus === 'queued') {
+        const cur = latestQueued.get(r.taskId);
+        const curId = latestQueuedId.get(r.taskId) ?? -1;
+        if (!cur || r.createdAt > cur.at || (r.createdAt === cur.at && r.id > curId)) {
+          latestQueued.set(r.taskId, { at: r.createdAt, body: r.body });
+          latestQueuedId.set(r.taskId, r.id);
+        }
+      }
+      continue;
+    }
+    // comment markers (rows arrive in id DESC order per taskId)
+    const lowerRaw = r.body.toLowerCase();
+    if (lowerRaw.startsWith('failure/v1')) {
+      const existing = failurePairs.get(r.taskId);
+      const note = { id: r.id, body: r.body, createdAt: r.createdAt };
+      if (!existing) failurePairs.set(r.taskId, { latest: note, previous: null });
+      else if (existing.previous === null) existing.previous = note;
+      continue;
+    }
+    if (lowerRaw.startsWith('restart/v1')) {
+      if (!latestRestartId.has(r.taskId)) latestRestartId.set(r.taskId, r.id);
+      continue;
+    }
+    const lowerTrim = lowerRaw.trimStart();
+    if (lowerTrim.startsWith('ai-review/v1') || lowerTrim.startsWith('ai-review/v2')) {
+      if (!latestAiReview.has(r.taskId)) latestAiReview.set(r.taskId, { id: r.id, body: r.body });
+      continue;
+    }
+    if (
+      opts.includeIntake && (
+        lowerTrim.startsWith('intake/v1')
+        || lowerTrim.startsWith('intake-override/v1')
+        || lowerTrim.startsWith('intake-claim/v1')
+      )
+    ) {
+      let list = intakeMarkers.get(r.taskId);
+      if (!list) { list = []; intakeMarkers.set(r.taskId, list); }
+      list.push({ id: r.id, taskId: r.taskId, actor: r.actor, body: r.body, createdAt: r.createdAt });
+    }
+  }
+
+  return { latestAiReview, latestResultId, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
+}
+
 export function recentActivity(db: DB, taskId: number, limit: number): Activity[] {
   const rows = db.prepare(
     `SELECT a.id, a.task_id, a.type, a.actor, a.from_status, a.to_status, a.body, a.created_at,

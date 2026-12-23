@@ -21,6 +21,7 @@ import { credentialRoutes } from './routes/credentials.js';
 import { intakeRoutes } from './routes/intake.js';
 import { authRoutes } from './routes/auth.js';
 import { authMiddleware, type AuthConfig } from './auth.js';
+import { apiCompressionMiddleware } from './compress.js';
 import { mapError } from './errors.js';
 import { registerSse } from './sse.js';
 import { createOriginCache, type OriginUrlResolver } from './originCache.js';
@@ -53,6 +54,7 @@ export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: Auth
     }
   });
   const guard = authMiddleware(core, auth);
+  app.use('/api/*', apiCompressionMiddleware());
   app.use('/api/*', guard);
   app.use('/events', guard);
   app.use('/v1/*', guard); // OTLP ingest — token mode requires a (service) token in OTLP headers

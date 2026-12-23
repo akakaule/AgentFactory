@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync
 import { join, resolve } from 'node:path';
 import { NotFoundError, ValidationError } from './errors.js';
 import { gitAuthEnv, type GitAuth } from './gitAuth.js';
+import { readBaseRefFast } from './gitMeta.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -76,6 +77,8 @@ async function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}
 
 export async function resolveBaseRef(repoPath: string): Promise<string> {
   if (!existsSync(repoPath)) throw new GitError(`repository path does not exist: ${repoPath}`);
+  const fast = await readBaseRefFast(repoPath);
+  if (fast !== null) return fast;
   if (!(await runGit(repoPath, ['rev-parse', '--git-dir'])).ok) {
     throw new GitError(`not a git repository: ${repoPath}`);
   }

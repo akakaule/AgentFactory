@@ -4,14 +4,14 @@ import { useEventStream, setEventStreamPaused } from '../../client/src/useEventS
 
 // ── Fake EventSource ──────────────────────────────────────────────────────────
 
-type EventListener = () => void;
+type EventListener = (ev?: Event) => void;
 
 interface FakeES {
   listeners: Record<string, EventListener[]>;
   onerror: (() => void) | null;
   closeSpy: ReturnType<typeof vi.fn>;
   /** Fire a named event to all registered listeners */
-  emit(event: string): void;
+  emit(event: string, data?: string): void;
 }
 
 function makeFakeES(): FakeES {
@@ -19,8 +19,9 @@ function makeFakeES(): FakeES {
     listeners: {},
     onerror: null,
     closeSpy: vi.fn(),
-    emit(event: string) {
-      for (const fn of es.listeners[event] ?? []) fn();
+    emit(event: string, data?: string) {
+      const ev = data !== undefined ? new MessageEvent(event, { data }) : undefined;
+      for (const fn of es.listeners[event] ?? []) fn(ev);
     },
   };
   return es;
@@ -186,6 +187,23 @@ describe('useEventStream', () => {
     // Resuming after sign-in reopens SSE and bumps subscribers
     act(() => { setEventStreamPaused(false); });
     expect(ESMock).toHaveBeenCalledTimes(2);
+    expect(onBump).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores the initial version handshake and duplicate versions, bumping only on real version changes', () => {
+    const onBump = vi.fn();
+    renderHook(() => useEventStream(onBump));
+
+    // Initial handshake on connect carries the current board version — do not duplicate initial fetches
+    act(() => { lastES.emit('version', '2026-12-17T20:00:00.000Z#10'); });
+    expect(onBump).not.toHaveBeenCalled();
+
+    // Same version repeated (e.g., reconnect with no changes) — still no redundant bump
+    act(() => { lastES.emit('version', '2026-12-17T20:00:00.000Z#10'); });
+    expect(onBump).not.toHaveBeenCalled();
+
+    // New version arrives after a mutation → bump once
+    act(() => { lastES.emit('version', '2026-12-17T20:00:05.000Z#11'); });
     expect(onBump).toHaveBeenCalledTimes(1);
   });
 });

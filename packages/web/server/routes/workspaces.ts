@@ -33,13 +33,24 @@ export function workspaceRoutes(core: Core, opts: {
   const originCache = opts.originCache ?? createOriginCache(opts.resolveOrigin);
   const detectBaseBranch = opts.detectBaseBranch ?? detectDefaultBranch;
   // the default branch changes about as rarely as the origin — same bounded per-repo-path TTL cache
+  // with in-flight deduplication so concurrent /api/workspaces calls never spawn duplicate lookups.
   const baseCache = new BoundedTtlCache<string, string | null>(ORIGIN_CACHE_TTL_MS, ORIGIN_CACHE_MAX_ENTRIES);
+  const baseInflight = new Map<string, Promise<string | null>>();
   const detectedBaseOf = async (repoPath: string): Promise<string | null> => {
     const hit = baseCache.get(repoPath);
     if (hit.hit) return hit.value;
-    const branch = await detectBaseBranch(repoPath);
-    baseCache.set(repoPath, branch);
-    return branch;
+    const pending = baseInflight.get(repoPath);
+    if (pending) return pending;
+    const p = Promise.resolve(detectBaseBranch(repoPath))
+      .then((branch) => {
+        baseCache.set(repoPath, branch);
+        return branch;
+      })
+      .finally(() => {
+        baseInflight.delete(repoPath);
+      });
+    baseInflight.set(repoPath, p);
+    return p;
   };
   // `git remote get-url` per workspace on every list would make the client's refetch shell out N
   // times; an origin almost never changes, so resolve asynchronously through the shared bounded TTL cache.

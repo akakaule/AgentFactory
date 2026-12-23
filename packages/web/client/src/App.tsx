@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
@@ -7,29 +7,32 @@ import { errorMessage, matchesTaskFilter } from './useQuery.js';
 import { setEventStreamPaused } from './useEventStream.js';
 import { api, getToken, setToken, setUnauthorizedHandler } from './api.js';
 import { setDisplayCurrencyState } from './currency.js';
-import { ListView } from './views/ListView.js';
 import { BoardView } from './views/BoardView.js';
-import { ArchiveView } from './views/ArchiveView.js';
-import { AnalyticsView } from './views/AnalyticsView.js';
-import { LiveView } from './views/LiveView.js';
-import { TelemetryView } from './views/TelemetryView.js';
-import { NeedsYouView } from './views/NeedsYouView.js';
 import { needsYou } from './needsYou.js';
-import { DetailPanel } from './components/DetailPanel.js';
-import { Modal } from './components/Modal.js';
-import { TaskForm } from './components/TaskForm.js';
 import { useWorkerHosts } from './useSupervisors.js';
-import { WorkspacesView } from './views/WorkspacesView.js';
 import type { WorkspaceSection } from './components/WorkspaceSettings.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
-import { AgentPromptsModal } from './components/AgentPromptsModal.js';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher.js';
-import { TokenGate, USER_TOKEN_HINT } from './components/TokenGate.js';
 import { BuildVersion } from './components/BuildVersion.js';
-import { IntakeSettingsPanel } from './components/IntakeSettingsPanel.js';
 import { queueBlockMessage } from './queueGate.js';
 import { Mark, I } from './icons.js';
+
+// Non-initial views and modals are code-split so initial Board load ships only core shell + board JS/CSS.
+const ListView = lazy(() => import('./views/ListView.js').then((m) => ({ default: m.ListView })));
+const ArchiveView = lazy(() => import('./views/ArchiveView.js').then((m) => ({ default: m.ArchiveView })));
+const AnalyticsView = lazy(() => import('./views/AnalyticsView.js').then((m) => ({ default: m.AnalyticsView })));
+const LiveView = lazy(() => import('./views/LiveView.js').then((m) => ({ default: m.LiveView })));
+const TelemetryView = lazy(() => import('./views/TelemetryView.js').then((m) => ({ default: m.TelemetryView })));
+const NeedsYouView = lazy(() => import('./views/NeedsYouView.js').then((m) => ({ default: m.NeedsYouView })));
+const WorkspacesView = lazy(() => import('./views/WorkspacesView.js').then((m) => ({ default: m.WorkspacesView })));
+const DetailPanel = lazy(() => import('./components/DetailPanel.js').then((m) => ({ default: m.DetailPanel })));
+const Modal = lazy(() => import('./components/Modal.js').then((m) => ({ default: m.Modal })));
+const TaskForm = lazy(() => import('./components/TaskForm.js').then((m) => ({ default: m.TaskForm })));
+const AgentPromptsModal = lazy(() => import('./components/AgentPromptsModal.js').then((m) => ({ default: m.AgentPromptsModal })));
+const IntakeSettingsPanel = lazy(() => import('./components/IntakeSettingsPanel.js').then((m) => ({ default: m.IntakeSettingsPanel })));
+const TokenGate = lazy(() => import('./components/TokenGate.js').then((m) => ({ default: m.TokenGate })));
+const USER_TOKEN_HINT = 'Paste a user token: npm run token -- --label <name> --email <you> (without --service).';
 
 type View = 'needs' | 'board' | 'list' | 'archive' | 'analytics' | 'live' | 'telemetry' | 'workspaces';
 
@@ -109,7 +112,7 @@ export function App() {
   const [lastWorkspace, setLastWorkspace] = useState('default');
   const { workspaces, refetch: refetchWorkspaces } = useWorkspaces();
   const credentials = useCredentialHealth();
-  const { tasks, refetch } = useTasks(); // all tasks; filtering is client-side
+  const { tasks, refetch } = useTasks(undefined, query.trim().length === 0); // summary on initial load; full spec when searching
   const ticker = useChangeTicker(tasks);
 
   // token-mode (remote) deployments: a 401 surfaces the sign-in gate. Inert in none-mode.
@@ -328,31 +331,33 @@ export function App() {
           }}
         />
       )}
-      {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
-      {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
-      {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
-      {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
-      {view === 'live' && <LiveView onOpen={openTask} />}
-      {view === 'telemetry' && <TelemetryView onOpen={openTask} />}
-      {view === 'workspaces' && (
-        <WorkspacesView
-          workspaces={workspaces}
-          counts={counts}
-          credentials={credentials.health}
-          onCredentialCheck={credentials.check}
-          selected={wsPage.selected}
-          section={wsPage.section}
-          creating={wsPage.creating}
-          switchBlocked={wsSwitchBlocked}
-          onSelect={(name) => openWorkspaces({ selected: name })}
-          onCreate={() => openWorkspaces({ creating: true })}
-          onCancelCreate={() => setWsPage((p) => ({ ...p, creating: false }))}
-          // tasks too: Automation saves the intake settings, which the change signal does not cover
-          onWorkspacesChanged={() => { refetchWorkspaces(); refetch(); }}
-          onDirtyChange={onWsDirtyChange}
-          onBack={() => switchView('board')}
-        />
-      )}
+      <Suspense fallback={null}>
+        {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
+        {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
+        {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
+        {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
+        {view === 'live' && <LiveView onOpen={openTask} />}
+        {view === 'telemetry' && <TelemetryView onOpen={openTask} />}
+        {view === 'workspaces' && (
+          <WorkspacesView
+            workspaces={workspaces}
+            counts={counts}
+            credentials={credentials.health}
+            onCredentialCheck={credentials.check}
+            selected={wsPage.selected}
+            section={wsPage.section}
+            creating={wsPage.creating}
+            switchBlocked={wsSwitchBlocked}
+            onSelect={(name) => openWorkspaces({ selected: name })}
+            onCreate={() => openWorkspaces({ creating: true })}
+            onCancelCreate={() => setWsPage((p) => ({ ...p, creating: false }))}
+            // tasks too: Automation saves the intake settings, which the change signal does not cover
+            onWorkspacesChanged={() => { refetchWorkspaces(); refetch(); }}
+            onDirtyChange={onWsDirtyChange}
+            onBack={() => switchView('board')}
+          />
+        )}
+      </Suspense>
 
       <BuildVersion />
 
@@ -365,51 +370,53 @@ export function App() {
         ))}
       </nav>
 
-      {selectedKey && (
-        <DetailPanel
-          taskKey={selectedKey}
-          tasks={tasks}
-          workspaces={workspaces.map((w) => w.name)}
-          onOpenTask={openTask}
-          onClose={closeTask}
-          onChanged={refetch}
-        />
-      )}
-
-      {creating && (
-        <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
-          <TaskForm
-            mode="create"
-            hosts={workerHosts}
+      <Suspense fallback={null}>
+        {selectedKey && (
+          <DetailPanel
+            taskKey={selectedKey}
+            tasks={tasks}
             workspaces={workspaces.map((w) => w.name)}
-            initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
-            onSubmit={async (b, images) => {
-              let created = createdTaskRef.current;
-              if (!created) {
-                const task = await api.createTask(b);
-                created = { key: task.key, uploaded: 0 };
-                createdTaskRef.current = created;
-                if (b.workspace) setLastWorkspace(b.workspace);
-                refetch();
-              }
-              for (let i = created.uploaded; i < images.length; i++) {
-                await api.addAttachment(created.key, images[i]!);
-                created.uploaded = i + 1;
-              }
-              createdTaskRef.current = null;
-              setCreating(false);
-              refetch();
-            }}
-            onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
+            onOpenTask={openTask}
+            onClose={closeTask}
+            onChanged={refetch}
           />
-        </Modal>
-      )}
+        )}
 
-      {managingIntake && <IntakeSettingsPanel workspaces={workspaces} onSaved={refetch} onClose={() => setManagingIntake(false)} />}
+        {creating && (
+          <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
+            <TaskForm
+              mode="create"
+              hosts={workerHosts}
+              workspaces={workspaces.map((w) => w.name)}
+              initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
+              onSubmit={async (b, images) => {
+                let created = createdTaskRef.current;
+                if (!created) {
+                  const task = await api.createTask(b);
+                  created = { key: task.key, uploaded: 0 };
+                  createdTaskRef.current = created;
+                  if (b.workspace) setLastWorkspace(b.workspace);
+                  refetch();
+                }
+                for (let i = created.uploaded; i < images.length; i++) {
+                  await api.addAttachment(created.key, images[i]!);
+                  created.uploaded = i + 1;
+                }
+                createdTaskRef.current = null;
+                setCreating(false);
+                refetch();
+              }}
+              onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
+            />
+          </Modal>
+        )}
 
-      {managingPrompts && <AgentPromptsModal onClose={() => setManagingPrompts(false)} />}
+        {managingIntake && <IntakeSettingsPanel workspaces={workspaces} onSaved={refetch} onClose={() => setManagingIntake(false)} />}
 
-      {authNeeded && <TokenGate reason={authReason} />}
+        {managingPrompts && <AgentPromptsModal onClose={() => setManagingPrompts(false)} />}
+
+        {authNeeded && <TokenGate reason={authReason} />}
+      </Suspense>
     </div>
   );
 }

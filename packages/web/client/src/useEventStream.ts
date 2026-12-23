@@ -18,6 +18,11 @@ const subs = new Set<Sub>();
 let es: EventSource | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let paused = false;
+// Track the latest version token delivered over SSE. The server immediately emits the current
+// version on connect as a handshake; ignoring that initial handshake avoids discarding and
+// duplicating the initial /api/tasks + /api/workspaces fetches that useEventQuery just kicked off.
+let lastVersion: string | null = null;
+let hadError = false;
 
 const bumpAll = () => { if (!paused) for (const s of subs) s.current(); };
 const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(bumpAll, 3000); };
@@ -25,13 +30,43 @@ const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer
 const open = () => {
   if (paused || es) return;
   es = new EventSource(eventsUrl());
-  es.addEventListener('version', () => { stopPolling(); bumpAll(); });
+  es.addEventListener('version', (ev?: Event) => {
+    stopPolling();
+    const raw = (ev as MessageEvent | undefined)?.data;
+    const ver = typeof raw === 'string' && raw.length > 0 ? raw : null;
+    if (ver === null) {
+      hadError = false;
+      bumpAll();
+      return;
+    }
+    if (lastVersion === null) {
+      lastVersion = ver;
+      if (hadError) {
+        hadError = false;
+        bumpAll();
+      }
+      return;
+    }
+    hadError = false;
+    if (ver !== lastVersion) {
+      lastVersion = ver;
+      bumpAll();
+    }
+  });
   es.addEventListener('open', () => stopPolling());
-  es.onerror = () => { startPolling(); }; // browser auto-reconnects EventSource; poll meanwhile
+  es.onerror = () => { hadError = true; startPolling(); }; // browser auto-reconnects EventSource; poll meanwhile
 };
-const close = () => { es?.close(); es = null; stopPolling(); };
+const close = (resetVersion = true) => {
+  es?.close();
+  es = null;
+  stopPolling();
+  if (resetVersion) {
+    lastVersion = null;
+    hadError = false;
+  }
+};
 const onVisibility = () => {
-  if (document.visibilityState === 'hidden') close();
+  if (document.visibilityState === 'hidden') close(false);
   else if (!paused) { open(); bumpAll(); }
 };
 

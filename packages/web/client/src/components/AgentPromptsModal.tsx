@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import '../styles/detail.css';
+import '../styles/workspaces.css';
 import type { AgentPrompts, EngineSettings, AgentEngine } from '../types.js';
 import { api } from '../api.js';
 import { Modal } from './Modal.js';

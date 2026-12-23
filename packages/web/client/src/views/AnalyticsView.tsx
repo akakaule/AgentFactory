@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import '../styles/analytics.css';
 import { api } from '../api.js';
 import { errorMessage, useEventQuery } from '../useQuery.js';
 import type { Workspace } from '../types.js';

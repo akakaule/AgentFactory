@@ -2,7 +2,7 @@ import type { DB } from '../db.js';
 import type { Task, TaskDetail, Status, Stage, TaskKind, UpdateTaskInput, AiReviewSummary, FailureSummary, IntakeQueueGate, IntakeSummary, Activity, FailureTriageFeedback, FailureTriageSummary, SubmissionSummary, BlockSummary, HostHold } from '../types.js';
 import { parseBlockNote } from '../decision.js';
 import { RECENT_ACTIVITY_LIMIT } from '../types.js';
-import { recentActivity, activitySteps, criteriaClaimsFor, verifyReportsFor, latestAiReviewComments, latestFailureNotePairs, latestResultIds, latestRestartMarkerIds, intakeMarkerActivities, intakeMarkerActivitiesByTaskIds, failureTriageFeedbackActivities, type FailureNoteRow } from './activity.js';
+import { recentActivity, activitySteps, criteriaClaimsFor, verifyReportsFor, latestAiReviewComments, latestFailureNotePairs, latestResultIds, latestRestartMarkerIds, intakeMarkerActivities, intakeMarkerActivitiesByTaskIds, failureTriageFeedbackActivities, listActivityMarkers, type ActivityMarkerBatch, type FailureNoteRow } from './activity.js';
 import { linksFor } from './links.js';
 import { RESERVED_BY_OTHER_SQL, reservedByOtherParams } from './execution.js';
 import { attachmentsMeta } from './attachments.js';
@@ -44,6 +44,23 @@ export interface TaskRow {
 const SELECT_TASK =
   `SELECT task.*, w.name AS workspace_name, w.repo_path AS workspace_repo_path,
           w.policy AS workspace_policy, w.verify_command AS workspace_verify_command, w.target_host AS workspace_target_host,
+          (SELECT COUNT(*)
+           FROM task_dependency dependency
+           JOIN task prerequisite ON prerequisite.id = dependency.depends_on_task_id
+           WHERE dependency.task_id = task.id AND prerequisite.status != 'done') AS unmet_dependency_count
+   FROM task JOIN workspace w ON w.id = task.workspace_id`;
+
+// Lightweight projection for listRows(): skips original_spec / original_acceptance_criteria and
+// workspace policy/verify_command which are detail-only columns.
+const SELECT_TASK_LIST =
+  `SELECT task.id, task.key, task.title, task.spec, task.acceptance_criteria,
+          task.status, task.stage, task.kind, task.result_summary, task.stakeholder_summary,
+          task.seq, task.created_at, task.updated_at, task.workspace_id,
+          task.claimed_by, task.claimed_at, task.branch, task.plan,
+          task.target_host, task.archived_at,
+          NULL AS original_spec, NULL AS original_acceptance_criteria,
+          w.name AS workspace_name, w.repo_path AS workspace_repo_path,
+          NULL AS workspace_policy, NULL AS workspace_verify_command, w.target_host AS workspace_target_host,
           (SELECT COUNT(*)
            FROM task_dependency dependency
            JOIN task prerequisite ON prerequisite.id = dependency.depends_on_task_id
@@ -232,19 +249,19 @@ interface CurrentFailureEvent {
  * progress supersedes it (a successful submission clears the failure). A malformed latest marker
  * yields no failure — it is not skipped past to an older one. Mirrors aiReviewByTaskIds.
  */
-function currentFailureEvents(db: DB, ids: number[]): Map<number, CurrentFailureEvent> {
+function currentFailureEvents(db: DB, ids: number[], markers?: ActivityMarkerBatch): Map<number, CurrentFailureEvent> {
   const out = new Map<number, CurrentFailureEvent>();
   if (ids.length === 0) return out;
-  const pairs = latestFailureNotePairs(db, ids);
+  const pairs = markers ? markers.failurePairs : latestFailureNotePairs(db, ids);
   if (pairs.size === 0) return out;
   const keys = [...pairs.keys()];
   // A failure is cleared by later *progress*: a new result (a worker crash superseded by a
   // successful submission), a new ai-review comment (a reviewer crash superseded by a
   // successful re-review), OR an operator restart/v1 marker (a skip-listed task restarted from
   // the board). Take the max id of any as the supersede marker.
-  const results = latestResultIds(db, keys);
-  const reviews = latestAiReviewComments(db, keys);
-  const restarts = latestRestartMarkerIds(db, keys);
+  const results = markers ? markers.latestResultId : latestResultIds(db, keys);
+  const reviews = markers ? markers.latestAiReview : latestAiReviewComments(db, keys);
+  const restarts = markers ? markers.latestRestartId : latestRestartMarkerIds(db, keys);
   for (const [taskId, { latest, previous }] of pairs) {
     const parsed = parseFailureComment(latest.body);
     if (!parsed) continue;
@@ -286,8 +303,8 @@ function failureTriageFromEvents(db: DB, rows: TaskRow[], events: Map<number, Cu
   return out;
 }
 
-function failureAndTriage(db: DB, rows: TaskRow[]): { failures: Map<number, FailureSummary>; triage: Map<number, FailureTriageSummary> } {
-  const events = currentFailureEvents(db, rows.map((r) => r.id));
+function failureAndTriage(db: DB, rows: TaskRow[], markers?: ActivityMarkerBatch): { failures: Map<number, FailureSummary>; triage: Map<number, FailureTriageSummary> } {
+  const events = currentFailureEvents(db, rows.map((r) => r.id), markers);
   const failures = new Map([...events].map(([taskId, event]) => [taskId, event.summary]));
   return { failures, triage: failureTriageFromEvents(db, rows, events) };
 }
@@ -301,14 +318,15 @@ function aiReviewByTaskIds(
   db: DB,
   rows: ReadonlyArray<DocContent & { id: number; stage: Stage; status: Status }>,
   preloadedLatest?: Map<string, SubmissionRow>,
+  markers?: ActivityMarkerBatch,
 ): Map<number, AiReviewSummary> {
   const out = new Map<number, AiReviewSummary>();
   if (rows.length === 0) return out;
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const comments = latestAiReviewComments(db, rows.map((r) => r.id));
+  const comments = markers ? markers.latestAiReview : latestAiReviewComments(db, rows.map((r) => r.id));
   if (comments.size === 0) return out;
   const reviewedIds = [...comments.keys()];
-  const results = latestResultIds(db, reviewedIds);
+  const results = markers ? markers.latestResultId : latestResultIds(db, reviewedIds);
   const parsedEntries: Array<{ taskId: number; reviewId: number; parsed: NonNullable<ReturnType<typeof parseAiReviewComment>> }> = [];
   const referencedSubIds: number[] = [];
   for (const [taskId, { id: reviewId, body }] of comments) {
@@ -497,19 +515,42 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
     vals.push(opts.doneSince);
   }
   if (opts.workspaceId !== undefined) { where.push('task.workspace_id = ?'); vals.push(opts.workspaceId); }
-  const sql = `${SELECT_TASK}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY task.seq ASC`;
+  const sql = `${SELECT_TASK_LIST}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY task.seq ASC`;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = (db.prepare(sql).all as (...a: any[]) => unknown)(...vals) as TaskRow[];
   const ids = rows.map((r) => r.id);
-  const latestSubmissions = latestSubmissionsByTaskIds(db, ids);
-  const reviews = aiReviewByTaskIds(db, rows, latestSubmissions);
-  const { failures, triage } = failureAndTriage(db, rows);
-  const deliveries = deliveryByTaskIds(db, ids);
-  const intakes = intakeByTaskIds(db, rows);
-  const holds = intakeHoldsByRows(db, rows, intakes, nowIso());
   const intakeSettings = storedIntakeSettings(db);
+  const includeIntake = rows.some((r) => intakeEnabledFor(intakeSettings, r.workspace_name));
+  const includeBlocked = rows.some((r) => r.status === 'blocked');
+  const includeQueued = rows.some((r) => r.status === 'queued' && holdsStage(r.stage, intakeSettings) && intakeEnabledFor(intakeSettings, r.workspace_name));
+  // One batched scan over activity replaces 7-10 separate scans for the same task id set.
+  const markers = listActivityMarkers(db, ids, { includeIntake, includeBlocked, includeQueued });
+  const latestSubmissions = latestSubmissionsByTaskIds(db, ids);
+  const reviews = aiReviewByTaskIds(db, rows, latestSubmissions, markers);
+  const { failures, triage } = failureAndTriage(db, rows, markers);
+  const deliveries = deliveryByTaskIds(db, ids);
+  const intakes = new Map<number, IntakeSummary | null>();
+  for (const r of rows) {
+    intakes.set(r.id, includeIntake ? intakeSummaryFromActivities(r, markers.intakeMarkers.get(r.id) ?? [], intakeSettings) : null);
+  }
+  const now = nowIso();
+  const holds = new Map<number, { until: string } | null>();
+  if (includeQueued) {
+    for (const r of rows) {
+      if (r.status === 'queued' && holdsStage(r.stage, intakeSettings) && intakeEnabledFor(intakeSettings, r.workspace_name)) {
+        holds.set(r.id, intakeHoldFor(r, intakes.get(r.id) ?? null, intakeSettings, markers.latestQueued.get(r.id), now));
+      }
+    }
+  }
   const costs = costByTaskIds(db, ids);
-  const blocks = blockByRows(db, rows);
+  const blocks = new Map<number, BlockSummary>();
+  if (includeBlocked) {
+    for (const r of rows) {
+      if (r.status !== 'blocked') continue;
+      const found = markers.latestBlocked.get(r.id);
+      if (found) blocks.set(r.id, { ...parseBlockNote(found.body), at: found.at });
+    }
+  }
   const failingCredentials = failingCredentialWorkspaces(db);
   const hostHolds = hostHoldsByRows(db, rows);
   // the brief (every issue with full evidence) is built for the cards that show it: tasks in review
