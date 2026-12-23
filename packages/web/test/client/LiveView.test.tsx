@@ -282,6 +282,22 @@ describe('LiveView', () => {
       expect(screen.getAllByRole('button', { name: /step 7/ })).toEqual(twins);
     });
 
+    it('leaves out stored milestones that are not one, and shows the others', async () => {
+      const mocked = await getApiMock();
+      const at = new Date().toISOString();
+      mocked.listAgents.mockResolvedValue([
+        agent({ key: 'AF-1', recent: [null] }),
+        agent({ key: 'AF-2', recent: [{ msg: 'no time' }, { msg: 'bad time', at: 'soon' }, { at }, 'text', { msg: 'tests pass', at }] }),
+      ]);
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      expect(await screen.findByRole('button', { name: /AF-1,/ })).toBeVisible();
+      const rows = within(screen.getByRole('region', { name: 'Live activity' })).getAllByRole('button');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toHaveTextContent('tests pass');
+    });
+
     it.each([[0, 5], [4, 1], [5, 0], [6, 0]])('with %i agents running shows %i sleeping robots', async (running, sleeping) => {
       const mocked = await getApiMock();
       mocked.listAgents.mockResolvedValue(fleet(...Array.from({ length: running }, (_, i) => i + 1)));
@@ -637,14 +653,24 @@ describe('LiveView', () => {
       render(<Board />);
       await user.click(screen.getByRole('button', { name: 'Assembly line' }));
       await user.click(await screen.findByRole('button', { name: 'Expand view' }));
+      const sent = deferred();
+      mocked.addComment.mockReturnValueOnce(sent.promise);
+      await user.click(screen.getByRole('button', { name: 'Note for AF-2' }));
+      await user.keyboard('hello');
+      await user.click(screen.getByRole('button', { name: 'Send note for AF-2' }));
       await user.click(screen.getByRole('button', { name: /AF-1, Task 1/ }));
       expect(screen.getByRole('dialog', { name: 'Task' })).toHaveFocus();
       await user.click(screen.getByRole('button', { name: 'Approve' })); // it removes itself
       mocked.listAgents.mockResolvedValue([two]);
       await poll();
       expect(document.body).toHaveFocus();
+      await act(async () => sent.resolve({})); // the note closes behind the task
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(document.body).toHaveFocus();
       await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog', { name: 'Task' })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Assembly line' })).toHaveFocus();
+      await poll();
       expect(screen.getByRole('dialog', { name: 'Assembly line' })).toHaveFocus();
     });
 

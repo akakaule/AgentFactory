@@ -5,7 +5,7 @@ import { STAGE_LABELS } from '../status.js';
 import { timeAgo } from '../time.js';
 import type { AgentSessionView } from '../types.js';
 import { Avatar, BAY_SIZE, FactoryArt, lookStyle, robotFor, type Robot } from './FactoryArt.js';
-import { Modal } from './Modal.js';
+import { mayTakeFocus, Modal } from './Modal.js';
 
 interface Props {
   stations: Station[];
@@ -48,7 +48,8 @@ function Activity({ stations, onOpen }: { stations: Station[]; onOpen: Props['on
   const selected = workers.find(w => w.id === filter);
   if (filter && !selected) setFilter('');
   const events = (selected ? [selected] : workers)
-    .flatMap(worker => worker.agent.recent.map((event, seq, all) => ({
+    // Stored as free JSON: one broken entry must not take down the view.
+    .flatMap(worker => worker.agent.recent.filter(e => typeof e?.msg === 'string' && Date.parse(e.at) > 0).map((event, seq, all) => ({
       ...worker, event, seq,
       // Not the place in the list: only the newest ten are kept, so every new one moves the others.
       row: [worker.id, event.at, event.msg, all.slice(seq + 1).filter(e => e.at === event.at && e.msg === event.msg).length].join('/'),
@@ -113,8 +114,7 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
   // every render, because any render can remove one; not while a task is open over the view.
   useLayoutEffect(() => {
     const view = pan.current!.closest<HTMLElement>('[role="dialog"]');
-    if (!view || document.querySelectorAll('[role="dialog"]').length > 1) return;
-    if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) view.focus({ preventScroll: true });
+    if (view && mayTakeFocus(view)) view.focus({ preventScroll: true });
   });
   useEffect(() => {
     const el = pan.current!;

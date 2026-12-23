@@ -16,6 +16,15 @@ function focusablesIn(root: HTMLElement): HTMLElement[] {
   );
 }
 
+/** Whether an element may take a lost focus: no dialog is open over it, and no other control has the
+ *  focus. A dialog that holds the focus itself, on none of its controls, does not count as one. */
+export function mayTakeFocus(el: HTMLElement): boolean {
+  const top = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+  if (top && !top.contains(el)) return false;
+  const active = document.activeElement;
+  return !active || active === document.body || active === top || active.matches(':disabled');
+}
+
 export interface ModalProps {
   onClose?: (() => void) | undefined;
   children: ReactNode;

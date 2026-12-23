@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { NO_ANSWER_YET, useLiveAgents } from '../useLiveAgents.js';
 import { AssemblyLine, useStations } from '../components/AssemblyLine.js';
+import { mayTakeFocus } from '../components/Modal.js';
 import { SupervisorStrip } from '../components/SupervisorStrip.js';
 import { api } from '../api.js';
 import { STAGE_LABELS, STAGE_COLORS } from '../status.js';
@@ -70,13 +71,13 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   for (const [session, d] of Object.entries(drafts)) {
     if (!live.has(session) && !d.sending && !d.text.trim()) setDraft(session, null);
   }
-  // A note that closes takes the focused control along: give the focus to its Note button. Not if it
-  // is elsewhere by now; the expanded view itself does not count, it only catches a lost focus.
+  // A note that closes takes the focused control along: give the focus to its Note button.
   useEffect(() => {
     const session = inDraft.current;
-    if (!session || (drafts[session] && live.has(session)) || !document.activeElement?.matches('body, .af-line-expanded')) return;
+    if (!session || (drafts[session] && live.has(session))) return;
     inDraft.current = null;
-    document.getElementById('af-note-' + session)?.focus();
+    const note = document.getElementById('af-note-' + session);
+    if (note && mayTakeFocus(note)) note.focus();
   }, [drafts, agents]);
   const sendNote = async (session: string, draft: Draft) => {
     const body = draft.text.trim();
