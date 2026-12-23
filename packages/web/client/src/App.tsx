@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
@@ -7,19 +7,13 @@ import { errorMessage, matchesTaskFilter } from './useQuery.js';
 import { setEventStreamPaused } from './useEventStream.js';
 import { api, getToken, setToken, setUnauthorizedHandler } from './api.js';
 import { setDisplayCurrencyState } from './currency.js';
-import { ListView } from './views/ListView.js';
 import { BoardView } from './views/BoardView.js';
-import { ArchiveView } from './views/ArchiveView.js';
-import { AnalyticsView } from './views/AnalyticsView.js';
-import { LiveView } from './views/LiveView.js';
-import { TelemetryView } from './views/TelemetryView.js';
-import { NeedsYouView } from './views/NeedsYouView.js';
 import { needsYou } from './needsYou.js';
 import { DetailPanel } from './components/DetailPanel.js';
+import { LazyBoundary } from './components/LazyBoundary.js';
 import { Modal } from './components/Modal.js';
 import { TaskForm } from './components/TaskForm.js';
 import { useWorkerHosts } from './useSupervisors.js';
-import { WorkspacesView } from './views/WorkspacesView.js';
 import type { WorkspaceSection } from './components/WorkspaceSettings.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
@@ -30,6 +24,15 @@ import { BuildVersion } from './components/BuildVersion.js';
 import { IntakeSettingsPanel } from './components/IntakeSettingsPanel.js';
 import { queueBlockMessage } from './queueGate.js';
 import { Mark, I } from './icons.js';
+
+// Every view but the board is loaded when it is first opened. Dialogs come with the page: they must answer at once.
+const ListView = lazy(() => import('./views/ListView.js').then((m) => ({ default: m.ListView })));
+const ArchiveView = lazy(() => import('./views/ArchiveView.js').then((m) => ({ default: m.ArchiveView })));
+const AnalyticsView = lazy(() => import('./views/AnalyticsView.js').then((m) => ({ default: m.AnalyticsView })));
+const LiveView = lazy(() => import('./views/LiveView.js').then((m) => ({ default: m.LiveView })));
+const TelemetryView = lazy(() => import('./views/TelemetryView.js').then((m) => ({ default: m.TelemetryView })));
+const NeedsYouView = lazy(() => import('./views/NeedsYouView.js').then((m) => ({ default: m.NeedsYouView })));
+const WorkspacesView = lazy(() => import('./views/WorkspacesView.js').then((m) => ({ default: m.WorkspacesView })));
 
 type View = 'needs' | 'board' | 'list' | 'archive' | 'analytics' | 'live' | 'telemetry' | 'workspaces';
 
@@ -107,9 +110,12 @@ export function App() {
   const [wsFilter, setWsFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [lastWorkspace, setLastWorkspace] = useState('default');
+  // The tasks before the workspaces: requests go out in this order, and on a fresh server the first workspaces
+  // answer starts dozens of git processes, which holds its event loop for most of a second on Windows. A task
+  // list asked for after it waits that long.
+  const { tasks, refetch } = useTasks(); // all tasks; filtering is client-side
   const { workspaces, refetch: refetchWorkspaces } = useWorkspaces();
   const credentials = useCredentialHealth();
-  const { tasks, refetch } = useTasks(); // all tasks; filtering is client-side
   const ticker = useChangeTicker(tasks);
 
   // token-mode (remote) deployments: a 401 surfaces the sign-in gate. Inert in none-mode.
@@ -328,31 +334,33 @@ export function App() {
           }}
         />
       )}
-      {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
-      {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
-      {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
-      {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
-      {view === 'live' && <LiveView onOpen={openTask} />}
-      {view === 'telemetry' && <TelemetryView onOpen={openTask} />}
-      {view === 'workspaces' && (
-        <WorkspacesView
-          workspaces={workspaces}
-          counts={counts}
-          credentials={credentials.health}
-          onCredentialCheck={credentials.check}
-          selected={wsPage.selected}
-          section={wsPage.section}
-          creating={wsPage.creating}
-          switchBlocked={wsSwitchBlocked}
-          onSelect={(name) => openWorkspaces({ selected: name })}
-          onCreate={() => openWorkspaces({ creating: true })}
-          onCancelCreate={() => setWsPage((p) => ({ ...p, creating: false }))}
-          // tasks too: Automation saves the intake settings, which the change signal does not cover
-          onWorkspacesChanged={() => { refetchWorkspaces(); refetch(); }}
-          onDirtyChange={onWsDirtyChange}
-          onBack={() => switchView('board')}
-        />
-      )}
+      <LazyBoundary content={view}>
+        {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
+        {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
+        {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
+        {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
+        {view === 'live' && <LiveView onOpen={openTask} />}
+        {view === 'telemetry' && <TelemetryView onOpen={openTask} />}
+        {view === 'workspaces' && (
+          <WorkspacesView
+            workspaces={workspaces}
+            counts={counts}
+            credentials={credentials.health}
+            onCredentialCheck={credentials.check}
+            selected={wsPage.selected}
+            section={wsPage.section}
+            creating={wsPage.creating}
+            switchBlocked={wsSwitchBlocked}
+            onSelect={(name) => openWorkspaces({ selected: name })}
+            onCreate={() => openWorkspaces({ creating: true })}
+            onCancelCreate={() => setWsPage((p) => ({ ...p, creating: false }))}
+            // tasks too: Automation saves the intake settings, which the change signal does not cover
+            onWorkspacesChanged={() => { refetchWorkspaces(); refetch(); }}
+            onDirtyChange={onWsDirtyChange}
+            onBack={() => switchView('board')}
+          />
+        )}
+      </LazyBoundary>
 
       <BuildVersion />
 

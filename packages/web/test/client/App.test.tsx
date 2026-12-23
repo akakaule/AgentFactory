@@ -1,5 +1,5 @@
-import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { act, configure, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../../client/src/App.js';
 // The task panel loads this on demand; loaded with the file, no test pays for it within its time limit.
@@ -66,6 +66,12 @@ const ws = (id: number, name: string, repoPath: string) =>
     id, name, repoPath, policy: null, verifyCommand: null, hasPat: false, promptOverrides: {},
     createdAt: '2024-01-01T00:00:00Z',
   });
+
+// The first findBy* for a view also waits for vitest to compile that view's module, which takes seconds on a busy
+// machine. It is waiting time only: the lazy import really runs.
+vi.setConfig({ testTimeout: 20_000 });
+beforeAll(() => { configure({ asyncUtilTimeout: 10_000 }); });
+afterAll(() => { configure({ asyncUtilTimeout: 1000 }); });
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
@@ -334,7 +340,7 @@ describe('App', () => {
 
     await user.click(await screen.findByLabelText('Workspace filter'));
     await user.click(screen.getByRole('button', { name: /New workspace/ }));
-    await user.type(screen.getByPlaceholderText('workspace-slug'), 'repo-b');
+    await user.type(await screen.findByPlaceholderText('workspace-slug'), 'repo-b');
     await user.type(screen.getByPlaceholderText('Absolute repo path'), 'C:/Git/RepoB');
     await user.click(screen.getByRole('button', { name: 'Create workspace' }));
 
@@ -349,7 +355,7 @@ describe('App', () => {
     await user.click(await screen.findByLabelText('Workspace filter')); // open the switcher dropdown
     await user.click(screen.getByRole('button', { name: 'Settings for repo-a' }));
 
-    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
     expect(screen.getByDisplayValue('/a')).toBeInTheDocument();
     expect(window.location.hash).toBe('#workspace=repo-a');
     await user.click(screen.getByRole('button', { name: '← Back to board' }));
@@ -425,7 +431,7 @@ describe('App', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole('button', { name: 'Update PAT' }));
-    expect(screen.getByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'repo-a' })).toBeInTheDocument();
     expect(window.location.hash).toBe('#workspace=repo-a');
   });
 

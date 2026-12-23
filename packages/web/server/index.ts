@@ -15,7 +15,7 @@ if (authMode !== 'none' && authMode !== 'token') {
 
 // HTTP agent routes must validate the execution identity supplied by each request; a
 // process-local facade cache must never fence an unrelated remote caller on its behalf.
-const core = openCore(dbPath, { autoFence: false });
+const core = openCore(dbPath, { autoFence: false, largeCache: true });
 const app = buildApp(core, { auth: { mode: authMode } });
 
 // Mount static SPA serving AFTER the API/SSE routes so /api/* and /events take precedence.

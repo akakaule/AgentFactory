@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { validated } from '../validate.js';
 import type { Core } from '../types.js';
+import { compressPayload, etagMatches, negotiateEncoding } from '../compress.js';
 import { NotFoundError, ValidationError, type UpdateTaskInput, type AddTaskMetricsInput } from '@agentfactory/core';
 import { createBody, updateBody, commentBody, statusBody, feedbackBody, answerBody, approveBody, markDoneBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
 import { branchDiff } from '../git.js';
@@ -48,9 +50,104 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     return remote ? { ...task, createPrUrl: pullRequestCreateUrl(remote, task.delivery.branch) } : task;
   };
 
+  interface CachedTaskList {
+    stamp: string;
+    dispatcherStamp: string | null;
+    expiresAt: number;
+    etag: string;
+    raw: Buffer;
+    br: Buffer | null;
+    gzip: Buffer | null;
+  }
+  const listCache = new Map<string, CachedTaskList>();
+  const LIST_CACHE_MAX = 16;
+  // Some fields change with time alone (a dispatcher's health, an intake hold), so no entry lives longer.
+  const LIST_CACHE_MAX_AGE_MS = 5_000;
+
+  const healthyDispatcherStamp = (): string =>
+    core.listSupervisors()
+      .filter((s) => s.kind === 'dispatcher' && s.healthy)
+      .map((s) => `${(s.host ?? '').toLowerCase()}:${[...s.workspaces].sort().join(',')}`)
+      .sort()
+      .join('|');
+
   r.get('/', validated('query', listQuery), (c) => {
     const { status, workspace, archived, delivery } = c.req.valid('query');
-    return c.json(core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined, delivery: delivery === 'true' ? true : undefined }));
+    const isDelivery = delivery === 'true';
+    // `delivery=true` is watcher-only and depends on rolling wall-clock window; skip caching there.
+    if (isDelivery || typeof core.getCacheStamp !== 'function') {
+      return c.json(core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined, delivery: isDelivery ? true : undefined }));
+    }
+
+    const cacheKey = `${status ?? ''}|${workspace ?? ''}|${archived === 'true' ? '1' : '0'}`;
+    const dbStamp = core.getCacheStamp();
+    const now = Date.now();
+    let entry = listCache.get(cacheKey);
+    if (
+      entry
+      && entry.stamp === dbStamp
+      && now < entry.expiresAt
+      && (entry.dispatcherStamp === null || entry.dispatcherStamp === healthyDispatcherStamp())
+    ) {
+      // Cache hit — promote in LRU order.
+      listCache.delete(cacheKey);
+      listCache.set(cacheKey, entry);
+    } else {
+      const dispatcherStamp = healthyDispatcherStamp(); // before the list: one that expires meanwhile must not match
+      const tasks = core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined });
+      const raw = Buffer.from(JSON.stringify(tasks), 'utf8');
+      let expiresAt = now + LIST_CACHE_MAX_AGE_MS;
+      let hasBoundQueued = false;
+      for (const t of tasks) {
+        if (t.intakeHold) {
+          const until = Date.parse(t.intakeHold.until);
+          if (Number.isFinite(until) && until < expiresAt) expiresAt = until;
+        }
+        if (t.status === 'queued' && t.workerHost !== null) hasBoundQueued = true;
+      }
+      const hash = createHash('sha1').update(raw).digest('base64url').slice(0, 16);
+      entry = {
+        stamp: dbStamp,
+        dispatcherStamp: hasBoundQueued ? dispatcherStamp : null,
+        expiresAt,
+        etag: `W/"${hash}"`,
+        raw,
+        br: null,
+        gzip: null,
+      };
+      listCache.delete(cacheKey);
+      if (listCache.size >= LIST_CACHE_MAX) {
+        const oldest = listCache.keys().next().value;
+        if (oldest !== undefined) listCache.delete(oldest);
+      }
+      listCache.set(cacheKey, entry);
+    }
+
+    const headers = new Headers();
+    headers.set('content-type', 'application/json; charset=utf-8');
+    headers.set('cache-control', 'no-cache');
+    headers.set('etag', entry.etag);
+    headers.set('vary', 'Accept-Encoding');
+
+    if (etagMatches(c.req.header('if-none-match'), entry.etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+
+    let body = entry.raw;
+    if (entry.raw.length >= 1024) {
+      const enc = negotiateEncoding(c.req.header('accept-encoding'));
+      if (enc === 'br') {
+        entry.br ??= compressPayload(entry.raw, 'br', false);
+        body = entry.br;
+        headers.set('content-encoding', 'br');
+      } else if (enc === 'gzip') {
+        entry.gzip ??= compressPayload(entry.raw, 'gzip', false);
+        body = entry.gzip;
+        headers.set('content-encoding', 'gzip');
+      }
+    }
+    headers.set('content-length', String(body.length));
+    return new Response(body, { status: 200, headers });
   });
 
   // registered before the /:key routes so the static segment is never read as a task key.

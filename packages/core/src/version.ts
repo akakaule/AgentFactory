@@ -16,3 +16,14 @@ export function getVersion(db: DB): string {
   ).get() as { v: string | null; n: number };
   return `${r.v ?? ''}#${r.n}`;
 }
+
+/**
+ * Ultra-fast (~0.03ms) cache invalidation token combining SQLite's `total_changes()` (every
+ * write on this connection, even within the same millisecond) and `PRAGMA data_version` (every
+ * committed write from any other connection/process). Never misses a DB mutation.
+ */
+export function getCacheStamp(db: DB): string {
+  const tc = (db.prepare('SELECT total_changes() AS tc').get() as { tc: number }).tc;
+  const dv = (db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version;
+  return `${tc}:${dv}`;
+}

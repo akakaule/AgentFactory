@@ -5,7 +5,7 @@ export { INTAKE_MARKER, INTAKE_OVERRIDE_MARKER, INTAKE_CLAIM_MARKER, INTAKE_QUES
 export { defaultIntakeSettings, normalizeIntakeSettings, parseIntakeSettingsUpdate, intakeEnabledFor, INTAKE_SETTINGS_KEY } from './intakeSettings.js';
 export { reviewSubmissionFingerprint, candidateOutcome, consensusFindings, consensusSchema, consensusVoteSchema, consensusFindingSchema, criterionIdsSchema, VOTE_REASON_MAX, parseConsensusReview, type ReviewConsensus, type ConsensusCandidate, type ConsensusVote } from './reviewConsensus.js';
 export { NotFoundError, InvalidTransitionError, ValidationError } from './errors.js';
-export { getVersion } from './version.js';
+export { getVersion, getCacheStamp } from './version.js';
 export { createTask } from './ops/createTask.js';
 export { importTask, type ImportTaskInput } from './ops/importTask.js';
 export { updateTask } from './ops/updateTask.js';
@@ -112,7 +112,7 @@ export { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSour
 
 import { openDb, type DB } from './db.js';
 import { runMigrations } from './migrate.js';
-import { getVersion } from './version.js';
+import { getVersion, getCacheStamp } from './version.js';
 import { createTask } from './ops/createTask.js';
 import { importTask, type ImportTaskInput } from './ops/importTask.js';
 import { updateTask } from './ops/updateTask.js';
@@ -188,6 +188,8 @@ export interface CoreOptions {
   resolveOrigin?: ((repoPath: string) => string | null) | undefined;
   /** Keep HTTP adapters strict: only the request's executionId may fence a mutation. */
   autoFence?: boolean | undefined;
+  /** Give this process's connection a larger page cache (see openDb). Read by openCore only. */
+  largeCache?: boolean | undefined;
   /** Injectable approve-time head observation (tests pass a fake; production runs `git ls-remote`). */
   resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null) => Promise<RemoteHead>) | undefined;
   /** Injectable credential probe (tests pass a fake; production runs `git ls-remote` — probeCredential.ts). */
@@ -365,6 +367,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     deleteAttachment: (id: number) => deleteAttachment(db, id),
     getAttachment: (id: number) => getAttachment(db, id),
     getVersion: () => getVersion(db),
+    getCacheStamp: () => getCacheStamp(db),
     getIntakeSettings: () => getIntakeSettings(db),
     setIntakeSettings: (input: unknown) => setIntakeSettings(db, input),
     recordIntakeAssessment: (key: string, input: unknown) => recordIntakeAssessment(db, key, input),
@@ -387,7 +390,7 @@ export type Core = ReturnType<typeof createCore>;
  * file stays open for the life of the process.
  */
 export function openCore(path: string, opts: CoreOptions = {}): Core & { close(): void } {
-  const db = openDb(path);
+  const db = openDb(path, { largeCache: opts.largeCache });
   try {
     runMigrations(db);
     return { ...createCore(db, opts), close: () => db.close() };
