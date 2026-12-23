@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { NO_ANSWER_YET, useLiveAgents } from '../useLiveAgents.js';
-import { AssemblyLine, useStations } from '../components/AssemblyLine.js';
+import { AssemblyLine, useStations, type OpenTask } from '../components/AssemblyLine.js';
 import { mayTakeFocus } from '../components/Modal.js';
 import { SupervisorStrip } from '../components/SupervisorStrip.js';
 import { api } from '../api.js';
@@ -162,17 +162,19 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
 
   // What is left to say about agents that are gone. Only the server's last answer, or that there was
   // none: an earlier send may have been saved, so never what became of the note or the task.
-  const notice = (id: string, what: string, message: string, dismiss: () => void) => (
+  // The task opens over this view: going to another view to look at it would drop the note.
+  const notice = (open: OpenTask, id: string, key: string, what: string, message: string, dismiss: () => void) => (
     <div className="af-err af-live-notice" role="alert" key={id}>
       <span id={'af-notice-' + id}>{message}</span>
+      <button className="af-mini" id={'af-notice-open-' + id} aria-label={'Open task ' + key} aria-describedby={'af-notice-' + id} onClick={() => open(key, 'af-notice-open-' + id)}>Open task</button>
       <button className="af-mini" aria-label={'Dismiss ' + what} aria-describedby={'af-notice-' + id} onClick={dismiss}>Dismiss</button>
     </div>
   );
-  const notices = <>
+  const notices = (open: OpenTask) => <>
     {Object.entries(reassigns).filter(([session]) => !live.has(session)).map(([session, { key, error }]) =>
-      notice(session, `reassign error for ${key}`, `${key} · ${error}`, () => setReassign(session, null)))}
+      notice(open, session, key, `reassign error for ${key}`, `${key} · ${error}`, () => setReassign(session, null)))}
     {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending).map(([session, d]) =>
-      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ?? 'Draft from an ended session.'}\n${d.text}`, () => setDraft(session, null)))}
+      notice(open, 'note/' + session, d.key, `note for ${d.key}`, `${d.key} · ${d.error ?? 'Draft from an ended session.'}\n${d.text}`, () => setDraft(session, null)))}
   </>;
 
   const answered = agents !== NO_ANSWER_YET;
@@ -192,7 +194,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
         </div>
       </div>
       <SupervisorStrip />
-      {!assembly && notices}
+      {!assembly && notices(onOpen)}
       {assembly && answered && (
         <AssemblyLine stations={stations} now={now} onOpen={onOpen} renderActions={renderActions} notices={notices} />
       )}

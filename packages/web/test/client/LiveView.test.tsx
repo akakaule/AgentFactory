@@ -927,6 +927,49 @@ describe('LiveView', () => {
       expect(document.body).not.toHaveTextContent(/not sent|before this note was sent|failed/i);
     });
 
+    it.each(['List', 'Assembly line', 'Expand view'])('opens the task from a message about an ended session, and keeps the message: %s', async (mode) => {
+      const mocked = await getApiMock();
+      const [one, two, three] = fleet(1, 2, 3);
+      mocked.listAgents.mockResolvedValue([one, two, three]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      function Board() {
+        const [open, setOpen] = useState<string | null>(null);
+        return <>
+          <LiveView onOpen={setOpen} />
+          {open && <Modal ariaLabel={'Task ' + open} onClose={() => setOpen(null)}>{null}</Modal>}
+        </>;
+      }
+      render(<Board />);
+      await user.click(screen.getByRole('button', { name: mode === 'List' ? 'List' : 'Assembly line' }));
+      await screen.findByRole('button', { name: 'Note for AF-1' });
+      if (mode === 'Expand view') await user.click(screen.getByRole('button', { name: mode }));
+      await user.click(screen.getByRole('button', { name: 'Note for AF-1' }));
+      await user.keyboard('Check logs again');
+      mocked.addComment.mockRejectedValueOnce(refusal('Task is archived'));
+      await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
+      mocked.setStatus.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-2' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-2' }));
+      // both agents end, and the first task has a new one
+      mocked.listAgents.mockResolvedValue([{ ...one!, startedAt: new Date().toISOString() }, three]);
+      await poll();
+
+      for (const [key, text] of [['AF-1', /Check logs again$/], ['AF-2', new RegExp(REASSIGN_UNKNOWN)]] as const) {
+        const button = () => screen.getByRole('button', { name: 'Open task ' + key });
+        expect(button()).toHaveAccessibleDescription(text);
+        await user.click(button());
+        expect(screen.getAllByRole('dialog')).toEqual([screen.getByRole('dialog', { name: 'Task ' + key })]);
+        expect(screen.getAllByRole('alert')).toHaveLength(2);
+        await user.keyboard('{Escape}');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(screen.getAllByRole('alert')).toHaveLength(2);
+        expect(screen.getByText(/Check logs again$/)).toBeVisible();
+        expect(button()).toHaveFocus();
+        if (mode === 'Expand view') await user.click(screen.getByRole('button', { name: mode }));
+      }
+    });
+
     it('settles a note in the draft it was sent from', async () => {
       const mocked = await getApiMock();
       const [one, two] = fleet(1, 2);

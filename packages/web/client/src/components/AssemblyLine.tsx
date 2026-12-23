@@ -7,13 +7,16 @@ import type { AgentSessionView } from '../types.js';
 import { Avatar, BAY_SIZE, FactoryArt, lookStyle, robotFor, type Robot } from './FactoryArt.js';
 import { Modal } from './Modal.js';
 
+/** Opens a task. The button with this id gets the focus back when the task closes. */
+export type OpenTask = (key: string, button: string) => void;
+
 interface Props {
   stations: Station[];
   now: number;
   onOpen: (key: string) => void;
   renderActions: (agent: AgentSessionView) => ReactNode;
   /** Messages about agents that are gone. Shown on the floor, so the expanded view has them too. */
-  notices: ReactNode;
+  notices: (open: OpenTask) => ReactNode;
 }
 
 /** A place on the belt: the session working there, or the look of the robot asleep there. */
@@ -99,17 +102,17 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
   const firstInView = (el: HTMLElement) => Math.round(el.scrollLeft * stations.length / el.scrollWidth) || 0;
   const expandButton = useRef<HTMLButtonElement>(null);
   const wasExpanded = useRef(expanded);
-  const openedTask = useRef<string | null>(null);
+  const openedFrom = useRef('');
   // Expanding and closing build the floor anew: go back to the station that was in view, and give
   // the focus to the new button (the dialog can only return it to the one that is gone), or to the
-  // task that was opened: closing the task returns it there. Not on stations.length: a longer belt
+  // button that opened a task: closing the task returns it there. Not on stations.length: a longer belt
   // must not move the view.
   useLayoutEffect(() => {
     const el = pan.current!;
     el.scrollLeft = place.current * el.scrollWidth / stations.length;
     shown.current = firstInView(el);
-    if (wasExpanded.current && !expanded) (document.getElementById('af-line-task-' + openedTask.current) ?? expandButton.current!).focus();
-    openedTask.current = null;
+    if (wasExpanded.current && !expanded) (document.getElementById(openedFrom.current) ?? expandButton.current!).focus();
+    openedFrom.current = '';
     wasExpanded.current = expanded;
   }, [expanded]);
   useEffect(() => {
@@ -132,9 +135,9 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
     };
   }, [stations.length, expanded]);
 
-  // A task is not opened on top of the expanded view: closing it returns to the station.
-  const openTask = (key: string) => {
-    openedTask.current = key;
+  // A task is not opened on top of the expanded view: closing it returns to the button.
+  const openTask: OpenTask = (key, button) => {
+    openedFrom.current = button;
     setExpanded(false);
     onOpen(key);
   };
@@ -159,7 +162,7 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
           {expanded ? I.collapse({}) : I.expand({})}
         </button>
       </div>
-      {notices}
+      {notices(openTask)}
       <div className="af-line-pan" ref={pan}>
         <div className="af-line-track" style={{ '--stations': stations.length } as CSSProperties}>
           <FactoryArt robots={robots}/>
@@ -185,7 +188,7 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
               ].filter(Boolean).join(', ');
               return (
                 <div className="af-line-cell" key={sessionId(a)} style={lookStyle(look)}>
-                  <button className="af-line-task" id={`af-line-task-${a.key}`} onClick={() => openTask(a.key)} aria-describedby={`af-line-about-${a.key}`}
+                  <button className="af-line-task" id={`af-line-task-${a.key}`} onClick={(e) => openTask(a.key, e.currentTarget.id)} aria-describedby={`af-line-about-${a.key}`}
                     aria-label={`${name}, ${a.key}, ${a.title}, ${STAGE_LABELS[a.stage]}, ${quiet ? 'quiet' : 'live'}`}>
                     <span className="af-line-between">
                       <strong>{a.stage === 'implementation' ? I.branch({}) : I.pencil({})}{STAGE_LABELS[a.stage]}</strong>
