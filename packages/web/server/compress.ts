@@ -1,10 +1,6 @@
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
-import type { MiddlewareHandler } from 'hono';
 
 export type ContentEncoding = 'br' | 'gzip' | null;
-
-const MIN_COMPRESS_BYTES = 1024;
-const COMPRESSIBLE_RE = /^(?:text\/|application\/(?:json|javascript|manifest\+json)|image\/svg\+xml)/i;
 
 /** Pick the best supported encoding from an `Accept-Encoding` header (prefers br, then gzip). */
 export function negotiateEncoding(acceptEncoding: string | undefined | null): ContentEncoding {
@@ -31,7 +27,8 @@ export function negotiateEncoding(acceptEncoding: string | undefined | null): Co
   return null;
 }
 
-/** Compress a buffer using the negotiated encoding (fast settings suitable for dynamic API responses). */
+/** Compress a buffer. Synchronous, so it is only for bytes that are kept and sent again: the cached task
+ *  list and the static files. Compressing every API answer here would hold up all other requests. */
 export function compressPayload(raw: Buffer, encoding: 'br' | 'gzip', staticAsset = false): Buffer {
   if (encoding === 'br') {
     return brotliCompressSync(raw, {
@@ -52,42 +49,4 @@ export function etagMatches(ifNoneMatch: string | undefined | null, etag: string
   const norm = (t: string) => t.trim().replace(/^W\//i, '');
   const target = norm(etag);
   return trimmed.split(',').some((candidate) => norm(candidate) === target);
-}
-
-/** Append a token to a `Vary` header value without duplicating it. */
-export function appendVary(existing: string | null, token: string): string {
-  if (!existing) return token;
-  const parts = existing.split(',').map((s) => s.trim()).filter(Boolean);
-  if (parts.some((p) => p.toLowerCase() === token.toLowerCase())) return existing;
-  return `${existing}, ${token}`;
-}
-
-/**
- * Response compression middleware for JSON/text API routes. Skips already-encoded responses,
- * small payloads (< 1 KB), binary responses (attachments), and non-2xx/204 responses.
- */
-export function apiCompressionMiddleware(): MiddlewareHandler {
-  return async (c, next) => {
-    await next();
-    const res = c.res;
-    if (!res || res.status === 204 || res.status === 304 || res.status < 200 || res.status >= 300) return;
-    if (res.headers.has('content-encoding')) return;
-    const ct = res.headers.get('content-type') ?? '';
-    if (!COMPRESSIBLE_RE.test(ct)) return;
-    const enc = negotiateEncoding(c.req.header('accept-encoding'));
-    if (!enc) return;
-    const body = Buffer.from(await res.arrayBuffer());
-    if (body.length < MIN_COMPRESS_BYTES) {
-      const headers = new Headers(res.headers);
-      headers.set('content-length', String(body.length));
-      c.res = new Response(body, { status: res.status, statusText: res.statusText, headers });
-      return;
-    }
-    const compressed = compressPayload(body, enc, false);
-    const headers = new Headers(res.headers);
-    headers.set('content-encoding', enc);
-    headers.set('content-length', String(compressed.length));
-    headers.set('vary', appendVary(headers.get('vary'), 'Accept-Encoding'));
-    c.res = new Response(compressed, { status: res.status, statusText: res.statusText, headers });
-  };
 }
