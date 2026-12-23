@@ -23,11 +23,9 @@
           var urls = ['/api/tasks?summary=true', '/api/workspaces', '/api/credential-health', '/api/display-currency'];
           urls.forEach(function (u) {
             var c = new AbortController();
-            var timer = setTimeout(function () { c.abort(); }, 20000); // as REQUEST_TIMEOUT_MS in api.ts
-            var done = function () { clearTimeout(timer); };
-            var p = fetch(u, { headers: h, signal: c.signal });
-            p.then(done, done);
-            boot[u] = { token: t || null, promise: p, controller: c };
+            // as REQUEST_TIMEOUT_MS in api.ts; never cleared, so it covers the body too (no effect once that is read)
+            setTimeout(function () { c.abort(); }, 20000);
+            boot[u] = { token: t || null, promise: fetch(u, { headers: h, signal: c.signal }), controller: c };
           });
           window.__afBootstrap = boot;
         } catch (e) {}

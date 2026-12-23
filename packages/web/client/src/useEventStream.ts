@@ -13,19 +13,19 @@ import { eventsUrl } from './api.js';
  * on return. On stream errors the browser auto-reconnects; we poll all subscribers
  * every 3s until the stream recovers.
  */
-type Sub = { current: (version?: string) => void };
+type Sub = { current: () => void };
 const subs = new Set<Sub>();
 let es: EventSource | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let paused = false;
 
-const bumpAll = (version?: string) => { if (!paused) for (const s of subs) s.current(version); };
-const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(() => bumpAll(), 3000); };
+const bumpAll = () => { if (!paused) for (const s of subs) s.current(); };
+const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(bumpAll, 3000); };
 const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
 const open = () => {
   if (paused || es) return;
   es = new EventSource(eventsUrl());
-  es.addEventListener('version', (e?: Event) => { stopPolling(); bumpAll((e as MessageEvent<string> | undefined)?.data); });
+  es.addEventListener('version', () => { stopPolling(); bumpAll(); });
   es.addEventListener('open', () => stopPolling());
   es.onerror = () => { startPolling(); }; // browser auto-reconnects EventSource; poll meanwhile
 };
@@ -62,9 +62,7 @@ function subscribe(sub: Sub): () => void {
   };
 }
 
-/** `onBump` gets the board version when the stream sent one (also on every connect), and nothing when it
- *  should simply refetch: while polling, on return to the tab, after a sign-in. */
-export function useEventStream(onBump: (version?: string) => void): void {
+export function useEventStream(onBump: () => void): void {
   const cb = useRef(onBump);
   cb.current = onBump;
   useEffect(() => subscribe(cb), []);

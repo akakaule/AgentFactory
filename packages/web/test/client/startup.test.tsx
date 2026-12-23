@@ -1,100 +1,108 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import html from '../../client/index.html?raw';
-import { useTasks } from '../../client/src/useTasks.js';
+import { App } from '../../client/src/App.js';
+import { useEventQuery } from '../../client/src/useQuery.js';
 import { api } from '../../client/src/api.js';
 
 const EARLY = '/api/tasks?summary=true';
-const answer = (version: string, titles: string[]) =>
-  new Response(JSON.stringify(titles.map((title) => ({ title }))), { status: 200, headers: { 'x-board-version': version } });
+// every answer and every handshake names the same board version: the version must not decide whether to fetch
+const answer = (rows: unknown[]) => new Response(JSON.stringify(rows), { status: 200, headers: { 'x-board-version': 'v1' } });
+const listTasks = () => api.listTasks({ summary: true }); // as useTasks asks for it
 const boot = globalThis as { __afBootstrap?: Record<string, unknown> };
 
-let handshake: (version: string) => void;
+let handshake: () => void;
 let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
+  const listeners: Array<(e: Event) => void> = [];
+  handshake = () => act(() => { for (const fn of listeners) fn(new MessageEvent('version', { data: 'v1' })); });
   globalThis.EventSource = vi.fn().mockImplementation(() => ({
-    addEventListener: (type: string, fn: (e: Event) => void) => {
-      if (type === 'version') handshake = (data) => act(() => fn(new MessageEvent('version', { data })));
-    },
+    addEventListener: (type: string, fn: (e: Event) => void) => { if (type === 'version') listeners.push(fn); },
     close: vi.fn(),
   })) as unknown as typeof EventSource;
-  fetchMock = vi.fn(async () => answer('v2', ['One', 'Two'])); // what the database holds now
+  fetchMock = vi.fn(async () => answer([{ title: 'One' }, { title: 'Two' }])); // what the database holds now
   globalThis.fetch = fetchMock as unknown as typeof fetch;
 });
-afterEach(() => { delete boot.__afBootstrap; vi.useRealTimers(); });
+afterEach(() => { delete boot.__afBootstrap; window.history.replaceState(null, '', '/'); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 /** The board as it starts: `early` is the request index.html sent before the bundle ran. */
 const start = (early: Promise<Response>) => {
   early.catch(() => {});
   boot.__afBootstrap = { [EARLY]: { token: null, promise: early, controller: new AbortController() } };
-  const { result } = renderHook(() => useTasks(undefined, true));
-  return () => result.current.tasks.map((t) => t.title);
+  const { result } = renderHook(() => useEventQuery<unknown[]>(listTasks, []));
+  return () => result.current.data;
 };
 
-describe('the early task list and the first event-stream version', () => {
-  it('fetches again when the board changed after the early request', async () => {
-    const titles = start(Promise.resolve(answer('v1', ['One'])));
-    await waitFor(() => expect(titles()).toEqual(['One']));
-    handshake('v2');
-    await waitFor(() => expect(titles()).toEqual(['One', 'Two']));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+describe('the early task list and the first event-stream message', () => {
+  it('shows what changed since the early request, also when the board version stayed the same', async () => {
+    const task = { title: 'Bound', status: 'queued' };
+    // a dispatcher heartbeat and an intake setting are outside the board version
+    const now = { ...task, hostHold: { host: 'ws1', ready: true }, intakeHold: { until: '2026-01-01T00:05:00Z' } };
+    fetchMock.mockImplementation(async () => answer([now]));
+    const tasks = start(Promise.resolve(answer([{ ...task, hostHold: { host: 'ws1', ready: false }, intakeHold: null }])));
+    await waitFor(() => expect(tasks()).toHaveLength(1));
+    handshake();
+    await waitFor(() => expect(tasks()).toEqual([now]));
   });
 
-  it('does not fetch again when nothing changed', async () => {
-    const titles = start(Promise.resolve(answer('v1', ['One'])));
-    await waitFor(() => expect(titles()).toEqual(['One']));
-    handshake('v1');
+  it('does not wait for an early answer that never completes', async () => {
+    const tasks = start(Promise.resolve(new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('[')); } }))));
     await act(async () => {});
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('waits for an early answer that is still on its way, then compares', async () => {
-    let land!: (r: Response) => void;
-    const titles = start(new Promise((resolve) => { land = resolve; }));
-    handshake('v2');
-    expect(fetchMock).not.toHaveBeenCalled();
-    await act(async () => land(answer('v1', ['One'])));
-    await waitFor(() => expect(titles()).toEqual(['One', 'Two']));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    handshake();
+    await waitFor(() => expect(tasks()).toHaveLength(2));
   });
 
   it('recovers when the early request fails', async () => {
-    const titles = start(Promise.reject(new Error('connection reset')));
-    handshake('v2');
-    await waitFor(() => expect(titles()).toEqual(['One', 'Two']));
+    const tasks = start(Promise.reject(new Error('connection reset')));
+    handshake();
+    await waitFor(() => expect(tasks()).toHaveLength(2));
   });
 });
 
-describe('search and the trimmed list', () => {
-  it('keeps the full texts when a change made before the search finishes during it', async () => {
-    fetchMock.mockImplementation(async (url: string) => answer('v1', [url.includes('summary') ? 'trimmed' : 'full']));
-    const { result, rerender } = renderHook(({ summary }) => useTasks(undefined, summary), { initialProps: { summary: true } });
-    await waitFor(() => expect(result.current).toMatchObject({ trimmed: true, tasks: [{ title: 'trimmed' }] }));
-    const refetchOfEarlierChange = result.current.refetch;
-    rerender({ summary: false });
-    await waitFor(() => expect(result.current).toMatchObject({ trimmed: false, tasks: [{ title: 'full' }] }));
-    await act(async () => { refetchOfEarlierChange(); });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(result.current).toMatchObject({ trimmed: false, tasks: [{ title: 'full' }] });
-  });
+describe('a workspace answer that a newer request replaced', () => {
+  it('is not shown, so the settings start from the newest answer', async () => {
+    const ws = (repoPath: string) => ({
+      id: 1, name: 'default', repoPath, policy: null, verifyCommand: null, hasPat: false, promptOverrides: {}, createdAt: '2026-01-01T00:00:00Z',
+    });
+    let land!: (r: Response) => void;
+    const answers = [new Promise<Response>((r) => { land = r; }), Promise.resolve(answer([ws('/new')]))];
+    fetchMock.mockImplementation((url: string) => (url === '/api/workspaces' && answers.shift()) || Promise.resolve(answer([])));
+    window.history.replaceState(null, '', '/#workspace=default');
+    render(<App />);
+    handshake();
+    await act(async () => land(answer([ws('/old')])));
+    expect(await screen.findByLabelText('Repo path', {}, { timeout: 10_000 })).toHaveValue('/new');
+  }, 20_000);
 });
 
 describe('the requests index.html sends', () => {
-  it('are aborted twenty seconds after they start, and the caller hears about it', async () => {
+  const sendEarly = () => { new Function(/<script>([\s\S]*?)<\/script>/.exec(html)![1]!)(); };
+
+  it('are aborted twenty seconds after they start, also when only the headers have arrived', async () => {
     vi.useFakeTimers();
     const signals: AbortSignal[] = [];
-    fetchMock.mockImplementation((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
       const signal = init!.signal!;
       signals.push(signal);
-      signal.addEventListener('abort', () => reject(signal.reason));
-    }));
-    new Function(/<script>([\s\S]*?)<\/script>/.exec(html)![1]!)();
+      return new Response(new ReadableStream({ start(c) { signal.addEventListener('abort', () => c.error(signal.reason)); } }));
+    });
+    sendEarly();
     expect(signals).toHaveLength(4);
-    vi.advanceTimersByTime(15_000); // the bundle takes its time
-    const list = expect(api.listTasks({ summary: true })).rejects.toThrow('Request timed out');
-    vi.advanceTimersByTime(5_000);
+    await vi.advanceTimersByTimeAsync(15_000); // the bundle takes its time
+    const list = expect(api.listTasks({ summary: true })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(5_000);
     await list;
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    fetchMock.mockImplementation(async () => answer([{ title: 'One' }]));
+    expect(await api.listTasks({ summary: true })).toHaveLength(1);
+  });
+
+  it('are sent again when the bundle comes after the deadline', async () => {
+    vi.useFakeTimers();
+    sendEarly();
+    await vi.advanceTimersByTimeAsync(21_000);
+    fetchMock.mockClear();
+    expect(await api.listTasks({ summary: true })).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,6 +1,5 @@
 import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView } from './types.js';
 import type { AnalyticsData, SpendMonth } from './metrics.js';
-import { noteDataVersion } from './dataVersion.js';
 
 export interface TaskDiff {
   branch: string; baseRef: string; diff: string; commits: number;
@@ -41,8 +40,8 @@ export function eventsUrl(): string { return token ? `/events?access_token=${enc
 // actionable error so the form re-enables and the user knows to reload.
 export const REQUEST_TIMEOUT_MS = 20_000;
 
-/** A request index.html sent before this bundle ran. It aborts itself after the same time as REQUEST_TIMEOUT_MS,
- *  counted from when it was sent. */
+/** A request index.html sent before this bundle ran. It aborts itself, body included, after the same time as
+ *  REQUEST_TIMEOUT_MS, counted from when it was sent. */
 interface BootstrapEntry {
   token: string | null;
   promise: Promise<Response>;
@@ -57,7 +56,8 @@ function takeBootstrapFetch(path: string, init?: RequestInit): BootstrapEntry | 
   const entry = boot[path];
   if (!entry) return null;
   delete boot[path];
-  if (entry.token !== token) { entry.controller.abort(); return null; }
+  if (entry.token !== token) entry.controller.abort();
+  if (entry.controller.signal.aborted) return null; // another sign-in, or this bundle came after the deadline
   return entry;
 }
 
@@ -91,10 +91,7 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await rawFetch(path, init);
-  if (res.status === 204) return undefined as T;
-  const data = (await res.json()) as T;
-  noteDataVersion(data, res.headers.get('x-board-version'));
-  return data;
+  return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
 }
 const body = (b: unknown) => ({ method: 'POST', body: JSON.stringify(b) });
 
