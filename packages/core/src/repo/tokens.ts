@@ -3,7 +3,7 @@ import type { DB } from '../db.js';
 /** A token row joined to its owner (LEFT JOIN — service tokens have no user). */
 export interface TokenAuthRow {
   id: number; user_id: number | null; label: string; is_service: number; is_supervisor: number; delegate: number;
-  email: string | null; display_name: string | null;
+  email: string | null; display_name: string | null; last_used_at: string | null;
 }
 
 export function insertToken(
@@ -18,7 +18,7 @@ export function insertToken(
 
 export function findTokenByHash(db: DB, tokenHash: string): TokenAuthRow | undefined {
   return db.prepare(
-    `SELECT t.id, t.user_id, t.label, t.is_service, t.is_supervisor, t.delegate, u.email, u.display_name
+    `SELECT t.id, t.user_id, t.label, t.is_service, t.is_supervisor, t.delegate, t.last_used_at, u.email, u.display_name
      FROM api_token t LEFT JOIN app_user u ON u.id = t.user_id
      WHERE t.token_hash = ?`,
   ).get(tokenHash) as TokenAuthRow | undefined;

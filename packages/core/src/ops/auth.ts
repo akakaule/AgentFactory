@@ -60,11 +60,16 @@ export interface AuthedToken {
   label: string; isService: boolean; isSupervisor: boolean; delegate: boolean;
 }
 
-/** Resolve a raw bearer token to its owner, or null if unknown. Bumps last_used_at. */
+// last_used_at only informs people, so a coarse value is enough. Writing it on every request would
+// make every read a database write, which also drops everything cached against getCacheStamp().
+const TOUCH_INTERVAL_MS = 60_000;
+
+/** Resolve a raw bearer token to its owner, or null if unknown. Bumps last_used_at at most once a minute. */
 export function authenticateToken(db: DB, rawToken: string, now: () => string = nowIso): AuthedToken | null {
   const row = findTokenByHash(db, hashToken(rawToken));
   if (!row) return null;
-  touchToken(db, row.id, now());
+  const at = now();
+  if (row.last_used_at === null || Date.parse(at) - Date.parse(row.last_used_at) >= TOUCH_INTERVAL_MS) touchToken(db, row.id, at);
   return {
     tokenId: row.id, userId: row.user_id,
     email: row.email, displayName: row.display_name,
