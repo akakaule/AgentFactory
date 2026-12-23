@@ -39,6 +39,23 @@ describe('decide', () => {
     expect(decide(['stop', '--no-build'], state)).toBe(refused(stopAndLogs));
   });
 
+  // a CLI from before these options existed ignores them, and would carry out the stop
+  it.each(['--version', '-v', '--help', '-h', '--version=true', '-fv'])('does not take a query for a stop: %s', (option) => {
+    for (const command of ['stop', 'logs']) {
+      for (const argv of [[command, option], [command, '--only', 'web', option]]) {
+        expect(decide(argv, FINISHED)).toBe('run');
+        expect(decide(argv, NO_STAMP)).toBe('noStamp');
+        expect(decide(argv, NO_CALL)).toBe('otherCall');
+        expect(decide(argv, NO_CORE)).toBe('incomplete');
+      }
+    }
+  });
+
+  it('still takes stop and logs with their own options', () => {
+    expect(decide(['logs', 'web', '-f', '-n', '20'], NO_STAMP)).toBe('run');
+    expect(decide(['logs', '--follow', '--lines', '20'], NO_STAMP)).toBe('run');
+  });
+
   it('takes the command from the first argument only', () => {
     expect(decide(['stop', '--only', 'web'], NO_STAMP)).toBe('run');
     expect(decide(['--db', 'stop', 'start', '--no-build'], NO_STAMP)).toBe('noStamp');
@@ -111,20 +128,37 @@ describe('launch', () => {
     expect(deps.load).not.toHaveBeenCalled();
     const text = said.join('\n');
     expect(text).toContain('npm run build');
+    const notFound = /not found: (.*)/.exec(text)?.[1] ?? '';
     if (state.output) {
-      expect(text.includes('packages/core/dist/index.js')).toBe(!state.core);
-      expect(text.includes('packages/cli/dist/index.js')).toBe(!state.cli);
+      expect(notFound.includes('packages/core/dist/index.js')).toBe(!state.core);
+      expect(notFound.includes('packages/cli/dist/index.js')).toBe(!state.cli);
     }
     // stop and logs are only spoken of where both entry files are there, and never promised
-    expect(text.includes('npm run stop')).toBe(state.core && state.cli);
-    if (text.includes('npm run stop')) expect(text).toContain('if the compiled CLI can be loaded');
+    expect(text.includes('"npm run stop" and "npm run logs" are still tried.')).toBe(state.core && state.cli);
+  });
+
+  it.each([
+    [NO_CALL, 'No call number was found in packages/cli/dist/index.js'],
+    [OTHER_CALL, `packages/cli/dist/index.js names call number ${CLI_CALL + 1}`],
+  ])('reports the call numbers it found: %o', async (state, found) => {
+    const { deps, said } = setup([state]);
+    expect(await launch(['up'], deps)).toBe(1);
+    expect(said.join('\n')).toContain(`${found}, and this script calls number ${CLI_CALL}.`);
+  });
+
+  it('says so when the compiled CLI has no runCli, as an entry file left empty has none', async () => {
+    const { deps, said } = setup([NO_STAMP]);
+    deps.load.mockResolvedValue({} as never);
+    expect(await launch(['stop'], deps)).toBe(1);
+    expect(said.join('\n')).toMatch(/could not be used: packages\/cli\/dist\/index\.js has no runCli[\s\S]*Nothing was started or stopped/);
+    expect(said.join('\n')).not.toContain('is not a function');
   });
 
   it('says so when the compiled CLI cannot be loaded', async () => {
     const { deps, said } = setup([NO_CORE]);
     deps.load.mockRejectedValue(new Error('Unexpected token'));
     expect(await launch(['stop'], deps)).toBe(1);
-    expect(said.join('\n')).toMatch(/could not be loaded: Unexpected token[\s\S]*npm run build[\s\S]*Nothing was started or stopped/);
+    expect(said.join('\n')).toMatch(/could not be used: Unexpected token[\s\S]*npm run build[\s\S]*Nothing was started or stopped/);
   });
 
   it('prints an error the CLI throws and fails', async () => {
@@ -132,7 +166,7 @@ describe('launch', () => {
     runCli.mockRejectedValue(new Error('Unknown service "x"'));
     expect(await launch(['up', 'x'], deps)).toBe(1);
     expect(said.join('\n')).toContain('Error: Unknown service "x"');
-    expect(said.join('\n')).not.toContain('could not be loaded');
+    expect(said.join('\n')).not.toContain('could not be used');
   });
 });
 
@@ -146,7 +180,6 @@ describe('look', () => {
       mkdirSync(dirname(join(root!, file)), { recursive: true });
       writeFileSync(join(root!, file), text);
     };
-    expect(look(root)).toEqual(NEVER_BUILT);
     write('packages/web/client/src/main.tsx');
     write('packages/core/tsconfig.tsbuildinfo');
     expect(look(root)).toEqual(NEVER_BUILT);
@@ -165,6 +198,20 @@ describe('look', () => {
     root = mkdtempSync(join(tmpdir(), 'af-script-'));
     mkdirSync(join(root, dir), { recursive: true });
     expect(look(root)).toEqual(WEB_ONLY);
+  });
+
+  it('counts a look that fails as output, and does not look further where an entry file is there', () => {
+    root = mkdtempSync(join(tmpdir(), 'af-script-'));
+    const list = vi.fn((): string[] => { throw new Error('EACCES'); });
+    expect(look(root, list)).toEqual(WEB_ONLY);
+    expect(list).toHaveBeenCalledTimes(1);
+    for (const pkg of ['cli', 'core']) {
+      mkdirSync(join(root, 'packages', pkg, 'dist'), { recursive: true });
+      writeFileSync(join(root, 'packages', pkg, 'dist/index.js'), '');
+      expect(look(root, list).output).toBe(true);
+      rmSync(join(root, 'packages', pkg, 'dist'), { recursive: true });
+    }
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it('names the same call as the CLI', () => {

@@ -57,7 +57,7 @@ What git gives:
 A checkout that gets no version still builds and runs. A missing stamp is different: `npm run build`
 removes it first and writes it when the compile is done, so `npm start` and `npm run af` take code
 without a stamp as a compile that may not have finished and refuse it. `npm run stop` and
-`npm run logs` are still tried, and work if the compiled CLI can be loaded.
+`npm run logs` are still tried.
 
 ## A process reports the build it started from
 
@@ -261,9 +261,10 @@ after the pull. Two cases before that:
   (`node packages/cli/dist/index.js`, the `af` bin) still stops the stack first and finds the file
   missing afterwards. If that left the board down, bring the file back, run `npm run build`, and
   then `npm run af -- start`.
-- **The same commands on a build from before they ran the compiled CLI** end with
-  `The compiled CLI and the script that starts it are from different versions` and do nothing: what runs keeps running. Run
-  `npm run build` first. Only `npm run stop` and `npm run logs` run on such a build.
+- **The same commands on a build from before they ran the compiled CLI** are refused and do nothing:
+  what runs keeps running. The message is `No call number was found in …`, or
+  `Nothing says that the compile finished: …` for a build from before builds had a version. Run
+  `npm run build` first. Only `npm run stop` and `npm run logs` are still tried on such a build.
 
 #### A machine that has already pulled
 
@@ -278,9 +279,8 @@ after the pull. Two cases before that:
      service) shows as `stopped` there. The age of the last heartbeat in the same line says whether
      a watcher is at work on this board; one that has a `name` of its own in its config, or that
      works on the board of another machine, does not show there. `(no config)` means the config
-     file is not where `agentfactory.json` looks for it. If the command ends with
-     `The compiled CLI and the script that starts it are from different versions`, run
-     `npm run build` and take it again.
+     file is not where `agentfactory.json` looks for it. If the command is
+     refused and says to run `npm run build`, do that and take it again.
    - A watcher runs on the file as it was when it started, and it logs part of it then: the
      database or the board, the workspaces, the poll interval and `postMergeChecks`.
 
