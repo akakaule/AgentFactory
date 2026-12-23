@@ -31,21 +31,20 @@ export async function generateUsageReport(options: UsageReportOptions): Promise<
   }
   const prices = options.pricesPath !== undefined ? loadPriceTable(options.pricesPath) : undefined;
   const home = homedir();
-  const readOpts: Parameters<typeof readAllSessions>[0] = {
+  const read = await readAllSessions({
     claudeDir: options.claudeDir ?? join(home, '.claude', 'projects'),
     codexSessionsDir: options.codexSessionsDir ?? join(home, '.codex', 'sessions'),
     codexArchivedDir: options.codexArchivedDir ?? join(home, '.codex', 'archived_sessions'),
-  };
-  if (sinceMs !== undefined) readOpts.sinceStartMs = sinceMs;
-  const read = await readAllSessions(readOpts);
-
-  const buildOpts: Parameters<typeof buildUsageReport>[1] = { outDir };
-  if (options.since !== undefined) buildOpts.since = options.since;
-  if (options.until !== undefined) buildOpts.until = options.until;
-  if (sinceMs !== undefined) buildOpts.sinceMs = sinceMs;
-  if (untilMs !== undefined) buildOpts.untilEndMs = untilMs + 86_400_000;
-  if (prices !== undefined) buildOpts.prices = prices;
-  const result = buildUsageReport(read, buildOpts);
+    ...(sinceMs !== undefined ? { sinceStartMs: sinceMs } : {}),
+  });
+  const result = buildUsageReport(read, {
+    outDir,
+    ...(options.since !== undefined ? { since: options.since } : {}),
+    ...(options.until !== undefined ? { until: options.until } : {}),
+    ...(sinceMs !== undefined ? { sinceMs } : {}),
+    ...(untilMs !== undefined ? { untilEndMs: untilMs + 86_400_000 } : {}),
+    ...(prices !== undefined ? { prices } : {}),
+  });
   if (options.writeFiles !== false) writeCsvReports(outDir, result);
   return result;
 }

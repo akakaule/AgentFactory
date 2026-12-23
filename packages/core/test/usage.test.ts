@@ -246,6 +246,9 @@ describe('usage report core', () => {
     expect(alphaRows.length).toBe(5); // main, feat/widgets, detached, feat/wt1, feat/wt2
     expect(alphaRows.every((r) => r.repoSource === 'inferred')).toBe(true);
     expect(alphaRows.some((r) => r.branch === 'detached')).toBe(true);
+    // Unknown repos include short folder hint (at most 3 parts below drive/root)
+    expect(res.byRepo.some((r) => r.repo.startsWith('unknown repository (missing_folder: '))).toBe(true);
+    expect(res.byRepo.some((r) => r.repo.startsWith('unknown repository (network_path: '))).toBe(true);
 
     // Non-leakage across terminal output and all 3 CSVs
     const terminal = formatTerminalReport(res);
@@ -789,5 +792,173 @@ describe('usage report core', () => {
       { encoding: 'utf8' },
     ).trim();
     expect(JSON.parse(out)).toEqual([]);
+  });
+
+  it('validates malformed usage lines, missing IDs, Codex input conflicts, prototype model names, subagent & engine session IDs, local git repos, and folder hints', async () => {
+    const base = makeTempDir('af-usage-review-');
+    const localOnlyRepo = join(base, 'local-only-repo');
+    mkdirSync(join(localOnlyRepo, 'nested', 'sub'), { recursive: true });
+    execFileSync('git', ['init'], { cwd: localOnlyRepo, stdio: 'ignore' }); // git repo with NO origin!
+
+    const claudeDir = join(base, 'claude');
+    const codexSess = join(base, 'codex');
+    const outDir = join(base, 'out');
+    const pricesPath = join(base, 'prices.json');
+    mkdirSync(codexSess, { recursive: true });
+
+    writeFileSync(
+      pricesPath,
+      JSON.stringify({
+        asOf: '2026-12-01',
+        models: { 'priced-m': { input: 2, cacheRead: 0.5, cacheWrite5m: 2.5, output: 10 } },
+      }),
+    );
+
+    // Claude main file:
+    // - message.id without requestId repeated twice -> deduplicated by message.id alone (counted ONCE)
+    // - neither message.id nor requestId -> not counted, withoutId++
+    // - bad timestamp -> not counted, rejected++
+    // - negative input_tokens -> not counted, rejected++
+    // - model named "constructor" -> unpriced (not Object.prototype.constructor -> NaN!)
+    // - cwd inside git repo without origin -> local:<root>, source "inferred"
+    // - cwd deep missing folder -> unknown repository (missing_folder: <=3 parts below drive)
+    const deepMissing = process.platform === 'win32'
+      ? 'Z:\\lvl1\\lvl2\\lvl3\\lvl4\\lvl5'
+      : '/nonexistent-lvl1/lvl2/lvl3/lvl4/lvl5';
+    const expectedShortMissing = process.platform === 'win32'
+      ? 'Z:\\lvl1\\lvl2\\lvl3'
+      : '/nonexistent-lvl1/lvl2/lvl3';
+
+    writeJsonl(join(claudeDir, 'p', 'main.jsonl'), [
+      {
+        type: 'assistant', timestamp: '2026-12-12T10:00:00.000Z', cwd: join(localOnlyRepo, 'nested', 'sub'),
+        gitBranch: 'main', sessionId: 'shared-sid',
+        message: { id: 'only-mid', model: 'priced-m', stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20 } },
+      },
+      {
+        type: 'assistant', timestamp: '2026-12-12T10:00:01.000Z', cwd: join(localOnlyRepo, 'nested', 'sub'),
+        gitBranch: 'main', sessionId: 'shared-sid',
+        message: { id: 'only-mid', model: 'priced-m', stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20 } },
+      },
+      {
+        type: 'assistant', timestamp: '2026-12-12T10:01:00.000Z', cwd: localOnlyRepo,
+        gitBranch: 'main', sessionId: 'shared-sid',
+        message: { model: 'priced-m', stop_reason: 'end_turn', usage: { input_tokens: 50, output_tokens: 10 } },
+      },
+      {
+        type: 'assistant', timestamp: 'not-a-timestamp', cwd: localOnlyRepo,
+        gitBranch: 'main', sessionId: 'shared-sid', requestId: 'r-bad-ts',
+        message: { id: 'm-bad-ts', model: 'priced-m', stop_reason: 'end_turn', usage: { input_tokens: 50, output_tokens: 10 } },
+      },
+      {
+        type: 'assistant', timestamp: '2026-12-12T10:02:00.000Z', cwd: localOnlyRepo,
+        gitBranch: 'main', sessionId: 'shared-sid', requestId: 'r-neg',
+        message: { id: 'm-neg', model: 'priced-m', stop_reason: 'end_turn', usage: { input_tokens: -5, output_tokens: 10 } },
+      },
+      {
+        type: 'assistant', timestamp: '2026-12-12T10:03:00.000Z', cwd: deepMissing,
+        gitBranch: 'main', sessionId: 'shared-sid', requestId: 'r-proto',
+        message: { id: 'm-proto', model: 'constructor', stop_reason: 'end_turn', usage: { input_tokens: 40, output_tokens: 10 } },
+      },
+    ]);
+
+    // Two overlapping Claude subagent files sharing the SAME parent sessionId -> must count as 2 concurrent subagents!
+    writeJsonl(join(claudeDir, 'p', 'subagents', 'agent-a.jsonl'), [
+      claudeLine({ ts: '2026-12-12T10:00:00.000Z', cwd: localOnlyRepo, branch: 'main', sessionId: 'parent-sid', msgId: 'sa1', reqId: 'sra1', model: 'priced-m', input: 10, output: 5 }),
+    ]);
+    writeJsonl(join(claudeDir, 'p', 'subagents', 'agent-b.jsonl'), [
+      claudeLine({ ts: '2026-12-12T10:02:00.000Z', cwd: localOnlyRepo, branch: 'main', sessionId: 'parent-sid', msgId: 'sb1', reqId: 'srb1', model: 'priced-m', input: 10, output: 5 }),
+    ]);
+
+    // Codex file 1: valid legacy event followed by INVALID token_usage_record (missing usage)
+    // -> invalid record is rejected, does NOT set hasRecords, so the valid legacy event IS counted!
+    writeJsonl(join(codexSess, 'rollout-invalid-tur.jsonl'), [
+      { type: 'session_meta', payload: { session_id: 'shared-sid', cwd: localOnlyRepo, source: 'cli', git: { branch: 'feat/conflict' } } },
+      { type: 'turn_context', payload: { model: 'priced-m' } },
+      {
+        type: 'event_msg', timestamp: '2026-12-12T10:02:00.000Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 10, cached_input_tokens: 9, cache_write_input_tokens: 3, output_tokens: 5, total_tokens: 15 },
+            total_token_usage: { input_tokens: 10, cached_input_tokens: 9, cache_write_input_tokens: 3, output_tokens: 5, total_tokens: 15 },
+          },
+        },
+      },
+      { type: 'token_usage_record', timestamp: '2026-12-12T10:03:00.000Z', payload: { response_id: 'bad-tur', model: 'priced-m' } },
+    ]);
+
+    // Codex file 2: mixed file with 1 valid record, 1 matching legacy event (silent), 1 UNMATCHED legacy event (notCountedEvents++),
+    // and 1 record missing response_id (withoutId++)
+    writeJsonl(join(codexSess, 'rollout-mixed-unmatched.jsonl'), [
+      { type: 'session_meta', payload: { session_id: 'mix-s', cwd: localOnlyRepo, source: 'cli' } },
+      { type: 'turn_context', payload: { model: 'priced-m' } },
+      {
+        type: 'token_usage_record', timestamp: '2026-12-12T11:00:00.000Z',
+        payload: { response_id: 'ok-1', model: 'priced-m', usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, total_tokens: 120 } },
+      },
+      {
+        type: 'event_msg', timestamp: '2026-12-12T11:00:01.000Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, total_tokens: 120 },
+            total_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, total_tokens: 120 },
+          },
+        },
+      },
+      {
+        type: 'event_msg', timestamp: '2026-12-12T11:01:00.000Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 60, cached_input_tokens: 0, output_tokens: 15, total_tokens: 75 },
+            total_token_usage: { input_tokens: 160, cached_input_tokens: 0, output_tokens: 35, total_tokens: 195 },
+          },
+        },
+      },
+      {
+        type: 'token_usage_record', timestamp: '2026-12-12T11:02:00.000Z',
+        payload: { model: 'priced-m', usage: { input_tokens: 30, output_tokens: 5 } },
+      },
+    ]);
+
+    const res = await generateUsageReport({
+      outDir,
+      pricesPath,
+      claudeDir,
+      codexSessionsDir: codexSess,
+      codexArchivedDir: join(base, 'no-a'),
+    });
+
+    expect(res.readCounts.withoutId).toBe(2);        // Claude missing both ids + Codex missing response_id
+    expect(res.readCounts.rejected).toBe(3);         // bad ts + negative input + Codex missing usage
+    expect(res.readCounts.notCountedEvents).toBe(1); // ONLY the unmatched legacy event in mixed file
+    expect(res.readCounts.conflicts).toBe(1);        // Codex 9+3 > 10
+
+    // Codex inconsistent breakdown: counted as input=10 (NOT 12!), cacheRead=0, cacheWriteUnknown=0, output=5, unpriced!
+    const codexConflictRow = res.usageRows.find((r) => r.engine === 'codex' && r.input === 10 && r.output === 5);
+    expect(codexConflictRow).toMatchObject({ input: 10, cacheRead: 0, cacheWriteUnknown: 0, output: 5, total: 15, unpricedTokens: 15, listPriceUsd: null });
+
+    // Model named "constructor" is unpriced (not NaN!)
+    const protoRow = res.usageRows.find((r) => r.model === 'constructor');
+    expect(protoRow).toMatchObject({ total: 50, unpricedTokens: 50, listPriceUsd: null });
+    expect(Number.isNaN(res.totals.listPriceUsd)).toBe(false);
+
+    // Local git repo without origin -> local:<root>, source "inferred"
+    const localRows = res.usageRows.filter((r) => r.repo.startsWith('local:'));
+    expect(localRows.length).toBeGreaterThan(0);
+    expect(localRows.every((r) => r.repoSource === 'inferred')).toBe(true);
+
+    // Deep missing folder hint capped at 3 path segments below drive/root
+    expect(protoRow?.repo).toBe(`unknown repository (missing_folder: ${expectedShortMissing})`);
+
+    // Overlapping Claude subagents with same parent sessionId count as 2 separate subagent sessions!
+    const subDay = res.activeByDay.find((d) => d.utcDay === '2026-12-12' && d.kind === 'subagent');
+    expect(subDay).toMatchObject({ sessionsWithResponse: 2, peakConcurrent: 2 });
+
+    // Claude + Codex sharing raw sessionId "shared-sid" at 10:00 and 10:02 count as 2 separate main/all sessions (engine-namespaced)!
+    const mainDay = res.activeByDay.find((d) => d.utcDay === '2026-12-12' && d.kind === 'main');
+    expect(mainDay).toMatchObject({ sessionsWithResponse: 3, peakConcurrent: 2 }); // claude shared-sid + codex shared-sid (overlap at 10:02) + codex mix-s (11:00)
   });
 });
