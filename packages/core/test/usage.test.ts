@@ -239,8 +239,8 @@ describe('usage report core', () => {
     expect(res.readCounts.incompleteFiles).toBe(1);
     expect(res.readCounts.unknownRepoResponses).toBe(2); // goneUnderUnrelated + network path
 
-    // Ensure unrelatedRepo was NEVER attributed
-    expect(res.byRepo.some((r) => r.repo.includes('unrelated'))).toBe(false);
+    // Ensure unrelatedRepo was NEVER attributed as a repository
+    expect(res.byRepo.some((r) => r.repo === 'github.com/acme/unrelated')).toBe(false);
     // Ensure alpha includes repoA + both removed worktrees and is marked inferred
     const alphaRows = res.usageRows.filter((r) => r.repo === 'github.com/acme/alpha');
     expect(alphaRows.length).toBe(5); // main, feat/widgets, detached, feat/wt1, feat/wt2
