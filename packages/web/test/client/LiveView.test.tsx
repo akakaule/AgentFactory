@@ -40,6 +40,9 @@ function deferred<T = unknown>() {
   return { promise, resolve, reject };
 }
 
+/** An answer in which the server says no. An error without a status is a lost answer. */
+const refusal = (message: string, status = 409) => Object.assign(new Error(message), { status });
+
 /** The belt from left to right: the robot's name and task, or 'Idle'. */
 const belt = () => [...document.querySelectorAll('.af-line-cell')].map((cell) =>
   cell.querySelector('.af-line-task')?.getAttribute('aria-label')?.split(', ').slice(0, 2).join(' ') ?? 'Idle');
@@ -573,7 +576,7 @@ describe('LiveView', () => {
         mocked.setStatus.mockReturnValueOnce(answer.promise);
         await user.click(await screen.findByRole('button', { name: 'Reassign AF-1' }));
         await user.click(screen.getByRole('button', { name: /^Confirm reassign/ }));
-        return () => act(async () => answer.reject(new Error('Cannot release claim')));
+        return () => act(async () => answer.reject(refusal('Cannot release claim')));
       };
       await (await fail())();
       expect(screen.getByRole('alert').closest('.af-live-row')).toHaveTextContent('Task 1');
@@ -612,7 +615,7 @@ describe('LiveView', () => {
         mocked.setStatus.mockReturnValueOnce(answer.promise);
         await user.click(screen.getByRole('button', { name: `Reassign ${key}` }));
         await user.click(screen.getByRole('button', { name: `Confirm reassign? ${key}` }));
-        return () => act(async () => answer.reject(new Error(`${key} refused`)));
+        return () => act(async () => answer.reject(refusal(`${key} refused`)));
       };
       const rejections = [await confirm('AF-1'), await confirm('AF-2')];
       await rejections[first]!();
@@ -753,6 +756,39 @@ describe('LiveView', () => {
       expect(screen.getByRole('dialog', { name: 'Assembly line' })).toContainElement(document.activeElement as HTMLElement);
     });
 
+    it.each([
+      ['List', 'a lost answer', new TypeError('Failed to fetch'), false],
+      ['Assembly line', 'a lost answer', new TypeError('Failed to fetch'), false],
+      ['Assembly line', 'a server error', refusal('500', 500), false],
+      ['List', 'a refusal', refusal('Task is done'), true],
+      ['Assembly line', 'a refusal', refusal('Task is done'), true],
+    ])('in %s, says that something failed only when the server refused it: %s', async (mode, _, error, refused) => {
+      const mocked = await getApiMock();
+      const [one, two, three] = fleet(1, 2, 3);
+      mocked.listAgents.mockResolvedValue([one, two, three]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: mode }));
+      await user.click(await screen.findByRole('button', { name: 'Note for AF-1' }));
+      await user.keyboard('check the logs');
+      mocked.addComment.mockRejectedValueOnce(error);
+      await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
+      mocked.setStatus.mockRejectedValueOnce(error);
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-2' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-2' }));
+      // while the agents are there: the error as it is, and the text to send again
+      expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([error.message, error.message]);
+      expect(screen.getByRole('textbox')).toHaveValue('check the logs');
+
+      mocked.listAgents.mockResolvedValue([three]);
+      await poll();
+      expect(screen.getAllByRole('alert').map((alert) => alert.querySelector('span')!.textContent)).toEqual([
+        `AF-2 · ${refused ? 'Reassign failed' : 'Could not confirm the reassign'} (${error.message})`,
+        `AF-1 · ${refused ? 'Note not sent' : 'Could not confirm that the note was sent'} (${error.message}): check the logs`,
+      ]);
+    });
+
     it('settles a note in the draft it was sent from', async () => {
       const mocked = await getApiMock();
       const [one, two] = fleet(1, 2);
@@ -784,7 +820,7 @@ describe('LiveView', () => {
       // the text is still there to copy when its agent leaves
       mocked.listAgents.mockResolvedValue([two]);
       await poll();
-      expect(screen.getByRole('alert')).toHaveTextContent('AF-1 · Note not sent (Network down): check the logs');
+      expect(screen.getByRole('alert')).toHaveTextContent('AF-1 · Could not confirm that the note was sent (Network down): check the logs');
     });
 
     it('drops the activity filter when the task gets a new agent', async () => {

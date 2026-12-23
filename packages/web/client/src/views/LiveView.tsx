@@ -13,8 +13,17 @@ import type { AgentSessionView } from '../types.js';
 const MODE_KEY = 'af_live_mode';
 
 /** A note being written, and what became of sending it. */
-interface Draft { key: string; text: string; sending: boolean; error: string | null }
-interface ReassignError { key: string; message: string }
+interface Draft { key: string; text: string; sending: boolean; error: Failure | null }
+/** An error as it came, and what is known of the outcome. */
+interface Failure { message: string; outcome: string }
+interface ReassignError extends Failure { key: string }
+
+/** Only a 4xx answer is the server's no. When the answer is lost, late or a 5xx, it may have done it. */
+function failure(e: unknown, fallback: string, refused: string, unknown: string): Failure {
+  const message = e instanceof Error && e.message ? e.message : fallback;
+  const status = (e as { status?: number } | null)?.status ?? 0;
+  return { message, outcome: `${status >= 400 && status < 500 ? refused : unknown} (${message})` };
+}
 
 /** The entries with one of them set, or taken out when there is no value; the others as they are. */
 function withEntry<T>(id: string, value: T | null) {
@@ -60,7 +69,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     setConfirmReassign(null);
     setReassignError(session, null);
     api.setStatus(key, 'queued').catch((e: unknown) => {
-      setReassignError(session, { key, message: e instanceof Error && e.message ? e.message : 'Could not reassign task.' });
+      setReassignError(session, { key, ...failure(e, 'Could not reassign task.', 'Reassign failed', 'Could not confirm the reassign') });
     });
   };
   const setDraft = (session: string, draft: Draft | null) => setDrafts(withEntry(session, draft));
@@ -90,7 +99,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
       await api.addComment(draft.key, body);
       setDraft(session, null);
     } catch (e) {
-      setDraft(session, { ...draft, error: e instanceof Error && e.message ? e.message : 'Could not send note.' });
+      setDraft(session, { ...draft, error: failure(e, 'Could not send note.', 'Note not sent', 'Could not confirm that the note was sent') });
     }
   };
 
@@ -134,7 +143,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
               rows={2}
               disabled={draft.sending}
             />
-            {draft.error && <div className="af-err" role="alert">{draft.error}</div>}
+            {draft.error && <div className="af-err" role="alert">{draft.error.message}</div>}
             <div className="af-live-note-actions">
               <button className="af-mini" aria-label={`Cancel note for ${a.key}`} onClick={() => setDraft(session, null)} disabled={draft.sending}>Cancel</button>
               <button className="af-mini go" aria-label={`Send note for ${a.key}`} onClick={() => void sendNote(session, draft)} disabled={!draft.text.trim() || draft.sending}>
@@ -147,7 +156,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     );
   };
 
-  // What is left to say about agents that are gone: a failed reassign, and notes that were not sent.
+  // What is left to say about agents that are gone: a reassign that went wrong, and notes left over.
   const notice = (id: string, what: string, message: string, dismiss: () => void) => (
     <div className="af-err af-live-notice" role="alert" key={id}>
       <span id={'af-notice-' + id}>{message}</span>
@@ -155,10 +164,10 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     </div>
   );
   const notices = <>
-    {Object.entries(reassignErrors).filter(([session]) => !live.has(session)).map(([session, { key, message }]) =>
-      notice(session, `reassign error for ${key}`, `${key} · Reassign failed (${message})`, () => setReassignError(session, null)))}
+    {Object.entries(reassignErrors).filter(([session]) => !live.has(session)).map(([session, { key, outcome }]) =>
+      notice(session, `reassign error for ${key}`, `${key} · ${outcome}`, () => setReassignError(session, null)))}
     {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending).map(([session, d]) =>
-      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ? `Note not sent (${d.error})` : 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
+      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error?.outcome ?? 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
   </>;
 
   const answered = agents !== NO_ANSWER_YET;
