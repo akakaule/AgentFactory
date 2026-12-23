@@ -41,6 +41,7 @@ npm start                            # foreground runner (`af up`) — web + ena
 npm run af -- start                  # detached background runner (state & logs under .agentfactory/)
 npm run status                       # live process status, /health, and supervisor heartbeats
 npm run logs -- -f                   # tail/follow per-service logs (pass a service name to filter)
+npm run usage -- --since YYYY-MM-DD  # standalone local Claude/Codex token usage & list-price report (no board/DB)
 npm run af -- restart --build        # rebuild dist/ and restart running services
 npm run stop                         # stop background services
 ```
