@@ -54,7 +54,10 @@ What git gives:
 - **The checkout must be the source tree's own.** A source tree without git history that lies inside
   another repository does not take that repository's version.
 
-Nothing here can fail a build or stop a process from starting.
+A checkout that gets no version still builds and runs. A missing stamp is different: `npm run build`
+removes it first and writes it when the compile is done, so `npm start` and `npm run af` take code
+without a stamp as a compile that may not have finished and refuse it. `npm run stop`
+(with no further arguments) and `npm run logs` are still tried when the compiled CLI is present.
 
 ## A process reports the build it started from
 
@@ -117,8 +120,9 @@ not by the command.
 looks only at the config files of what it restarts. It does not start a supervisor that had dropped
 out, it says nothing of one that is turned on and not running, and it starts one again that was
 running and has since been turned off. When nothing runs it starts the whole stack, as a start
-does. So after changing which supervisors run, or after bringing a config file back, use
-`npm run stop` and then a start. A restart reads `agentfactory.json` before it stops anything, so
+does. A start while anything of the stack runs is refused, so it does not add a supervisor that is
+missing either; `npm run af -- restart <supervisor>` does. So after changing which supervisors
+run, or after bringing a config file back, use `npm run stop` and then a start. A restart reads `agentfactory.json` before it stops anything, so
 with one it cannot read it stops nothing.
 
 `npm run stop`, a start and a restart know only what the CLI started. A watcher that was started
@@ -251,18 +255,18 @@ and `npm run watcher` in a new clone.
   that far it stops with `could not resolve '~1'`, and the file is written by hand from the lines
   above. It brings back the file as it was tracked, not a file a machine had edited.
 
-`npm start`, `npm run af` and `npm run stop` run the CLI from source, so these checks hold as soon
-as the pull is done, before any build. Two cases are different:
+`npm start` and `npm run af` run the compiled CLI, so these checks hold once `npm run build` has run
+after the pull. Two cases before that:
 
 - **The compiled CLI of a build from before the file was removed**
   (`node packages/cli/dist/index.js`, the `af` bin) still stops the stack first and finds the file
-  missing afterwards. If that left the board down, bring the file back and run
-  `npm run af -- start --build`.
-- **A checkout whose last build is from before builds had a version.** The CLI's source loads the
-  compiled core, and that old one lacks what the source asks for. Every `npm run af` command,
-  `npm start` and `npm run stop` then end with
-  `does not provide an export named 'versionLabel'` and do nothing: what runs keeps running. Run
-  `npm run build` first.
+  missing afterwards. If that left the board down, bring the file back, run `npm run build`, and
+  then `npm run af -- start`.
+- **The same commands on a build from before they ran the compiled CLI** are refused and do nothing:
+  what runs keeps running. The message is `No call number was found in …`, or
+  `Nothing says that the compile finished: …` for a build from before builds had a version. Run
+  `npm run build` first. Only `npm run stop` (with no further arguments) and
+  `npm run logs` are still tried on such a build, when the compiled CLI is present.
 
 #### A machine that has already pulled
 
@@ -270,16 +274,15 @@ as the pull is done, before any build. Two cases are different:
    nothing when it has. If it prints the file name, the pull has not gone through and a plain pull
    is not safe yet: take the five lines.
 2. **Pull.** Once the checkout has the removal, a plain `git pull` is safe: git ignores the file
-   and a pull leaves it alone. The pull brings the checks and messages described above.
+   and a pull leaves it alone. The next `npm run build` brings the checks and messages described above.
 3. **Does the watcher run, and on which settings?**
    - `npm run status` shows a watcher that the CLI started (`npm start`, `npm run af -- start`) as
      `running`. One that was started another way (`npm run watcher`, `npm run supervisors`, a
      service) shows as `stopped` there. The age of the last heartbeat in the same line says whether
      a watcher is at work on this board; one that has a `name` of its own in its config, or that
      works on the board of another machine, does not show there. `(no config)` means the config
-     file is not where `agentfactory.json` looks for it. If the command ends with
-     `does not provide an export named …`, the build is older than the source: run `npm run build`
-     and take it again.
+     file is not where `agentfactory.json` looks for it. If the command is
+     refused and says to run `npm run build`, do that and take it again.
    - A watcher runs on the file as it was when it started, and it logs part of it then: the
      database or the board, the workspaces, the poll interval and `postMergeChecks`.
 

@@ -72,6 +72,69 @@ describe('Modal', () => {
     expect(opener).toHaveFocus();
   });
 
+  it('takes a lost focus itself, on none of its controls, when one is removed or disabled', async () => {
+    function Harness() {
+      const [gone, setGone] = useState(false);
+      const [off, setOff] = useState(false);
+      return (
+        <>
+          <button type="button">Behind</button>
+          <Modal ariaLabel="Example">
+            <button type="button">First</button>
+            {!gone && <button type="button" onClick={() => setGone(true)}>Remove</button>}
+            <button type="button">Middle</button>
+            <button type="button" disabled={off} onClick={() => setOff(true)}>Send</button>
+          </Modal>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    for (const [name, shift, next] of [['Remove', false, 'First'], ['Remove', true, 'Send'], ['Send', false, 'First'], ['Send', true, 'Middle']] as const) {
+      const { unmount } = render(<Harness />);
+      screen.getByRole('button', { name }).focus();
+      await user.keyboard('{Enter}');
+      await user.tab({ shift });
+      expect(screen.getByRole('dialog')).toHaveFocus();
+      await user.tab({ shift }); // and from there as from the start
+      expect(screen.getByRole('button', { name: next }), `${name}, ${shift ? 'Shift+Tab' : 'Tab'}`).toHaveFocus();
+      unmount();
+    }
+  });
+
+  it('lets nothing under the topmost dialog have the focus, and only that dialog acts', async () => {
+    const behind = vi.fn();
+    const under = vi.fn();
+    function Harness({ top }: { top: boolean }) {
+      return (
+        <>
+          <button type="button" onClick={behind}>Behind</button>
+          <Modal ariaLabel="Under"><button type="button" onClick={under}>Under one</button><button type="button">Under two</button></Modal>
+          {top && <Modal ariaLabel="Top"><button type="button">Top one</button><button type="button">Top two</button></Modal>}
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    const { rerender } = render(<Harness top />);
+    const top = screen.getByRole('dialog', { name: 'Top' });
+    for (const name of ['Behind', 'Under one']) {
+      screen.getByRole('button', { name }).focus();
+      expect(top).toHaveFocus();
+      await user.keyboard('{Enter} ');
+    }
+    expect(behind).not.toHaveBeenCalled();
+    expect(under).not.toHaveBeenCalled();
+    for (const name of ['Top one', 'Top two', 'Top one']) {
+      await user.tab();
+      expect(screen.getByRole('button', { name })).toHaveFocus();
+    }
+    // once the one on top is gone, the other one keeps the focus in
+    rerender(<Harness top={false} />);
+    expect(screen.getByRole('dialog', { name: 'Under' })).toHaveFocus();
+    (document.activeElement as HTMLElement).blur();
+    await user.tab();
+    expect(screen.getByRole('dialog', { name: 'Under' })).toHaveFocus();
+  });
+
   it('closes only the top-most layered modal on Escape', () => {
     const closeUnder = vi.fn();
     const closeTop = vi.fn();

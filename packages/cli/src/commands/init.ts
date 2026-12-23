@@ -5,7 +5,7 @@ import { openCore } from '@agentfactory/core';
 import { loadDotEnv, renderEnvTemplate } from '../env.js';
 import { paint } from '../format.js';
 import { DEFAULT_CONFIG_FILES, loadManifest, resolveRunPlan, saveManifest } from '../manifest.js';
-import { detectTools, type DetectedTools } from '../runtime.js';
+import { closeCore, detectTools, type DetectedTools } from '../runtime.js';
 import type { AgentFactoryManifest, AuthMode, SupervisorName } from '../types.js';
 
 export interface InitOptions {
@@ -295,13 +295,17 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       const absDb = resolve(opts.rootDir, db);
       mkdirSync(dirname(absDb), { recursive: true });
       const core = openCore(absDb);
-      let userId: number | null = null;
-      if (tokenEmail) {
-        const user = core.createUser({ email: tokenEmail, displayName: tokenName || tokenEmail });
-        userId = user.id;
+      try {
+        let userId: number | null = null;
+        if (tokenEmail) {
+          const user = core.createUser({ email: tokenEmail, displayName: tokenName || tokenEmail });
+          userId = user.id;
+        }
+        const minted = core.createApiToken({ label: 'initial human token', userId, isService: false, isSupervisor: false });
+        mintedToken = minted.token;
+      } finally {
+        closeCore(core);
       }
-      const minted = core.createApiToken({ label: 'initial human token', userId, isService: false, isSupervisor: false });
-      mintedToken = minted.token;
     }
 
     log('');

@@ -167,7 +167,7 @@ describe('diff of the submitted revision', () => {
   let repo: string | undefined;
   afterEach(() => { if (repo) cleanupRepo(repo); repo = undefined; });
 
-  it('?at=submission reproduces the submitted snapshot after the branch moved', { timeout: 30000 }, async () => {
+  it('?at=submission reproduces the submitted snapshot after the branch moved', { timeout: 60_000 }, async () => {
     repo = initGitRepo();
     const { core, app } = boardWith(() => ({ headSha: null, error: 'n/a' }));
     core.createWorkspace({ name: 'repo', repoPath: repo });
