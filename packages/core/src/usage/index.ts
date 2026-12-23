@@ -7,6 +7,8 @@ import type { UsageReportOptions, UsageReportResult } from './types.js';
 
 export { ACTIVE_WINDOW_MS } from './active.js';
 export { isInsideGitWorkTree, normalizeRepoUrl } from './repo.js';
+export { formatPrUsageReport, generatePrUsageReport, verifyControlSums } from './prs.js';
+export type * from './prs.js';
 export { formatTerminalReport, loadPriceTable } from './report.js';
 export type * from './types.js';
 

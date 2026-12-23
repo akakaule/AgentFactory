@@ -16,6 +16,7 @@
     "stop": "node packages/cli/scripts/af.mjs stop",
     "logs": "node packages/cli/scripts/af.mjs logs",
     "usage": "node packages/cli/dist/usage.js",
+    "usage:prs": "node packages/cli/dist/usagePrs.js",
     "mcp": "node packages/mcp/dist/index.js",
     "mcp:dev": "tsx packages/mcp/src/index.ts",
     "web": "node packages/web/server/dist/index.js",

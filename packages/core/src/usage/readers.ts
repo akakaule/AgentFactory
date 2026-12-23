@@ -133,7 +133,7 @@ export async function readAllSessions(opts: {
   const pools: Pools = { repos: [], branches: [], models: [] };
   const repoIdxMap = new Map<string, number>(), branchMap = new Map<string, number>(), modelMap = new Map<string, number>(), sessionMap = new Map<string, number>();
   const internRepo = (r: ResolvedRepo): number => {
-    const k = `${r.source}\0${r.repo}`;
+    const k = `${r.source}\0${r.unknownReason ?? ''}\0${r.repo}`;
     const cur = repoIdxMap.get(k);
     if (cur !== undefined) return cur;
     repoIdxMap.set(k, pools.repos.length);
