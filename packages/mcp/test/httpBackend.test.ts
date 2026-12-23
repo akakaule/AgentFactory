@@ -4,7 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { openCore, createHttpCore, buildFailureComment } from '@agentfactory/core';
 import { buildApp } from '../../web/server/app.js';
 import { buildServer, type ServerOptions } from '../src/server.js';
-import { textOf } from './harness.js';
+import { NO_REPO, textOf } from './harness.js';
 
 /**
  * #45 acceptance gate: the SAME MCP server, backed by createHttpCore against an in-process
@@ -13,6 +13,7 @@ import { textOf } from './harness.js';
  */
 async function makeHttpBackedClient(opts: ServerOptions = {}, wrap?: (c: ReturnType<typeof createHttpCore>) => ReturnType<typeof createHttpCore>) {
   const core = openCore(':memory:');
+  core.updateWorkspace('default', { repoPath: NO_REPO });
   const app = buildApp(core, { auth: { mode: 'token' } });
   const token = core.createApiToken({ label: 'remote-worker', isService: true }).token;
   let httpCore = createHttpCore('http://board', token, {

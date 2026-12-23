@@ -29,7 +29,7 @@ npm install
 
 ### Quick start (unified CLI — Linux, macOS, and Windows)
 
-The built-in CLI (`npm run af -- <command>`, or shortcuts like `npm run init`, `npm start`, `npm run status`) handles first-time setup, `.env` loading, auto-building missing `dist/` output, waiting for `/health`, and managing the board + enabled supervisors together:
+The built-in CLI (`npm run af -- <command>`, or shortcuts like `npm run init`, `npm start`, `npm run status`) handles first-time setup, `.env` loading, building a checkout with nothing compiled in it, waiting for `/health`, and managing the board + enabled supervisors together:
 
 ```bash
 # 1. Guided setup: creates agentfactory.json, starter supervisor configs, .env, and optional login token
@@ -49,7 +49,9 @@ npm run af -- restart --build  # rebuild dist/ after code changes and restart ru
 npm run stop                   # stop all background services
 ```
 
-Useful flags: `--dev` (run via `tsx` + Vite dev server without building), `--only web,dispatcher`, `--skip watcher`, `--port 8788`, `--db ./my.db`, `--auth token`. See `packages/cli/README.md` for full reference.
+Useful flags: `--dev` (run the services via `tsx` + Vite dev server), `--only web,dispatcher`, `--skip watcher`, `--port 8788`, `--db ./my.db`, `--auth token`. The CLI itself runs from `dist/`: run `npm run build` after a pull. See `packages/cli/README.md` for full reference.
+
+`npm start` and `npm run af -- start` need a checkout in which nothing that `af` started still runs: otherwise they start nothing, name what runs and exit with 1. `npm run af -- restart <part>` replaces that part, or starts it when it does not run.
 
 ### Run web UI manually (dev mode)
 
@@ -112,6 +114,8 @@ Run it alongside the dispatcher and web server, all on the same DB. See `package
 ### Live agent status
 
 While agents work, the **Live** view (header toggle) and each in-progress task's drawer show what's running right now — current phase, a rolling milestone feed, and so-far token counts — fed by a `report_progress` MCP tool the worker calls as it hits each milestone. It's ephemeral current-state (gone when the session ends), distinct from the durable activity log.
+
+The **List / Assembly line** switch at the top of the Live view shows the same agents as robots on a conveyor belt, each at its own station, with the same Note and Reassign actions. List is the default, and the browser remembers the choice.
 
 The Live view also carries a **supervisor health strip**: a green/red dot per dispatcher/reviewer with its busy count and last-seen, so you can tell at a glance the loop is alive without reading a console. Each supervisor heartbeats every poll; one that stops beating flips red on its own. A `GET /health` endpoint (public, no auth) is the liveness probe for a watchdog.
 

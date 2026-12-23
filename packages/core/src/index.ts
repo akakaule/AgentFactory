@@ -384,9 +384,18 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
 }
 export type Core = ReturnType<typeof createCore>;
 
-/** Open + migrate a DB and return a bound Core — the one-call entry for adapters. */
-export function openCore(path: string, opts: CoreOptions = {}): Core {
+/**
+ * Open + migrate a DB and return a bound Core — the one-call entry for adapters. The caller owns the
+ * connection: a command that goes on or returns to its caller afterwards must `close()` it, or the
+ * file stays open for the life of the process.
+ */
+export function openCore(path: string, opts: CoreOptions = {}): Core & { close(): void } {
   const db = openDb(path, { largeCache: opts.largeCache });
-  runMigrations(db);
-  return createCore(db, opts);
+  try {
+    runMigrations(db);
+    return { ...createCore(db, opts), close: () => db.close() };
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 }

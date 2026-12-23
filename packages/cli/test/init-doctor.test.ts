@@ -98,11 +98,15 @@ describe('init and doctor', () => {
 
     expect(res.mintedToken).toBeTruthy();
     const core = openCore(join(dir, 'token-test.db'));
-    const authed = core.authenticateToken(res.mintedToken!);
-    expect(authed).not.toBeNull();
-    expect(authed?.isService).toBe(false);
-    expect(authed?.email).toBe('dev@example.com');
-    expect(authed?.displayName).toBe('Dev');
+    try {
+      const authed = core.authenticateToken(res.mintedToken!);
+      expect(authed).not.toBeNull();
+      expect(authed?.isService).toBe(false);
+      expect(authed?.email).toBe('dev@example.com');
+      expect(authed?.displayName).toBe('Dev');
+    } finally {
+      core.close();
+    }
   });
 
   it('doctor detects old Node, missing intake API key, and DB mismatch', async () => {

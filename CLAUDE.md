@@ -32,7 +32,7 @@ npx vitest run packages/core/test/transitions.test.ts
 npx vitest run -t "releases a stranded claim"
 ```
 
-Unified CLI (cross-platform setup, diagnostics, and foreground/background service management; loads `.env` and `agentfactory.json`, auto-builds missing `dist/`):
+Unified CLI (cross-platform setup, diagnostics, and foreground/background service management; loads `.env` and `agentfactory.json`). The scripts go through `packages/cli/scripts/af.mjs`, which runs the CLI from `dist/`. It builds only a checkout with no compiled output at all. Otherwise it checks core's and the CLI's entry file, the version stamp and the CLI's call number (`CLI_CALL`), in that order, and refuses at the first that is missing or differs (a bare `stop`, and `logs`, are still tried when the compiled CLI is present). The CLI's own `up`/`start`/`restart` still build a service's missing output in dist mode. Changes to the CLI's source take effect after `npm run build`:
 
 ```bash
 npm run init                         # guided setup (or --yes for defaults)
@@ -44,6 +44,8 @@ npm run logs -- -f                   # tail/follow per-service logs (pass a serv
 npm run af -- restart --build        # rebuild dist/ and restart running services
 npm run stop                         # stop background services
 ```
+
+The CLI records each part, and the `af up` that holds it, by process id **and** the start time the operating system reports (`packages/cli/src/processStart.ts`), and ends only a process where both match. A live id that cannot be verified (an entry without a start time, or a failed read) is named and neither ended nor replaced. `up` and `start` are refused while anything recorded runs; `restart <part>` replaces a part or starts it. `up`, `start`, `restart` and `stop` exclude each other through a lock (`packages/cli/src/lock.ts`, an open transaction on `.agentfactory/lock.db`, not the board's database); `status` and `logs` take none.
 
 Running individual services manually (each is its own process; point them all at the same DB):
 
