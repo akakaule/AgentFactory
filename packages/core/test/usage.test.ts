@@ -961,4 +961,58 @@ describe('usage report core', () => {
     const mainDay = res.activeByDay.find((d) => d.utcDay === '2026-12-12' && d.kind === 'main');
     expect(mainDay).toMatchObject({ sessionsWithResponse: 3, peakConcurrent: 2 }); // claude shared-sid + codex shared-sid (overlap at 10:02) + codex mix-s (11:00)
   });
+
+  it('rejects legacy Codex token_count events missing total_tokens instead of treating them as 0/repeat', async () => {
+    const base = makeTempDir('af-usage-missing-tot-');
+    const codexSess = join(base, 'codex');
+    const outDir = join(base, 'out');
+    mkdirSync(codexSess, { recursive: true });
+
+    writeJsonl(join(codexSess, 'rollout-missing-tot.jsonl'), [
+      { type: 'session_meta', payload: { session_id: 'mt-1', cwd: base, source: 'cli', git: { repository_url: 'https://github.com/acme/mt.git', branch: 'main' } } },
+      { type: 'turn_context', payload: { model: 'codex-old' } },
+      {
+        type: 'event_msg', timestamp: '2026-12-12T10:00:00.000Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+            total_token_usage: { input_tokens: 100, output_tokens: 20 },
+          },
+        },
+      },
+      {
+        type: 'event_msg', timestamp: '2026-12-12T10:01:00.000Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 80, output_tokens: 10, total_tokens: 90 },
+            total_token_usage: { input_tokens: 180, output_tokens: 30 },
+          },
+        },
+      },
+      {
+        type: 'event_msg', timestamp: '2026-12-12T10:02:00.000Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 50, output_tokens: 10 },
+            total_token_usage: { input_tokens: 230, output_tokens: 40, total_tokens: 270 },
+          },
+        },
+      },
+    ]);
+
+    const res = await generateUsageReport({
+      outDir,
+      claudeDir: join(base, 'no-c'),
+      codexSessionsDir: codexSess,
+      codexArchivedDir: join(base, 'no-a'),
+    });
+
+    expect(res.readCounts.responsesCounted).toBe(0);
+    expect(res.readCounts.rejected).toBe(3);
+    expect(res.readCounts.repeatsDropped).toBe(0);
+    expect(res.readCounts.conflicts).toBe(0);
+  });
 });

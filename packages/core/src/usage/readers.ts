@@ -276,10 +276,11 @@ export async function readAllSessions(opts: {
         const tsMs = Date.parse(tsStr ?? '');
         const lastVals = last ? parseUsageNums(last, CODEX_KEYS, 2) : null;
         const totVals = tot ? parseUsageNums(tot, CODEX_KEYS, 2) : null;
-        if (!lastVals || !totVals || !tsStr || !Number.isFinite(tsMs)) { stats.rejected++; return; }
-        const totalTok = totVals[5]!;
+        const totalTok = reqNum(tot?.total_tokens);
+        const lastTok = reqNum(last?.total_tokens);
+        if (!lastVals || !totVals || totalTok === null || lastTok === null || !tsStr || !Number.isFinite(tsMs)) { stats.rejected++; return; }
         if (prevTotal !== null && totalTok === prevTotal) { fileLegacyRepeats++; return; }
-        if (prevTotal !== null && (totalTok < prevTotal || totalTok - prevTotal !== lastVals[5]!)) fileLegacyConflicts++;
+        if (prevTotal !== null && (totalTok < prevTotal || totalTok - prevTotal !== lastTok)) fileLegacyConflicts++;
         prevTotal = totalTok;
         pendingLegacy.push({
           key: `${tsStr}\0${totVals.join(',')}\0${lastVals.join(',')}`,
