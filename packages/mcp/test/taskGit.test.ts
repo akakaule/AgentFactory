@@ -141,7 +141,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     f.core.updateStatus('AF-1', 'blocked', 'agent');
     expect((await f.call('abort_merge')).isError).toBe(true);
     expect(existsSync(mergeHeadPath(f.worktree))).toBe(true);
-  }, 90_000);
+  });
 
   it('advertises abort_merge next to continue_merge', async () => {
     const { client } = await fixture();
@@ -279,7 +279,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     expect(result.isError, textOf(result)).not.toBe(true);
     expect(JSON.parse(textOf(result)).mergeState).toBe('merged');
     expect(git(f.worktree, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3);
-  }, 90_000);
+  });
 
   it('continue_merge refuses a leftover marker in an unstaged resolution and names it', async () => {
     const f = await fixture();
@@ -294,7 +294,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     writeFileSync(join(f.worktree, 'shared.txt'), 'resolved\n');
     expect((await f.call('continue_merge', { message: 'merge: reconcile main' })).isError).not.toBe(true);
     expect(git(f.worktree, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3);
-  }, 90_000);
+  });
 
   it('continue_merge refuses a leftover marker the worker staged by hand', async () => {
     const f = await fixture();
@@ -310,7 +310,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     expect(text).not.toContain('eof.txt');
     expect(git(f.worktree, 'rev-parse', 'HEAD')).toBe(before);
     expect(JSON.parse(textOf(await f.call('status'))).mergeHead).toBe(targetSha);
-  }, 90_000);
+  });
 
   it('continue_merge lists at most 20 leftover markers and counts the rest', async () => {
     const f = await fixture();
@@ -322,7 +322,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     const listed = text.match(/^shared\.txt:\d+$/gm);
     expect(listed).toEqual(Array.from({ length: 20 }, (_, i) => `shared.txt:${i + 1}`));
     expect(text).toContain('and 5 more');
-  }, 90_000);
+  });
 
   describe.skipIf(process.platform === 'win32')('with a failing check command', () => {
     // Resolved lazily: vitest runs a skipped describe's body at collection time, and Windows may lack `sh`.

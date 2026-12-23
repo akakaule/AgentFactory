@@ -42,7 +42,7 @@ function addOrigin(repo: string): string {
 
 // Real git subprocesses (~0.5s each on Windows under antivirus); the 5s default is too tight
 // once other git-heavy suites run alongside.
-const GIT_SUITE = { timeout: 30_000 };
+const GIT_SUITE = { timeout: 60_000 };
 
 beforeEach(() => { temps.length = 0; });
 afterEach(() => {
