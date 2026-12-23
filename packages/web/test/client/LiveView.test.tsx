@@ -864,6 +864,34 @@ describe('LiveView', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
+    it.each(['List', 'Assembly line'])('in %s, offers no second reassign after one that succeeded, until its agent is gone', async (mode) => {
+      const mocked = await getApiMock();
+      mocked.setStatus.mockClear();
+      const [one, two] = fleet(1, 2);
+      mocked.listAgents.mockResolvedValue([one, two]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: mode }));
+      const button = () => screen.getByRole('button', { name: /reassign\?? AF-1$/i });
+      await screen.findByRole('button', { name: 'Reassign AF-1' });
+      mocked.setStatus.mockResolvedValueOnce({}).mockRejectedValueOnce(refusal('Task is queued'));
+      for (let i = 0; i < 4; i++) await user.click(button());
+      await poll(); // the agent is still listed
+      for (let i = 0; i < 2; i++) await user.click(button());
+      expect(mocked.setStatus).toHaveBeenCalledTimes(1);
+      expect(button()).toBeDisabled();
+
+      mocked.listAgents.mockResolvedValue([two]);
+      await poll();
+      expect(screen.queryByRole('alert')).toBeNull();
+      // nothing is left of it, also when the same session is listed again
+      mocked.listAgents.mockResolvedValue([one, two]);
+      await poll();
+      expect(button()).toBeEnabled();
+      mocked.setStatus.mockReset().mockResolvedValue({});
+    });
+
     it('settles a note in the draft it was sent from', async () => {
       const mocked = await getApiMock();
       const [one, two] = fleet(1, 2);

@@ -14,7 +14,7 @@ const MODE_KEY = 'af_live_mode';
 
 /** A note being written, and what became of sending it. */
 interface Draft { key: string; text: string; sending: boolean; error: string | null }
-/** A confirmed reassign, and what became of it. */
+/** A confirmed reassign, and what became of it. One that succeeded stays "sending" until its agent is gone. */
 type Reassign = Omit<Draft, 'text'>;
 
 /** Only a 4xx answer is the server's no. When the answer is lost, late or a 5xx, it may have done it. The
@@ -67,7 +67,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     if (confirmReassign !== session) { setConfirmReassign(session); return; }
     setConfirmReassign(null);
     setReassign(session, { key, sending: true, error: null });
-    api.setStatus(key, 'queued').then(() => setReassign(session, null), (e: unknown) => setReassign(session, {
+    api.setStatus(key, 'queued').catch((e: unknown) => setReassign(session, {
       key, sending: false,
       error: outcome(e, 'Reassign failed', 'Could not confirm the reassign. Check the task before reassigning it again.'),
     }));
@@ -83,6 +83,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   for (const [session, d] of Object.entries(drafts)) {
     if (!live.has(session) && !d.sending && !d.text.trim()) setDraft(session, null);
   }
+  for (const [session, r] of Object.entries(reassigns)) if (!live.has(session) && r.sending) setReassign(session, null);
   // A note that closes takes the focused control along: give the focus to its Note button.
   useEffect(() => {
     const session = inDraft.current;
@@ -167,7 +168,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     </div>
   );
   const notices = <>
-    {Object.entries(reassigns).filter(([session, r]) => !live.has(session) && !r.sending).map(([session, { key, error }]) =>
+    {Object.entries(reassigns).filter(([session]) => !live.has(session)).map(([session, { key, error }]) =>
       notice(session, `reassign error for ${key}`, `${key} · ${error}`, () => setReassign(session, null)))}
     {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending).map(([session, d]) =>
       notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ?? 'The agent ended before this note was sent.'}\n${d.text}`, () => setDraft(session, null)))}
