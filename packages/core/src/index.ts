@@ -188,6 +188,8 @@ export interface CoreOptions {
   resolveOrigin?: ((repoPath: string) => string | null) | undefined;
   /** Keep HTTP adapters strict: only the request's executionId may fence a mutation. */
   autoFence?: boolean | undefined;
+  /** Give this process's connection a larger page cache (see openDb). Read by openCore only. */
+  largeCache?: boolean | undefined;
   /** Injectable approve-time head observation (tests pass a fake; production runs `git ls-remote`). */
   resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null) => Promise<RemoteHead>) | undefined;
   /** Injectable credential probe (tests pass a fake; production runs `git ls-remote` — probeCredential.ts). */
@@ -384,7 +386,7 @@ export type Core = ReturnType<typeof createCore>;
 
 /** Open + migrate a DB and return a bound Core — the one-call entry for adapters. */
 export function openCore(path: string, opts: CoreOptions = {}): Core {
-  const db = openDb(path);
+  const db = openDb(path, { largeCache: opts.largeCache });
   runMigrations(db);
   return createCore(db, opts);
 }
