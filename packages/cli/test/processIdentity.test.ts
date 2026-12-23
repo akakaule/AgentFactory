@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { linuxStartTicks, readStartTimes, readWithPs, wmiTimeToUtc } from '../src/processStart.js';
 import { sleep, terminatePid } from '../src/runtime.js';
-import { isPidAlive, readRuntimeState } from '../src/state.js';
+import { isPidAlive, readRuntimeState, removeEntry } from '../src/state.js';
 import { checkout, cleanUp, copiesOf, run, stillRuns, stranger, waitForCopy, writeState } from './checkout.js';
 
 type Read = (pids: readonly number[]) => Map<number, string>;
@@ -85,6 +85,18 @@ describe('an id in the state file that belongs to a process with another start t
     expect(await stillRuns(other)).toBe(true);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
   });
+});
+
+it('an entry is dropped only for the process it was read for, not for a later one under the same id', () => {
+  const root = checkout();
+  writeState(root, { intake: { pid: 4242, startedAt: LONG_AGO, osStart: 'the later one' } });
+  const later = readRuntimeState(root).processes['intake']!;
+
+  removeEntry(root, { ...later, osStart: 'the first one' });
+  expect(readRuntimeState(root).processes['intake']).toEqual(later);
+
+  removeEntry(root, later);
+  expect(readRuntimeState(root).processes).toEqual({});
 });
 
 describe('a live id that nothing verifies', { timeout: 60_000 }, () => {
