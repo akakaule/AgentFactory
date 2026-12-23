@@ -581,6 +581,14 @@ describe('Antigravity usage reader', () => {
       steps: [{ idx: 1, stepType: 15, metadata: encodeStepMeta({ tsSec: t, respId: 'same-id', usage: { modelEnum: 1532, input: 100, output: 10, respId: 'same-id' } }) }],
     });
 
+    // 12. Cache-read field 5 encoded as fixed64 (wire type 1) -> unknown_format, not missing 0
+    const fixed64Cache = Buffer.concat([pbVarint(2, 100), pbVarint(3, 10), varint((5 << 3) | 1), Buffer.alloc(8), pbStr(7, 'f64-1')]);
+    createConvDb(join(convDir, 'bad-fixed64-cache.db'), {
+      trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/x.git' }),
+      gens: [{ idx: 0, data: pbMsg(1, [pbBytes(4, fixed64Cache), pbStr(19, 'demo-m')]) }],
+      steps: [{ idx: 1, stepType: 15, metadata: Buffer.concat([pbMsg(1, [pbVarint(1, t)]), pbBytes(9, fixed64Cache)]) }],
+    });
+
     const res = await generateUsageReport({
       outDir,
       claudeDir: join(base, 'no-c'),
@@ -591,12 +599,12 @@ describe('Antigravity usage reader', () => {
 
     expect(res.readCounts.responsesCounted).toBe(0);
     expect(res.totals.total).toBe(0);
-    expect(res.readCounts.unknownFormatFiles).toBe(11);
+    expect(res.readCounts.unknownFormatFiles).toBe(12);
     const issues = res.readCounts.fileIssues.filter((i) => i.kind === 'unknown_format').map((i) => i.file);
-    expect(issues).toHaveLength(11);
+    expect(issues).toHaveLength(12);
     for (const name of [
       'bad-missing-table.db', 'bad-protobuf.db', 'bad-mismatch.db', 'bad-unmatched.db', 'bad-unexpected-field.db',
-      'bad-wire-type.db', 'bad-unsafe-int.db', 'bad-dup-field.db', 'bad-ts-old.db', 'bad-ts-future.db', 'bad-dup-gen-id.db',
+      'bad-wire-type.db', 'bad-unsafe-int.db', 'bad-dup-field.db', 'bad-ts-old.db', 'bad-ts-future.db', 'bad-dup-gen-id.db', 'bad-fixed64-cache.db',
     ]) {
       expect(issues.some((f) => f.endsWith(name))).toBe(true);
     }
@@ -650,6 +658,39 @@ describe('Antigravity usage reader', () => {
       expect(cleanupErrors).toHaveLength(1);
     } finally {
       writer?.close();
+    }
+
+    // Stat error on the direct-path first snapshot counts the file as unreadable without throwing
+    const quiet2 = join(base, 'quiet2.db');
+    createConvDb(quiet2, { trajBlob: encodeTrajBlob({ gitUrl: 'https://github.com/acme/w.git' }), gens: [], steps: [] });
+    const resErr = await readSqliteReadOnly(quiet2, () => 1, {
+      stat: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); },
+    });
+    expect(resErr).toEqual({ status: 'unreadable', kind: 'EACCES' });
+
+    // WAL present in the pre-read snapshot (bWal !== null) rejects the direct path and takes the copy path
+    let directRan = 0;
+    let walWriter: DatabaseSync | undefined;
+    try {
+      const resWalBefore = await readSqliteReadOnly(
+        quiet2,
+        (db) => (db.prepare('SELECT COUNT(*) as n FROM gen_metadata').get() as { n: number }).n,
+        {
+          onAfterDirectRead: () => { directRan++; },
+          stat: (p) => {
+            if (!walWriter && String(p).endsWith('-wal')) {
+              walWriter = new DatabaseSync(quiet2);
+              walWriter.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+              walWriter.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (0, ?, 1)').run(Buffer.from([1]));
+            }
+            return statSync(p);
+          },
+        },
+      );
+      expect(directRan).toBe(0);
+      expect(resWalBefore).toEqual({ status: 'ok', value: 1 });
+    } finally {
+      walWriter?.close();
     }
   });
 

@@ -10,7 +10,7 @@ export const ANTIGRAVITY_VERIFIED_VERSION = '1.6.3';
 type PbField = { f: number; w: number; v?: number; raw?: Uint8Array };
 type SqliteRes<T> = { status: 'ok'; value: T } | { status: 'incomplete' | 'unreadable'; kind: string };
 type UsageRow = { respId: string; tsMs: number; model: string; input: number; cacheRead: number; output: number };
-type SqliteHooks = { onAfterDirectRead?: () => void; onAfterCopy?: (attempt: number) => void; onCleanupError?: (dir: string) => void; rm?: typeof rmSync };
+type SqliteHooks = { onAfterDirectRead?: () => void; onAfterCopy?: (attempt: number) => void; onCleanupError?: (dir: string) => void; rm?: typeof rmSync; stat?: typeof statSync };
 function decodePb(buf: Uint8Array): PbField[] {
   const out: PbField[] = [];
   let i = 0;
@@ -27,7 +27,10 @@ function decodePb(buf: Uint8Array): PbField[] {
     const tag = varint(), f = Number(tag >> 3n), w = Number(tag & 7n);
     if (f <= 0) throw 0;
     if (w === 0) out.push({ f, w, v: ((v) => (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : NaN))(varint()) });
-    else if (w === 1 || w === 5) { if ((i += w === 1 ? 8 : 4) > buf.length) throw 0; }
+    else if (w === 1 || w === 5) {
+      if ((i += w === 1 ? 8 : 4) > buf.length) throw 0;
+      out.push({ f, w });
+    }
     else if (w === 2) {
       const n = Number(varint());
       if (n < 0 || i + n > buf.length) throw 0;
@@ -47,9 +50,9 @@ const pbRaw = (fs: PbField[], f: number) => pbSingle(fs, f, 2)?.raw;
 const pbSub = (fs: PbField[], f: number) => (pbRaw(fs, f)?.length ? decodePb(pbRaw(fs, f)!) : undefined);
 const pbStr = (fs: PbField[], f: number) => (pbRaw(fs, f) ? Buffer.from(pbRaw(fs, f)!).toString('utf8').trim() || undefined : undefined);
 const uriToPath = (u?: string) => { try { return u?.startsWith('file://') ? fileURLToPath(u) : undefined; } catch { return undefined; } };
-const fileSnap = (p: string): string | null => {
+const fileSnap = (p: string, stat = statSync): string | null => {
   try {
-    const s = statSync(p);
+    const s = stat(p);
     return `${s.size}:${s.mtimeMs}`;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -58,29 +61,35 @@ const fileSnap = (p: string): string | null => {
 };
 export async function readSqliteReadOnly<T>(dbPath: string, fn: (db: DatabaseSync) => T, hooks?: SqliteHooks): Promise<SqliteRes<T>> {
   const { DatabaseSync: Db } = await import('node:sqlite');
-  const walPath = `${dbPath}-wal`;
+  const walPath = `${dbPath}-wal`, stat = hooks?.stat ?? statSync;
   const run = (db: DatabaseSync): SqliteRes<T> => { try { return { status: 'ok', value: fn(db) }; } finally { db.close(); } };
   if (!existsSync(walPath) && !existsSync(`${dbPath}-shm`) && !hooks?.onAfterCopy) {
-    const bDb = fileSnap(dbPath), bWal = fileSnap(walPath);
-    let db: DatabaseSync | undefined;
-    try { db = new Db(`${pathToFileURL(dbPath).href}?mode=ro&immutable=1`, { readOnly: true }); } catch { /* copy fallback */ }
-    if (db) {
-      const res = run(db);
-      hooks?.onAfterDirectRead?.();
-      if (bDb && fileSnap(dbPath) === bDb && fileSnap(walPath) === bWal) return res;
+    try {
+      const bDb = fileSnap(dbPath, stat), bWal = fileSnap(walPath, stat);
+      if (bDb && bWal === null) {
+        let db: DatabaseSync | undefined;
+        try { db = new Db(`${pathToFileURL(dbPath).href}?mode=ro&immutable=1`, { readOnly: true }); } catch { /* copy fallback */ }
+        if (db) {
+          const res = run(db);
+          hooks?.onAfterDirectRead?.();
+          if (fileSnap(dbPath, stat) === bDb && fileSnap(walPath, stat) === null) return res;
+        }
+      }
+    } catch (e) {
+      return { status: 'unreadable', kind: (e as NodeJS.ErrnoException).code ?? 'stat_error' };
     }
   }
   for (let attempt = 0; ; attempt++) {
     let tmp: string | undefined;
     try {
-      const bDb = fileSnap(dbPath), bWal = fileSnap(walPath);
+      const bDb = fileSnap(dbPath, stat), bWal = fileSnap(walPath, stat);
       if (!bDb) return { status: 'unreadable', kind: 'ENOENT' };
       tmp = mkdtempSync(join(tmpdir(), 'af-agy-'));
       const dst = join(tmp, 'copy.db');
       copyFileSync(dbPath, dst);
       if (bWal) copyFileSync(walPath, `${dst}-wal`);
       hooks?.onAfterCopy?.(attempt);
-      if (fileSnap(dbPath) !== bDb || fileSnap(walPath) !== bWal) {
+      if (fileSnap(dbPath, stat) !== bDb || fileSnap(walPath, stat) !== bWal) {
         if (attempt === 0) continue;
         return { status: 'incomplete', kind: 'changed_during_copy' };
       }
