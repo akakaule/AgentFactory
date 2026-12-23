@@ -326,7 +326,8 @@ export interface ActivityMarkerBatch {
 /**
  * Single-pass activity scan for `listRows()`: replaces up to eight separate `activity` queries with one
  * indexed scan over `idx_activity_task(task_id, id)` in reverse `id` order. Results are not part of it:
- * only their ids matter and their text is long, so latestResultIds reads those from the index.
+ * only their ids matter and their text is long, so latestResultIds reads those from the index. The scan
+ * brings back the start of each marker; full texts are read afterwards, for the rows that are kept.
  */
 export function listActivityMarkers(
   db: DB,
@@ -356,7 +357,8 @@ export function listActivityMarkers(
     : '';
 
   const rows = db.prepare(
-    `SELECT id, task_id AS taskId, type, actor, to_status AS toStatus, body, created_at AS createdAt
+    `SELECT id, task_id AS taskId, type, actor, to_status AS toStatus, created_at AS createdAt,
+            lower(substr(ltrim(body), 1, 24)) AS head
        FROM activity
       WHERE task_id IN (${placeholders})
         AND (
@@ -371,53 +373,58 @@ export function listActivityMarkers(
         )
       ORDER BY task_id, id DESC`,
   ).all(...taskIds) as Array<{
-    id: number; taskId: number; type: ActivityType; actor: Actor; toStatus: Status | null; body: string; createdAt: string;
+    id: number; taskId: number; type: ActivityType; actor: Actor; toStatus: Status | null; head: string; createdAt: string;
   }>;
 
+  const kept = new Map<number, { body: string }>(); // by activity id; the texts are filled in at the end
+  const keep = <T extends { body: string }>(id: number, row: T): T => { kept.set(id, row); return row; };
   for (const r of rows) {
     if (r.type === 'status_change') {
       if (r.toStatus === 'blocked') {
-        if (!latestBlocked.has(r.taskId)) latestBlocked.set(r.taskId, { body: r.body, at: r.createdAt });
+        if (!latestBlocked.has(r.taskId)) latestBlocked.set(r.taskId, keep(r.id, { body: '', at: r.createdAt }));
       } else if (r.toStatus === 'queued') {
         const cur = latestQueued.get(r.taskId);
         const curId = latestQueuedId.get(r.taskId) ?? -1;
         if (!cur || r.createdAt > cur.at || (r.createdAt === cur.at && r.id > curId)) {
-          latestQueued.set(r.taskId, { at: r.createdAt, body: r.body });
+          kept.delete(curId);
+          latestQueued.set(r.taskId, keep(r.id, { at: r.createdAt, body: '' }));
           latestQueuedId.set(r.taskId, r.id);
         }
       }
       continue;
     }
     // comment markers (rows arrive in id DESC order per taskId)
-    const lowerRaw = r.body.toLowerCase();
-    if (lowerRaw.startsWith('failure/v1')) {
+    if (r.head.startsWith('failure/v1')) {
       const existing = failurePairs.get(r.taskId);
-      const note = { id: r.id, body: r.body, createdAt: r.createdAt };
-      if (!existing) failurePairs.set(r.taskId, { latest: note, previous: null });
-      else if (existing.previous === null) existing.previous = note;
+      const note = () => keep(r.id, { id: r.id, body: '', createdAt: r.createdAt });
+      if (!existing) failurePairs.set(r.taskId, { latest: note(), previous: null });
+      else if (existing.previous === null) existing.previous = note();
       continue;
     }
-    if (lowerRaw.startsWith('restart/v1')) {
+    if (r.head.startsWith('restart/v1')) {
       if (!latestRestartId.has(r.taskId)) latestRestartId.set(r.taskId, r.id);
       continue;
     }
-    const lowerTrim = lowerRaw.trimStart();
-    if (lowerTrim.startsWith('ai-review/v1') || lowerTrim.startsWith('ai-review/v2')) {
-      if (!latestAiReview.has(r.taskId)) latestAiReview.set(r.taskId, { id: r.id, body: r.body });
+    if (r.head.startsWith('ai-review/v1') || r.head.startsWith('ai-review/v2')) {
+      if (!latestAiReview.has(r.taskId)) latestAiReview.set(r.taskId, keep(r.id, { id: r.id, body: '' }));
       continue;
     }
     if (
       opts.includeIntake && (
-        lowerTrim.startsWith('intake/v1')
-        || lowerTrim.startsWith('intake-override/v1')
-        || lowerTrim.startsWith('intake-claim/v1')
+        r.head.startsWith('intake/v1')
+        || r.head.startsWith('intake-override/v1')
+        || r.head.startsWith('intake-claim/v1')
       )
     ) {
       let list = intakeMarkers.get(r.taskId);
       if (!list) { list = []; intakeMarkers.set(r.taskId, list); }
-      list.push({ id: r.id, taskId: r.taskId, actor: r.actor, body: r.body, createdAt: r.createdAt });
+      list.push(keep(r.id, { id: r.id, taskId: r.taskId, actor: r.actor, body: '', createdAt: r.createdAt }));
     }
   }
+
+  const texts = db.prepare('SELECT id, body FROM activity WHERE id IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify([...kept.keys()])) as Array<{ id: number; body: string }>;
+  for (const t of texts) kept.get(t.id)!.body = t.body;
 
   return { latestAiReview, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
 }

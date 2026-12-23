@@ -31,4 +31,22 @@ describe('what the task list reads', () => {
     expect(task).toMatchObject({ key, aiReview: { verdict: 'pending' } }); // the second result is newer than the review
     expect(JSON.stringify(reads.rows)).not.toContain('RESULT-TEXT');
   });
+
+  it('reads the text of a marker only when nothing newer replaced it', () => {
+    const db = makeTestDb();
+    const { id } = createCore(db).createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+    const add = db.prepare("INSERT INTO activity(task_id, type, actor, body, created_at) VALUES (?, 'comment', 'agent', ?, '2026-01-01T00:00:00Z')");
+    for (const n of [1, 2, 3]) add.run(id, `ai-review/v1 - clean (codex)
+\`\`\`json
+{"reviewer":"codex-${n}","verdict":"clean","findings":[]}
+\`\`\``);
+    for (const n of [1, 2, 3]) add.run(id, `failure/v1 kind=crash
+FAILURE-${n}`);
+    const reads = recordReads(db);
+    listRows(db);
+    reads.restore();
+    const read = JSON.stringify(reads.rows);
+    expect(['codex-1', 'codex-2', 'codex-3', 'FAILURE-1', 'FAILURE-2', 'FAILURE-3'].filter((t) => read.includes(t)))
+      .toEqual(['codex-3', 'FAILURE-2', 'FAILURE-3']); // the failure before the last one feeds its triage
+  });
 });
