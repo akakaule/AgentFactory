@@ -81,10 +81,11 @@ export function buildUsageReport(
     const branch = read.pools.branches[r.branchIdx] ?? 'unknown';
     const model = read.pools.models[r.modelIdx] ?? 'unknown';
     const utcDay = new Date(r.tsMs).toISOString().slice(0, 10);
-    const key = `${repoEntry.repo}\0${repoEntry.source}\0${branch}\0${model}\0${utcDay}\0${r.engine}`;
+    const unknownReason = repoEntry.unknownReason ?? '';
+    const key = `${repoEntry.repo}\0${repoEntry.source}\0${unknownReason}\0${branch}\0${model}\0${utcDay}\0${r.engine}`;
     let row = rowMap.get(key);
     if (!row) {
-      row = { repo: repoEntry.repo, repoSource: repoEntry.source, branch, model, utcDay, engine: r.engine, ...emptyTotals() };
+      row = { repo: repoEntry.repo, repoSource: repoEntry.source, repoUnknownReason: unknownReason, branch, model, utcDay, engine: r.engine, ...emptyTotals() };
       rowMap.set(key, row);
     }
     const price = opts.prices && Object.hasOwn(opts.prices.models, model) ? opts.prices.models[model] : undefined;
@@ -125,7 +126,7 @@ export function buildUsageReport(
   return result;
 }
 
-const csvLine = (cells: (string | number | null)[]): string =>
+export const csvLine = (cells: (string | number | null)[]): string =>
   cells.map((v) => {
     if (v === null) return '';
     const s = String(v);
@@ -147,11 +148,11 @@ export function writeCsvReports(outDir: string, res: UsageReportResult): void {
   ];
   writeCsv(
     'usage.csv',
-    'repo,repo_source,branch,model,utc_day,engine,responses,input_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cache_write_unknown_tokens,output_tokens,total_tokens,unpriced_tokens,list_price_equivalent_usd',
+    'repo,repo_source,branch,model,utc_day,engine,responses,input_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cache_write_unknown_tokens,output_tokens,total_tokens,unpriced_tokens,list_price_equivalent_usd,repo_unknown_reason',
     res.usageRows.map((r) => [
       r.repo, r.repoSource, r.branch, r.model, r.utcDay, r.engine, r.responses,
       r.input, r.cacheRead, r.cacheWrite5m, r.cacheWrite1h, r.cacheWriteUnknown,
-      r.output, r.total, r.unpricedTokens, r.listPriceUsd === null ? '' : r.listPriceUsd.toFixed(6),
+      r.output, r.total, r.unpricedTokens, r.listPriceUsd === null ? '' : r.listPriceUsd.toFixed(6), r.repoUnknownReason,
     ]),
   );
   writeCsv(
@@ -165,10 +166,10 @@ export function writeCsvReports(outDir: string, res: UsageReportResult): void {
   ]);
 }
 
-const fmtInt = (n: number): string => n.toLocaleString('en-US');
+export const fmtInt = (n: number): string => n.toLocaleString('en-US');
 const fmtPrice = (v: number | null): string => (v === null ? 'unpriced' : `$${v.toFixed(2)}`);
 
-function renderTable(headers: string[], rows: string[][], rightFrom = 1): string {
+export function renderTable(headers: string[], rows: string[][], rightFrom = 1): string {
   const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? '').length)));
   const fmt = (r: string[]) => r.map((c, i) => (i >= rightFrom ? c.padStart(widths[i]!) : c.padEnd(widths[i]!))).join('  ');
   return [fmt(headers), widths.map((n) => '-'.repeat(n)).join('  '), ...rows.map(fmt)].join('\n');

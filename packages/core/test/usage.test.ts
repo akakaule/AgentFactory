@@ -248,9 +248,18 @@ describe('usage report core', () => {
     expect(alphaRows.length).toBe(5); // main, feat/widgets, detached, feat/wt1, feat/wt2
     expect(alphaRows.every((r) => r.repoSource === 'inferred')).toBe(true);
     expect(alphaRows.some((r) => r.branch === 'detached')).toBe(true);
-    // Unknown repos include short folder hint (at most 3 parts below drive/root)
+    // Unknown repos include short folder hint (at most 3 parts below drive/root) and repo_unknown_reason column
     expect(res.byRepo.some((r) => r.repo.startsWith('unknown repository (missing_folder: '))).toBe(true);
     expect(res.byRepo.some((r) => r.repo.startsWith('unknown repository (network_path: '))).toBe(true);
+    expect(alphaRows.every((r) => r.repoUnknownReason === '')).toBe(true);
+    expect(res.usageRows.some((r) => r.repoUnknownReason === 'missing_folder')).toBe(true);
+    expect(res.usageRows.some((r) => r.repoUnknownReason === 'network_path')).toBe(true);
+
+    const usageCsvLines = readFileSync(join(outDir, 'usage.csv'), 'utf8').trim().split('\n');
+    expect(usageCsvLines[0]!.endsWith(',list_price_equivalent_usd,repo_unknown_reason')).toBe(true);
+    expect(usageCsvLines.some((l) => l.includes('github.com/acme/alpha') && l.endsWith(','))).toBe(true);
+    expect(usageCsvLines.some((l) => l.endsWith(',missing_folder'))).toBe(true);
+    expect(usageCsvLines.some((l) => l.endsWith(',network_path'))).toBe(true);
 
     // Non-leakage across terminal output and all 3 CSVs
     const terminal = formatTerminalReport(res);
