@@ -259,7 +259,7 @@ function currentFailureEvents(db: DB, ids: number[], markers?: ActivityMarkerBat
   // successful submission), a new ai-review comment (a reviewer crash superseded by a
   // successful re-review), OR an operator restart/v1 marker (a skip-listed task restarted from
   // the board). Take the max id of any as the supersede marker.
-  const results = markers ? markers.latestResultId : latestResultIds(db, keys);
+  const results = latestResultIds(db, keys);
   const reviews = markers ? markers.latestAiReview : latestAiReviewComments(db, keys);
   const restarts = markers ? markers.latestRestartId : latestRestartMarkerIds(db, keys);
   for (const [taskId, { latest, previous }] of pairs) {
@@ -326,7 +326,7 @@ function aiReviewByTaskIds(
   const comments = markers ? markers.latestAiReview : latestAiReviewComments(db, rows.map((r) => r.id));
   if (comments.size === 0) return out;
   const reviewedIds = [...comments.keys()];
-  const results = markers ? markers.latestResultId : latestResultIds(db, reviewedIds);
+  const results = latestResultIds(db, reviewedIds);
   const parsedEntries: Array<{ taskId: number; reviewId: number; parsed: NonNullable<ReturnType<typeof parseAiReviewComment>> }> = [];
   const referencedSubIds: number[] = [];
   for (const [taskId, { id: reviewId, body }] of comments) {
@@ -523,7 +523,7 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   const includeIntake = rows.some((r) => intakeEnabledFor(intakeSettings, r.workspace_name));
   const includeBlocked = rows.some((r) => r.status === 'blocked');
   const includeQueued = rows.some((r) => r.status === 'queued' && holdsStage(r.stage, intakeSettings) && intakeEnabledFor(intakeSettings, r.workspace_name));
-  // One batched scan over activity replaces 7-10 separate scans for the same task id set.
+  // One batched scan over activity replaces a scan per marker kind for the same task id set.
   const markers = listActivityMarkers(db, ids, { includeIntake, includeBlocked, includeQueued });
   const latestSubmissions = latestSubmissionsByTaskIds(db, ids);
   const reviews = aiReviewByTaskIds(db, rows, latestSubmissions, markers);

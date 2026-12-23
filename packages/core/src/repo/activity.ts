@@ -316,7 +316,6 @@ export function activitySince(db: DB, sinceId: number, limit = 200): ActivityFee
 
 export interface ActivityMarkerBatch {
   latestAiReview: Map<number, { id: number; body: string }>;
-  latestResultId: Map<number, number>;
   failurePairs: Map<number, { latest: FailureNoteRow; previous: FailureNoteRow | null }>;
   latestRestartId: Map<number, number>;
   intakeMarkers: Map<number, MarkerActivity[]>;
@@ -325,8 +324,9 @@ export interface ActivityMarkerBatch {
 }
 
 /**
- * Single-pass activity scan for `listRows()`: replaces 7–10 separate `activity` queries with one
- * indexed scan over `idx_activity_task(task_id, id)` in reverse `id` order.
+ * Single-pass activity scan for `listRows()`: replaces up to eight separate `activity` queries with one
+ * indexed scan over `idx_activity_task(task_id, id)` in reverse `id` order. Results are not part of it:
+ * only their ids matter and their text is long, so latestResultIds reads those from the index.
  */
 export function listActivityMarkers(
   db: DB,
@@ -334,7 +334,6 @@ export function listActivityMarkers(
   opts: { includeIntake?: boolean; includeBlocked?: boolean; includeQueued?: boolean } = {},
 ): ActivityMarkerBatch {
   const latestAiReview = new Map<number, { id: number; body: string }>();
-  const latestResultId = new Map<number, number>();
   const failurePairs = new Map<number, { latest: FailureNoteRow; previous: FailureNoteRow | null }>();
   const latestRestartId = new Map<number, number>();
   const intakeMarkers = new Map<number, MarkerActivity[]>();
@@ -342,7 +341,7 @@ export function listActivityMarkers(
   const latestQueued = new Map<number, { at: string; body: string }>();
   const latestQueuedId = new Map<number, number>();
   if (taskIds.length === 0) {
-    return { latestAiReview, latestResultId, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
+    return { latestAiReview, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
   }
 
   const placeholders = taskIds.map(() => '?').join(',');
@@ -361,15 +360,14 @@ export function listActivityMarkers(
        FROM activity
       WHERE task_id IN (${placeholders})
         AND (
-          type = 'result'
-          ${statusClause}
-          OR (type = 'comment' AND (
+          (type = 'comment' AND (
             lower(ltrim(body)) LIKE 'ai-review/v1%'
             OR lower(ltrim(body)) LIKE 'ai-review/v2%'
             OR lower(body) LIKE 'failure/v1%'
             OR lower(body) LIKE 'restart/v1%'
             ${intakeClause}
           ))
+          ${statusClause}
         )
       ORDER BY task_id, id DESC`,
   ).all(...taskIds) as Array<{
@@ -377,10 +375,6 @@ export function listActivityMarkers(
   }>;
 
   for (const r of rows) {
-    if (r.type === 'result') {
-      if (!latestResultId.has(r.taskId)) latestResultId.set(r.taskId, r.id);
-      continue;
-    }
     if (r.type === 'status_change') {
       if (r.toStatus === 'blocked') {
         if (!latestBlocked.has(r.taskId)) latestBlocked.set(r.taskId, { body: r.body, at: r.createdAt });
@@ -425,7 +419,7 @@ export function listActivityMarkers(
     }
   }
 
-  return { latestAiReview, latestResultId, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
+  return { latestAiReview, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
 }
 
 export function recentActivity(db: DB, taskId: number, limit: number): Activity[] {
