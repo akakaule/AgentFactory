@@ -1,10 +1,14 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LiveView } from '../../client/src/views/LiveView.js';
 
 vi.mock('../../client/src/api.js', () => ({
-  api: { listAgents: vi.fn(), listSupervisors: vi.fn().mockResolvedValue([]), addComment: vi.fn().mockResolvedValue({}), setStatus: vi.fn().mockResolvedValue({}) },
+  api: {
+    listAgents: vi.fn(), listSupervisors: vi.fn().mockResolvedValue([]),
+    getAttention: vi.fn().mockResolvedValue({ occurrences: [], outbox: [] }),
+    addComment: vi.fn().mockResolvedValue({}), setStatus: vi.fn().mockResolvedValue({}),
+  },
 }));
 
 async function getApiMock() {
@@ -26,6 +30,142 @@ const agent = (over: Record<string, any> = {}) => ({
 });
 
 describe('LiveView', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // Node's file-less storage shadows jsdom's implementation.
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('opts into the assembly line, remembers it and lets the user return to the original list', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([agent({ host: 'builder', label: 'bot-alpha' })]);
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const first = render(<LiveView onOpen={onOpen} />);
+    expect(screen.getByRole('button', { name: 'List', pressed: true })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+    const station = await screen.findByRole('button', { name: /AF-12.*Build the thing/ });
+    expect(station).toHaveTextContent('Implement');
+    expect(station).toHaveTextContent('running build');
+    expect(station).toHaveTextContent('builder');
+    expect(station).toHaveTextContent('bot-alpha');
+    await user.click(station);
+    expect(onOpen).toHaveBeenCalledWith('AF-12');
+    first.unmount();
+    render(<LiveView onOpen={onOpen} />);
+    expect(screen.getByRole('button', { name: 'Assembly line', pressed: true })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'List' }));
+    expect(await screen.findByText('Build the thing')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Factory floor' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the toggle available when idle and never invents tasks or activity', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([]);
+    vi.stubGlobal('localStorage', { ...localStorage, setItem: () => { throw new Error('Storage disabled'); } });
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+    const floor = await screen.findByRole('region', { name: 'Factory floor' });
+    expect(within(floor).queryByRole('button', { name: /AF-/ })).toBeNull();
+    expect(screen.getByText('No agents running')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Reassign' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'List' }));
+    expect(screen.getByText('No agents running')).toBeVisible();
+  });
+
+  it('shows more than five workers, handles quiet sessions, and filters real milestones newest first', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([
+      agent({ key: 'AF-1', recent: [{ at: '2026-01-03T02:03:04Z', msg: 'Newer event' }] }),
+      ...[2, 3, 4, 5].map(n => agent({ key: `AF-${n}`, recent: [], label: null })),
+      agent({ key: 'AF-6', stage: 'description', heartbeatAt: '2020-01-01T00:00:00Z',
+        recent: [{ at: '2026-01-01T02:03:04Z', msg: 'Older event' }] }),
+    ]);
+    const onOpen = vi.fn();
+    const user = userEvent.setup();
+    render(<LiveView onOpen={onOpen} />);
+    await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+    const floor = within(await screen.findByRole('region', { name: 'Factory floor' }));
+    expect(floor.getAllByRole('button', { name: 'Note' })).toHaveLength(6);
+    const sixth = floor.getByRole('button', { name: /AF-6/ });
+    expect(sixth).toHaveTextContent('Spec');
+    expect(sixth).toHaveTextContent(/quiet/i);
+    const feed = within(screen.getByRole('region', { name: 'Live activity' }));
+    expect(feed.getAllByRole('button')[0]).toHaveTextContent('Newer event');
+    const filter = feed.getByRole('combobox');
+    await user.selectOptions(filter, feed.getByRole('option', { name: /AF-6/ }));
+    expect(feed.queryByText('Newer event')).toBeNull();
+    await user.click(feed.getByText('Older event'));
+    expect(onOpen).toHaveBeenCalledWith('AF-6');
+  });
+
+  it('preserves note drafts and two-click reassign in the factory', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([agent()]);
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Note' }));
+    await user.type(screen.getByRole('textbox'), 'check the logs');
+    await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+    expect(await screen.findByRole('textbox')).toHaveValue('check the logs');
+    await user.click(screen.getByRole('button', { name: 'Send note' }));
+    expect(mocked.addComment).toHaveBeenCalledWith('AF-12', 'check the logs');
+    await user.click(screen.getByRole('button', { name: 'Reassign' }));
+    expect(mocked.setStatus).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
+    expect(mocked.setStatus).toHaveBeenCalledWith('AF-12', 'queued');
+  });
+
+  it('keeps polling when motion is paused and drops ended agents and their filter', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([agent(), agent({ key: 'AF-13', title: 'Second', recent: [] })]);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+    await user.click(await screen.findByRole('button', { name: 'Pause animation' }));
+    await user.selectOptions(screen.getByRole('combobox'), screen.getByRole('option', { name: /AF-12/ }));
+    mocked.listAgents.mockResolvedValue([agent({ key: 'AF-13', title: 'Second', phase: 'building now',
+      recent: [{ msg: 'Latest progress', at: new Date().toISOString() }] })]);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.queryByText('AF-12')).toBeNull();
+    expect(screen.getByText('Latest progress')).toBeVisible();
+    expect(screen.getByText('building now')).toBeVisible();
+    expect(screen.getByRole('button', { name: /Bolt, AF-13/ })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Resume animation' }));
+    await user.click(screen.getByRole('button', { name: 'Expand view' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Second');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('disarms reassign on a new claim and shows a failed action inside the expanded view', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([agent()]);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+    await user.click(await screen.findByRole('button', { name: 'Expand view' }));
+    await user.click(screen.getByRole('button', { name: 'Reassign' }));
+    mocked.listAgents.mockResolvedValue([agent({ startedAt: '2026-03-01T10:00:00Z' })]);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    await user.click(screen.getByRole('button', { name: 'Reassign' }));
+    expect(mocked.setStatus).not.toHaveBeenCalled();
+    mocked.setStatus.mockRejectedValueOnce(new Error('Cannot release claim'));
+    await user.click(screen.getByRole('button', { name: 'Confirm reassign?' }));
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('Cannot release claim');
+  });
+
   it('renders a row per running agent with its current phase', async () => {
     const mocked = await getApiMock();
     mocked.listAgents.mockResolvedValue([agent()]);

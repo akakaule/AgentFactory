@@ -1,0 +1,136 @@
+.af-line {
+  max-width: var(--live-width); margin: 0 auto; padding: 16px 24px 40px;
+  --line-mono: "IBM Plex Mono", Consolas, monospace;
+}
+.af-line-floor {
+  position: relative; border-radius: 16px; overflow: hidden; background: #151a2a;
+  border: 1px solid #363f59; container-type: inline-size;
+}
+.af-line-between { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.af-line button:focus-visible, .af-line select:focus-visible { outline: 2px solid #b7a5ff; outline-offset: -2px; }
+.af-line-controls { position: absolute; z-index: 1; top: 12px; right: 12px; display: flex; gap: 6px; }
+.af-line-controls button, .af-line-nav button {
+  width: 36px; height: 36px; display: grid; place-items: center; color: #e5e9ff;
+  background: #0a0e20d9; border: 1px solid #ffffff3b; border-radius: 9px;
+}
+.af-line-controls button:hover, .af-line-nav button:enabled:hover { background: #383f60; color: white; }
+.af-line-controls svg, .af-line-nav svg { width: 17px; height: 17px; }
+.af-line-nav { padding: 8px 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-2); }
+.af-line-nav button:disabled { opacity: .4; cursor: default; }
+.af-line-nav button:first-child svg { transform: rotate(90deg); }
+.af-line-nav button:last-child svg { transform: rotate(-90deg); }
+.af-line-overlay {
+  position: fixed; inset: 0; z-index: 50; overflow: auto; display: flex; background: var(--bg-deep);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.af-line-expanded { width: min(100%, 210dvh); margin: auto; outline: none; }
+.af-line-pan {
+  overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; scroll-snap-type: x mandatory;
+}
+
+/* Keep the robot and its station in the same column at every width. */
+.af-line-track { --visible: 5; width: calc(100% * var(--stations) / var(--visible)); }
+.af-line-art { display: block; width: 100%; background: #23284c; stroke-linecap: round; stroke-linejoin: round; }
+.af-line-cells { display: grid; grid-template-columns: repeat(var(--stations), minmax(0, 1fr)); border-top: 1px solid var(--line); }
+.af-line-cell { position: relative; min-width: 0; border-right: 1px solid var(--line); scroll-snap-align: start; }
+.af-line-cell:last-child { border-right: none; }
+.af-line-cell.idle { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--ink-2); padding: 20px; }
+.af-line-cell.idle svg { width: 18px; height: 18px; }
+.af-line-task {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; width: 100%; text-align: left;
+  border: 0; background: none; padding: 14px 16px 10px; color: var(--ink);
+}
+.af-line-task::before { content: ''; position: absolute; inset: auto 0 100%; aspect-ratio: 280 / 440; }
+.af-line-task:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--paint) 7%, transparent); }
+.af-line-task:is(:hover, :focus-visible)::before {
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--paint) 15%, transparent), transparent 70%);
+}
+.af-line-task strong, .af-line-time { display: inline-flex; align-items: center; gap: 6px; }
+.af-line-task .af-line-between { flex-wrap: wrap; }
+.af-line-task strong { color: var(--paint); font-size: 15px; }
+.af-line-task svg { width: 16px; height: 16px; flex: none; }
+.af-line-task b { margin-top: 3px; font-size: 15px; font-weight: 600; }
+.af-line-key, .af-line-owner, .af-line-time { font: 12px var(--line-mono); color: #a7b3cd; }
+.af-line-time { white-space: nowrap; gap: 4px; }
+.af-line-time svg { width: 14px; height: 14px; }
+.af-line-task > :not(.af-line-between) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.af-line-phase { font-size: 13px; color: var(--active-2); }
+.af-line-live { color: #67edbb; font-size: 12px; }
+.af-line-quiet { color: var(--ink-2); font-size: 12px; }
+.af-line-cell .af-live-actions, .af-line-cell .af-live-note-actions { justify-content: flex-start; flex-wrap: wrap; gap: 5px; }
+.af-line-cell .af-live-note { overflow-wrap: anywhere; }
+.af-line-cell .af-mini { font-size: 12px; padding-inline: 8px; }
+.af-line-activity { margin-top: 22px; }
+.af-line-activity h3 {
+  display: flex; align-items: center; gap: 10px; margin: 0;
+  font: 600 20px "Space Grotesk", system-ui, sans-serif; letter-spacing: -.03em;
+}
+.af-line-activity h3 svg { color: #b7a5ff; }
+.af-line-activity select {
+  max-width: 50%; border: 1px solid var(--line); border-radius: 8px; appearance: none; color-scheme: dark;
+  background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 6 5 5 5-5' stroke='%23a7b3cd' fill='none' stroke-width='1.5'/%3E%3C/svg%3E") right 10px center / 14px no-repeat;
+  padding: 7px 32px 7px 10px; font-size: 13px; color: var(--ink);
+}
+.af-line-events { margin-top: 12px; border: 1px solid var(--line); border-radius: 14px; background: #131929; overflow: hidden; }
+.af-line-events p { margin: 16px 20px; color: var(--ink-2); }
+.af-line-events button {
+  display: grid; grid-template-columns: 90px 110px minmax(0, 1fr) auto 16px; gap: 16px; align-items: center;
+  text-align: left; padding: 10px 20px; width: 100%; border: none; background: none; color: #d0d5e6;
+}
+.af-line-events button + button { border-top: 1px solid var(--line-soft); }
+.af-line-events button:hover { background: var(--panel); }
+.af-line-events time { color: var(--ink-2); font: 13px var(--line-mono); }
+.af-line-events b { display: flex; align-items: center; gap: 8px; color: var(--paint); font-weight: 600; }
+.af-line-avatar { width: 30px; height: 30px; flex: none; stroke-linejoin: round; stroke-linecap: round; }
+.af-line-message { overflow-wrap: anywhere; }
+.af-line-events button > svg { transform: rotate(-90deg); color: var(--ink-2); width: 15px; }
+
+@container (max-width: 1120px) {
+  .af-line-task { padding-inline: 10px; }
+  .af-line-task strong, .af-line-task b { font-size: 14px; }
+  .af-line-task .af-line-time { font-size: 11px; }
+  .af-line-cell .af-live-actions, .af-line-cell .af-live-note { padding-inline: 10px; }
+}
+@container (max-width: 979px) { .af-line-track { --visible: 4; } }
+@container (max-width: 779px) { .af-line-track { --visible: 3; } }
+@container (max-width: 579px) { .af-line-track { --visible: 2; } }
+@container (max-width: 420px) {
+  .af-line-controls { top: 6px; right: 6px; }
+  .af-line-controls button { width: 32px; height: 32px; }
+  .af-line-time svg { display: none; }
+}
+@container (max-width: 349px) { .af-line-track { --visible: 1; } }
+@media (max-width: 640px) {
+  .af-line { padding: 12px 12px 30px; }
+  .af-line-events button { grid-template-columns: auto 1fr auto; gap: 5px 12px; padding: 12px 14px; }
+  .af-line-events time { grid-column: 3; grid-row: 1; font-size: 12px; }
+  .af-line-events .af-key { grid-column: 2; grid-row: 1; }
+  .af-line-events button > svg { display: none; }
+  .af-line-message { grid-column: 1 / -1; }
+  .af-line-activity h3 { font-size: 17px; }
+}
+
+/* Motion is decorative. Neither pause nor a quiet heartbeat stops the data feed. */
+.af-line-floor.paused .af-line-art *, .af-line-art .quiet * { animation-play-state: paused !important; }
+.af-line-art .idle { filter: saturate(.58) brightness(.83); }
+.af-line-art .quiet { filter: saturate(.45); }
+.af-line-art .cargo { animation: af-line-carry 6.25s linear infinite }
+@keyframes af-line-carry { to { transform: translateX(280px) } }
+.af-line-art .breathe { animation: af-line-breathe 2.7s ease-in-out infinite; animation-delay: var(--delay) }
+@keyframes af-line-breathe { 50% { transform: translateY(3px) } }
+.af-line-art .eyes { transform-origin: center; transform-box: fill-box; animation: af-line-blink 4.9s infinite; animation-delay: var(--delay) }
+@keyframes af-line-blink { 0%, 62%, 67%, 100% { transform: scaleY(1) } 64%, 65% { transform: scaleY(.1) } }
+.af-line-art .tap { animation: af-line-tap 2.7s ease-in-out infinite }
+@keyframes af-line-tap { 10%, 23%, 38% { transform: translateY(5px) } 0%, 16%, 30%, 43%, 100% { transform: translateY(0) } }
+.af-line-art .wrench { transform-origin: 32px 115px; animation: af-line-turn 3s ease-in-out infinite }
+@keyframes af-line-turn { 25%, 45% { transform: rotate(-22deg) } 35%, 55%, 100% { transform: rotate(3deg) } }
+.af-line-art .scan { animation: af-line-inspect 4s ease-in-out infinite }
+@keyframes af-line-inspect { 40%, 55% { transform: translate(-11px, -7px) } }
+.af-line-art .lift { animation: af-line-lift 3.2s ease-in-out infinite }
+@keyframes af-line-lift { 45%, 60% { transform: translateY(-10px) } }
+.af-line-art .shine { animation: af-line-shine 2.8s ease-in-out infinite alternate }
+@keyframes af-line-shine { to { opacity: .35 } }
+.af-line-art .hook { animation: af-line-hoist 7s ease-in-out infinite }
+@keyframes af-line-hoist { 40%, 55% { transform: translateY(44px) } }
+.af-line-art .star { animation: af-line-drift 12s linear infinite }
+@keyframes af-line-drift { 0%, 60%, 76%, 100% { opacity: 0 } 60% { transform: translate(0,0) } 62% { opacity: 1 } 76% { transform: translate(-310px,100px) } }
