@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildVersion, versionLabel } from '@agentfactory/core';
 import { heartbeatText, readLastLines, runLogs, runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
+import { readStartTimes } from '../src/processStart.js';
 import { checkBuildState, probeBoardHealth } from '../src/runtime.js';
-import { isPidAlive, readRuntimeState, reconcileState, setProcessState } from '../src/state.js';
+import { isPidAlive, judge, readRuntimeState, setProcessState } from '../src/state.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -30,7 +31,7 @@ describe('state, build check, and logs helpers', () => {
     for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  it('reconciles live and dead PIDs cleanly', () => {
+  it('knows a recorded process by its id and start time, and a dead id as gone', () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-cli-state-'));
     temps.push(dir);
 
@@ -39,6 +40,7 @@ describe('state, build check, and logs helpers', () => {
       pid: process.pid,
       mode: 'dist',
       startedAt: new Date().toISOString(),
+      osStart: readStartTimes([process.pid]).get(process.pid),
       logFile: join(dir, 'web.log'),
       port: 8787,
     });
@@ -50,9 +52,8 @@ describe('state, build check, and logs helpers', () => {
       logFile: join(dir, 'dispatcher.log'),
     });
 
-    const reconciled = reconcileState(dir);
-    expect(reconciled['web']?.alive).toBe(true);
-    expect(reconciled['dispatcher']?.alive).toBe(false);
+    const judged = judge(Object.values(readRuntimeState(dir).processes));
+    expect(judged.map(({ entry, verdict }) => [entry.name, verdict])).toEqual([['web', 'ours'], ['dispatcher', 'gone']]);
   });
 
   it('detects missing, ready, and stale build artifacts', () => {
@@ -167,7 +168,8 @@ describe('starting a supervisor whose config file is not there', () => {
       // and before it is sent to setup, whose starter config is not the one it ran on
       expect(said.indexOf('docs/versioning.md')).toBeLessThan(said.indexOf('npm run init'));
       expect(said).toContain('serves every workspace');
-      expect(existsSync(join(dir, '.agentfactory'))).toBe(false);
+      // the lock's file is all that is left: nothing was started, recorded or logged
+      expect(readdirSync(join(dir, '.agentfactory'), { recursive: true }).sort()).toEqual(['lock.db', 'logs']);
     });
   }
 
@@ -200,6 +202,7 @@ describe('starting a supervisor whose config file is not there', () => {
       pid: running.pid!,
       mode: 'dist',
       startedAt: new Date().toISOString(),
+      osStart: readStartTimes([running.pid!]).get(running.pid!),
       logFile: join(dir, 'watcher.log'),
       foreground: false,
     });
@@ -211,7 +214,7 @@ describe('starting a supervisor whose config file is not there', () => {
     expect(errors.join('\n')).toContain(join(dir, 'watcher.config.json'));
     expect(errors.join('\n')).toContain('Nothing was stopped');
     expect(isPidAlive(running.pid!)).toBe(true);
-    expect(reconcileState(dir)['watcher']?.alive).toBe(true);
+    expect(judge(Object.values(readRuntimeState(dir).processes))[0]?.verdict).toBe('ours');
   });
 });
 
@@ -276,6 +279,7 @@ describe('a supervisor that is left out because it has no config file', () => {
         pid: running.pid!,
         mode: 'dist',
         startedAt: new Date().toISOString(),
+        osStart: readStartTimes([running.pid!]).get(running.pid!),
         logFile: join(dir, 'dispatcher.log'),
         foreground: false,
       });
@@ -340,6 +344,7 @@ describe('a supervisor that is left out because it has no config file', () => {
         pid: running.pid!,
         mode: 'dist',
         startedAt: new Date().toISOString(),
+        osStart: readStartTimes([running.pid!]).get(running.pid!),
         logFile: join(dir, 'dispatcher.log'),
         foreground: false,
       });
@@ -506,7 +511,7 @@ describe('background service lifecycle integration (web)', () => {
     const firstPid = stateAfterStart.processes['web']?.pid;
     expect(firstPid).toBeGreaterThan(0);
 
-    // Idempotent second start does not spawn a duplicate
+    // A second start is refused, names what runs and spawns no duplicate
     const secondLogs: string[] = [];
     const secondCode = await runStart({
       rootDir: fakeRoot,
@@ -519,8 +524,9 @@ describe('background service lifecycle integration (web)', () => {
       log: (l) => secondLogs.push(l),
       errorLog: (l) => secondLogs.push(l),
     });
-    expect(secondCode).toBe(0);
-    expect(secondLogs.join('\n')).toContain('already running');
+    expect(secondCode).toBe(1);
+    expect(secondLogs.join('\n')).toContain(`web: PID ${firstPid}, started `);
+    expect(readRuntimeState(fakeRoot).processes['web']?.pid).toBe(firstPid);
 
     // Status sees web as running
     const statusRows = await runStatus({

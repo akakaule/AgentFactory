@@ -117,8 +117,9 @@ not by the command.
 looks only at the config files of what it restarts. It does not start a supervisor that had dropped
 out, it says nothing of one that is turned on and not running, and it starts one again that was
 running and has since been turned off. When nothing runs it starts the whole stack, as a start
-does. So after changing which supervisors run, or after bringing a config file back, use
-`npm run stop` and then a start. A restart reads `agentfactory.json` before it stops anything, so
+does. A start while anything of the stack runs is refused, so it does not add a supervisor that is
+missing either; `npm run af -- restart <supervisor>` does. So after changing which supervisors
+run, or after bringing a config file back, use `npm run stop` and then a start. A restart reads `agentfactory.json` before it stops anything, so
 with one it cannot read it stops nothing.
 
 `npm run stop`, a start and a restart know only what the CLI started. A watcher that was started

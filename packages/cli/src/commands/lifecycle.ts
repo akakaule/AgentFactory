@@ -13,6 +13,7 @@ import {
 import { openCore, versionLabel } from '@agentfactory/core';
 import { loadDotEnv } from '../env.js';
 import { formatDuration, formatTable, paint, servicePrefix } from '../format.js';
+import { tryLock, type CheckoutLock } from '../lock.js';
 import {
   WATCHER_CONFIG_WAY_BACK,
   loadManifest,
@@ -23,6 +24,7 @@ import {
   type LoadedManifest,
   type ResolvedRunPlan,
 } from '../manifest.js';
+import { readStartTimes } from '../processStart.js';
 import {
   buildServiceCommands,
   checkBuildState,
@@ -37,17 +39,25 @@ import {
 import {
   ensureRuntimeDirs,
   isPidAlive,
-  reconcileState,
-  removeProcessState,
+  judge,
+  readRuntimeState,
+  recordedEntries,
+  removeEntry,
   serviceLogPath,
+  setLauncher,
   setProcessState,
+  stateFilePath,
+  type Judged,
 } from '../state.js';
 import {
   ALL_MANAGED_NAMES,
   SERVICE_NAMES,
   SUPERVISOR_NAMES,
   isSupervisorName,
+  type LauncherState,
   type ManagedProcessName,
+  type ManagedProcessState,
+  type RecordedProcess,
   type RunMode,
   type ServiceName,
   type ServiceSelectionOptions,
@@ -65,6 +75,7 @@ export interface StopOptions {
   rootDir: string;
   services?: ServiceName[] | undefined;
   log?: (line: string) => void;
+  errorLog?: (line: string) => void;
 }
 
 export interface StatusOptions {
@@ -80,6 +91,104 @@ export interface LogsOptions {
   lines?: number | undefined;
   follow?: boolean | undefined;
   log?: (line: string) => void;
+}
+
+function sayBusy(rootDir: string, errLog: (line: string) => void): void {
+  errLog(`Another af command is at work in this checkout (${rootDir}). Nothing was done. Try again when it has finished, or press Ctrl+C there.`);
+}
+
+/** Runs a command that starts or stops parts while no other one does. */
+async function locked(rootDir: string, errLog: (line: string) => void, work: () => Promise<number>): Promise<number> {
+  const lock = tryLock(rootDir);
+  if (!lock) {
+    sayBusy(rootDir, errLog);
+    return 1;
+  }
+  try {
+    return await work();
+  } finally {
+    lock.release();
+  }
+}
+
+function judgeOne<E extends RecordedProcess>(entry: E): Judged<E> {
+  return judge([entry])[0]!;
+}
+
+/** Names what was found of processes that are neither ended nor replaced, and what a person can do. */
+function sayUnverified(rootDir: string, found: readonly Judged[], errLog: (line: string) => void): void {
+  errLog('Recorded for this checkout, but not verified as its process. It is not ended and not replaced:');
+  for (const { entry, systemStart, readError } of found) {
+    const recorded = entry.osStart === undefined ? 'without a start time' : `with start time ${entry.osStart}`;
+    const seen = readError === undefined ? `the process with this id started ${systemStart}` : `its start time could not be read: ${readError}`;
+    errLog(`  ${entry.name}: PID ${entry.pid}, recorded ${entry.startedAt} ${recorded}; ${seen}`);
+  }
+  errLog(`Make sure whether it is this checkout's part, and end it yourself if it is. Once nothing of this checkout runs, delete ${stateFilePath(rootDir)}.`);
+}
+
+/** Whether nothing of this checkout runs, which `up` and `start` need. Names what does. */
+function nothingRuns(rootDir: string, errLog: (line: string) => void): boolean {
+  const judged = judge(recordedEntries(rootDir));
+  const ours = judged.filter((found) => found.verdict === 'ours');
+  const unverified = judged.filter((found) => found.verdict === 'unverified');
+  if (ours.length + unverified.length === 0) {
+    for (const { entry } of judged) removeEntry(rootDir, entry);
+    return true;
+  }
+  if (ours.length > 0) {
+    errLog(`Already running in ${rootDir}:`);
+    for (const { entry } of ours) errLog(`  ${entry.name}: PID ${entry.pid}, started ${entry.startedAt}`);
+    errLog('To stop it: npm run stop. To replace or start one part: npm run af -- restart <part>.');
+  }
+  if (unverified.length > 0) sayUnverified(rootDir, unverified, errLog);
+  errLog('Nothing was started.');
+  return false;
+}
+
+interface StartedPart {
+  child: ChildProcess;
+  entry: ManagedProcessState;
+}
+
+/** Whether node still holds this child as running, so that its id cannot belong to another process. */
+function lives(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+/** Ends a child of this process. Returns whether it is gone. */
+async function endChild(child: ChildProcess): Promise<boolean> {
+  if (!child.pid || !lives(child)) return true;
+  return (await terminatePid(child.pid, 4000, () => lives(child))) || !lives(child);
+}
+
+/**
+ * Starts parts and records each by its id at once and then with the start time the system reports.
+ * Nothing here waits in between, so node still holds the children and no id can have changed hands.
+ * What cannot be recorded with a start time is ended again: no later command could stop it.
+ */
+async function startAndRecord(rootDir: string, specs: readonly CommandSpec[], spawnPart: (spec: CommandSpec) => StartedPart): Promise<StartedPart[]> {
+  const started: StartedPart[] = [];
+  try {
+    for (const spec of specs) {
+      const part = spawnPart(spec);
+      started.push(part);
+      setProcessState(rootDir, part.entry);
+    }
+    const starts = started.length > 0 ? readStartTimes(started.map(({ entry }) => entry.pid)) : new Map<number, string>();
+    for (const { entry } of started) {
+      entry.osStart = starts.get(entry.pid);
+      setProcessState(rootDir, entry);
+    }
+    return started;
+  } catch (err) {
+    const left: string[] = [];
+    for (const { child, entry } of started) {
+      if (await endChild(child)) removeEntry(rootDir, entry);
+      else left.push(`${entry.name} (PID ${entry.pid})`);
+    }
+    const what = specs.map((spec) => spec.name).join(', ');
+    throw new Error(`Could not start and record ${what}: ${(err as Error).message.trim()}${left.length > 0 ? ` Still running: ${left.join(', ')}.` : ''}`);
+  }
 }
 
 /**
@@ -252,6 +361,21 @@ function expandServiceSpecs(
  * Start selected services in the foreground with colour-tagged logs and clean Ctrl+C shutdown.
  */
 export async function runUp(opts: LifecycleOptions): Promise<number> {
+  const errLog = opts.errorLog ?? console.error;
+  const hold: { lock: CheckoutLock | null } = { lock: tryLock(opts.rootDir) };
+  if (!hold.lock) {
+    sayBusy(opts.rootDir, errLog);
+    return 1;
+  }
+  try {
+    return nothingRuns(opts.rootDir, errLog) ? await runForeground(opts, hold) : 1;
+  } finally {
+    hold.lock?.release();
+  }
+}
+
+/** The work of `up`. It gives the lock back as soon as every part is started and recorded. */
+async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock | null }): Promise<number> {
   const log = opts.log ?? console.log;
   const errLog = opts.errorLog ?? console.error;
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
@@ -291,10 +415,27 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
     ),
   );
 
-  const children = new Map<ManagedProcessName, { child: ChildProcess; logStream: WriteStream }>();
+  const osStart = readStartTimes([process.pid]).get(process.pid);
+  if (osStart === undefined) throw new Error(`The system reports no start time for this process (PID ${process.pid}).`);
+  const launcher: LauncherState = { name: 'af up', pid: process.pid, startedAt: new Date().toISOString(), osStart };
+  setLauncher(opts.rootDir, launcher);
+
+  const children = new Map<ManagedProcessName, StartedPart & { logStream: WriteStream }>();
   let shuttingDown = false;
 
-  const spawnForeground = (spec: CommandSpec, configPath?: string): ChildProcess => {
+  // While another command holds the lock the state is its to write. The entry then stays, and that
+  // command or the next one finds the process gone.
+  const forget = (entry: LauncherState | ManagedProcessState): void => {
+    try {
+      const own = hold.lock ? null : tryLock(opts.rootDir);
+      if (hold.lock || own) removeEntry(opts.rootDir, entry);
+      own?.release();
+    } catch {
+      // an entry that stays is found gone later; failing here would leave the other parts alone
+    }
+  };
+
+  const spawnForeground = (spec: CommandSpec): StartedPart => {
     const logPath = serviceLogPath(opts.rootDir, spec.name);
     const logStream = createWriteStream(logPath, { flags: 'a' });
     logStream.write(`\n--- started ${new Date().toISOString()} (mode=${mode}, foreground) ---\n`);
@@ -306,19 +447,18 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
       windowsHide: true,
     });
 
-    children.set(spec.name, { child, logStream });
-    if (child.pid) {
-      setProcessState(opts.rootDir, {
-        name: spec.name,
-        pid: child.pid,
-        mode,
-        startedAt: new Date().toISOString(),
-        logFile: logPath,
-        port: spec.name === 'web' ? plan.port : undefined,
-        configPath,
-        foreground: true,
-      });
-    }
+    if (!child.pid) throw new Error(`Failed to spawn ${spec.name}`);
+    const entry: ManagedProcessState = {
+      name: spec.name,
+      pid: child.pid,
+      mode,
+      startedAt: new Date().toISOString(),
+      logFile: logPath,
+      port: spec.name === 'web' ? plan.port : undefined,
+      configPath: isSupervisorName(spec.name) ? plan.configPaths[spec.name] : undefined,
+      foreground: true,
+    };
+    children.set(spec.name, { child, entry, logStream });
 
     pipePrefixed(child.stdout, spec.name, logStream, log);
     pipePrefixed(child.stderr, spec.name, logStream, errLog);
@@ -326,28 +466,29 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
     child.on('exit', (code, signal) => {
       logStream.end();
       children.delete(spec.name);
-      removeProcessState(opts.rootDir, spec.name);
+      forget(entry);
       if (!shuttingDown) {
         const why = signal ? `signal ${signal}` : `code ${code ?? 0}`;
         log(`${servicePrefix(spec.name)} ${paint(`exited (${why})`, code === 0 ? 'dim' : 'red')}`);
       }
     });
 
-    return child;
+    return { child, entry };
   };
 
   const stopAll = async (signalName: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     log(paint(`\nReceived ${signalName} — stopping ${children.size} service(s)...`, 'yellow'));
-    const pids = [...children.entries()];
     await Promise.all(
-      pids.map(async ([name, { child, logStream }]) => {
-        if (child.pid) await terminatePid(child.pid, 4000);
+      [...children.values()].map(async ({ child, entry, logStream }) => {
+        const ended = await endChild(child);
         logStream.end();
-        removeProcessState(opts.rootDir, name);
+        if (ended) forget(entry);
+        else errLog(`${servicePrefix(entry.name)} still alive (PID ${entry.pid})`);
       }),
     );
+    forget(launcher);
   };
 
   const onSigint = (): void => {
@@ -361,33 +502,24 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
 
   try {
     // 1. Start web first (if selected) and wait for /health
-    if (plan.services.includes('web')) {
-      const webSpecs = expandServiceSpecs('web', plan, loadedEnv.merged);
-      const serverSpec = webSpecs.find((s) => s.name === 'web')!;
-      const webChild = spawnForeground(serverSpec);
-      const health = await waitForBoardHealth(plan.port, 15_000, () => webChild.exitCode === null);
+    const [serverSpec, clientSpec] = plan.services.includes('web') ? expandServiceSpecs('web', plan, loadedEnv.merged) : [];
+    if (serverSpec) {
+      const [web] = await startAndRecord(opts.rootDir, [serverSpec], spawnForeground);
+      const health = await waitForBoardHealth(plan.port, 15_000, () => lives(web!.child));
       if (!health.ok) {
         errLog(`Web server failed to become healthy on http://localhost:${plan.port}: ${health.error ?? 'unknown error'}`);
         await stopAll('startup-failure');
         return 1;
       }
       log(paint(`Board ready at http://localhost:${plan.port} (auth: ${plan.authMode})`, 'green'));
-
-      // Start Vite dev client if in dev mode
-      const clientSpec = webSpecs.find((s) => s.name === 'web-client');
-      if (clientSpec) {
-        spawnForeground(clientSpec);
-        log(paint('Vite dev client starting at http://localhost:5173', 'cyan'));
-      }
     }
 
-    // 2. Start supervisors
-    for (const svc of plan.services) {
-      if (!isSupervisorName(svc)) continue;
-      for (const spec of expandServiceSpecs(svc, plan, loadedEnv.merged)) {
-        spawnForeground(spec, plan.configPaths[svc]);
-      }
-    }
+    // 2. Start the Vite client (dev mode) and the supervisors
+    const supervisorSpecs = plan.services.filter(isSupervisorName).flatMap((svc) => expandServiceSpecs(svc, plan, loadedEnv.merged));
+    await startAndRecord(opts.rootDir, [...(clientSpec ? [clientSpec] : []), ...supervisorSpecs], spawnForeground);
+    if (clientSpec) log(paint('Vite dev client starting at http://localhost:5173', 'cyan'));
+    hold.lock?.release();
+    hold.lock = null;
 
     log(paint('All services started. Press Ctrl+C to stop.', 'dim'));
 
@@ -403,7 +535,11 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
     });
 
     return 0;
+  } catch (err) {
+    await stopAll('startup-failure');
+    throw err;
   } finally {
+    forget(launcher);
     process.off('SIGINT', onSigint);
     process.off('SIGTERM', onSigterm);
   }
@@ -413,6 +549,12 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
  * Start selected services detached in the background, storing PIDs and logs under `.agentfactory/`.
  */
 export async function runStart(opts: LifecycleOptions): Promise<number> {
+  const errLog = opts.errorLog ?? console.error;
+  return locked(opts.rootDir, errLog, async () => (nothingRuns(opts.rootDir, errLog) ? startDetached(opts) : 1));
+}
+
+/** The work of `start`, and of `restart` once it has stopped its parts. The caller holds the lock. */
+async function startDetached(opts: LifecycleOptions): Promise<number> {
   const log = opts.log ?? console.log;
   const errLog = opts.errorLog ?? console.error;
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
@@ -424,11 +566,10 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
   await prepareBuildIfNeeded(plan, opts, loadedEnv.merged, log);
   ensureRuntimeDirs(opts.rootDir);
 
-  const reconciled = reconcileState(opts.rootDir);
   const mode: RunMode = plan.dev ? 'dev' : 'dist';
   let hadError = false;
 
-  const spawnDetached = (spec: CommandSpec, configPath?: string): { pid: number; logPath: string } => {
+  const spawnDetached = (spec: CommandSpec): StartedPart => {
     const logPath = serviceLogPath(opts.rootDir, spec.name);
     const fd = openSync(logPath, 'a');
     try {
@@ -444,99 +585,69 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
       if (!child.pid) {
         throw new Error(`Failed to spawn ${spec.name}`);
       }
-      setProcessState(opts.rootDir, {
+      const entry: ManagedProcessState = {
         name: spec.name,
         pid: child.pid,
         mode,
         startedAt: new Date().toISOString(),
         logFile: logPath,
         port: spec.name === 'web' ? plan.port : undefined,
-        configPath,
+        configPath: isSupervisorName(spec.name) ? plan.configPaths[spec.name] : undefined,
         foreground: false,
-      });
-      return { pid: child.pid, logPath };
+      };
+      return { child, entry };
     } finally {
       closeSync(fd);
     }
   };
 
+  const specs: CommandSpec[] = [];
+
   // 1. Start web first (if selected)
   if (plan.services.includes('web')) {
-    const existingWeb = reconciled['web'];
-    if (existingWeb?.alive) {
-      log(`  ${servicePrefix('web')} already running (PID ${existingWeb.entry.pid})`);
-    } else {
-      const portBusy = await isPortInUse(plan.port);
-      if (portBusy) {
-        const health = await probeBoardHealth(plan.port);
-        if (health.ok) {
-          log(
-            `  ${servicePrefix('web')} ${paint(`already healthy externally at http://localhost:${plan.port}`, 'yellow')}`,
-          );
-        } else {
-          errLog(
-            `Port ${plan.port} is already in use by another process. Stop it or pass "--port <port>".`,
-          );
-          return 1;
-        }
-      } else {
-        const webSpecs = expandServiceSpecs('web', plan, loadedEnv.merged);
-        const serverSpec = webSpecs.find((s) => s.name === 'web')!;
-        const { pid, logPath } = spawnDetached(serverSpec);
-        const health = await waitForBoardHealth(plan.port, 15_000, () => isPidAlive(pid));
-        if (!health.ok) {
-          hadError = true;
-          errLog(`  ${servicePrefix('web')} ${paint('failed to become healthy', 'red')} (${health.error ?? 'unknown'})`);
-          const tail = readLastLines(logPath, 15);
-          if (tail.length > 0) {
-            errLog(tail.map((l) => `    ${l}`).join('\n'));
-          }
-          if (isPidAlive(pid)) await terminatePid(pid, 2000);
-          removeProcessState(opts.rootDir, 'web');
-          return 1;
-        }
-        log(`  ${servicePrefix('web')} ${paint('started', 'green')} (PID ${pid}) → http://localhost:${plan.port}`);
-
-        const clientSpec = webSpecs.find((s) => s.name === 'web-client');
-        if (clientSpec) {
-          const existingClient = reconciled['web-client'];
-          if (existingClient?.alive) {
-            log(`  ${servicePrefix('web-client')} already running (PID ${existingClient.entry.pid})`);
-          } else {
-            const clientProc = spawnDetached(clientSpec);
-            log(`  ${servicePrefix('web-client')} ${paint('started', 'green')} (PID ${clientProc.pid}) → http://localhost:5173`);
-          }
-        }
+    if (await isPortInUse(plan.port)) {
+      const health = await probeBoardHealth(plan.port);
+      if (!health.ok) {
+        errLog(`Port ${plan.port} is already in use by another process. Stop it or pass "--port <port>".`);
+        return 1;
       }
+      log(`  ${servicePrefix('web')} ${paint(`already healthy externally at http://localhost:${plan.port}`, 'yellow')}`);
+    } else {
+      const [serverSpec, clientSpec] = expandServiceSpecs('web', plan, loadedEnv.merged);
+      const [web] = await startAndRecord(opts.rootDir, [serverSpec!], spawnDetached);
+      const { child, entry } = web!;
+      const health = await waitForBoardHealth(plan.port, 15_000, () => lives(child));
+      if (!health.ok) {
+        errLog(`  ${servicePrefix('web')} ${paint('failed to become healthy', 'red')} (${health.error ?? 'unknown'})`);
+        const tail = readLastLines(entry.logFile, 15);
+        if (tail.length > 0) {
+          errLog(tail.map((l) => `    ${l}`).join('\n'));
+        }
+        if (await endChild(child)) removeEntry(opts.rootDir, entry);
+        else errLog(`  ${servicePrefix('web')} still alive (PID ${entry.pid})`);
+        return 1;
+      }
+      log(`  ${servicePrefix('web')} ${paint('started', 'green')} (PID ${entry.pid}) → http://localhost:${plan.port}`);
+      if (clientSpec) specs.push(clientSpec);
     }
   }
 
-  // 2. Start supervisors
-  const startedSupervisors: Array<{ name: ManagedProcessName; pid: number; logPath: string }> = [];
-  for (const svc of plan.services) {
-    if (!isSupervisorName(svc)) continue;
-    const existing = reconciled[svc];
-    if (existing?.alive) {
-      log(`  ${servicePrefix(svc)} already running (PID ${existing.entry.pid})`);
-      continue;
-    }
-    for (const spec of expandServiceSpecs(svc, plan, loadedEnv.merged)) {
-      const { pid, logPath } = spawnDetached(spec, plan.configPaths[svc]);
-      startedSupervisors.push({ name: spec.name, pid, logPath });
-    }
-  }
+  // 2. Start the Vite client (dev mode) and the supervisors
+  specs.push(...plan.services.filter(isSupervisorName).flatMap((svc) => expandServiceSpecs(svc, plan, loadedEnv.merged)));
+  const started = await startAndRecord(opts.rootDir, specs, spawnDetached);
 
   // Brief startup verification so instant crashes surface immediately
-  if (startedSupervisors.length > 0) {
+  if (started.length > 0) {
     await sleep(500);
-    for (const proc of startedSupervisors) {
-      if (isPidAlive(proc.pid)) {
-        log(`  ${servicePrefix(proc.name)} ${paint('started', 'green')} (PID ${proc.pid})`);
+    for (const { child, entry } of started) {
+      if (lives(child)) {
+        const where = entry.name === 'web-client' ? ' → http://localhost:5173' : '';
+        log(`  ${servicePrefix(entry.name)} ${paint('started', 'green')} (PID ${entry.pid})${where}`);
       } else {
         hadError = true;
-        removeProcessState(opts.rootDir, proc.name);
-        errLog(`  ${servicePrefix(proc.name)} ${paint('exited immediately after start', 'red')}`);
-        const tail = readLastLines(proc.logPath, 15);
+        removeEntry(opts.rootDir, entry);
+        errLog(`  ${servicePrefix(entry.name)} ${paint('exited immediately after start', 'red')}`);
+        const tail = readLastLines(entry.logFile, 15);
         if (tail.length > 0) {
           errLog(tail.map((l) => `    ${l}`).join('\n'));
         }
@@ -559,43 +670,67 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
  */
 export async function runStop(opts: StopOptions): Promise<number> {
   const log = opts.log ?? console.log;
-  const reconciled = reconcileState(opts.rootDir);
+  const errLog = opts.errorLog ?? console.error;
+  return locked(opts.rootDir, errLog, async () => {
+    const named = opts.services && opts.services.length > 0 ? expandStopTargets(opts.services) : undefined;
+    const { launcher } = readRuntimeState(opts.rootDir);
+    const settled = await stopParts(opts.rootDir, named, log, errLog);
+    if (named || !launcher) return settled ? 0 : 1;
 
-  const targets: ManagedProcessName[] = opts.services && opts.services.length > 0
-    ? expandStopTargets(opts.services)
-    : (Object.keys(reconciled) as ManagedProcessName[]);
-
-  if (targets.length === 0) {
-    log('No AgentFactory services are currently tracked as running.');
-    return 0;
-  }
-
-  let stoppedCount = 0;
-  let cleanedCount = 0;
-
-  for (const name of targets) {
-    const info = reconciled[name];
-    if (!info) continue;
-    if (!info.alive) {
-      removeProcessState(opts.rootDir, name);
-      cleanedCount++;
-      log(`  ${servicePrefix(name)} already stopped (cleaned stale PID ${info.entry.pid})`);
-      continue;
+    // `af up` ends by itself when its parts have; nothing here ends it
+    let found = judgeOne(launcher);
+    if (found.verdict === 'ours') {
+      for (let i = 0; i < 50 && isPidAlive(launcher.pid); i++) await sleep(100);
+      found = judgeOne(launcher);
     }
-    const stopped = await terminatePid(info.entry.pid, 4000);
-    removeProcessState(opts.rootDir, name);
-    if (stopped) {
-      stoppedCount++;
-      log(`  ${servicePrefix(name)} ${paint('stopped', 'green')} (PID ${info.entry.pid})`);
-    } else {
-      log(`  ${servicePrefix(name)} ${paint(`still alive (PID ${info.entry.pid})`, 'red')}`);
+    if (found.verdict === 'gone' || found.verdict === 'another') {
+      removeEntry(opts.rootDir, launcher);
+      return settled ? 0 : 1;
     }
+    if (found.verdict === 'unverified') sayUnverified(opts.rootDir, [found], errLog);
+    else errLog(`af up still runs (PID ${launcher.pid}, started ${launcher.startedAt}). It was not ended; Ctrl+C in its terminal ends it.`);
+    return 1;
+  });
+}
+
+/**
+ * Stops the named parts, or all of them. The caller holds the lock. Each one is looked at right
+ * before it is ended, and its entry goes only when it no longer runs. Returns whether none is left.
+ */
+async function stopParts(
+  rootDir: string,
+  names: readonly ManagedProcessName[] | undefined,
+  log: (line: string) => void,
+  errLog: (line: string) => void,
+): Promise<boolean> {
+  const entries = Object.values(readRuntimeState(rootDir).processes).filter((entry) => !names || names.includes(entry.name));
+  if (entries.length === 0) log(names ? 'No matching running services found.' : 'No AgentFactory services are currently tracked as running.');
+  const unverified: Judged[] = [];
+  let left = 0;
+
+  for (const entry of entries) {
+    const say = (text: string): void => log(`  ${servicePrefix(entry.name)} ${text}`);
+    let found = judgeOne(entry);
+    if (found.verdict === 'gone') {
+      say(`already stopped (no process has PID ${entry.pid})`);
+    } else if (found.verdict === 'another') {
+      say(`not running: PID ${entry.pid} is a process that started ${found.systemStart}, the part started ${entry.osStart}. That process was left alone`);
+    } else if (found.verdict === 'ours') {
+      await terminatePid(entry.pid, 4000, () => judgeOne(entry).verdict === 'ours');
+      found = judgeOne(entry);
+      if (found.verdict === 'ours') {
+        left++;
+        errLog(`  ${servicePrefix(entry.name)} ${paint(`still alive (PID ${entry.pid})`, 'red')}`);
+      } else if (found.verdict !== 'unverified') {
+        say(`${paint('stopped', 'green')} (PID ${entry.pid})`);
+      }
+    }
+    if (found.verdict === 'unverified') unverified.push(found);
+    if (found.verdict === 'gone' || found.verdict === 'another') removeEntry(rootDir, entry);
   }
 
-  if (stoppedCount === 0 && cleanedCount === 0) {
-    log('No matching running services found.');
-  }
-  return 0;
+  if (unverified.length > 0) sayUnverified(rootDir, unverified, errLog);
+  return left + unverified.length === 0;
 }
 
 function expandStopTargets(services: ServiceName[]): ManagedProcessName[] {
@@ -611,15 +746,16 @@ function expandStopTargets(services: ServiceName[]): ManagedProcessName[] {
  * Stop target services, optionally rebuild, and start them back up in background mode.
  */
 export async function runRestart(opts: LifecycleOptions): Promise<number> {
-  const log = opts.log ?? console.log;
   const errLog = opts.errorLog ?? console.error;
-  const reconciled = reconcileState(opts.rootDir);
+  return locked(opts.rootDir, errLog, () => restartParts(opts, errLog));
+}
 
-  const runningServices: ServiceName[] = SERVICE_NAMES.filter((s) => reconciled[s]?.alive);
-  const inferredDev =
-    opts.dev === undefined && runningServices.length > 0
-      ? runningServices.some((s) => reconciled[s]?.entry.mode === 'dev')
-      : opts.dev;
+async function restartParts(opts: LifecycleOptions, errLog: (line: string) => void): Promise<number> {
+  const log = opts.log ?? console.log;
+  const live = judge(Object.values(readRuntimeState(opts.rootDir).processes)).filter(({ verdict }) => verdict === 'ours' || verdict === 'unverified');
+
+  const runningServices: ServiceName[] = SERVICE_NAMES.filter((s) => live.some(({ entry }) => expandStopTargets([s]).includes(entry.name)));
+  const inferredDev = opts.dev === undefined && live.length > 0 ? live.some(({ entry }) => entry.mode === 'dev') : opts.dev;
 
   const targetServices =
     opts.only && opts.only.length > 0
@@ -639,15 +775,25 @@ export async function runRestart(opts: LifecycleOptions): Promise<number> {
     errLog('Nothing was stopped.');
     return 1;
   }
+  const targets = targetServices && expandStopTargets(targetServices);
+  const unverified = live.filter(({ entry, verdict }) => verdict === 'unverified' && targets?.includes(entry.name));
+  if (unverified.length > 0) {
+    sayUnverified(opts.rootDir, unverified, errLog);
+    errLog('Nothing was stopped and nothing was started.');
+    return 1;
+  }
   // A restart starts only what runs, so the start it ends with names no supervisor that is left out.
   // Said here, unless nothing runs: then that start brings up the whole stack and says it itself.
   // Nothing is said for services the caller named with --only.
   if (targetServices !== undefined) noteUnconfigured(loaded, plan, opts, log);
 
   log(paint('Restarting AgentFactory services...', 'bold'));
-  await runStop({ rootDir: opts.rootDir, services: targetServices, log });
+  if (!(await stopParts(opts.rootDir, targets, log, errLog))) {
+    errLog('Nothing was started.');
+    return 1;
+  }
 
-  return runStart({
+  return startDetached({
     ...opts,
     only: targetServices,
     dev: inferredDev,
@@ -657,7 +803,7 @@ export async function runRestart(opts: LifecycleOptions): Promise<number> {
 export interface ServiceStatusRow {
   name: ManagedProcessName;
   enabled: boolean;
-  state: 'running' | 'external' | 'stopped' | 'crashed';
+  state: 'running' | 'external' | 'stopped' | 'crashed' | 'unverified';
   pid: number | null;
   uptime: string;
   mode: string;
@@ -684,7 +830,8 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
   const { manifest } = loadManifest(opts.rootDir, loadedEnv.merged);
   const plan = resolveRunPlan(opts.rootDir, manifest, {});
-  const reconciled = reconcileState(opts.rootDir);
+  const judged = judge(Object.values(readRuntimeState(opts.rootDir).processes));
+  const findPart = (name: ManagedProcessName): Judged<ManagedProcessState> | undefined => judged.find(({ entry }) => entry.name === name);
   const health = await probeBoardHealth(plan.port);
 
   // Best-effort read of supervisor heartbeats from local DB
@@ -702,11 +849,11 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
 
   const rows: ServiceStatusRow[] = [];
   const namesToShow: ManagedProcessName[] = ['web'];
-  if (reconciled['web-client']) namesToShow.push('web-client');
+  if (findPart('web-client')) namesToShow.push('web-client');
   namesToShow.push(...SUPERVISOR_NAMES);
 
   for (const name of namesToShow) {
-    const info = reconciled[name];
+    const info = findPart(name);
     const enabled =
       name === 'web'
         ? manifest.services.web.enabled
@@ -720,16 +867,23 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
     let mode = '-';
     let detail = '';
 
-    if (info?.alive) {
+    if (info?.verdict === 'ours') {
       state = 'running';
       pid = info.entry.pid;
       uptime = formatDuration(Date.now() - Date.parse(info.entry.startedAt));
       mode = info.entry.foreground ? `${info.entry.mode} (fg)` : info.entry.mode;
-    } else if (info && !info.alive) {
-      state = 'crashed';
+    } else if (info) {
+      state = info.verdict === 'unverified' ? 'unverified' : 'crashed';
       pid = info.entry.pid;
       mode = info.entry.mode;
-      detail = `stale PID ${info.entry.pid} (check logs)`;
+      detail =
+        info.verdict === 'gone'
+          ? `stale PID ${pid} (check logs)`
+          : info.verdict === 'another'
+            ? `PID ${pid} is another process, started ${info.systemStart} (check logs)`
+            : info.readError !== undefined
+              ? `start time of PID ${pid} could not be read: ${info.readError}`
+              : `recorded without a start time; PID ${pid} started ${info.systemStart}`;
     }
 
     if (name === 'web') {
@@ -775,6 +929,8 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
         return paint('external', 'cyan');
       case 'crashed':
         return paint('crashed', 'red');
+      case 'unverified':
+        return paint('unverified', 'yellow');
       case 'stopped':
         return paint('stopped', 'dim');
     }

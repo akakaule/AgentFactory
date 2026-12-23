@@ -51,6 +51,8 @@ npm run stop                   # stop all background services
 
 Useful flags: `--dev` (run via `tsx` + Vite dev server without building), `--only web,dispatcher`, `--skip watcher`, `--port 8788`, `--db ./my.db`, `--auth token`. See `packages/cli/README.md` for full reference.
 
+`npm start` and `npm run af -- start` need a checkout in which nothing that `af` started still runs: otherwise they start nothing, name what runs and exit with 1. `npm run af -- restart <part>` replaces that part, or starts it when it does not run.
+
 ### Run web UI manually (dev mode)
 
 Dev mode needs two processes: the API server and the Vite client (which proxies `/api` and `/events` to it).

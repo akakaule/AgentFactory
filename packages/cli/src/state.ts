@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ManagedProcessName, ManagedProcessState, RuntimeState } from './types.js';
+import { readStartTimes } from './processStart.js';
+import type { LauncherState, ManagedProcessName, ManagedProcessState, RecordedProcess, RuntimeState } from './types.js';
 
 export const STATE_DIR_NAME = '.agentfactory';
 export const STATE_FILE_NAME = 'state.json';
@@ -33,7 +34,7 @@ export function readRuntimeState(rootDir: string): RuntimeState {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<RuntimeState>;
     if (parsed && parsed.version === 1 && parsed.processes && typeof parsed.processes === 'object') {
-      return { version: 1, processes: { ...parsed.processes } };
+      return { version: 1, launcher: parsed.launcher, processes: { ...parsed.processes } };
     }
   } catch {
     // Corrupted state file — start clean
@@ -55,9 +56,17 @@ export function setProcessState(rootDir: string, entry: ManagedProcessState): vo
   writeRuntimeState(rootDir, state);
 }
 
-export function removeProcessState(rootDir: string, name: ManagedProcessName): void {
+export function setLauncher(rootDir: string, launcher: LauncherState): void {
+  writeRuntimeState(rootDir, { ...readRuntimeState(rootDir), launcher });
+}
+
+/** Drops this entry. One that was written for another process in the meantime stays. */
+export function removeEntry(rootDir: string, entry: LauncherState | ManagedProcessState): void {
   const state = readRuntimeState(rootDir);
-  delete state.processes[name];
+  const current = entry.name === 'af up' ? state.launcher : state.processes[entry.name];
+  if (current?.pid !== entry.pid || current.osStart !== entry.osStart) return;
+  if (entry.name === 'af up') delete state.launcher;
+  else delete state.processes[entry.name];
   writeRuntimeState(rootDir, state);
 }
 
@@ -76,17 +85,50 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
-export interface ReconciledProcess {
-  entry: ManagedProcessState;
-  alive: boolean;
+/**
+ * What became of a recorded process:
+ * - `ours`: it runs, its id and its start time are the recorded ones;
+ * - `gone`: no process has its id;
+ * - `another`: its id belongs to a process with another start time;
+ * - `unverified`: its id is in use and nothing says by whom, because the entry holds no start time
+ *   or the system could not be asked. Such a process is neither ended nor replaced.
+ */
+export type Verdict = 'ours' | 'gone' | 'another' | 'unverified';
+
+export interface Judged<E extends RecordedProcess = LauncherState | ManagedProcessState> {
+  entry: E;
+  verdict: Verdict;
+  /** The start time the system reports for the id now. */
+  systemStart: string | undefined;
+  /** Why the start time could not be read. */
+  readError: string | undefined;
 }
 
-export function reconcileState(rootDir: string): Partial<Record<ManagedProcessName, ReconciledProcess>> {
-  const state = readRuntimeState(rootDir);
-  const result: Partial<Record<ManagedProcessName, ReconciledProcess>> = {};
-  for (const [key, entry] of Object.entries(state.processes) as [ManagedProcessName, ManagedProcessState | undefined][]) {
-    if (!entry) continue;
-    result[key] = { entry, alive: isPidAlive(entry.pid) };
+/** Asks the system once for all entries, and not at all when none of the ids is in use. */
+export function judge<E extends RecordedProcess>(entries: readonly E[]): Judged<E>[] {
+  const live = entries.filter((entry) => isPidAlive(entry.pid));
+  let starts = new Map<number, string>();
+  let readError: string | undefined;
+  try {
+    if (live.length > 0) starts = readStartTimes(live.map((entry) => entry.pid));
+  } catch (err) {
+    readError = (err as Error).message.trim();
   }
-  return result;
+  return entries.map((entry) => {
+    const systemStart = starts.get(entry.pid);
+    const verdict = (): Verdict => {
+      if (!live.includes(entry)) return 'gone';
+      if (readError !== undefined) return 'unverified';
+      if (systemStart === undefined) return 'gone';
+      if (entry.osStart === undefined) return 'unverified';
+      return entry.osStart === systemStart ? 'ours' : 'another';
+    };
+    return { entry, verdict: verdict(), systemStart, readError };
+  });
+}
+
+/** Every entry of the state file, the launcher first. */
+export function recordedEntries(rootDir: string): (LauncherState | ManagedProcessState)[] {
+  const { launcher, processes } = readRuntimeState(rootDir);
+  return [...(launcher ? [launcher] : []), ...Object.values(processes)];
 }

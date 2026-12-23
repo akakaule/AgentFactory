@@ -11,11 +11,18 @@ Run via npm scripts from the repo root (works even before `npm run build`):
 | `npm run af -- init` | `npm run init` | Interactive wizard creating `agentfactory.json`, starter `*.config.json` files (adapted to detected CLIs), `.env`, and optional initial human login token. Pass `--yes` for non-interactive defaults or `--force` to overwrite existing files. |
 | `npm run af -- doctor` | `npm run doctor` | Preflight checks: Node >= 26, `node_modules`, `git`, `claude`/`codex`/`agy` CLIs, build freshness, DB access, port availability / `/health`, config validation, DB-path alignment, and required env credentials. Pass `--json` for machine-readable output. |
 | `npm run af -- up` | `npm start` | Foreground runner: loads `.env`, auto-builds missing `dist/`, starts `web` and waits for `/health`, then starts enabled supervisors with colour-tagged logs. `Ctrl+C` stops all process trees cleanly. |
-| `npm run af -- start` | — | Detached background runner: starts `web` + enabled supervisors in the background (idempotent — skips already-running services), writes PIDs to `.agentfactory/state.json` and logs to `.agentfactory/logs/<service>.log`. |
-| `npm run af -- status` | `npm run status` | Shows every service's state (`running`, `external`, `stopped`, `crashed`), PID, uptime, mode, board `/health`, and DB supervisor heartbeats. Pass `--json` for JSON output. |
+| `npm run af -- start` | — | Detached background runner: starts `web` + enabled supervisors in the background, writes the process id and start time of each to `.agentfactory/state.json` and logs to `.agentfactory/logs/<service>.log`. |
+| `npm run af -- status` | `npm run status` | Shows every service's state (`running`, `external`, `stopped`, `crashed`, `unverified`), PID, uptime, mode, board `/health`, and DB supervisor heartbeats. Pass `--json` for JSON output. |
 | `npm run af -- logs [service]` | `npm run logs` | Prints the last 50 lines from `.agentfactory/logs/` (use `-n <count>` and `-f` to follow live). |
-| `npm run af -- restart [services...]` | — | Stops target (or currently running) services and starts them again. Pass `--build` to rebuild `dist/` in between. |
-| `npm run af -- stop [services...]` | `npm run stop` | Gracefully stops all (or named) managed services and cleans up `.agentfactory/state.json`. |
+| `npm run af -- restart [services...]` | — | Stops target (or currently running) services and starts them again. A named service that does not run is started. When one cannot be stopped, nothing is started and it exits with 1. Pass `--build` to rebuild `dist/` in between. |
+| `npm run af -- stop [services...]` | `npm run stop` | Gracefully stops all (or named) managed services and cleans up `.agentfactory/state.json`. Exits with 1, and keeps the entry, when one still runs or cannot be verified. An `af up` is not ended: it ends by itself once its parts have. |
+
+## What runs in a checkout
+
+- **One stack per checkout.** `up` and `start` are refused while anything that `af` started in this checkout still runs, whatever parts they are asked for. They name each part, and the `af up` that holds it, with its process id and start time, and exit with 1. `restart <part>` replaces that part, or starts it when it does not run. A part that `restart` starts beside an `af up` runs in the background and outlives `Ctrl+C` there. `af` does not know what was started another way.
+- **One command at a time.** `up`, `start`, `restart` and `stop` do nothing and exit with 1 while another of them is at work. `up` counts as at work until all its parts are started. So `stop` cannot interrupt a build or the wait for the board (15 seconds at most): wait, or press `Ctrl+C` in the terminal of that command. `restart <part> --build` builds while the other parts run. `status` and `logs` always work.
+- **A process is known by its id and its start time**, as the operating system reports it. An id that has passed to another process is never taken for a part and never ended. On Windows each look takes about a second.
+- **`unverified`** means that the recorded id is in use and `af` cannot tell by what: the entry holds no start time, as in a state file from an older `af`, or the start time could not be read. Such a process is not ended and not replaced, and `up`, `start` and a `restart` of that part are refused. Make sure whether it is this checkout's part, end it yourself if it is, and delete `.agentfactory/state.json` once nothing of this checkout runs.
 
 ## Common Flags
 

@@ -31,11 +31,23 @@ export interface AgentFactoryManifest {
   };
 }
 
-export interface ManagedProcessState {
-  name: ManagedProcessName;
+/** A process this checkout started. */
+export interface RecordedProcess {
   pid: number;
-  mode: RunMode;
+  /** When `af` wrote the entry. */
   startedAt: string;
+  /** The start time the operating system reports for it. With the id it names one process. */
+  osStart?: string | undefined;
+}
+
+/** The `af up` that holds the parts it started. */
+export interface LauncherState extends RecordedProcess {
+  name: 'af up';
+}
+
+export interface ManagedProcessState extends RecordedProcess {
+  name: ManagedProcessName;
+  mode: RunMode;
   logFile: string;
   port?: number | undefined;
   configPath?: string | undefined;
@@ -44,6 +56,7 @@ export interface ManagedProcessState {
 
 export interface RuntimeState {
   version: 1;
+  launcher?: LauncherState | undefined;
   processes: Partial<Record<ManagedProcessName, ManagedProcessState>>;
 }
 
