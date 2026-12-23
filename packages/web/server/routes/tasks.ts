@@ -71,25 +71,15 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
       .sort()
       .join('|');
 
-  const summarizeTaskForList = <T extends { spec: string; acceptanceCriteria: string; resultSummary: string | null; status: string; aiReview: unknown }>(t: T): T => ({
-    ...t,
-    spec: t.spec.length > 300 ? `${t.spec.slice(0, 300)}…` : t.spec,
-    acceptanceCriteria: '',
-    resultSummary: null,
-    aiReview: t.status === 'done' || t.status === 'cancelled' ? null : t.aiReview,
-  });
-
   r.get('/', validated('query', listQuery), (c) => {
-    const { status, workspace, archived, delivery, summary } = c.req.valid('query');
+    const { status, workspace, archived, delivery } = c.req.valid('query');
     const isDelivery = delivery === 'true';
-    const isSummary = summary === 'true';
     // `delivery=true` is watcher-only and depends on rolling wall-clock window; skip caching there.
     if (isDelivery || typeof core.getCacheStamp !== 'function') {
-      const tasks = core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined, delivery: isDelivery ? true : undefined });
-      return c.json(isSummary ? tasks.map(summarizeTaskForList) : tasks);
+      return c.json(core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined, delivery: isDelivery ? true : undefined }));
     }
 
-    const cacheKey = `${status ?? ''}|${workspace ?? ''}|${archived === 'true' ? '1' : '0'}|${isSummary ? 's' : 'f'}`;
+    const cacheKey = `${status ?? ''}|${workspace ?? ''}|${archived === 'true' ? '1' : '0'}`;
     const dbStamp = core.getCacheStamp();
     const now = Date.now();
     let entry = listCache.get(cacheKey);
@@ -105,8 +95,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     } else {
       const dispatcherStamp = healthyDispatcherStamp(); // before the list: one that expires meanwhile must not match
       const tasks = core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined });
-      const payload = isSummary ? tasks.map(summarizeTaskForList) : tasks;
-      const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+      const raw = Buffer.from(JSON.stringify(tasks), 'utf8');
       let expiresAt = now + LIST_CACHE_MAX_AGE_MS;
       let hasBoundQueued = false;
       for (const t of tasks) {

@@ -1,108 +1,147 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import html from '../../client/index.html?raw';
 import { App } from '../../client/src/App.js';
-import { useEventQuery } from '../../client/src/useQuery.js';
-import { api } from '../../client/src/api.js';
+import { useTasks } from '../../client/src/useTasks.js';
 
-const EARLY = '/api/tasks?summary=true';
-// every answer and every handshake names the same board version: the version must not decide whether to fetch
-const answer = (rows: unknown[]) => new Response(JSON.stringify(rows), { status: 200, headers: { 'x-board-version': 'v1' } });
-const listTasks = () => api.listTasks({ summary: true }); // as useTasks asks for it
-const boot = globalThis as { __afBootstrap?: Record<string, unknown> };
+const SLOW = { timeout: 10_000 }; // the first use of a view waits for vitest to compile it
+
+const task = (over: object = {}) => ({
+  id: 1, key: 'AF-1', title: 'Import', status: 'backlog', stage: 'implementation', kind: 'code', spec: 'needle', workspace: 'default',
+  acceptanceCriteria: '', unmetDependencyCount: 0, updatedAt: '2026-01-01T00:00:00Z', createdAt: '2026-01-01T00:00:00Z', ...over,
+});
+/** What the server holds; a test changes it between two requests. */
+let server: { tasks: unknown[]; repoPath: string; rate: number };
+const answers: Record<string, () => unknown> = {
+  '/api/tasks': () => server.tasks,
+  '/api/workspaces': () => [{ id: 1, name: 'default', repoPath: server.repoPath, policy: null, verifyCommand: null, hasPat: false, promptOverrides: {}, createdAt: '2026-01-01T00:00:00Z' }],
+  '/api/display-currency': () => ({ currency: 'DKK', usdToDkk: server.rate }),
+  '/api/build': () => ({ version: '1.0.0' }),
+  '/api/agent-models': () => ({ settings: { global: {}, workspaces: {} }, defaults: {}, catalog: [] }),
+  '/api/intake/settings': () => ({ mode: 'off', workspaces: [], autoApproveWorkspaces: [], queueGate: 'block', maxHoldMinutes: 10 }),
+};
+const respond = (url: string) => new Response(JSON.stringify(answers[url.split('?')[0]!]?.() ?? []), { status: 200 });
 
 let handshake: () => void;
 let fetchMock: ReturnType<typeof vi.fn>;
+const requested = () => fetchMock.mock.calls.map(([url]) => url as string);
 beforeEach(() => {
-  const listeners: Array<(e: Event) => void> = [];
-  handshake = () => act(() => { for (const fn of listeners) fn(new MessageEvent('version', { data: 'v1' })); });
+  server = { tasks: [task()], repoPath: '/old', rate: 6 };
+  const listeners: Array<() => void> = [];
+  handshake = () => act(() => { for (const fn of listeners) fn(); });
   globalThis.EventSource = vi.fn().mockImplementation(() => ({
-    addEventListener: (type: string, fn: (e: Event) => void) => { if (type === 'version') listeners.push(fn); },
+    addEventListener: (type: string, fn: () => void) => { if (type === 'version') listeners.push(fn); },
     close: vi.fn(),
   })) as unknown as typeof EventSource;
-  fetchMock = vi.fn(async () => answer([{ title: 'One' }, { title: 'Two' }])); // what the database holds now
+  fetchMock = vi.fn(async (url: string) => respond(url));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
 });
-afterEach(() => { delete boot.__afBootstrap; window.history.replaceState(null, '', '/'); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { window.history.replaceState(null, '', '/'); vi.restoreAllMocks(); vi.useRealTimers(); });
 
-/** The board as it starts: `early` is the request index.html sent before the bundle ran. */
-const start = (early: Promise<Response>) => {
-  early.catch(() => {});
-  boot.__afBootstrap = { [EARLY]: { token: null, promise: early, controller: new AbortController() } };
-  const { result } = renderHook(() => useEventQuery<unknown[]>(listTasks, []));
-  return () => result.current.data;
-};
+/** Runs the script in index.html, which asks for the task list before the bundle is there. */
+const sendEarly = () => act(async () => { new Function(/<script>([\s\S]*?)<\/script>/.exec(html)![1]!)(); });
+const board = () => { const { result } = renderHook(() => useTasks()); return () => result.current.tasks as unknown[]; };
+const stalled = (signal?: AbortSignal | null) =>
+  new Response(new ReadableStream({ start(c) { signal?.addEventListener('abort', () => c.error(signal.reason)); } }));
 
-describe('the early task list and the first event-stream message', () => {
-  it('shows what changed since the early request, also when the board version stayed the same', async () => {
-    const task = { title: 'Bound', status: 'queued' };
-    // a dispatcher heartbeat and an intake setting are outside the board version
-    const now = { ...task, hostHold: { host: 'ws1', ready: true }, intakeHold: { until: '2026-01-01T00:05:00Z' } };
-    fetchMock.mockImplementation(async () => answer([now]));
-    const tasks = start(Promise.resolve(answer([{ ...task, hostHold: { host: 'ws1', ready: false }, intakeHold: null }])));
+describe('the early request for the task list', () => {
+  it('gives the board its first answer, and the event stream brings what changed since', async () => {
+    const bound = { ...task({ status: 'queued' }), hostHold: { host: 'ws1', ready: false }, intakeHold: null };
+    server.tasks = [bound];
+    await sendEarly();
+    // a dispatcher heartbeat and an intake setting: the board version does not cover them
+    server.tasks = [{ ...bound, hostHold: { host: 'ws1', ready: true }, intakeHold: { until: '2026-01-01T00:05:00Z' } }];
+    const tasks = board();
+    await waitFor(() => expect(tasks()).toEqual([bound]));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    handshake();
+    await waitFor(() => expect(tasks()).toEqual(server.tasks));
+  });
+
+  it('is replaced by a normal one when it failed', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('connection reset'));
+    await sendEarly();
+    const tasks = board();
     await waitFor(() => expect(tasks()).toHaveLength(1));
-    handshake();
-    await waitFor(() => expect(tasks()).toEqual([now]));
   });
 
-  it('does not wait for an early answer that never completes', async () => {
-    const tasks = start(Promise.resolve(new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('[')); } }))));
-    await act(async () => {});
+  it('is aborted after twenty seconds, also when only its headers have arrived, and holds nothing up', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => { signal = init!.signal!; return stalled(signal); });
+    await sendEarly();
+    const tasks = board();
     handshake();
-    await waitFor(() => expect(tasks()).toHaveLength(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(tasks()).toHaveLength(1);
+    expect(signal!.aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(signal!.aborted).toBe(true);
+    expect(tasks()).toHaveLength(1);
   });
 
-  it('recovers when the early request fails', async () => {
-    const tasks = start(Promise.reject(new Error('connection reset')));
-    handshake();
-    await waitFor(() => expect(tasks()).toHaveLength(2));
+  it('is sent again when the bundle comes after its deadline', async () => {
+    vi.useFakeTimers();
+    await sendEarly();
+    await vi.advanceTimersByTimeAsync(21_000);
+    const tasks = board();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(tasks()).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 
-describe('a workspace answer that a newer request replaced', () => {
-  it('is not shown, so the settings start from the newest answer', async () => {
-    const ws = (repoPath: string) => ({
-      id: 1, name: 'default', repoPath, policy: null, verifyCommand: null, hasPat: false, promptOverrides: {}, createdAt: '2026-01-01T00:00:00Z',
-    });
-    let land!: (r: Response) => void;
-    const answers = [new Promise<Response>((r) => { land = r; }), Promise.resolve(answer([ws('/new')]))];
-    fetchMock.mockImplementation((url: string) => (url === '/api/workspaces' && answers.shift()) || Promise.resolve(answer([])));
+describe('what changes while the bundle is on its way', () => {
+  it('reaches the workspace settings, which copy the workspace once', async () => {
     window.history.replaceState(null, '', '/#workspace=default');
+    await sendEarly();
+    server.repoPath = '/new';
     render(<App />);
-    handshake();
-    await act(async () => land(answer([ws('/old')])));
-    expect(await screen.findByLabelText('Repo path', {}, { timeout: 10_000 })).toHaveValue('/new');
+    expect(await screen.findByLabelText('Repo path', {}, SLOW)).toHaveValue('/new');
+    await waitFor(() => expect(requested()).toEqual(expect.arrayContaining(['/api/agent-models', '/api/intake/settings'])));
+    await act(async () => {});
+    expect(screen.getByLabelText('Repo path')).toHaveValue('/new'); // still there once its own settings have arrived
+  }, 20_000);
+
+  it('reaches the costs, whose exchange rate is loaded once', async () => {
+    server.tasks = [task({ costUsd: 100 })];
+    await sendEarly();
+    server.rate = 7;
+    render(<App />);
+    await userEvent.click(screen.getAllByRole('button', { name: 'List' })[0]!);
+    expect(await screen.findByText(/700/, {}, SLOW)).toBeInTheDocument();
   }, 20_000);
 });
 
-describe('the requests index.html sends', () => {
-  const sendEarly = () => { new Function(/<script>([\s\S]*?)<\/script>/.exec(html)![1]!)(); };
+describe('searching', () => {
+  const column = (name: string) => within(screen.getByRole('region', { name }));
 
-  it('are aborted twenty seconds after they start, also when only the headers have arrived', async () => {
-    vi.useFakeTimers();
-    const signals: AbortSignal[] = [];
-    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
-      const signal = init!.signal!;
-      signals.push(signal);
-      return new Response(new ReadableStream({ start(c) { signal.addEventListener('abort', () => c.error(signal.reason)); } }));
-    });
-    sendEarly();
-    expect(signals).toHaveLength(4);
-    await vi.advanceTimersByTimeAsync(15_000); // the bundle takes its time
-    const list = expect(api.listTasks({ summary: true })).rejects.toThrow();
-    await vi.advanceTimersByTimeAsync(5_000);
-    await list;
-    expect(signals.every((s) => s.aborted)).toBe(true);
-    fetchMock.mockImplementation(async () => answer([{ title: 'One' }]));
-    expect(await api.listTasks({ summary: true })).toHaveLength(1);
+  it('leaves the newest tasks on the board when it is cleared', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText('Import');
+    await user.type(screen.getByPlaceholderText('Search tasks…'), 'needle');
+    server.tasks = [task({ status: 'queued' })];
+    fetchMock.mockImplementation(async (url: string) => (url.includes('summary') ? new Response('{}', { status: 503 }) : respond(url)));
+    handshake();
+    expect(await column('Queued').findByText('Import')).toBeInTheDocument();
+    await user.clear(screen.getByPlaceholderText('Search tasks…'));
+    expect(column('Queued').getByText('Import')).toBeInTheDocument();
   });
 
-  it('are sent again when the bundle comes after the deadline', async () => {
-    vi.useFakeTimers();
-    sendEarly();
-    await vi.advanceTimersByTimeAsync(21_000);
-    fetchMock.mockClear();
-    expect(await api.listTasks({ summary: true })).toHaveLength(2);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+  it('asks before a flagged result is dragged to Queued', async () => {
+    server.tasks = [task({ queueGate: { action: 'acknowledge', reasons: [] }, intake: { assessment: { sourceRevision: 'rev-1' } } })];
+    fetchMock.mockImplementation((url: string) => (url.includes('summary') ? new Promise(() => {}) : Promise.resolve(respond(url))));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<App />);
+    await userEvent.type(screen.getByPlaceholderText('Search tasks…'), 'needle');
+    const card = (await screen.findByText('Import')).closest('[draggable]')!;
+    const dataTransfer = { setData: vi.fn(), getData: () => 'AF-1', effectAllowed: '', dropEffect: '' };
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.drop(screen.getByRole('region', { name: 'Queued' }), { dataTransfer });
+    expect(confirm).toHaveBeenCalled();
+    const sent = fetchMock.mock.calls.find(([url]) => url === '/api/tasks/AF-1/status')!;
+    expect(String((sent[1] as RequestInit).body)).toContain('rev-1');
   });
 });

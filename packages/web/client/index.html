@@ -12,22 +12,18 @@
     <meta name="apple-mobile-web-app-title" content="AgentFactory" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <script>
-      // Kick off initial board API fetches immediately while JS/CSS bundles download and parse.
-      // Consumed once by api.ts on initial mount; harmless no-op in tests or after sign-in changes.
+      // Ask for the task list while the bundle is still on its way; api.ts takes the answer once. Only this list:
+      // it is fetched again when the event stream connects, and nothing keeps a copy of it in a form.
       (function () {
         try {
-          var t = null;
-          try { t = localStorage.getItem('af_token'); } catch (e) {}
-          var h = t ? { authorization: 'Bearer ' + t } : undefined;
-          var boot = {};
-          var urls = ['/api/tasks?summary=true', '/api/workspaces', '/api/credential-health', '/api/display-currency'];
-          urls.forEach(function (u) {
-            var c = new AbortController();
-            // as REQUEST_TIMEOUT_MS in api.ts; never cleared, so it covers the body too (no effect once that is read)
-            setTimeout(function () { c.abort(); }, 20000);
-            boot[u] = { token: t || null, promise: fetch(u, { headers: h, signal: c.signal }), controller: c };
-          });
-          window.__afBootstrap = boot;
+          var token = null;
+          try { token = localStorage.getItem('af_token') || null; } catch (e) {} // storage may be blocked
+          var ctrl = new AbortController();
+          var response = fetch('/api/tasks', { headers: token ? { authorization: 'Bearer ' + token } : {}, signal: ctrl.signal });
+          response.catch(function () {}); // api.ts sends a normal request in its place
+          window.__afEarlyTasks = { token: token, response: response };
+          // as REQUEST_TIMEOUT_MS in api.ts; never cleared, so it covers the body too (no effect once that is read)
+          setTimeout(function () { ctrl.abort(); window.__afEarlyTasks = null; }, 20000);
         } catch (e) {}
       })();
     </script>

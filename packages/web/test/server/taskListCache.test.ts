@@ -42,21 +42,15 @@ describe('the cached task list', () => {
     }
   });
 
-  it('keeps each filter and projection apart', async () => {
+  it('keeps each filter apart', async () => {
     const core = openCore(':memory:');
-    const long = `${'x'.repeat(400)} end`;
-    const a = newTask(core, 'Backlog', { spec: long });
+    newTask(core, 'Backlog');
     core.updateStatus(newTask(core, 'Queued').key, 'queued', 'human');
     const app = buildApp(core);
-    const get = async (q: string) => (await (await app.request(`/api/tasks${q}`)).json()) as Array<Record<string, unknown>>;
-    const full = await get('');
-    const summary = await get('?summary=true');
-    expect((await get('?status=queued')).map((t) => t['title'])).toEqual(['Queued']);
-    expect(full[0]).toMatchObject({ key: a.key, spec: long });
-    // the trimmed list differs from the full one in these fields and no others
-    const trimmed = new Set(['spec', 'acceptanceCriteria', 'resultSummary', 'aiReview']);
-    const rest = (t: Record<string, unknown>) => Object.fromEntries(Object.entries(t).filter(([k]) => !trimmed.has(k)));
-    expect(summary.map(rest)).toEqual(full.map(rest));
+    const titles = async (q: string) => ((await (await app.request(`/api/tasks${q}`)).json()) as Array<{ title: string }>).map((t) => t.title);
+    expect(await titles('')).toEqual(['Backlog', 'Queued']);
+    expect(await titles('?status=queued')).toEqual(['Queued']);
+    expect(await titles('')).toEqual(['Backlog', 'Queued']);
   });
 
   it('does not keep reporting a dispatcher ready that expired while the list was built', async () => {

@@ -40,40 +40,28 @@ export function eventsUrl(): string { return token ? `/events?access_token=${enc
 // actionable error so the form re-enables and the user knows to reload.
 export const REQUEST_TIMEOUT_MS = 20_000;
 
-/** A request index.html sent before this bundle ran. It aborts itself, body included, after the same time as
- *  REQUEST_TIMEOUT_MS, counted from when it was sent. */
-interface BootstrapEntry {
-  token: string | null;
-  promise: Promise<Response>;
-  controller: AbortController;
-}
-
-/** Consume a one-shot early fetch initiated by index.html if it matches the request + token. */
-function takeBootstrapFetch(path: string, init?: RequestInit): BootstrapEntry | null {
-  if (init && ((init.method && init.method !== 'GET') || init.body !== undefined || init.headers !== undefined)) return null;
-  const boot = (globalThis as { __afBootstrap?: Record<string, BootstrapEntry> }).__afBootstrap;
-  if (!boot) return null;
-  const entry = boot[path];
-  if (!entry) return null;
-  delete boot[path];
-  if (entry.token !== token) entry.controller.abort();
-  if (entry.controller.signal.aborted) return null; // another sign-in, or this bundle came after the deadline
-  return entry;
+/** The answer to the task list index.html asked for before this bundle ran. Given out once, for the same sign-in. */
+function takeEarlyTasks(path: string, init?: RequestInit): Promise<Response> | null {
+  const g = globalThis as { __afEarlyTasks?: { token: string | null; response: Promise<Response> } | null };
+  const early = g.__afEarlyTasks;
+  if (!early || path !== '/api/tasks' || init) return null;
+  g.__afEarlyTasks = null;
+  return early.token === token ? early.response : null;
 }
 
 // Shared fetch: applies the auth header + timeout + 401 gate + error-message extraction, and
 // returns the ok Response. req() parses it as JSON; callers that want raw text (e.g. the stored
 // visualization HTML) read .text() off it.
 async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
-  const early = takeBootstrapFetch(path, init);
   const headers: Record<string, string> = { ...((init?.headers as Record<string, string> | undefined) ?? {}) };
   if (init?.body) headers['content-type'] = 'application/json';
   if (token) headers['authorization'] = `Bearer ${token}`;
-  const ctrl = early?.controller ?? new AbortController();
-  const timer = early ? undefined : setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  const send = () => fetch(path, { ...init, headers, signal: ctrl.signal });
   let res: Response;
   try {
-    res = await (early?.promise ?? fetch(path, { ...init, headers, signal: ctrl.signal }));
+    res = await (takeEarlyTasks(path, init)?.catch(send) ?? send());
   } catch (e) {
     if (ctrl.signal.aborted) throw new Error('Request timed out — the server is unreachable or too many board tabs are open. Reload the page and try again.');
     throw e;
@@ -101,12 +89,11 @@ export const api = {
   getAttention: (taskKey?: string) => req<AttentionState>(`/api/attention${taskKey ? `?task=${encodeURIComponent(taskKey)}` : ''}`),
   resolveAttention: (id: number) => req<{ resolved: boolean }>(`/api/attention/${id}/resolve`, body({})),
   snoozeAttention: (id: number, until: string) => req<{ snoozed: boolean }>(`/api/attention/${id}/snooze`, body({ until })),
-  listTasks: (opts: { status?: Status; workspace?: string; archived?: boolean; summary?: boolean } = {}) => {
+  listTasks: (opts: { status?: Status; workspace?: string; archived?: boolean } = {}) => {
     const q = new URLSearchParams();
     if (opts.status) q.set('status', opts.status);
     if (opts.workspace) q.set('workspace', opts.workspace);
     if (opts.archived) q.set('archived', 'true');
-    if (opts.summary) q.set('summary', 'true');
     const qs = q.toString();
     return req<Task[]>(`/api/tasks${qs ? `?${qs}` : ''}`);
   },

@@ -15,15 +15,13 @@ const ORDER: Record<Task['status'], number> = {
 
 interface Props {
   tasks: Task[];
-  /** The rows are still on their way: none are shown, and the selection waits for them. */
-  loading?: boolean | undefined;
   multiWs?: boolean | undefined;
   onOpen: (key: string) => void;
   /** Called after a bulk action, so the board refetches. */
   onChanged?: (() => void) | undefined;
 }
 
-export function ListView({ tasks, loading, multiWs, onOpen, onChanged }: Props) {
+export function ListView({ tasks, multiWs, onOpen, onChanged }: Props) {
   const cur = useDisplayCurrency();
   const rows = useMemo(
     () => tasks.slice().sort(
@@ -44,10 +42,9 @@ export function ListView({ tasks, loading, multiWs, onOpen, onChanged }: Props) 
   // A task that left the list (archived, filtered out) leaves the selection too.
   const keys = rows.map((t) => t.key).join('\n');
   useEffect(() => {
-    if (loading) return;
     const present = new Set(keys.split('\n'));
     setSelected((s) => ([...s].every((k) => present.has(k)) ? s : new Set([...s].filter((k) => present.has(k)))));
-  }, [keys, loading]);
+  }, [keys]);
 
   const chosen = rows.filter((t) => selected.has(t.key));
 

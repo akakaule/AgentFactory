@@ -1,7 +1,7 @@
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
-import { useFullTasks, useTasks } from './useTasks.js';
+import { useTasks } from './useTasks.js';
 import { useWorkspaces } from './useWorkspaces.js';
 import { errorMessage, matchesTaskFilter } from './useQuery.js';
 import { setEventStreamPaused } from './useEventStream.js';
@@ -112,12 +112,7 @@ export function App() {
   const [lastWorkspace, setLastWorkspace] = useState('default');
   const { workspaces, refetch: refetchWorkspaces } = useWorkspaces();
   const credentials = useCredentialHealth();
-  const { tasks, refetch: refetchTasks } = useTasks(); // all tasks; filtering is client-side
-  // A search on the board or the list takes its rows from the full texts only (the archive reads its own).
-  const searching = query.trim().length > 0 && (view === 'board' || view === 'list');
-  const { tasks: fullTasks, error: searchError, refetch: refetchFullTasks } = useFullTasks(searching);
-  const loadingSearch = searching && fullTasks === null;
-  const refetch = useCallback(() => { refetchTasks(); refetchFullTasks(); }, [refetchTasks, refetchFullTasks]);
+  const { tasks, refetch } = useTasks(); // all tasks; filtering is client-side
   const ticker = useChangeTicker(tasks);
 
   // token-mode (remote) deployments: a 401 surfaces the sign-in gate. Inert in none-mode.
@@ -163,8 +158,8 @@ export function App() {
   }, [tasks, workspaces]);
 
   const visible = useMemo(
-    () => (searching ? fullTasks ?? [] : tasks).filter((t) => matchesTaskFilter(t, wsFilter, query)),
-    [searching, fullTasks, tasks, wsFilter, query],
+    () => tasks.filter((t) => matchesTaskFilter(t, wsFilter, query)),
+    [tasks, wsFilter, query],
   );
 
   const moveTask = (key: string, to: Status) => {
@@ -320,18 +315,7 @@ export function App() {
         </div>
       )}
 
-      {(loadingSearch || (searching && searchError)) && (
-        <div className="af-lazy" role={searchError ? 'alert' : 'status'}>
-          {searchError ? (
-            <>
-              <span>The full task texts could not be loaded ({searchError}).</span>
-              <button className="af-mini" onClick={refetchFullTasks}>Try again</button>
-            </>
-          ) : 'Searching the full task texts…'}
-        </div>
-      )}
-
-      {view === 'board' && !loadingSearch && (
+      {view === 'board' && (
         <BoardView
           tasks={visible}
           onSelect={openTask}
@@ -349,7 +333,7 @@ export function App() {
       )}
       <LazyBoundary content={view}>
         {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
-        {view === 'list' && <ListView tasks={visible} loading={loadingSearch} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
+        {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
         {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}
         {view === 'analytics' && <AnalyticsView ws={wsFilter} rangeDays={rangeDays} onRange={setRangeDays} onOpen={openTask} workspaces={workspaces} />}
         {view === 'live' && <LiveView onOpen={openTask} />}
