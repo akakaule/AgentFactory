@@ -171,7 +171,8 @@ describe('DetailPanel', () => {
 
     render(<DetailPanel taskKey="AF-10" onClose={vi.fn()} onChanged={vi.fn()} />);
 
-    expect(await screen.findByText('This is the spec')).toBeInTheDocument();
+    // Looked up again at each try: the plain text is replaced by the formatted one as soon as that is ready.
+    await waitFor(() => expect(screen.getByText('This is the spec')).toBeInTheDocument());
     expect(screen.getByText('These are the acceptance criteria')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'PR #42' })).toHaveAttribute('href', 'https://example.com/pr/42');
     expect(screen.getByText('A comment here')).toBeInTheDocument();
