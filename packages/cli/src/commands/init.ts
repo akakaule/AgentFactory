@@ -295,13 +295,17 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       const absDb = resolve(opts.rootDir, db);
       mkdirSync(dirname(absDb), { recursive: true });
       const core = openCore(absDb);
-      let userId: number | null = null;
-      if (tokenEmail) {
-        const user = core.createUser({ email: tokenEmail, displayName: tokenName || tokenEmail });
-        userId = user.id;
+      try {
+        let userId: number | null = null;
+        if (tokenEmail) {
+          const user = core.createUser({ email: tokenEmail, displayName: tokenName || tokenEmail });
+          userId = user.id;
+        }
+        const minted = core.createApiToken({ label: 'initial human token', userId, isService: false, isSupervisor: false });
+        mintedToken = minted.token;
+      } finally {
+        core.close();
       }
-      const minted = core.createApiToken({ label: 'initial human token', userId, isService: false, isSupervisor: false });
-      mintedToken = minted.token;
     }
 
     log('');

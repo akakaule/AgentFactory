@@ -692,8 +692,12 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   if (existsSync(plan.dbPath)) {
     try {
       const core = openCore(plan.dbPath);
-      for (const s of core.listSupervisors()) {
-        heartbeats.set(s.name, { lastSeenAt: s.lastSeenAt, inFlight: s.inFlight, capacity: s.capacity, version: s.version, healthy: s.healthy });
+      try {
+        for (const s of core.listSupervisors()) {
+          heartbeats.set(s.name, { lastSeenAt: s.lastSeenAt, inFlight: s.inFlight, capacity: s.capacity, version: s.version, healthy: s.healthy });
+        }
+      } finally {
+        core.close();
       }
     } catch {
       // ignore if DB cannot be queried right now
