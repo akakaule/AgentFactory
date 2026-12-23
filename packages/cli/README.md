@@ -4,7 +4,11 @@ Unified cross-platform CLI (`af` / `agentfactory`) for setting up, diagnosing, a
 
 ## Commands
 
-Run via npm scripts from the repo root (works even before `npm run build`):
+Run via npm scripts from the repo root. They run the compiled CLI, so the CLI and the core it loads come from one build:
+
+- **Never built:** the first command, whichever it is, runs `npm run build` and then does its work. If that build fails, nothing is run. With `--no-build` the command is refused.
+- **Built:** the build is used as it is, also when the source is newer. After a pull, or a change to the CLI, run `npm run build`.
+- **Compile not finished** (a build is running, or the last one failed), or **a build from before the CLI ran this way:** the command is refused and says to run `npm run build`. Only `npm run stop` and `npm run logs` still run.
 
 | Command | Shortcut | Description |
 |---|---|---|
@@ -21,7 +25,7 @@ Run via npm scripts from the repo root (works even before `npm run build`):
 
 - `--only web,dispatcher` — run only listed services (`web`, `dispatcher`, `reviewer`, `watcher`, `intake`)
 - `--skip watcher,intake` — exclude listed services
-- `--dev` — run via `tsx` + Vite dev server (no build required)
+- `--dev` — run the services via `tsx` + Vite dev server (the CLI itself still runs from `dist/`)
 - `--build` / `--no-build` — force or skip `npm run build`
 - `--port <port>` — override web board port (default `8787`)
 - `--db <path>` — override SQLite DB path (default `./agentfactory.db`)
