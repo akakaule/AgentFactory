@@ -489,7 +489,7 @@ describe('LiveView', () => {
       mocked.listAgents.mockResolvedValue([next]);
       await poll();
       expect(field()).toBeNull();
-      expect(screen.getByRole('alert').querySelector('span')!.textContent).toBe('AF-1 · The agent ended before this note was sent.\nfirst line\n  second line');
+      expect(screen.getByRole('alert').querySelector('span')!.textContent).toBe('AF-1 · Draft from an ended session.\nfirst line\n  second line');
       // the empty note of AF-2 is gone for good, also when the same session is listed again
       mocked.listAgents.mockResolvedValue([next, two]);
       await poll();
@@ -504,7 +504,7 @@ describe('LiveView', () => {
       const dismiss = screen.getAllByRole('button', { name: 'Dismiss note for AF-1' });
       expect(dismiss).toHaveLength(2);
       const second = dismiss.find((button) => document.getElementById(button.getAttribute('aria-describedby')!)!.textContent!.includes('from the second agent'))!;
-      expect(second).toHaveAccessibleDescription(/^AF-1 · The agent ended before this note was sent\.\s+from the second agent$/);
+      expect(second).toHaveAccessibleDescription(/^AF-1 · Draft from an ended session\.\s+from the second agent$/);
       await user.click(second);
       expect(screen.getByRole('alert')).toHaveTextContent('first line second line');
     });
@@ -606,7 +606,7 @@ describe('LiveView', () => {
       mocked.listAgents.mockResolvedValue([two]);
       await poll();
       await reject();
-      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('AF-1 · Reassign failed (Cannot release claim)');
+      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('AF-1 · The server refused the reassign (Cannot release claim)');
 
       // the task has a new agent: the old error is not that agent's
       mocked.listAgents.mockResolvedValue([agent({ key: 'AF-1', startedAt: '2026-03-01T10:00:00Z' }), two]);
@@ -647,7 +647,7 @@ describe('LiveView', () => {
       await confirm('AF-3');
       expect(screen.getAllByRole('alert')).toHaveLength(2);
       await confirm('AF-2');
-      expect(screen.getByRole('alert')).toHaveTextContent('AF-1 · Reassign failed (AF-1 refused)');
+      expect(screen.getByRole('alert')).toHaveTextContent('AF-1 · The server refused the reassign (AF-1 refused)');
       await user.click(screen.getByRole('button', { name: 'Dismiss reassign error for AF-1' }));
       expect(screen.queryByRole('alert')).toBeNull();
     });
@@ -779,7 +779,7 @@ describe('LiveView', () => {
       ['Assembly line', 'a server error', refusal('500', 500), false],
       ['List', 'a refusal', refusal('Task is done'), true],
       ['Assembly line', 'a refusal', refusal('Task is done'), true],
-    ])('in %s, says that something failed only when the server refused it: %s', async (mode, _, error, refused) => {
+    ])('in %s, says what the server answered, or that it did not: %s', async (mode, _, error, refused) => {
       const mocked = await getApiMock();
       const [one, two, three] = fleet(1, 2, 3);
       mocked.listAgents.mockResolvedValue([one, two, three]);
@@ -795,8 +795,8 @@ describe('LiveView', () => {
       await user.click(screen.getByRole('button', { name: 'Reassign AF-2' }));
       await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-2' }));
       // the same text on the row and, once the agent is gone, in the notice
-      const note = refused ? `Note not sent (${error.message})` : NOTE_UNKNOWN;
-      const reassign = refused ? `Reassign failed (${error.message})` : REASSIGN_UNKNOWN;
+      const note = refused ? `The server refused this note (${error.message})` : NOTE_UNKNOWN;
+      const reassign = refused ? `The server refused the reassign (${error.message})` : REASSIGN_UNKNOWN;
       expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([note, reassign]);
       expect(screen.getByRole('textbox')).toHaveValue('check the logs');
 
@@ -856,7 +856,7 @@ describe('LiveView', () => {
       expect(button(1)).toBeDisabled();
 
       await act(async () => answer.reject(refusal('Cannot release claim')));
-      expect(screen.getByRole('alert')).toHaveTextContent('Reassign failed (Cannot release claim)');
+      expect(screen.getByRole('alert')).toHaveTextContent('The server refused the reassign (Cannot release claim)');
       expect(button(1)).toBeEnabled();
       await user.click(button(1));
       await user.click(button(1));
@@ -890,6 +890,41 @@ describe('LiveView', () => {
       await poll();
       expect(button()).toBeEnabled();
       mocked.setStatus.mockReset().mockResolvedValue({});
+    });
+
+    it('says only what it knows of a note that may have been saved: after an edit, and after a refusal', async () => {
+      const mocked = await getApiMock();
+      const [one, two, three] = fleet(1, 2, 3);
+      mocked.listAgents.mockResolvedValue([one, two, three]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await screen.findByRole('button', { name: 'Note for AF-1' });
+      const send = async (n: number, error: Error) => {
+        mocked.addComment.mockRejectedValueOnce(error);
+        await user.click(screen.getByRole('button', { name: `Send note for AF-${n}` }));
+      };
+      // saved without its last space, and the answer is lost; then the space is deleted
+      await user.click(screen.getByRole('button', { name: 'Note for AF-1' }));
+      await user.keyboard('Check logs ');
+      await send(1, new TypeError('Failed to fetch'));
+      expect(mocked.addComment).toHaveBeenLastCalledWith('AF-1', 'Check logs');
+      await user.click(screen.getByRole('textbox', { name: 'Note text for AF-1' }));
+      await user.keyboard('{End}{Backspace}');
+      // the answer is lost, and the second send is refused
+      await user.click(screen.getByRole('button', { name: 'Note for AF-2' }));
+      await user.keyboard('Try again');
+      await send(2, new TypeError('Failed to fetch'));
+      await send(2, refusal('Task is archived'));
+      expect(screen.getByRole('alert')).toHaveTextContent(/^The server refused this note \(Task is archived\)$/);
+
+      mocked.listAgents.mockResolvedValue([three]);
+      await poll();
+      expect(screen.getAllByRole('alert').map((alert) => alert.querySelector('span')!.textContent).sort()).toEqual([
+        'AF-1 · Draft from an ended session.\nCheck logs',
+        'AF-2 · The server refused this note (Task is archived)\nTry again',
+      ]);
+      expect(document.body).not.toHaveTextContent(/not sent|before this note was sent|failed/i);
     });
 
     it('settles a note in the draft it was sent from', async () => {

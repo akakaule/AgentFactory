@@ -69,7 +69,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     setReassign(session, { key, sending: true, error: null });
     api.setStatus(key, 'queued').catch((e: unknown) => setReassign(session, {
       key, sending: false,
-      error: outcome(e, 'Reassign failed', 'Could not confirm the reassign. Check the task before reassigning it again.'),
+      error: outcome(e, 'The server refused the reassign', 'Could not confirm the reassign. Check the task before reassigning it again.'),
     }));
   };
   const setDraft = (session: string, draft: Draft | null) => setDrafts(withEntry(session, draft));
@@ -101,7 +101,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
       setDraft(session, null);
     } catch (e) {
       setDraft(session, {
-        ...draft, error: outcome(e, 'Note not sent', "Could not confirm that the note was sent. Check the task's activity before sending it again."),
+        ...draft, error: outcome(e, 'The server refused this note', "Could not confirm that the note was sent. Check the task's activity before sending it again."),
       });
     }
   };
@@ -160,7 +160,8 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     );
   };
 
-  // What is left to say about agents that are gone: a reassign that went wrong, and notes left over.
+  // What is left to say about agents that are gone. Only the server's last answer, or that there was
+  // none: an earlier send may have been saved, so never what became of the note or the task.
   const notice = (id: string, what: string, message: string, dismiss: () => void) => (
     <div className="af-err af-live-notice" role="alert" key={id}>
       <span id={'af-notice-' + id}>{message}</span>
@@ -171,7 +172,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     {Object.entries(reassigns).filter(([session]) => !live.has(session)).map(([session, { key, error }]) =>
       notice(session, `reassign error for ${key}`, `${key} · ${error}`, () => setReassign(session, null)))}
     {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending).map(([session, d]) =>
-      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ?? 'The agent ended before this note was sent.'}\n${d.text}`, () => setDraft(session, null)))}
+      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ?? 'Draft from an ended session.'}\n${d.text}`, () => setDraft(session, null)))}
   </>;
 
   const answered = agents !== NO_ANSWER_YET;
