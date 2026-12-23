@@ -14,14 +14,14 @@ describe('static asset serving (caching, compression, ETag)', () => {
     try {
       mkdirSync(join(dir, 'assets'));
       const bigJs = 'export const data = ' + JSON.stringify('hello world '.repeat(400)) + ';\n';
-      writeFileSync(join(dir, 'assets', 'index-abc123.js'), bigJs);
+      writeFileSync(join(dir, 'assets', 'index-AbC12345.js'), bigJs);
       writeFileSync(join(dir, 'index.html'), '<!doctype html><html><body>' + 'x'.repeat(1200) + '</body></html>');
 
       const app = new Hono();
       mountStatic(app, dir);
 
       // 1. Hashed asset: immutable cache + brotli compression
-      const jsRes = await app.request('/assets/index-abc123.js', { headers: { 'accept-encoding': 'gzip, br' } });
+      const jsRes = await app.request('/assets/index-AbC12345.js', { headers: { 'accept-encoding': 'gzip, br' } });
       expect(jsRes.status).toBe(200);
       expect(jsRes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
       expect(jsRes.headers.get('content-encoding')).toBe('br');
@@ -32,11 +32,11 @@ describe('static asset serving (caching, compression, ETag)', () => {
       expect(rawJs).toBe(bigJs);
 
       // 2. Conditional GET with matching ETag → 304 Not Modified
-      const notMod = await app.request('/assets/index-abc123.js', { headers: { 'if-none-match': etag! } });
+      const notMod = await app.request('/assets/index-AbC12345.js', { headers: { 'if-none-match': etag! } });
       expect(notMod.status).toBe(304);
 
       // 3. Gzip negotiation
-      const gzRes = await app.request('/assets/index-abc123.js', { headers: { 'accept-encoding': 'gzip' } });
+      const gzRes = await app.request('/assets/index-AbC12345.js', { headers: { 'accept-encoding': 'gzip' } });
       expect(gzRes.status).toBe(200);
       expect(gzRes.headers.get('content-encoding')).toBe('gzip');
       expect(gunzipSync(Buffer.from(await gzRes.arrayBuffer())).toString('utf8')).toBe(bigJs);

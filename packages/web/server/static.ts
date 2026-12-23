@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context, Hono } from 'hono';
@@ -35,6 +35,9 @@ const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.we
 const MIN_COMPRESS_BYTES = 1024;
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const REVALIDATE_CACHE = 'no-cache';
+// Vite's content hash: eight base64url characters before the extension. Asking for an upper-case letter,
+// digit or underscore keeps plain names such as `user-document.txt` out.
+const HASHED_ASSET = /^\/assets\/.*-(?=[\w-]{0,7}[A-Z0-9_])[\w-]{8}(?:\.\w+)+$/;
 
 interface CachedStaticFile {
   mtimeMs: number;
@@ -47,14 +50,20 @@ interface CachedStaticFile {
   compressible: boolean;
 }
 
-function loadStaticFile(cache: Map<string, CachedStaticFile>, fullPath: string): CachedStaticFile | null {
-  let st: ReturnType<typeof statSync>;
+/** The file at `path`, or null when there is none or when its real location is outside `root`: a link
+ *  in the client folder must not serve files from elsewhere. */
+function loadStaticFile(cache: Map<string, CachedStaticFile>, root: string, path: string): CachedStaticFile | null {
   try {
-    st = statSync(fullPath);
-    if (!st.isFile()) return null;
+    const fullPath = realpathSync.native(path);
+    return fullPath.startsWith(realpathSync.native(root) + sep) ? readStaticFile(cache, fullPath) : null;
   } catch {
-    return null;
+    return null; // missing, or gone between the check and the read
   }
+}
+
+function readStaticFile(cache: Map<string, CachedStaticFile>, fullPath: string): CachedStaticFile | null {
+  const st = statSync(fullPath);
+  if (!st.isFile()) return null;
   const hit = cache.get(fullPath);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
 
@@ -109,9 +118,16 @@ function serveCachedFile(c: Context, file: CachedStaticFile, cacheControl: strin
 // so /api/* and /events take precedence and everything else is served from the SPA bundle.
 export function mountStatic(app: Hono, clientDir: string = DEFAULT_CLIENT_DIR): void {
   const root = resolve(clientDir);
-  const rootPrefix = root.endsWith(sep) ? root : root + sep;
   const indexPath = join(root, 'index.html');
   const cache = new Map<string, CachedStaticFile>();
+  let shell: CachedStaticFile | null = null;
+  const loadShell = (): CachedStaticFile | null => {
+    const file = loadStaticFile(cache, root, indexPath);
+    // a rebuilt shell names new assets: drop the previous build's, so the cache holds one build
+    if (file && shell && file.etag !== shell.etag) cache.clear();
+    shell = file ?? shell;
+    return file;
+  };
 
   const handle = (c: Context) => {
     let reqPath: string;
@@ -122,19 +138,12 @@ export function mountStatic(app: Hono, clientDir: string = DEFAULT_CLIENT_DIR): 
     }
     const rel = reqPath.replace(/^\/+/, '');
     if (rel) {
-      const candidate = resolve(root, rel);
-      if (candidate.startsWith(rootPrefix)) {
-        const file = loadStaticFile(cache, candidate);
-        if (file) {
-          // Vite content-hashed assets under /assets/* are safe to cache forever; shell files revalidate.
-          const cc = reqPath.startsWith('/assets/') ? IMMUTABLE_CACHE : REVALIDATE_CACHE;
-          return serveCachedFile(c, file, cc);
-        }
-      }
+      const file = loadStaticFile(cache, root, resolve(root, rel));
+      if (file) return serveCachedFile(c, file, HASHED_ASSET.test(reqPath) ? IMMUTABLE_CACHE : REVALIDATE_CACHE);
       // Missing hashed asset must 404 rather than returning HTML (prevents broken script execution).
       if (reqPath.startsWith('/assets/')) return c.notFound();
     }
-    const indexFile = loadStaticFile(cache, indexPath);
+    const indexFile = loadShell();
     if (!indexFile) return c.notFound();
     return serveCachedFile(c, indexFile, REVALIDATE_CACHE);
   };
