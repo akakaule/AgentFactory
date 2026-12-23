@@ -124,6 +124,7 @@ describe('usage report core', () => {
         claudeDir: join(base, 'empty-claude'),
         codexSessionsDir: join(base, 'empty-codex-s'),
         codexArchivedDir: join(base, 'empty-codex-a'),
+        antigravityDir: join(base, 'empty-agy'),
       }),
     ).rejects.toThrow(/git work tree/i);
   });
@@ -230,6 +231,7 @@ describe('usage report core', () => {
       claudeDir,
       codexSessionsDir: join(base, 'no-codex-s'),
       codexArchivedDir: join(base, 'no-codex-a'),
+      antigravityDir: join(base, 'no-agy'),
     });
 
     expect(res.readCounts.responsesCounted).toBe(7);
@@ -472,6 +474,7 @@ describe('usage report core', () => {
       claudeDir: join(base, 'no-claude'),
       codexSessionsDir: codexSess,
       codexArchivedDir: codexArch,
+      antigravityDir: join(base, 'no-agy'),
     });
 
     // Counted: resp-1 (500in, 400cr, 100cwu, 200out), resp-2 (200in, 100cr, 50out),
@@ -569,6 +572,7 @@ describe('usage report core', () => {
       claudeDir,
       codexSessionsDir: codexSess,
       codexArchivedDir: join(base, 'no-arch'),
+      antigravityDir: join(base, 'no-agy'),
     });
 
     expect(res.priceAsOf).toBe('2026-12-01');
@@ -678,6 +682,7 @@ describe('usage report core', () => {
       claudeDir,
       codexSessionsDir: codexSess,
       codexArchivedDir: join(base, 'no-arch'),
+      antigravityDir: join(base, 'no-agy'),
     });
 
     expect(res.readCounts.filesSkippedBySince).toBe(1);
@@ -733,6 +738,7 @@ describe('usage report core', () => {
       claudeDir: join(base, 'no-c'),
       codexSessionsDir: codexSess,
       codexArchivedDir: join(base, 'no-a'),
+      antigravityDir: join(base, 'no-agy'),
     });
 
     const hourAll = res.activeSessions.find((a) => a.utcHour === '2026-12-10T10:00Z' && a.kind === 'all');
@@ -770,6 +776,7 @@ describe('usage report core', () => {
       claudeDir: join(base, 'no-c'),
       codexSessionsDir: codexSess,
       codexArchivedDir: join(base, 'no-a'),
+      antigravityDir: join(base, 'no-agy'),
     });
 
     expect(res.byRepo).toHaveLength(2);
@@ -929,6 +936,7 @@ describe('usage report core', () => {
       claudeDir,
       codexSessionsDir: codexSess,
       codexArchivedDir: join(base, 'no-a'),
+      antigravityDir: join(base, 'no-agy'),
     });
 
     expect(res.readCounts.withoutId).toBe(2);        // Claude missing both ids + Codex missing response_id
@@ -1008,6 +1016,7 @@ describe('usage report core', () => {
       claudeDir: join(base, 'no-c'),
       codexSessionsDir: codexSess,
       codexArchivedDir: join(base, 'no-a'),
+      antigravityDir: join(base, 'no-agy'),
     });
 
     expect(res.readCounts.responsesCounted).toBe(0);

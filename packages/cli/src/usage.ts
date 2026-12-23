@@ -6,11 +6,11 @@ import { formatTerminalReport, generateUsageReport, type UsageReportOptions } fr
 
 const HELP = [
   'Usage: npm run usage -- [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--prices <file.json>] [--out <folder>]',
-  'Report local Claude Code and Codex token usage and list price equivalent per repository.',
+  'Report local Claude Code, Codex, and Antigravity token usage and list price equivalent per repository.',
   'Default --out: ~/.agentfactory-usage (refused inside a git work tree).',
 ].join('\n');
 
-export interface UsageCliDeps { claudeDir?: string; codexSessionsDir?: string; codexArchivedDir?: string; defaultOutDir?: string; }
+export interface UsageCliDeps { claudeDir?: string; codexSessionsDir?: string; codexArchivedDir?: string; antigravityDir?: string; defaultOutDir?: string; }
 
 export async function runUsageCli(argv: string[], deps: UsageCliDeps = {}): Promise<number> {
   let values: Record<string, string | boolean | undefined>;
@@ -31,6 +31,7 @@ export async function runUsageCli(argv: string[], deps: UsageCliDeps = {}): Prom
   if (deps.claudeDir !== undefined) opts.claudeDir = deps.claudeDir;
   if (deps.codexSessionsDir !== undefined) opts.codexSessionsDir = deps.codexSessionsDir;
   if (deps.codexArchivedDir !== undefined) opts.codexArchivedDir = deps.codexArchivedDir;
+  if (deps.antigravityDir !== undefined) opts.antigravityDir = deps.antigravityDir;
   try {
     console.log(formatTerminalReport(await generateUsageReport(opts)));
     return 0;
