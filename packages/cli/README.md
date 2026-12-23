@@ -4,7 +4,17 @@ Unified cross-platform CLI (`af` / `agentfactory`) for setting up, diagnosing, a
 
 ## Commands
 
-Run via npm scripts from the repo root (works even before `npm run build`):
+Run via npm scripts from the repo root. They go through `scripts/af.mjs`, which runs the compiled CLI, so the CLI and the core it loads come from one build. With no compiled output under `packages/` at all, the first command, whichever it is, runs `npm run build` and then does its work. If that build fails, nothing is run. With `--no-build` the command is refused.
+
+Once any output is there the script never builds. It checks three things in this order, and refuses the command at the first that does not hold:
+
+1. **The entry files** `packages/core/dist/index.js` and `packages/cli/dist/index.js` are there. Otherwise: `Needed to run the CLI and not found: …`
+2. **The stamp** `packages/core/dist/build-version.json` is there: `npm run build` writes it when its compile is done. Otherwise: `Nothing says that the compile finished: …`
+3. **The call number** in the compiled CLI is the one the script uses. Otherwise: `No call number was found in …`, or the two numbers. A build from before the CLI ran this way has none.
+
+Each message says what to run. Where a check does not hold but the compiled CLI is there, two commands are still tried: `npm run stop` with no further arguments, and `npm run logs` with any.
+
+Nothing else is checked: a build is used as it is, also when the source is newer. After a pull, or a change to the CLI, run `npm run build`. When a service's own output is missing, `up`, `start` and `restart` build it in dist mode, as the CLI has always done (`--no-build` turns that off).
 
 | Command | Shortcut | Description |
 |---|---|---|
@@ -21,7 +31,7 @@ Run via npm scripts from the repo root (works even before `npm run build`):
 
 - `--only web,dispatcher` — run only listed services (`web`, `dispatcher`, `reviewer`, `watcher`, `intake`)
 - `--skip watcher,intake` — exclude listed services
-- `--dev` — run via `tsx` + Vite dev server (no build required)
+- `--dev` — run the services via `tsx` + Vite dev server (the CLI itself still runs from `dist/`)
 - `--build` / `--no-build` — force or skip `npm run build`
 - `--port <port>` — override web board port (default `8787`)
 - `--db <path>` — override SQLite DB path (default `./agentfactory.db`)

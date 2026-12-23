@@ -35,7 +35,7 @@ ${paint('Commands:', 'bold')}
 ${paint('Common Options:', 'bold')}
   --only <a,b>        Run only the listed services (${SERVICE_NAMES.join(', ')})
   --skip <a,b>        Exclude listed services
-  --dev               Run via tsx + Vite dev server (no build required)
+  --dev               Run the services via tsx + Vite dev server (the CLI itself runs from dist/)
   --build             Rebuild dist/ before starting/restarting
   --no-build          Fail instead of auto-building missing dist/
   --port <num>        Override web board port (default: 8787)
@@ -96,6 +96,13 @@ function parseManagedName(raw: string | undefined): ManagedProcessName | undefin
   }
   throw new Error(`Unknown service "${raw}". Valid log targets: ${ALL_MANAGED_NAMES.join(', ')}`);
 }
+
+/**
+ * How `scripts/af.mjs` calls this CLI: the exported `runCli(argv)`, whose result is the exit code. The
+ * script refuses a build that names another number. Raise it in both files, and only when that call
+ * changes: a build with the same number is run as it is, however old.
+ */
+export const CLI_CALL = 1;
 
 export async function runCli(argv: string[], rootDir: string = findRepoRoot()): Promise<number> {
   const { values, positionals } = parseArgs({
