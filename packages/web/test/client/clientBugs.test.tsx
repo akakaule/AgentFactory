@@ -138,8 +138,6 @@ describe('useTasks stale response race guard', () => {
   });
 });
 
-vi.setConfig({ testTimeout: 20_000 }); // opening the form also waits for vitest to compile its module
-
 describe('App duplicate task prevention on attachment retry', () => {
   beforeEach(() => {
     globalThis.EventSource = vi.fn().mockImplementation(() => ({
@@ -165,7 +163,7 @@ describe('App duplicate task prevention on attachment retry', () => {
     render(<App />);
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    await user.type(await screen.findByPlaceholderText('Task title', {}, { timeout: 10_000 }), 'My task');
+    await user.type(screen.getByPlaceholderText('Task title'), 'My task');
     await user.type(screen.getByPlaceholderText('Describe the task…'), 'Some spec');
 
     // Simulate a pasted image via clipboardData with a tiny fake image and mocked FileReader/downscale

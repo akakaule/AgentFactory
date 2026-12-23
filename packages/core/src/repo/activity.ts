@@ -347,7 +347,6 @@ export function listActivityMarkers(
     return { latestAiReview, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
   }
 
-  const placeholders = taskIds.map(() => '?').join(',');
   const intakeClause = want.intake
     ? `OR lower(ltrim(body)) LIKE 'intake/v1%' OR lower(ltrim(body)) LIKE 'intake-override/v1%' OR lower(ltrim(body)) LIKE 'intake-claim/v1%'`
     : '';
@@ -356,7 +355,7 @@ export function listActivityMarkers(
     `SELECT id, task_id AS taskId, type, actor, to_status AS toStatus, created_at AS createdAt,
             lower(substr(ltrim(body), 1, 24)) AS head
        FROM activity
-      WHERE task_id IN (${placeholders})
+      WHERE task_id IN (SELECT value FROM json_each(?))
         AND (
           (type = 'comment' AND (
             lower(ltrim(body)) LIKE 'ai-review/v1%'
@@ -369,7 +368,7 @@ export function listActivityMarkers(
           OR (type = 'status_change' AND to_status = 'queued' AND task_id IN (SELECT value FROM json_each(?)))
         )
       ORDER BY task_id, id DESC`,
-  ).all(...taskIds, JSON.stringify(want.blocked), JSON.stringify(want.queued)) as Array<{
+  ).all(JSON.stringify(taskIds), JSON.stringify(want.blocked), JSON.stringify(want.queued)) as Array<{
     id: number; taskId: number; type: ActivityType; actor: Actor; toStatus: Status | null; head: string; createdAt: string;
   }>;
 

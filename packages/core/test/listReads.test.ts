@@ -113,4 +113,12 @@ FAILURE-${n}`);
     expect(byTitle.get('backlog true')!.failure).toBeNull();
     expect(byTitle.get('done false')!.aiReview).not.toBeNull();
   });
+
+  it('lists as many tasks as one statement can name', () => {
+    const db = makeTestDb();
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 32766)
+      INSERT INTO task(key, title, spec, acceptance_criteria, status, seq, created_at, updated_at)
+      SELECT 'AF-' || i, 'T', 'S', 'A', 'backlog', i, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM n`);
+    expect(listRows(db)).toHaveLength(32_766);
+  });
 });
