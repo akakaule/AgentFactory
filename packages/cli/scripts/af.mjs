@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // How the root package.json starts `af`: it runs the compiled CLI, so the CLI and the core it loads
 // come from one build. A checkout that was never built is built first. While compiled code is there
 // this script never builds: a board may be running from it, or a build may be at work on it. A plain
