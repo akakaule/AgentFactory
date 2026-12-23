@@ -6,12 +6,30 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { tryLock } from '../src/lock.js';
 import { sleep } from '../src/runtime.js';
-import { isPidAlive, readRuntimeState, removeEntries, setLauncher, setProcessState, stateFilePath } from '../src/state.js';
+import { isPidAlive, readRuntimeState, removeEntry, setLauncher, setProcessState, stateFilePath } from '../src/state.js';
 import type { ManagedProcessState, ServiceName } from '../src/types.js';
 import { checkout, cleanUp, copiesOf, failStateWrites, run, waitForCopy } from './checkout.js';
 
 type Read = (pids: readonly number[]) => Map<number, string | null>;
-const during = vi.hoisted(() => ({ startTimes: undefined as (() => void) | undefined }));
+const during = vi.hoisted(() => ({ startTimes: undefined as (() => void) | undefined, ending: undefined as (() => Promise<void>) | undefined }));
+const reads = vi.hoisted(() => ({ of: '', count: 0 }));
+
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  const readFileSync = (...args: Parameters<typeof real.readFileSync>): ReturnType<typeof real.readFileSync> => {
+    if (args[0] === reads.of) reads.count++;
+    return real.readFileSync(...args);
+  };
+  return { ...real, readFileSync };
+});
+vi.mock('../src/runtime.js', async (original) => {
+  const real = await original<typeof import('../src/runtime.js')>();
+  const terminatePid = async (...args: Parameters<typeof real.terminatePid>): Promise<boolean> => {
+    await during.ending?.();
+    return real.terminatePid(...args);
+  };
+  return { ...real, terminatePid };
+});
 
 vi.mock('../src/processStart.js', async (original) => {
   const real = await original<typeof import('../src/processStart.js')>();
@@ -24,6 +42,7 @@ vi.mock('../src/processStart.js', async (original) => {
 
 afterEach(async () => {
   during.startTimes = undefined;
+  during.ending = undefined;
   await cleanUp();
 });
 
@@ -136,8 +155,12 @@ for (const { what, says, damage, stillDamaged } of DAMAGES) {
 }
 
 describe('a state file that is damaged after the first read', { timeout: 60_000 }, () => {
-  /** Damages the file at the first look at start times, which comes after the command has read it. */
+  /**
+   * Damages the file at the first look at start times, which comes after the command has read it, and
+   * counts how often the file is read from here on.
+   */
   const damageLater = (root: string): void => {
+    Object.assign(reads, { of: stateFilePath(root), count: 0 });
     during.startTimes = () => {
       during.startTimes = undefined;
       writeFileSync(stateFilePath(root), HALF, 'utf8');
@@ -146,12 +169,13 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
   const recorded = (root: string): Record<string, number> =>
     Object.fromEntries(Object.values(readRuntimeState(root).processes).map(({ name, pid }) => [name, pid]));
 
-  it('af start records every part it starts', async () => {
+  it('af start reads it once and records every part it starts', async () => {
     const root = checkout();
     damageLater(root);
 
     expect(await runStart({ rootDir: root, only: ['watcher', 'intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
 
+    expect(reads.count).toBe(1);
     expect(during.startTimes).toBeUndefined();
     expect(recorded(root)).toEqual({ watcher: await waitForCopy(root, 'watcher'), intake: await waitForCopy(root, 'intake') });
   });
@@ -163,6 +187,7 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
 
     expect((await run(runRestart, root, 'watcher')).code).toBe(0);
 
+    expect(reads.count).toBe(1);
     expect(during.startTimes).toBeUndefined();
     expect(recorded(root)).toEqual({ watcher: await waitForCopy(root, 'watcher'), intake: await waitForCopy(root, 'intake') });
   });
@@ -175,6 +200,7 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
 
     expect((await stop(root, 'watcher')).code).toBe(0);
 
+    expect(reads.count).toBe(1);
     expect(during.startTimes).toBeUndefined();
     expect(isPidAlive(watcher)).toBe(false);
     expect(recorded(root)).toEqual({ intake: await waitForCopy(root, 'intake') });
@@ -191,6 +217,7 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
       if (lock) break;
       await sleep(50);
     }
+    expect(reads.count).toBe(1);
     expect(recorded(root)).toEqual({ watcher, intake });
     expect(readRuntimeState(root).launcher?.pid).toBe(process.pid);
 
@@ -203,7 +230,25 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
   });
 });
 
-it('af stop ends every part before it writes, so a write that fails leaves none running', { timeout: 60_000 }, async () => {
+it('af status does not call a part crashed that af stop has ended while it still ends the next one', { timeout: 60_000 }, async () => {
+  const root = checkout();
+  await runStart({ rootDir: root, only: ['watcher', 'intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} });
+  await waitForCopy(root, 'watcher');
+  await waitForCopy(root, 'intake');
+  let endings = 0;
+  let seen: string[] = [];
+  during.ending = async () => {
+    if (++endings < 2) return;
+    const rows = await runStatus({ rootDir: root, env: {}, log: () => {} });
+    seen = rows.filter(({ name }) => name === 'watcher' || name === 'intake').map(({ state }) => state);
+  };
+
+  expect((await stop(root)).code).toBe(0);
+
+  expect(seen.sort()).toEqual(['running', 'stopped']);
+});
+
+it('af stop ends every part, also when it cannot write that the first one has ended, and then fails', { timeout: 60_000 }, async () => {
   const root = checkout();
   await runStart({ rootDir: root, only: ['watcher', 'intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} });
   const parts = [await waitForCopy(root, 'watcher'), await waitForCopy(root, 'intake')];
@@ -246,7 +291,8 @@ describe('what counts as a state file', () => {
     setProcessState(root, state, entry);
     setLauncher(root, state, { name: 'af up', pid: 4243, startedAt: entry.startedAt });
     expect(readRuntimeState(root)).toEqual({ version: 1, launcher: { name: 'af up', pid: 4243, startedAt: entry.startedAt }, processes: { intake: entry } });
-    removeEntries(root, state, [entry, state.launcher!]);
+    removeEntry(root, state, entry);
+    removeEntry(root, state, state.launcher!);
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
   });
 

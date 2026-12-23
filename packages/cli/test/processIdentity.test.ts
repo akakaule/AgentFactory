@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { linuxStartTicks, readStartTimes, readWithPs, wmiTimeToUtc } from '../src/processStart.js';
 import { sleep, terminatePid } from '../src/runtime.js';
-import { isPidAlive, readRuntimeState, removeEntries, setProcessState } from '../src/state.js';
+import { isPidAlive, readRuntimeState, removeEntry, setProcessState } from '../src/state.js';
 import { checkout, cleanUp, copiesOf, failStateWrites, run, stillRuns, stranger, waitForCopy, writeState } from './checkout.js';
 
 type Starts = Map<number, string | null>;
@@ -94,10 +94,10 @@ it('an entry is dropped only for the process it was read for, not for a later on
   writeState(root, { intake: { pid: 4242, startedAt: LONG_AGO, osStart: 'the later one' } });
   const later = readRuntimeState(root).processes['intake']!;
 
-  removeEntries(root, readRuntimeState(root), [{ ...later, osStart: 'the first one' }]);
+  removeEntry(root, readRuntimeState(root), { ...later, osStart: 'the first one' });
   expect(readRuntimeState(root).processes['intake']).toEqual(later);
 
-  removeEntries(root, readRuntimeState(root), [later]);
+  removeEntry(root, readRuntimeState(root), later);
   expect(readRuntimeState(root).processes).toEqual({});
 });
 

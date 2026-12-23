@@ -43,7 +43,7 @@ import {
   judge,
   readRuntimeState,
   recordedEntries,
-  removeEntries,
+  removeEntry,
   serviceLogPath,
   setLauncher,
   setProcessState,
@@ -157,7 +157,7 @@ function nothingRuns(rootDir: string, state: RuntimeState, errLog: (line: string
   const ours = judged.filter((found) => found.verdict === 'ours');
   const unverified = judged.filter((found) => found.verdict === 'unverified');
   if (ours.length + unverified.length === 0) {
-    removeEntries(rootDir, state, judged.map(({ entry }) => entry));
+    for (const { entry } of judged) removeEntry(rootDir, state, entry);
     return true;
   }
   if (ours.length > 0) {
@@ -221,7 +221,7 @@ async function startAndRecord(rootDir: string, state: RuntimeState, specs: reado
       if (!(await endChild(child))) left.push(`${entry.name} (PID ${entry.pid})`);
       else {
         try {
-          removeEntries(rootDir, state, [entry]);
+          removeEntry(rootDir, state, entry);
         } catch {
           // the entry of an ended process is found gone later; the next child must still be ended
         }
@@ -479,7 +479,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     let own: CheckoutLock | null = null;
     try {
       own = hold.lock ? null : tryLock(opts.rootDir);
-      if (hold.lock || own) removeEntries(opts.rootDir, hold.lock ? state : readRuntimeState(opts.rootDir), [entry]);
+      if (hold.lock || own) removeEntry(opts.rootDir, hold.lock ? state : readRuntimeState(opts.rootDir), entry);
     } catch {
       // an entry that stays is found gone later; failing here would leave the other parts alone
     } finally {
@@ -674,7 +674,7 @@ async function startDetached(opts: LifecycleOptions, state: RuntimeState): Promi
         if (tail.length > 0) {
           errLog(tail.map((l) => `    ${l}`).join('\n'));
         }
-        if (await endChild(child)) removeEntries(opts.rootDir, state, [entry]);
+        if (await endChild(child)) removeEntry(opts.rootDir, state, entry);
         else errLog(`  ${servicePrefix('web')} still alive (PID ${entry.pid})`);
         return 1;
       }
@@ -696,7 +696,7 @@ async function startDetached(opts: LifecycleOptions, state: RuntimeState): Promi
         log(`  ${servicePrefix(entry.name)} ${paint('started', 'green')} (PID ${entry.pid})${where}`);
       } else {
         hadError = true;
-        removeEntries(opts.rootDir, state, [entry]);
+        removeEntry(opts.rootDir, state, entry);
         errLog(`  ${servicePrefix(entry.name)} ${paint('exited immediately after start', 'red')}`);
         const tail = readLastLines(entry.logFile, 15);
         if (tail.length > 0) {
@@ -735,7 +735,7 @@ export async function runStop(opts: StopOptions): Promise<number> {
       found = judgeOne(launcher);
     }
     if (found.verdict === 'gone' || found.verdict === 'another') {
-      removeEntries(opts.rootDir, state, [launcher]);
+      removeEntry(opts.rootDir, state, launcher);
       return settled ? 0 : 1;
     }
     if (found.verdict === 'unverified') sayUnverified(opts.rootDir, [found], errLog);
@@ -746,8 +746,8 @@ export async function runStop(opts: StopOptions): Promise<number> {
 
 /**
  * Stops the named parts, or all of them. The caller holds the lock. Each one is looked at right
- * before it is ended. The entries of those that no longer run go in one write once all were looked
- * at, so a write that fails keeps none of them from being ended. Returns whether none is left.
+ * before it is ended, and its entry goes only when it no longer runs. A write that fails is thrown
+ * once all were looked at, so it keeps none of them from being ended. Returns whether none is left.
  */
 async function stopParts(
   rootDir: string,
@@ -759,7 +759,7 @@ async function stopParts(
   const entries = Object.values(state.processes).filter((entry) => !names || names.includes(entry.name));
   if (entries.length === 0) log(names ? 'No matching running services found.' : 'No AgentFactory services are currently tracked as running.');
   const unverified: Judged[] = [];
-  const over: ManagedProcessState[] = [];
+  let writeError: unknown;
   let left = 0;
 
   for (const entry of entries) {
@@ -780,11 +780,17 @@ async function stopParts(
       }
     }
     if (found.verdict === 'unverified') unverified.push(found);
-    if (found.verdict === 'gone' || found.verdict === 'another') over.push(entry);
+    if (found.verdict === 'gone' || found.verdict === 'another') {
+      try {
+        removeEntry(rootDir, state, entry);
+      } catch (err) {
+        writeError ??= err;
+      }
+    }
   }
 
   if (unverified.length > 0) sayUnverified(rootDir, unverified, errLog);
-  removeEntries(rootDir, state, over);
+  if (writeError) throw writeError;
   return left + unverified.length === 0;
 }
 

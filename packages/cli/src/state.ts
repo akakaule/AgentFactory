@@ -82,17 +82,12 @@ export function setLauncher(rootDir: string, state: RuntimeState, launcher: Laun
   writeRuntimeState(rootDir, state);
 }
 
-/** Drops these entries in one write. One that was written for another process in the meantime stays. */
-export function removeEntries(rootDir: string, state: RuntimeState, entries: readonly (LauncherState | ManagedProcessState)[]): void {
-  const found = entries.filter((entry) => {
-    const current = entry.name === 'af up' ? state.launcher : state.processes[entry.name];
-    return current?.pid === entry.pid && current.osStart === entry.osStart;
-  });
-  if (found.length === 0) return;
-  for (const { name } of found) {
-    if (name === 'af up') delete state.launcher;
-    else delete state.processes[name];
-  }
+/** Drops this entry. One that was written for another process in the meantime stays. */
+export function removeEntry(rootDir: string, state: RuntimeState, entry: LauncherState | ManagedProcessState): void {
+  const current = entry.name === 'af up' ? state.launcher : state.processes[entry.name];
+  if (current?.pid !== entry.pid || current.osStart !== entry.osStart) return;
+  if (entry.name === 'af up') delete state.launcher;
+  else delete state.processes[entry.name];
   writeRuntimeState(rootDir, state);
 }
 
