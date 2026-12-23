@@ -32,7 +32,8 @@ async function run(config: Partial<AgyRunnerConfig>, scenario = 'ok', extraEnv: 
   return { code, events, files };
 }
 
-describe('Antigravity ACP runner', () => {
+// Each case starts an agent process and ends it again; on Windows ending one takes most of the time.
+describe('Antigravity ACP runner', { timeout: 20_000 }, () => {
   it('injects MCP servers per session with env values taken from its own environment by key', async () => {
     await run({
       mcpServers: [{ name: 'agentfactory', command: 'node', args: ['mcp.js'], envKeys: ['AGENTFACTORY_TOKEN', 'AGENTFACTORY_TASK_KEY', 'MISSING_KEY'] }],
@@ -164,17 +165,17 @@ describe('Antigravity ACP runner', () => {
   });
 
   // One agent per case: on Windows ending it runs taskkill, which alone takes 0.5 to 3 s.
-  it('exits non-zero on a refusal', { timeout: 12_000 }, async () => {
+  it('exits non-zero on a refusal', async () => {
     expect((await run({ skipPermissions: true }, 'refuse')).code).not.toBe(0);
   });
 
-  it('exits non-zero on an RPC error, with its message', { timeout: 12_000 }, async () => {
+  it('exits non-zero on an RPC error, with its message', async () => {
     const { code, events } = await run({}, 'rpc-error');
     expect(code).not.toBe(0);
     expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('model quota exhausted') });
   });
 
-  it('exits non-zero on an agent crash', { timeout: 12_000 }, async () => {
+  it('exits non-zero on an agent crash', async () => {
     const { code, events } = await run({}, 'crash');
     expect(code).not.toBe(0);
     expect(events.at(-1)).toMatchObject({ type: 'error' });

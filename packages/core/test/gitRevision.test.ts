@@ -35,7 +35,10 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-describe('remoteBranchHead', () => {
+// These cases run real git, which is slow to start on Windows.
+const REAL_GIT = { timeout: 12_000 };
+
+describe('remoteBranchHead', REAL_GIT, () => {
   it('reads the branch head on origin and sees a later push', { timeout: 30000 }, async () => {
     expect(await remoteBranchHead(clone, 'feature/x')).toEqual({ headSha: first, error: null });
     writeFileSync(join(clone, 'a.txt'), 'three\n');
@@ -75,7 +78,7 @@ describe('remoteBranchHead', () => {
   });
 });
 
-describe('remoteBranchHead against a hanging origin', () => {
+describe('remoteBranchHead against a hanging origin', REAL_GIT, () => {
   it('gives up after its timeout and reports the origin as timed out, never hanging the caller', async () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => { sockets.push(socket); }); // accepts, never answers
@@ -93,7 +96,7 @@ describe('remoteBranchHead against a hanging origin', () => {
   });
 });
 
-describe('revisionDiff', () => {
+describe('revisionDiff', REAL_GIT, () => {
   it('reproduces the submitted snapshot after the branch moved on', async () => {
     const d = await revisionDiff(clone, base, first);
     expect(d).toMatchObject({ headSha: first, baseSha: base, commits: 1 });

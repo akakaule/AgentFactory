@@ -1,19 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { featureBranch, intakeRevision, buildFailureComment } from '@agentfactory/core';
 import { readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { makeClient as connect, textOf } from './harness.js';
-
-/**
- * A board whose default workspace is a folder that does not exist. It is `.` on a new board: then
- * every claim here runs git in the checkout the tests run from, and depends on its state.
- */
-const makeClient: typeof connect = async (...args) => {
-  const made = await connect(...args);
-  made.core.updateWorkspace('default', { repoPath: join(tmpdir(), 'af-no-such-repo') });
-  return made;
-};
+import { makeClient, textOf } from './harness.js';
 
 // Helper to create a task with non-empty required fields
 function makeTaskInput(title: string) {

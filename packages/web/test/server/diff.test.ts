@@ -81,7 +81,7 @@ describe('GET /api/tasks/:key/diff', () => {
     expect((await res.json() as { message: string }).message).toMatch(/AF-9999/);
   });
 
-  it('task without a branch link → 404 JSON', async () => {
+  it('task without a branch link → 404 JSON', REAL_GIT, async () => {
     const dir = track(initGitRepo());
     core.createWorkspace({ name: 'fix', repoPath: dir });
     const task = submittedTask('fix', [{ kind: 'pr', label: 'PR #1', url: 'http://example.com/pr/1' }]);
@@ -156,7 +156,7 @@ describe('GET /api/tasks/:key/diff', () => {
     expect((await res.json() as { message: string }).message).toMatch(/not a git repository/);
   });
 
-  it('hostile branch label → 400, never reaches git', async () => {
+  it('hostile branch label → 400, never reaches git', REAL_GIT, async () => {
     const dir = track(initGitRepo());
     core.createWorkspace({ name: 'fix', repoPath: dir });
     const task = submittedTask('fix', [{ kind: 'branch', label: '--output=evil', url: 'http://example.com/b' }]);

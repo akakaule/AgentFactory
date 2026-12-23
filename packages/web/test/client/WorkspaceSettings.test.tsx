@@ -178,9 +178,13 @@ describe('WorkspaceSettings — Azure DevOps work-item import', () => {
     await user.click(screen.getByLabelText('Import work items from Azure DevOps'));
     const types = screen.getByLabelText('Work item types');
     await user.clear(types);
-    await user.type(types, 'User Story, Bug');
-    await user.type(screen.getByLabelText('Area path'), 'DIS/Integration');
-    await user.type(screen.getByLabelText('Required tag'), 'ai-agent');
+    // Pasted: one change each, where typing renders the whole form once per letter.
+    await user.click(types);
+    await user.paste('User Story, Bug');
+    await user.click(screen.getByLabelText('Area path'));
+    await user.paste('DIS/Integration');
+    await user.click(screen.getByLabelText('Required tag'));
+    await user.paste('ai-agent');
     await user.selectOptions(screen.getByLabelText('Start stage'), 'implementation');
     await save();
 
