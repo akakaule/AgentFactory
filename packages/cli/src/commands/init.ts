@@ -5,7 +5,7 @@ import { openCore } from '@agentfactory/core';
 import { loadDotEnv, renderEnvTemplate } from '../env.js';
 import { paint } from '../format.js';
 import { DEFAULT_CONFIG_FILES, loadManifest, resolveRunPlan, saveManifest } from '../manifest.js';
-import { detectTools, type DetectedTools } from '../runtime.js';
+import { closeCore, detectTools, type DetectedTools } from '../runtime.js';
 import type { AgentFactoryManifest, AuthMode, SupervisorName } from '../types.js';
 
 export interface InitOptions {
@@ -304,7 +304,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         const minted = core.createApiToken({ label: 'initial human token', userId, isService: false, isSupervisor: false });
         mintedToken = minted.token;
       } finally {
-        core.close();
+        closeCore(core);
       }
     }
 

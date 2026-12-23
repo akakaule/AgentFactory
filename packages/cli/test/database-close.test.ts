@@ -2,21 +2,33 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openDb, runMigrations } from '@agentfactory/core';
+import { createCore, openDb, runMigrations } from '@agentfactory/core';
 import { runDoctor } from '../src/commands/doctor.js';
 import { runInit } from '../src/commands/init.js';
 import { runStatus } from '../src/commands/lifecycle.js';
 
-/** Every core the commands open, with its close counted. `failing` names one op that throws. */
-const db = vi.hoisted(() => ({ closes: [] as Array<() => number>, failing: null as string | null }));
+/**
+ * Every core the commands open, with its close counted. `failing` names one op that throws; `old`
+ * hands out the core of a build from before cores had a close.
+ */
+const db = vi.hoisted(() => ({
+  closes: [] as Array<() => number>,
+  failing: null as string | null,
+  old: false,
+  leftOpen: [] as Array<() => void>,
+}));
 
 vi.mock('@agentfactory/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@agentfactory/core')>();
   return {
     ...actual,
     openCore: (...args: Parameters<typeof actual.openCore>) => {
-      const core = actual.openCore(...args);
-      const close = vi.fn(() => core.close());
+      const { close: closeReal, ...core } = actual.openCore(...args);
+      if (db.old) {
+        db.leftOpen.push(closeReal);
+        return core;
+      }
+      const close = vi.fn(closeReal);
       db.closes.push(() => close.mock.calls.length);
       const broken = db.failing === null ? {} : { [db.failing]: () => { throw new Error('database is locked'); } };
       return { ...core, ...broken, close };
@@ -34,9 +46,13 @@ describe('a command closes the database it opens', () => {
     env = { AGENTFACTORY_DB: join(dir, 'board.db'), PORT: '1' };
     db.closes = [];
     db.failing = null;
+    db.old = false;
   });
-  // On Windows this fails while a command still holds the database.
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    for (const close of db.leftOpen.splice(0)) close();
+    // On Windows this fails while a command still holds the database.
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   const seed = () => {
     const board = openDb(join(dir, 'board.db'));
@@ -95,5 +111,28 @@ describe('a command closes the database it opens', () => {
     db.failing = 'listSupervisors';
     expect((await status()).length).toBeGreaterThan(0);
     expect(closes()).toEqual([1]);
+  });
+
+  // The CLI runs from source against the compiled core: after a pull and before the rebuild, the old one.
+  describe('with a compiled core from before cores had a close', () => {
+    beforeEach(() => { db.old = true; });
+
+    it('init still hands over the token it minted', async () => {
+      expect((await init()).mintedToken).toBeTruthy();
+    });
+
+    it('doctor reports the database once, as ok', async () => {
+      seed();
+      const report = await doctor();
+      expect(report.checks.filter((c) => c.id === 'database').map((c) => c.status)).toEqual(['ok']);
+    });
+
+    it('status still reads the heartbeats', async () => {
+      const board = openDb(join(dir, 'board.db'));
+      runMigrations(board);
+      createCore(board).recordSupervisorHeartbeat({ name: 'watcher', kind: 'watcher', workspaces: [], inFlight: 0, capacity: 1 });
+      board.close();
+      expect((await status()).find((r) => r.name === 'watcher')?.detail).toContain('heartbeat');
+    });
   });
 });

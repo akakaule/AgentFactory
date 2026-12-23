@@ -15,6 +15,7 @@ import {
 } from '../manifest.js';
 import {
   checkBuildState,
+  closeCore,
   detectTools,
   isPortInUse,
   probeBoardHealth,
@@ -410,17 +411,18 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
     try {
       accessSync(plan.dbPath, constants.R_OK | constants.W_OK);
       const core = openCore(plan.dbPath);
+      let workspaces: number;
       try {
-        const workspaces = core.listWorkspaces();
-        checks.push({
-          id: 'database',
-          label: 'Database',
-          status: 'ok',
-          detail: `${plan.dbPath} (${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'})`,
-        });
+        workspaces = core.listWorkspaces().length;
       } finally {
-        core.close();
+        closeCore(core);
       }
+      checks.push({
+        id: 'database',
+        label: 'Database',
+        status: 'ok',
+        detail: `${plan.dbPath} (${workspaces} workspace${workspaces === 1 ? '' : 's'})`,
+      });
     } catch (err) {
       checks.push({
         id: 'database',

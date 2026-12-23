@@ -482,6 +482,14 @@ export async function terminatePid(pid: number, graceMs = 4000): Promise<boolean
   return !isPidAlive(pid);
 }
 
+/**
+ * Close the database a command opened. The CLI runs from source against the compiled core, and after
+ * a pull that core is the previous build until the next one: a core without a `close` is left as it is.
+ */
+export function closeCore(core: { close?: () => void }): void {
+  core.close?.();
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }

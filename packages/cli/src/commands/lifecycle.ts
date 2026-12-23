@@ -26,6 +26,7 @@ import {
 import {
   buildServiceCommands,
   checkBuildState,
+  closeCore,
   isPortInUse,
   probeBoardHealth,
   runBuild,
@@ -697,7 +698,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
           heartbeats.set(s.name, { lastSeenAt: s.lastSeenAt, inFlight: s.inFlight, capacity: s.capacity, version: s.version, healthy: s.healthy });
         }
       } finally {
-        core.close();
+        closeCore(core);
       }
     } catch {
       // ignore if DB cannot be queried right now
