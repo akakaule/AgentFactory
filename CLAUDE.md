@@ -32,7 +32,7 @@ npx vitest run packages/core/test/transitions.test.ts
 npx vitest run -t "releases a stranded claim"
 ```
 
-Unified CLI (cross-platform setup, diagnostics, and foreground/background service management; loads `.env` and `agentfactory.json`). The scripts go through `packages/cli/scripts/af.mjs`, which runs the CLI from `dist/`. It builds only a checkout with no compiled output at all. Otherwise it checks core's and the CLI's entry file, the version stamp and the CLI's call number (`CLI_CALL`), in that order, and refuses at the first that is missing or differs (a bare `stop`, and `logs`, are still tried). The CLI's own `up`/`start`/`restart` still build a service's missing output in dist mode. Changes to the CLI's source take effect after `npm run build`:
+Unified CLI (cross-platform setup, diagnostics, and foreground/background service management; loads `.env` and `agentfactory.json`). The scripts go through `packages/cli/scripts/af.mjs`, which runs the CLI from `dist/`. It builds only a checkout with no compiled output at all. Otherwise it checks core's and the CLI's entry file, the version stamp and the CLI's call number (`CLI_CALL`), in that order, and refuses at the first that is missing or differs (a bare `stop`, and `logs`, are still tried when the compiled CLI is present). The CLI's own `up`/`start`/`restart` still build a service's missing output in dist mode. Changes to the CLI's source take effect after `npm run build`:
 
 ```bash
 npm run init                         # guided setup (or --yes for defaults)
