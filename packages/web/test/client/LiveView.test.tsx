@@ -10,7 +10,7 @@ vi.mock('../../client/src/api.js', () => ({
   api: {
     listAgents: vi.fn(), listSupervisors: vi.fn().mockResolvedValue([]),
     getAttention: vi.fn().mockResolvedValue({ occurrences: [], outbox: [] }),
-    addComment: vi.fn().mockResolvedValue({}), setStatus: vi.fn().mockResolvedValue({}),
+    addComment: vi.fn().mockResolvedValue({}), reassign: vi.fn().mockResolvedValue({}),
   },
 }));
 
@@ -19,12 +19,14 @@ async function getApiMock() {
   return mod.api as unknown as {
     listAgents: ReturnType<typeof vi.fn>;
     addComment: ReturnType<typeof vi.fn>;
-    setStatus: ReturnType<typeof vi.fn>;
+    reassign: ReturnType<typeof vi.fn>;
   };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const agent = (over: Record<string, any> = {}) => ({
+  // each task's session has its own id, and a test gives the task's next session another one
+  agentSessionId: Number((over.key ?? 'AF-12').match(/\d+$/)?.[0]),
   key: 'AF-12', title: 'Build the thing', status: 'in_progress', workspace: 'repo-a', stage: 'implementation',
   label: 'worker-1', phase: 'running build', phaseAt: new Date().toISOString(),
   recent: [{ msg: 'running build', at: new Date().toISOString() }],
@@ -157,9 +159,9 @@ describe('LiveView', () => {
     await user.click(screen.getByRole('button', { name: /^Send note/ }));
     expect(mocked.addComment).toHaveBeenCalledWith('AF-12', 'check the logs');
     await user.click(screen.getByRole('button', { name: /^Reassign/ }));
-    expect(mocked.setStatus).not.toHaveBeenCalled();
+    expect(mocked.reassign).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: /^Confirm reassign\?/ }));
-    expect(mocked.setStatus).toHaveBeenCalledWith('AF-12', 'queued');
+    expect(mocked.reassign).toHaveBeenCalledWith('AF-12', 12);
   });
 
   it('keeps polling when motion is paused and drops ended agents and their filter', async () => {
@@ -197,8 +199,8 @@ describe('LiveView', () => {
     mocked.listAgents.mockResolvedValue([agent({ startedAt: '2026-03-01T10:00:00Z' })]);
     await act(() => vi.advanceTimersByTimeAsync(2500));
     await user.click(screen.getByRole('button', { name: /^Reassign/ }));
-    expect(mocked.setStatus).not.toHaveBeenCalled();
-    mocked.setStatus.mockRejectedValueOnce(refusal('Cannot release claim'));
+    expect(mocked.reassign).not.toHaveBeenCalled();
+    mocked.reassign.mockRejectedValueOnce(refusal('Cannot release claim'));
     await user.click(screen.getByRole('button', { name: /^Confirm reassign\?/ }));
     expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('Cannot release claim');
   });
@@ -440,7 +442,7 @@ describe('LiveView', () => {
       mocked.listAgents.mockResolvedValue([one, two]);
       await poll();
       await user.click(screen.getByRole('button', { name: 'Reassign AF-1' }));
-      expect(mocked.setStatus).not.toHaveBeenCalled();
+      expect(mocked.reassign).not.toHaveBeenCalled();
     });
 
     it('keeps an armed reassign on its own agent when six agents change order', async () => {
@@ -459,7 +461,7 @@ describe('LiveView', () => {
       expect(third()).toHaveAccessibleName('Reassign AF-4');
       expect(screen.getByRole('button', { name: /^Confirm reassign/ })).toHaveAccessibleName('Confirm reassign? AF-3');
       await user.click(third());
-      expect(mocked.setStatus).not.toHaveBeenCalled();
+      expect(mocked.reassign).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: /^Confirm reassign/ })).toHaveAccessibleName('Confirm reassign? AF-4');
       // on the belt the button does not move at all
       await user.click(screen.getByRole('button', { name: 'Assembly line' }));
@@ -590,7 +592,7 @@ describe('LiveView', () => {
       render(<LiveView onOpen={vi.fn()} />);
       const fail = async () => {
         const answer = deferred();
-        mocked.setStatus.mockReturnValueOnce(answer.promise);
+        mocked.reassign.mockReturnValueOnce(answer.promise);
         await user.click(await screen.findByRole('button', { name: 'Reassign AF-1' }));
         await user.click(screen.getByRole('button', { name: /^Confirm reassign/ }));
         return () => act(async () => answer.reject(refusal('Cannot release claim')));
@@ -629,7 +631,7 @@ describe('LiveView', () => {
       await screen.findByRole('button', { name: 'Reassign AF-1' });
       const confirm = async (key: string) => {
         const answer = deferred();
-        mocked.setStatus.mockReturnValueOnce(answer.promise);
+        mocked.reassign.mockReturnValueOnce(answer.promise);
         await user.click(screen.getByRole('button', { name: `Reassign ${key}` }));
         await user.click(screen.getByRole('button', { name: `Confirm reassign? ${key}` }));
         return () => act(async () => answer.reject(refusal(`${key} refused`)));
@@ -666,7 +668,7 @@ describe('LiveView', () => {
 
       // reassigned, and the agent goes
       const answer = deferred();
-      mocked.setStatus.mockReturnValueOnce(answer.promise);
+      mocked.reassign.mockReturnValueOnce(answer.promise);
       await user.click(screen.getByRole('button', { name: 'Reassign AF-1' }));
       await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-1' }));
       mocked.listAgents.mockResolvedValue([two, three]);
@@ -691,7 +693,7 @@ describe('LiveView', () => {
     it.each([['Tab', false], ['Shift+Tab', true]])('never puts a lost focus on the control of another agent, with %s', async (_, shift) => {
       const mocked = await getApiMock();
       mocked.addComment.mockClear();
-      mocked.setStatus.mockClear();
+      mocked.reassign.mockClear();
       const [one, two, three] = fleet(1, 2, 3);
       mocked.listAgents.mockResolvedValue([one, two, three]);
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -726,7 +728,7 @@ describe('LiveView', () => {
       await pressed();
 
       expect(mocked.addComment).toHaveBeenCalledTimes(1);
-      expect(mocked.setStatus).not.toHaveBeenCalled();
+      expect(mocked.reassign).not.toHaveBeenCalled();
       expect(screen.getByRole('textbox', { name: 'Note text for AF-3' })).toHaveValue('note 3');
       expect(screen.getByRole('button', { name: 'Confirm reassign? AF-3' })).toBeVisible();
       expect(screen.getByRole('alert')).toHaveTextContent('note 1');
@@ -791,7 +793,7 @@ describe('LiveView', () => {
       await user.keyboard('check the logs');
       mocked.addComment.mockRejectedValueOnce(error);
       await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
-      mocked.setStatus.mockRejectedValueOnce(error);
+      mocked.reassign.mockRejectedValueOnce(error);
       await user.click(screen.getByRole('button', { name: 'Reassign AF-2' }));
       await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-2' }));
       // the same text on the row and, once the agent is gone, in the notice
@@ -823,7 +825,7 @@ describe('LiveView', () => {
       await user.keyboard('for one');
       mocked.addComment.mockRejectedValueOnce(timeout);
       await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
-      mocked.setStatus.mockRejectedValueOnce(timeout);
+      mocked.reassign.mockRejectedValueOnce(timeout);
       await user.click(screen.getByRole('button', { name: 'Reassign AF-1' }));
       await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-1' }));
       for (const agents of [[one, two, three], [two, three]]) {
@@ -838,7 +840,7 @@ describe('LiveView', () => {
 
     it('sends one reassign at a time for a session, and offers it again after a refusal', async () => {
       const mocked = await getApiMock();
-      mocked.setStatus.mockClear();
+      mocked.reassign.mockClear();
       const [one, two] = fleet(1, 2);
       mocked.listAgents.mockResolvedValue([one, two]);
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -847,9 +849,9 @@ describe('LiveView', () => {
       const button = (n: number) => screen.getByRole('button', { name: new RegExp(`reassign\\?? AF-${n}$`, 'i') });
       await screen.findByRole('button', { name: 'Reassign AF-1' });
       const answer = deferred();
-      mocked.setStatus.mockReturnValueOnce(answer.promise);
+      mocked.reassign.mockReturnValueOnce(answer.promise);
       for (let i = 0; i < 4; i++) await user.click(button(1));
-      expect(mocked.setStatus).toHaveBeenCalledTimes(1);
+      expect(mocked.reassign).toHaveBeenCalledTimes(1);
       expect(button(1)).toBeDisabled();
       expect(button(2)).toBeEnabled();
       await user.click(screen.getByRole('button', { name: 'Assembly line' }));
@@ -860,13 +862,13 @@ describe('LiveView', () => {
       expect(button(1)).toBeEnabled();
       await user.click(button(1));
       await user.click(button(1));
-      expect(mocked.setStatus).toHaveBeenCalledTimes(2);
+      expect(mocked.reassign).toHaveBeenCalledTimes(2);
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
     it.each(['List', 'Assembly line'])('in %s, offers no second reassign after one that succeeded, until its agent is gone', async (mode) => {
       const mocked = await getApiMock();
-      mocked.setStatus.mockClear();
+      mocked.reassign.mockClear();
       const [one, two] = fleet(1, 2);
       mocked.listAgents.mockResolvedValue([one, two]);
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -875,11 +877,11 @@ describe('LiveView', () => {
       await user.click(screen.getByRole('button', { name: mode }));
       const button = () => screen.getByRole('button', { name: /reassign\?? AF-1$/i });
       await screen.findByRole('button', { name: 'Reassign AF-1' });
-      mocked.setStatus.mockResolvedValueOnce({}).mockRejectedValueOnce(refusal('Task is queued'));
+      mocked.reassign.mockResolvedValueOnce({}).mockRejectedValueOnce(refusal('Task is queued'));
       for (let i = 0; i < 4; i++) await user.click(button());
       await poll(); // the agent is still listed
       for (let i = 0; i < 2; i++) await user.click(button());
-      expect(mocked.setStatus).toHaveBeenCalledTimes(1);
+      expect(mocked.reassign).toHaveBeenCalledTimes(1);
       expect(button()).toBeDisabled();
 
       mocked.listAgents.mockResolvedValue([two]);
@@ -889,7 +891,7 @@ describe('LiveView', () => {
       mocked.listAgents.mockResolvedValue([one, two]);
       await poll();
       expect(button()).toBeEnabled();
-      mocked.setStatus.mockReset().mockResolvedValue({});
+      mocked.reassign.mockReset().mockResolvedValue({});
     });
 
     it('says only what it knows of a note that may have been saved: after an edit, and after a refusal', async () => {
@@ -948,7 +950,7 @@ describe('LiveView', () => {
       await user.keyboard('Check logs again');
       mocked.addComment.mockRejectedValueOnce(refusal('Task is archived'));
       await user.click(screen.getByRole('button', { name: 'Send note for AF-1' }));
-      mocked.setStatus.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      mocked.reassign.mockRejectedValueOnce(new TypeError('Failed to fetch'));
       await user.click(screen.getByRole('button', { name: 'Reassign AF-2' }));
       await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-2' }));
       // both agents end, and the first task has a new one
@@ -1116,10 +1118,77 @@ describe('LiveView', () => {
 
     render(<LiveView onOpen={vi.fn()} />);
     await user.click(await screen.findByRole('button', { name: /^Reassign/ }));
-    expect(mocked.setStatus).not.toHaveBeenCalled(); // armed, not fired
+    expect(mocked.reassign).not.toHaveBeenCalled(); // armed, not fired
 
     await user.click(screen.getByRole('button', { name: /^Confirm reassign\?/ }));
-    expect(mocked.setStatus).toHaveBeenCalledWith('AF-12', 'queued');
+    expect(mocked.reassign).toHaveBeenCalledWith('AF-12', 12);
+  });
+
+  it.each(['List', 'Assembly line'])('in %s, shows why the board refused a reassign, and needs two clicks again', async (mode) => {
+    const mocked = await getApiMock();
+    const reason = 'AF-12 was not reassigned: the session you chose is no longer current. Another session has the task now.';
+    mocked.listAgents.mockResolvedValue([agent()]);
+    mocked.reassign.mockRejectedValueOnce(refusal(reason));
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: mode }));
+    await user.click(await screen.findByRole('button', { name: /^Reassign/ }));
+    await user.click(screen.getByRole('button', { name: /^Confirm reassign\?/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(`The server refused the reassign (${reason})`);
+    expect(screen.getByRole('button', { name: /^Reassign/ })).toBeEnabled();
+    expect(mocked.reassign).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['List', 'Assembly line'])('in %s, offers no reassign for a session it cannot name, or whose task is not in progress', async (mode) => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue([
+      agent({ agentSessionId: undefined, key: 'AF-1' }), // from a board that does not send it
+      agent({ agentSessionId: undefined, key: 'AF-2' }),
+      agent({ key: 'AF-3', status: 'blocked' }),
+    ]);
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: mode }));
+    const buttons = await screen.findAllByRole('button', { name: /^Reassign/ });
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      await user.click(button);
+      await user.click(button);
+    }
+    expect(screen.getAllByRole('button', { name: /^Reassign/ })).toHaveLength(3); // none is armed
+    expect(mocked.reassign).not.toHaveBeenCalled();
+  });
+
+  it.each(['List', 'Assembly line'])('in %s, disarms when the task is blocked, and names the next session after two new clicks', async (mode) => {
+    const mocked = await getApiMock();
+    const first = agent();
+    mocked.listAgents.mockResolvedValue([first]);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: mode }));
+    const button = () => screen.getByRole('button', { name: /reassign\?? AF-12$/i });
+    await screen.findByRole('button', { name: /^Reassign/ });
+    await user.click(button());
+    expect(button()).toHaveAccessibleName('Confirm reassign? AF-12');
+    mocked.listAgents.mockResolvedValue([{ ...first, status: 'blocked' }]);
+    await poll();
+    mocked.listAgents.mockResolvedValue([first]);
+    await poll();
+    expect(button()).toHaveAccessibleName('Reassign AF-12');
+    await user.click(screen.getByRole('button', { name: 'Note for AF-12' }));
+    await user.type(screen.getByRole('textbox'), 'for worker-1');
+    await user.click(button());
+    // only the id tells the sessions apart: two can start in the same millisecond
+    mocked.listAgents.mockResolvedValue([{ ...first, agentSessionId: 13, label: 'worker-2' }]);
+    await poll();
+    await user.click(button());
+    expect(mocked.reassign).not.toHaveBeenCalled();
+    await user.click(button());
+    expect(mocked.reassign.mock.calls).toEqual([['AF-12', 13]]);
+    // the note stays with the session it was written for
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('AF-12 · Draft from an ended session. for worker-1');
   });
 
   it('preserves steering note text and shows an inline error when addComment rejects', async () => {

@@ -34,7 +34,7 @@ vi.mock('../../client/src/api.js', () => ({
     updateTask: vi.fn().mockResolvedValue({}),
     addTaskDependency: vi.fn().mockResolvedValue({}),
     removeTaskDependency: vi.fn().mockResolvedValue({}),
-    setStatus: vi.fn().mockResolvedValue({}),
+    reassign: vi.fn().mockResolvedValue({}),
     approve: vi.fn().mockResolvedValue({}),
     requestChanges: vi.fn().mockResolvedValue({}),
     addComment: vi.fn().mockResolvedValue({}),
@@ -96,9 +96,9 @@ describe('App', () => {
     beforeEach(async () => {
       base = await api.getTask('AF-1');
       const now = new Date().toISOString();
-      vi.mocked(api.setStatus).mockClear();
+      vi.mocked(api.reassign).mockClear();
       vi.mocked(api.listAgents).mockResolvedValue([{
-        key: 'AF-12', title: 'Build the thing', status: 'in_progress', workspace: 'default', stage: 'implementation',
+        agentSessionId: 12, key: 'AF-12', title: 'Build the thing', status: 'in_progress', workspace: 'default', stage: 'implementation',
         label: 'worker-1', host: null, phase: 'running build', phaseAt: now, recent: [], tokensIn: null, tokensOut: null, startedAt: now, heartbeatAt: now,
       }] as unknown as Awaited<ReturnType<typeof api.listAgents>>);
       vi.mocked(api.getTask).mockImplementation((key: string) => key === 'AF-12'
@@ -169,7 +169,7 @@ describe('App', () => {
       await tabStaysIn(user, task);
       screen.getByRole('button', { name: 'Confirm reassign? AF-12' }).focus();
       await user.keyboard('{Enter} ');
-      expect(api.setStatus).not.toHaveBeenCalled();
+      expect(api.reassign).not.toHaveBeenCalled();
       expect(task).toContainElement(document.activeElement as HTMLElement);
     });
 

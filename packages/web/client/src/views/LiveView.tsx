@@ -29,6 +29,9 @@ function withEntry<T>(id: string, value: T | null) {
   return ({ [id]: _, ...others }: Record<string, T>) => value ? { ...others, [id]: value } : others;
 }
 
+/** The board takes a reassign only for a claim it can match to the session; an older board names none. */
+const canReassign = (a: AgentSessionView) => a.agentSessionId != null && a.status === 'in_progress';
+
 function initialAssembly() {
   try { return localStorage.getItem(MODE_KEY) === 'assembly'; } catch { return false; }
 }
@@ -49,7 +52,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const [reassigns, setReassigns] = useState<Record<string, Reassign>>({});
   const [confirmReassign, setConfirmReassign] = useState<string | null>(null);
   const live = new Set(agents.map(sessionId));
-  if (confirmReassign && !live.has(confirmReassign)) setConfirmReassign(null);
+  if (confirmReassign && !agents.some((a) => sessionId(a) === confirmReassign && canReassign(a))) setConfirmReassign(null);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
@@ -63,11 +66,12 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
 
   const setReassign = (session: string, state: Reassign | null) => setReassigns(withEntry(session, state));
   // Reassign abandons the current worker, so it's two-click armed to avoid killing a healthy run.
-  const reassign = (key: string, session: string) => {
+  // The request names the session that was clicked: the board refuses it when another worker has the task.
+  const reassign = ({ key, agentSessionId }: AgentSessionView, session: string) => {
     if (confirmReassign !== session) { setConfirmReassign(session); return; }
     setConfirmReassign(null);
     setReassign(session, { key, sending: true, error: null });
-    api.setStatus(key, 'queued').catch((e: unknown) => setReassign(session, {
+    api.reassign(key, agentSessionId).catch((e: unknown) => setReassign(session, {
       key, sending: false,
       error: outcome(e, 'The server refused the reassign', 'Could not confirm the reassign. Check the task before reassigning it again.'),
     }));
@@ -127,8 +131,8 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
           <button
             className={'af-mini' + (confirming ? ' armed' : '')}
             aria-label={`${confirming ? 'Confirm reassign?' : 'Reassign'} ${a.key}`}
-            onClick={() => reassign(a.key, session)}
-            disabled={reassigns[session]?.sending}
+            onClick={() => reassign(a, session)}
+            disabled={!canReassign(a) || reassigns[session]?.sending}
             title="Release the claim back to the queue so a fresh agent picks it up. History is preserved."
           >
             {confirming ? 'Confirm reassign?' : 'Reassign'}

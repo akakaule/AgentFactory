@@ -313,7 +313,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     snoozeAttention: (id: number, until: string) => snoozeAttention(db, id, until),
     addComment: (key: string, input: AddCommentInput) => addComment(db, key, fenced(key, input)),
     submitResult: (key: string, input: SubmitResultInput) => submitResult(db, key, fenced(key, input)),
-    updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null, actorDelegate: string | null = null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null, actorDelegate),
+    updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null, actorDelegate: string | null = null, agentSessionId: number | null = null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null, actorDelegate, agentSessionId),
     releaseClaim: (key: string, now?: () => string, executionId?: string) => releaseClaim(db, key, now, fenced(key, { executionId }).executionId),
     restartTask: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => restartTask(db, key, actorUserId, nowIso, { actor: 'human' }, actorDelegate),
     // A separate binding, so no caller can turn a human restart into an agent's (or back) by an argument.

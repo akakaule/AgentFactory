@@ -492,6 +492,7 @@ export interface AgentMilestone { msg: string; at: string; }
  * Ephemeral current-state (not history) — gone when the session ends.
  */
 export interface AgentSessionView {
+  agentSessionId: number;          // names this session in a reassign
   key: string; title: string; status: Status; workspace: string; stage: Stage;
   label: string | null;            // the claimant/worker label (session identity)
   host: string | null;             // the machine the worker runs on (null = not reported)

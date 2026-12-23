@@ -34,6 +34,11 @@ export function endSession(db: DB, taskId: number, now: string): void {
   db.prepare('UPDATE agent_session SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL').run(now, taskId);
 }
 
+/** The id of the task's live session, if it has one. */
+export function liveSessionId(db: DB, taskId: number): number | undefined {
+  return (db.prepare('SELECT id FROM agent_session WHERE task_id = ? AND ended_at IS NULL').get(taskId) as { id: number } | undefined)?.id;
+}
+
 /** Liveness heartbeat (dispatcher tick) — bumps last-seen without changing the milestone. */
 export function touchSession(db: DB, taskId: number, now: string): void {
   db.prepare('UPDATE agent_session SET heartbeat_at = ? WHERE task_id = ? AND ended_at IS NULL').run(now, taskId);
@@ -59,6 +64,7 @@ export function updateProgress(
 }
 
 interface LiveRow {
+  id: number;
   label: string | null; host: string | null; workspace: string; stage: Stage; phase: string | null; phase_at: string | null;
   recent: string | null; tokens_in: number | null; tokens_out: number | null;
   metric_in: number | null; metric_out: number | null;
@@ -78,7 +84,7 @@ export function sessionWindowsFor(db: DB, taskId: number): AttributionSession[] 
  *  so they grow live) and fall back to the session's own report_progress-reported figures. */
 export function listLiveSessions(db: DB): AgentSessionView[] {
   const rows = db.prepare(
-    `SELECT s.label, s.host, s.workspace, s.stage, s.phase, s.phase_at, s.recent, s.tokens_in, s.tokens_out,
+    `SELECT s.id, s.label, s.host, s.workspace, s.stage, s.phase, s.phase_at, s.recent, s.tokens_in, s.tokens_out,
             m.ti AS metric_in, m.tout AS metric_out,
             s.started_at, s.heartbeat_at, t.key, t.title, t.status
        FROM agent_session s
@@ -89,6 +95,7 @@ export function listLiveSessions(db: DB): AgentSessionView[] {
       ORDER BY s.started_at ASC`,
   ).all() as unknown as LiveRow[];
   return rows.map((r) => ({
+    agentSessionId: r.id,
     key: r.key, title: r.title, status: r.status, workspace: r.workspace, stage: r.stage,
     label: r.label, host: r.host ?? null, phase: r.phase, phaseAt: r.phase_at,
     recent: parseRecent(r.recent),
