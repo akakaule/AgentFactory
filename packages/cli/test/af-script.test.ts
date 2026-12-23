@@ -7,52 +7,42 @@ import { CLI_CALL, decide, launch, look, readCliCall } from '../scripts/af.mjs';
 
 const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const NEVER_BUILT = { core: false, cli: false, compiled: false, cliCall: null };
-const FINISHED = { core: true, cli: true, compiled: true, cliCall: CLI_CALL };
-const UNFINISHED = { ...FINISHED, compiled: false };
-// core is compiled first and the CLI last: a first build at work, or a CLI that was deleted
-const NO_CLI = { core: true, cli: false, compiled: false, cliCall: null };
-const NO_CLI_STAMPED = { ...NO_CLI, compiled: true };
-const OLDER = { ...FINISHED, cliCall: null };
-const OTHER = { ...FINISHED, cliCall: CLI_CALL + 1 };
+const NEVER_BUILT = { output: false, core: false, cli: false, stamp: false, cliCall: null };
+const FINISHED = { output: true, core: true, cli: true, stamp: true, cliCall: CLI_CALL };
+const NO_STAMP = { ...FINISHED, stamp: false };
+const NO_CLI = { ...FINISHED, cli: false, cliCall: null };
+// core is compiled first and the CLI last
+const FIRST_BUILD_AT_WORK = { ...NO_CLI, stamp: false };
+// the stamp lies in core's dist, so it goes with it
+const NO_CORE = { ...FINISHED, core: false, stamp: false };
+const WEB_ONLY = { ...NEVER_BUILT, output: true };
+const NO_CALL = { ...FINISHED, cliCall: null };
+const OTHER_CALL = { ...FINISHED, cliCall: CLI_CALL + 1 };
 
 describe('decide', () => {
   it.each([
-    ['never built', NEVER_BUILT, 'build', 'missing'],
+    ['nothing compiled at all', NEVER_BUILT, 'build', 'build'],
     ['a finished compile', FINISHED, 'run', 'run'],
-    ['a compile that is running or did not finish', UNFINISHED, 'unfinished', 'unfinished'],
-    ['a first build that has not reached the CLI', NO_CLI, 'noCli', 'noCli'],
-    ['a build whose compiled CLI was deleted', NO_CLI_STAMPED, 'noCli', 'noCli'],
-    ['a build that names no call', OLDER, 'older', 'older'],
-    ['a build that names another call', OTHER, 'older', 'older'],
-  ])('%s', (_name, state, plain, noBuild) => {
-    expect(decide(['up'], state)).toBe(plain);
-    expect(decide(['up', '--no-build'], state)).toBe(noBuild);
-  });
-
-  it.each([UNFINISHED, OLDER, OTHER])('runs stop and logs on a build it refuses for the rest: %o', (state) => {
-    for (const command of ['stop', 'logs']) {
-      expect(decide([command], state)).toBe('run');
-      expect(decide([command, '--no-build'], state)).toBe('run');
-    }
-    // status opens the database, and opening it migrates it
-    for (const command of ['status', 'doctor', 'init', 'restart', '--version']) {
-      expect(decide([command], state)).not.toBe('run');
-      expect(decide([command], state)).not.toBe('build');
-    }
-  });
-
-  it.each([NO_CLI, NO_CLI_STAMPED])('has no CLI to run stop and logs with, and does not build one: %o', (state) => {
-    for (const command of ['stop', 'logs']) {
-      expect(decide([command], state)).toBe('noCli');
-      expect(decide([command, '--no-build'], state)).toBe('noCli');
-    }
+    ['no stamp', NO_STAMP, 'noStamp', 'run'],
+    ['no CLI', NO_CLI, 'incomplete', 'incomplete'],
+    ['no CLI yet in a first build', FIRST_BUILD_AT_WORK, 'incomplete', 'incomplete'],
+    ['no core, with the CLI and the web output there', NO_CORE, 'incomplete', 'run'],
+    ['no core and no CLI, with the web output there', WEB_ONLY, 'incomplete', 'incomplete'],
+    ['a CLI that names no call', NO_CALL, 'otherCall', 'run'],
+    ['a CLI that names another call', OTHER_CALL, 'otherCall', 'run'],
+  ])('%s', (_name, state, rest, stopAndLogs) => {
+    // status opens the database, and opening it migrates it: it is not one of the exceptions
+    for (const command of ['up', 'status', 'doctor', 'init', 'restart', '--version']) expect(decide([command], state)).toBe(rest);
+    for (const command of ['stop', 'logs']) expect(decide([command], state)).toBe(stopAndLogs);
+    const refused = (next: string) => (next === 'build' ? 'noBuild' : next);
+    expect(decide(['up', '--no-build'], state)).toBe(refused(rest));
+    expect(decide(['stop', '--no-build'], state)).toBe(refused(stopAndLogs));
   });
 
   it('takes the command from the first argument only', () => {
-    expect(decide(['stop', '--only', 'web'], UNFINISHED)).toBe('run');
-    expect(decide(['--db', 'stop', 'start', '--no-build'], UNFINISHED)).toBe('unfinished');
-    expect(decide(['--only', 'web', 'stop'], UNFINISHED)).toBe('unfinished');
+    expect(decide(['stop', '--only', 'web'], NO_STAMP)).toBe('run');
+    expect(decide(['--db', 'stop', 'start', '--no-build'], NO_STAMP)).toBe('noStamp');
+    expect(decide(['--only', 'web', 'stop'], NO_STAMP)).toBe('noStamp');
   });
 });
 
@@ -86,51 +76,52 @@ describe('launch', () => {
 
   it('runs nothing when the build fails, also when it left the entry files behind', async () => {
     for (const command of ['up', 'stop']) {
-      const { deps, said } = setup([NEVER_BUILT, UNFINISHED], false);
+      const { deps, said } = setup([NEVER_BUILT, NO_STAMP], false);
       expect(await launch([command], deps)).toBe(1);
       expect(deps.load).not.toHaveBeenCalled();
-      expect(said.join('\n')).toContain('The build failed');
+      expect(said.join('\n')).toContain('"npm run build" did not succeed');
+      expect(said.join('\n')).not.toContain('--force');
     }
   });
 
-  it.each([true, false])('names the way out when the build wrote no core (npm reported success: %s)', async (buildOk) => {
-    const { deps, said } = setup([NEVER_BUILT], buildOk);
-    expect(await launch(['up'], deps)).toBe(1);
-    expect(said.join('\n')).toContain('npx tsc -b --force');
+  it.each([
+    [NEVER_BUILT, true], [NEVER_BUILT, false], [WEB_ONLY, true], [NO_CLI, true], [NO_CORE, true],
+  ])('names the files a build did not write and the way out: %o, npm reported success: %s', async (after, buildOk) => {
+    const { deps, said } = setup([NEVER_BUILT, after], buildOk);
+    expect(await launch(['stop'], deps)).toBe(1);
     expect(deps.build).toHaveBeenCalledTimes(1);
     expect(deps.load).not.toHaveBeenCalled();
-  });
-
-  it('does not name that way out for a build that failed on the code', async () => {
-    const { deps, said } = setup([NEVER_BUILT, UNFINISHED], false);
-    expect(await launch(['up'], deps)).toBe(1);
-    expect(said.join('\n')).not.toContain('--force');
-  });
-
-  it('refuses stop without a compiled CLI, and does not say that stop still works', async () => {
-    const { deps, said } = setup([NO_CLI]);
-    expect(await launch(['stop'], deps)).toBe(1);
-    expect(deps.build).not.toHaveBeenCalled();
-    expect(deps.load).not.toHaveBeenCalled();
-    expect(said.join('\n')).toMatch(/compiled CLI is missing[\s\S]*npm run build[\s\S]*npx tsc -b --force/);
-    expect(said.join('\n')).not.toContain('npm run stop');
+    const text = said.join('\n');
+    expect(text.includes('packages/core/dist/index.js')).toBe(!after.core);
+    expect(text.includes('packages/cli/dist/index.js')).toBe(!after.cli);
+    expect(text).toContain('npx tsc -b --force');
   });
 
   it.each([
-    ['no build and --no-build', NEVER_BUILT, ['up', '--no-build']],
-    ['an unfinished compile', UNFINISHED, ['--only', 'web', 'stop']],
-    ['an older build', OLDER, ['up']],
+    ['nothing compiled and --no-build', NEVER_BUILT, ['up', '--no-build']],
+    ['no stamp', NO_STAMP, ['--only', 'web', 'stop']],
+    ['no CLI', NO_CLI, ['stop']],
+    ['no core', NO_CORE, ['status']],
+    ['only the web output', WEB_ONLY, ['stop']],
+    ['another call', OTHER_CALL, ['up']],
   ])('refuses %s: builds nothing, runs nothing, says what to run', async (_name, state, argv) => {
     const { deps, said } = setup([state]);
     expect(await launch(argv, deps)).toBe(1);
     expect(deps.build).not.toHaveBeenCalled();
     expect(deps.load).not.toHaveBeenCalled();
-    expect(said.join('\n')).toContain('npm run build');
-    if (state !== NEVER_BUILT) expect(said.join('\n')).toContain('npm run stop');
+    const text = said.join('\n');
+    expect(text).toContain('npm run build');
+    if (state.output) {
+      expect(text.includes('packages/core/dist/index.js')).toBe(!state.core);
+      expect(text.includes('packages/cli/dist/index.js')).toBe(!state.cli);
+    }
+    // stop and logs are only spoken of where both entry files are there, and never promised
+    expect(text.includes('npm run stop')).toBe(state.core && state.cli);
+    if (text.includes('npm run stop')) expect(text).toContain('if the compiled CLI can be loaded');
   });
 
   it('says so when the compiled CLI cannot be loaded', async () => {
-    const { deps, said } = setup([UNFINISHED]);
+    const { deps, said } = setup([NO_CORE]);
     deps.load.mockRejectedValue(new Error('Unexpected token'));
     expect(await launch(['stop'], deps)).toBe(1);
     expect(said.join('\n')).toMatch(/could not be loaded: Unexpected token[\s\S]*npm run build[\s\S]*Nothing was started or stopped/);
@@ -149,17 +140,31 @@ describe('look', () => {
   let root: string | undefined;
   afterEach(() => { if (root) rmSync(root, { recursive: true, force: true }); });
 
-  it('reads the entry files, the stamp and the call from a checkout', () => {
+  it('reads the compiled output, the entry files, the stamp and the call from a checkout', () => {
     root = mkdtempSync(join(tmpdir(), 'af-script-'));
+    const write = (file: string, text = '') => {
+      mkdirSync(dirname(join(root!, file)), { recursive: true });
+      writeFileSync(join(root!, file), text);
+    };
     expect(look(root)).toEqual(NEVER_BUILT);
-    for (const pkg of ['cli', 'core']) mkdirSync(join(root, 'packages', pkg, 'dist'), { recursive: true });
-    writeFileSync(join(root, 'packages/core/dist/index.js'), '');
-    expect(look(root)).toEqual(NO_CLI);
-    writeFileSync(join(root, 'packages/cli/dist/index.js'), 'export async function runCli() {}\n');
-    expect(look(root)).toEqual({ ...UNFINISHED, cliCall: null });
-    writeFileSync(join(root, 'packages/cli/dist/index.js'), `export const CLI_CALL = ${CLI_CALL};\n`);
-    writeFileSync(join(root, 'packages/core/dist/build-version.json'), '{}');
+    write('packages/web/client/src/main.tsx');
+    write('packages/core/tsconfig.tsbuildinfo');
+    expect(look(root)).toEqual(NEVER_BUILT);
+    write('packages/core/dist/index.js');
+    expect(look(root)).toEqual(FIRST_BUILD_AT_WORK);
+    write('packages/cli/dist/index.js', 'export async function runCli() {}\n');
+    expect(look(root)).toEqual({ ...NO_STAMP, cliCall: null });
+    write('packages/cli/dist/index.js', `export const CLI_CALL = ${CLI_CALL};\n`);
+    write('packages/core/dist/build-version.json', '{}');
     expect(look(root)).toEqual(FINISHED);
+    rmSync(join(root, 'packages/core/dist'), { recursive: true });
+    expect(look(root)).toEqual(NO_CORE);
+  });
+
+  it.each(['packages/web/server/dist', 'packages/web/client/dist', 'packages/mcp/dist'])('counts %s alone as compiled output', (dir) => {
+    root = mkdtempSync(join(tmpdir(), 'af-script-'));
+    mkdirSync(join(root, dir), { recursive: true });
+    expect(look(root)).toEqual(WEB_ONLY);
   });
 
   it('names the same call as the CLI', () => {

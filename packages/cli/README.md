@@ -6,9 +6,9 @@ Unified cross-platform CLI (`af` / `agentfactory`) for setting up, diagnosing, a
 
 Run via npm scripts from the repo root. They run the compiled CLI, so the CLI and the core it loads come from one build:
 
-- **Never built:** the first command, whichever it is, runs `npm run build` and then does its work. If that build fails, nothing is run. With `--no-build` the command is refused.
+- **Nothing compiled in the checkout:** the first command, whichever it is, runs `npm run build` and then does its work. If that build fails, nothing is run. With `--no-build` the command is refused.
 - **Built:** the build is used as it is, also when the source is newer. After a pull, or a change to the CLI, run `npm run build`.
-- **Compile not finished** (a build is running, or the last one failed), or **a build from before the CLI ran this way:** the command is refused and says to run `npm run build`. Only `npm run stop` and `npm run logs` still run, as long as the compiled CLI is there.
+- **Compiled code that is not complete** (a build is running, the last one failed, or files under `dist/` were deleted), or **a build from before the CLI ran this way:** the command is refused, nothing is built, and the message says what is missing and what to run. Only `npm run stop` and `npm run logs` are still tried. They work if the compiled CLI can be loaded.
 
 | Command | Shortcut | Description |
 |---|---|---|

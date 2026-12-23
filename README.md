@@ -29,7 +29,7 @@ npm install
 
 ### Quick start (unified CLI — Linux, macOS, and Windows)
 
-The built-in CLI (`npm run af -- <command>`, or shortcuts like `npm run init`, `npm start`, `npm run status`) handles first-time setup, `.env` loading, building a checkout that was never built, waiting for `/health`, and managing the board + enabled supervisors together:
+The built-in CLI (`npm run af -- <command>`, or shortcuts like `npm run init`, `npm start`, `npm run status`) handles first-time setup, `.env` loading, building a checkout with nothing compiled in it, waiting for `/health`, and managing the board + enabled supervisors together:
 
 ```bash
 # 1. Guided setup: creates agentfactory.json, starter supervisor configs, .env, and optional login token
