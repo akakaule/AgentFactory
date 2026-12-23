@@ -110,9 +110,12 @@ export function App() {
   const [wsFilter, setWsFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [lastWorkspace, setLastWorkspace] = useState('default');
+  // The tasks before the workspaces: requests go out in this order, and on a fresh server the first workspaces
+  // answer starts dozens of git processes, which holds its event loop for most of a second on Windows. A task
+  // list asked for after it waits that long.
+  const { tasks, refetch } = useTasks(); // all tasks; filtering is client-side
   const { workspaces, refetch: refetchWorkspaces } = useWorkspaces();
   const credentials = useCredentialHealth();
-  const { tasks, refetch } = useTasks(); // all tasks; filtering is client-side
   const ticker = useChangeTicker(tasks);
 
   // token-mode (remote) deployments: a 401 surfaces the sign-in gate. Inert in none-mode.
