@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import '../styles/live.css';
-import '../styles/analytics.css';
 import { useTelemetry } from '../useTelemetry.js';
 import { fmtTokens } from '../liveFormat.js';
 import { shortTime } from '../time.js';

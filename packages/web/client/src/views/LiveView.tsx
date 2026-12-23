@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import '../styles/live.css';
 import { useLiveAgents } from '../useLiveAgents.js';
 import { SupervisorStrip } from '../components/SupervisorStrip.js';
 import { api } from '../api.js';

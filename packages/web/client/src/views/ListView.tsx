@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import '../styles/list.css';
 import type { Task } from '../types.js';
 import { STATUS_LABELS, STATUS_COLORS } from '../status.js';
 import { shortTime } from '../time.js';

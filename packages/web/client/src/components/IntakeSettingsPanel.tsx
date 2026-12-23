@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import '../styles/detail.css';
-import '../styles/intake.css';
 import type { IntakeSettings, Workspace } from '../types.js';
 import { api } from '../api.js';
 import { Modal } from './Modal.js';

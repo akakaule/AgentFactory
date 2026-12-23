@@ -173,20 +173,3 @@ a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%,
 .af-trail-arrow { color: var(--ink-3); font-size: 11px; margin: 0 2px; }
 .af-trail-chip { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
 .af-trail-chip.current { outline: 1.5px solid currentColor; outline-offset: -1.5px; }
-
-/* Card chips shared with review / intake surfaces so BoardView renders without waiting on lazy CSS chunks */
-.af-intake-chip { color: var(--active-2); border: 1px solid color-mix(in srgb, var(--active) 30%, var(--line-soft)); border-radius: 999px; padding: 2px 6px; font-size: 11px; }
-.af-rv-chip.changes_needed { color: var(--st-blocked); background: color-mix(in srgb, var(--st-blocked) 14%, transparent); }
-.af-rv-chip.your_call { color: var(--active-2); background: color-mix(in srgb, var(--st-progress) 14%, transparent); }
-.af-rv-chip.minor { color: var(--accent-2); background: color-mix(in srgb, var(--accent-2) 14%, transparent); }
-.af-rv-chip.clean { color: var(--st-done); background: color-mix(in srgb, var(--st-done) 14%, transparent); }
-.af-rv-chip.pending { color: var(--ink-2); background: color-mix(in srgb, var(--ink-3) 16%, transparent); }
-.af-rv-chipdetail { font-size: 11px; color: var(--ink-2); }
-.af-rv-strip { display: inline-flex; gap: 3px; }
-.af-rv-strip .cell { width: 16px; height: 10px; border-radius: 3px; background: var(--rv-clear, var(--st-done)); }
-.af-rv-strip .cell.not_met { background: var(--st-blocked); }
-.af-rv-strip .cell.your_call { background: var(--st-progress); }
-.af-rv-strip .cell.concerns { background: var(--accent-2); }
-.af-rv-strip .cell.clear { background: var(--st-done); }
-.af-rv-cardstrip { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.af-rv-cardstrip .cap { font-size: 11px; color: var(--ink-2); }

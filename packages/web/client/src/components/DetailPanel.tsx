@@ -1,8 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import '../styles/detail.css';
-import '../styles/review.css';
-import '../styles/intake.css';
-import '../styles/live.css';
 import type { Task, TaskDetailView } from '../types.js';
 import { api } from '../api.js';
 import { errorMessage, useEventQuery } from '../useQuery.js';
