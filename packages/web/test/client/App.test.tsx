@@ -46,6 +46,8 @@ vi.mock('../../client/src/api.js', () => ({
     getCredentialHealth: vi.fn().mockResolvedValue([]),
     checkCredential: vi.fn().mockResolvedValue({ credential: null }),
     whoami: vi.fn().mockResolvedValue({ kind: 'user', userId: 1 }),
+    listAgents: vi.fn().mockResolvedValue([]), listSupervisors: vi.fn().mockResolvedValue([]),
+    getAttention: vi.fn().mockResolvedValue({ occurrences: [], outbox: [] }),
     getBuild: vi.fn().mockResolvedValue({ version: '0.3.0-2-gabc1234' }),
   },
   eventsUrl: () => '/events',
@@ -79,6 +81,48 @@ beforeEach(() => {
 });
 
 describe('App', () => {
+  it('leaves the expanded assembly line when a task is opened from it, so that Tab reaches the task', async () => {
+    const base = await api.getTask('AF-1');
+    const now = new Date().toISOString();
+    vi.mocked(api.listAgents).mockResolvedValue([{
+      key: 'AF-12', title: 'Build the thing', status: 'in_progress', workspace: 'default', stage: 'implementation',
+      label: 'worker-1', host: null, phase: 'running build', phaseAt: now, recent: [], tokensIn: null, tokensOut: null, startedAt: now, heartbeatAt: now,
+    }] as unknown as Awaited<ReturnType<typeof api.listAgents>>);
+    let load!: () => void; // AF-1 loads until it is told to answer
+    vi.mocked(api.getTask).mockImplementation((key: string) => key === 'AF-12'
+      ? Promise.resolve({ ...base, key, dependencies: [{ key: 'AF-1', title: 'First things first', status: 'queued', workspace: 'default' }] } as unknown as typeof base)
+      : new Promise((resolve) => { load = () => resolve({ ...base, title: 'First things first' }); }));
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(screen.getAllByRole('button', { name: 'Live' })[0]!);
+      await user.click(await screen.findByRole('button', { name: 'Assembly line' }));
+      const station = () => screen.findByRole('button', { name: /AF-12, Build the thing/ });
+      await station();
+      await user.click(screen.getByRole('button', { name: 'Expand view' }));
+      expect(screen.getByRole('dialog', { name: 'Assembly line' })).toBeVisible();
+
+      (await station()).focus();
+      await user.keyboard('{Enter}');
+      const dependency = await screen.findByRole('button', { name: /First things first/ });
+      expect(screen.queryByRole('dialog', { name: 'Assembly line' })).toBeNull();
+      dependency.focus();
+      await user.keyboard('{Enter}'); // the button goes away while AF-1 loads
+      expect(document.body).toHaveFocus();
+      await act(async () => load());
+      const task = screen.getByRole('dialog', { name: /AF-1: First things first/ });
+      for (let i = 0; i < 60 && !task.contains(document.activeElement); i++) await user.tab();
+      expect(task).toContainElement(document.activeElement as HTMLElement);
+
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(await station()).toHaveFocus();
+    } finally {
+      vi.mocked(api.getTask).mockReset().mockResolvedValue(base);
+      vi.mocked(api.listAgents).mockReset().mockResolvedValue([]);
+    }
+  }, 15_000);
+
   it('sends a browser holding a service token back to sign-in, saying why', async () => {
     storedToken.value = 'svc';
     vi.mocked(api.whoami).mockResolvedValueOnce({ kind: 'service', label: 'otel-local' });

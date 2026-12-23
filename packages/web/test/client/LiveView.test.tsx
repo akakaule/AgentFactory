@@ -670,14 +670,16 @@ describe('LiveView', () => {
       expect(screen.getByRole('button', { name: 'Note for AF-2' })).toHaveFocus();
     });
 
-    it('leaves the focus to a task opened over the expanded view, and takes it back when that closes', async () => {
+    it('leaves the focus to a task opened over the expanded view from elsewhere, and takes it back when that closes', async () => {
       const mocked = await getApiMock();
       const [one, two] = fleet(1, 2);
       mocked.listAgents.mockResolvedValue([one, two]);
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const user = userEvent.setup();
+      let openTask!: (key: string) => void; // as a #task= link does
       function Board() {
         const [open, setOpen] = useState<string | null>(null);
+        openTask = setOpen;
         const [step, setStep] = useState(true);
         return <>
           <LiveView onOpen={setOpen} />
@@ -694,7 +696,7 @@ describe('LiveView', () => {
       await user.click(screen.getByRole('button', { name: 'Note for AF-2' }));
       await user.keyboard('hello');
       await user.click(screen.getByRole('button', { name: 'Send note for AF-2' }));
-      await user.click(screen.getByRole('button', { name: /AF-1, Task 1/ }));
+      act(() => openTask('AF-1'));
       expect(screen.getByRole('dialog', { name: 'Task' })).toHaveFocus();
       await user.click(screen.getByRole('button', { name: 'Approve' })); // it removes itself
       mocked.listAgents.mockResolvedValue([two]);

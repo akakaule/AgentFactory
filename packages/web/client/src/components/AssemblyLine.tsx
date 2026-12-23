@@ -99,14 +99,17 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
   const firstInView = (el: HTMLElement) => Math.round(el.scrollLeft * stations.length / el.scrollWidth) || 0;
   const expandButton = useRef<HTMLButtonElement>(null);
   const wasExpanded = useRef(expanded);
+  const openedTask = useRef<string | null>(null);
   // Expanding and closing build the floor anew: go back to the station that was in view, and give
-  // the focus to the new button (the dialog can only return it to the one that is gone). Not on
-  // stations.length: a longer belt must not move the view.
+  // the focus to the new button (the dialog can only return it to the one that is gone), or to the
+  // task that was opened: closing the task returns it there. Not on stations.length: a longer belt
+  // must not move the view.
   useLayoutEffect(() => {
     const el = pan.current!;
     el.scrollLeft = place.current * el.scrollWidth / stations.length;
     shown.current = firstInView(el);
-    if (wasExpanded.current && !expanded) expandButton.current!.focus();
+    if (wasExpanded.current && !expanded) (document.getElementById('af-line-task-' + openedTask.current) ?? expandButton.current!).focus();
+    openedTask.current = null;
     wasExpanded.current = expanded;
   }, [expanded]);
   // A focused control that goes away, or is disabled, drops the focus out of the expanded view, and
@@ -136,6 +139,12 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
     };
   }, [stations.length, expanded]);
 
+  // A task is never opened on top of the expanded view, which would catch the Tab key under it.
+  const openTask = (key: string) => {
+    openedTask.current = key;
+    setExpanded(false);
+    onOpen(key);
+  };
   const move = (direction: number) => {
     const el = pan.current!;
     el.scrollBy({ left: direction * el.scrollWidth / stations.length, behavior: paused ? 'instant' : 'smooth' });
@@ -183,7 +192,7 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
               ].filter(Boolean).join(', ');
               return (
                 <div className="af-line-cell" key={sessionId(a)} style={lookStyle(look)}>
-                  <button className="af-line-task" onClick={() => onOpen(a.key)} aria-describedby={`af-line-about-${a.key}`}
+                  <button className="af-line-task" id={`af-line-task-${a.key}`} onClick={() => openTask(a.key)} aria-describedby={`af-line-about-${a.key}`}
                     aria-label={`${name}, ${a.key}, ${a.title}, ${STAGE_LABELS[a.stage]}, ${quiet ? 'quiet' : 'live'}`}>
                     <span className="af-line-between">
                       <strong>{a.stage === 'implementation' ? I.branch({}) : I.pencil({})}{STAGE_LABELS[a.stage]}</strong>
