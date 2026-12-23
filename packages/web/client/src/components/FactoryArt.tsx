@@ -18,9 +18,9 @@ export interface Robot { look: number; name: string | null; state: StationState 
 /** The robot for a task. It follows from the task number alone, so other agents, the station and a
  *  reload never change it; the number in the name keeps two robots of the same look apart. */
 export function robotFor(key: string): { look: number; name: string } {
-  const number = Number(/\d+$/.exec(key)?.[0] ?? 0);
-  const look = number % BAY_SIZE;
-  return { look, name: `${crew[look]!.name} ${number}` };
+  const number = /\d+$/.exec(key)?.[0] ?? '';
+  const look = Number(number.slice(-6)) % BAY_SIZE; // the last digits are enough, and never too large
+  return { look, name: `${crew[look]!.name} ${number || key}` };
 }
 
 export function lookStyle(look: number): CSSProperties {

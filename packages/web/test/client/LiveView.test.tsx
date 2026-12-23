@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LiveView } from '../../client/src/views/LiveView.js';
+import { robotFor } from '../../client/src/components/FactoryArt.js';
 
 vi.mock('../../client/src/api.js', () => ({
   api: {
@@ -234,6 +235,51 @@ describe('LiveView', () => {
       expect(screen.getByRole('option', { name: /AF-6/ })).toHaveTextContent(before.find((b) => b.includes('AF-6'))!.split(' AF-')[0]!);
     });
 
+    it('redraws the robot when another task takes over its station in one poll', async () => {
+      const mocked = await getApiMock();
+      mocked.listAgents.mockResolvedValue(fleet(1));
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await screen.findByRole('button', { name: /AF-1,/ });
+      const plates = () => [...document.querySelectorAll('.worker .name text')].map((plate) => plate.textContent);
+      expect(plates()).toEqual(['Bolt 1']);
+      mocked.listAgents.mockResolvedValue(fleet(7));
+      await poll();
+      expect(plates()).toEqual(['Pixel 7']);
+    });
+
+    it('has a robot for any task key', () => {
+      expect(robotFor('AF-7')).toEqual({ look: 2, name: 'Pixel 7' });
+      expect(robotFor('AF-12345678901234567893')).toEqual({ look: 3, name: 'Echo 12345678901234567893' });
+      for (const key of ['', 'DRAFT', 'AF-' + '9'.repeat(400)]) expect(robotFor(key).look).toBeLessThan(5);
+      expect(robotFor('DRAFT').name).toBe('Pip DRAFT');
+    });
+
+    it('keeps an activity row, and the focus on it, when the oldest of ten milestones drops out', async () => {
+      const mocked = await getApiMock();
+      const milestone = (n: number) => ({ msg: `step ${n}`, at: new Date(Date.UTC(2026, 0, 1, 10, n)).toISOString() });
+      const steps = Array.from({ length: 10 }, (_, i) => milestone(i));
+      steps[8] = steps[7]!; // the same message in the same moment, twice
+      const worker = agent({ recent: steps });
+      mocked.listAgents.mockResolvedValue([worker]);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      const row = await screen.findByRole('button', { name: /step 5/ });
+      const twins = screen.getAllByRole('button', { name: /step 7/ });
+      expect(twins).toHaveLength(2);
+      row.focus();
+      mocked.listAgents.mockResolvedValue([{ ...worker, recent: [...steps.slice(1), milestone(10)] }]);
+      await poll();
+      expect(screen.getByRole('button', { name: /step 10/ })).toBeVisible();
+      expect(screen.getByRole('button', { name: /step 5/ })).toBe(row);
+      expect(row).toHaveFocus();
+      expect(screen.getAllByRole('button', { name: /step 7/ })).toEqual(twins);
+    });
+
     it.each([[0, 5], [4, 1], [5, 0], [6, 0]])('with %i agents running shows %i sleeping robots', async (running, sleeping) => {
       const mocked = await getApiMock();
       mocked.listAgents.mockResolvedValue(fleet(...Array.from({ length: running }, (_, i) => i + 1)));
@@ -247,14 +293,16 @@ describe('LiveView', () => {
 
     it('turns an agent quiet 90 seconds after its last heartbeat', async () => {
       const mocked = await getApiMock();
-      mocked.listAgents.mockResolvedValue([agent({ heartbeatAt: new Date(Date.now() - 88_000).toISOString() })]);
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      mocked.listAgents.mockResolvedValue([agent({ heartbeatAt: new Date(Date.now() - 88_500).toISOString() })]);
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       render(<LiveView onOpen={vi.fn()} />);
       await user.click(screen.getByRole('button', { name: 'Assembly line' }));
       expect(await screen.findByRole('button', { name: /AF-12.*, live$/ })).toBeVisible();
       expect(screen.getByRole('heading', { name: 'Live agents 1 active' })).toBeVisible();
-      await act(() => vi.advanceTimersByTimeAsync(3000));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByRole('button', { name: /AF-12.*, live$/ })).toBeVisible();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
       expect(screen.getByRole('button', { name: /AF-12.*, quiet$/ })).toBeVisible();
       expect(document.querySelectorAll('.worker.quiet')).toHaveLength(1);
       expect(screen.getByRole('heading', { name: 'Live agents 0 active · 1 quiet' })).toBeVisible();
@@ -443,9 +491,18 @@ describe('LiveView', () => {
   it('keeps focus and place when the expanded view closes, and focus on the switch with a note open', async () => {
     const mocked = await getApiMock();
     mocked.listAgents.mockResolvedValue(fleet(1, 2, 3, 4, 5, 6));
-    // jsdom has no layout: 200 units per station
-    const total = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1200);
-    const inView = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
+    // jsdom has no layout. Six stations of 400 units: one fits inline, two when expanded, and like a
+    // browser the belt cannot be scrolled past its end.
+    const at = new WeakMap<Element, number>();
+    const wide = (el: Element) => el.closest('[role=dialog]') ? 800 : 400;
+    const layout = [
+      vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(2400),
+      vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) { return wide(this); }),
+      vi.spyOn(Element.prototype, 'scrollLeft', 'get').mockImplementation(function (this: Element) { return at.get(this) ?? 0; }),
+      vi.spyOn(Element.prototype, 'scrollLeft', 'set').mockImplementation(function (this: Element, x: number) {
+        at.set(this, Math.max(0, Math.min(x, 2400 - wide(this))));
+      }),
+    ];
     const user = userEvent.setup();
     render(<LiveView onOpen={vi.fn()} />);
     await user.click(await screen.findByRole('button', { name: 'Note for AF-1' }));
@@ -454,16 +511,20 @@ describe('LiveView', () => {
     expect(screen.getByRole('button', { name: 'Assembly line' })).toHaveFocus();
     const pan = () => document.querySelector('.af-line-pan')!;
     const old = pan();
-    old.scrollLeft = 600;
-    act(() => { old.dispatchEvent(new Event('scroll')); });
-    await user.click(screen.getByRole('button', { name: 'Expand view' }));
+    await expand();
     expect(pan()).not.toBe(old);
-    expect(pan().scrollLeft).toBe(600);
+    expect(pan().scrollLeft).toBe(2000);
     await user.keyboard('{Escape}');
-    expect(pan().scrollLeft).toBe(600);
+    expect(pan().scrollLeft).toBe(1600); // the last two
+    act(() => { pan().dispatchEvent(new Event('scroll')); }); // a browser reports its own clamping too
     expect(screen.getByRole('button', { name: 'Expand view' })).toHaveFocus();
-    total.mockRestore();
-    inView.mockRestore();
+    // moved inside the dialog: that is the place to come back to
+    await expand();
+    scrollTo(800);
+    scrollTo(1600);
+    await user.keyboard('{Escape}');
+    expect(pan().scrollLeft).toBe(1600);
+    layout.forEach((spy) => spy.mockRestore());
   });
 
   it('renders a row per running agent with its current phase', async () => {
@@ -541,3 +602,6 @@ describe('LiveView', () => {
     expect(box.value).toBe('keep this draft');
   });
 });
+    const scrollTo = (x: number) => act(() => { pan().scrollLeft = x; pan().dispatchEvent(new Event('scroll')); });
+    const expand = () => user.click(screen.getByRole('button', { name: 'Expand view' }));
+    scrollTo(2000); // the last station

@@ -48,7 +48,11 @@ function Activity({ stations, onOpen }: { stations: Station[]; onOpen: Props['on
   const selected = workers.find(w => w.id === filter);
   if (filter && !selected) setFilter('');
   const events = (selected ? [selected] : workers)
-    .flatMap(worker => worker.agent.recent.map((event, seq) => ({ ...worker, event, seq })))
+    .flatMap(worker => worker.agent.recent.map((event, seq, all) => ({
+      ...worker, event, seq,
+      // Not the place in the list: only the newest ten are kept, so every new one moves the others.
+      row: [worker.id, event.at, event.msg, all.slice(seq + 1).filter(e => e.at === event.at && e.msg === event.msg).length].join('/'),
+    })))
     .sort((a, b) => Date.parse(b.event.at) - Date.parse(a.event.at) || b.seq - a.seq)
     .slice(0, 10);
 
@@ -68,8 +72,8 @@ function Activity({ stations, onOpen }: { stations: Station[]; onOpen: Props['on
       </div>
       <div className="af-line-events">
         {events.length === 0 && <p>Waiting for the first progress update.</p>}
-        {events.map(({ agent, id, look, name, event, seq }) => (
-          <button key={id + '/' + event.at + '/' + seq} onClick={() => onOpen(agent.key)} style={lookStyle(look)}>
+        {events.map(({ agent, look, name, event, row }) => (
+          <button key={row} onClick={() => onOpen(agent.key)} style={lookStyle(look)}>
             <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString([], { hour12: false })}</time>
             <b><Avatar look={look}/>{name}</b>
             <span className="af-line-message">{event.msg}</span>
@@ -87,7 +91,11 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
   const [expanded, setExpanded] = useState(false);
   const pan = useRef<HTMLDivElement>(null);
   const [arrows, setArrows] = useState({ prev: false, next: false });
-  const firstShown = useRef(0);
+  // The first station in view as the person left it, and as the browser shows it: a wider belt cannot
+  // scroll as far, and that alone must not count as having moved.
+  const place = useRef(0);
+  const shown = useRef(0);
+  const firstInView = (el: HTMLElement) => Math.round(el.scrollLeft * stations.length / el.scrollWidth) || 0;
   const expandButton = useRef<HTMLButtonElement>(null);
   const wasExpanded = useRef(expanded);
   // Expanding and closing build the floor anew: go back to the station that was in view, and give
@@ -95,14 +103,16 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
   // stations.length: a longer belt must not move the view.
   useLayoutEffect(() => {
     const el = pan.current!;
-    el.scrollLeft = firstShown.current * el.scrollWidth / stations.length;
+    el.scrollLeft = place.current * el.scrollWidth / stations.length;
+    shown.current = firstInView(el);
     if (wasExpanded.current && !expanded) expandButton.current!.focus();
     wasExpanded.current = expanded;
   }, [expanded]);
   useEffect(() => {
     const el = pan.current!;
     const update = () => {
-      firstShown.current = Math.round(el.scrollLeft * stations.length / el.scrollWidth) || 0;
+      const first = firstInView(el);
+      if (first !== shown.current) place.current = shown.current = first;
       const prev = el.scrollLeft > 1;
       const next = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       setArrows(shown => shown.prev === prev && shown.next === next ? shown : { prev, next });
