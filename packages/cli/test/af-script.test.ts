@@ -82,8 +82,9 @@ describe('launch', () => {
   });
 
   it('runs nothing when the build left no entry files', async () => {
-    const { deps } = setup([NEVER_BUILT]);
+    const { deps, said } = setup([NEVER_BUILT]);
     expect(await launch(['up'], deps)).toBe(1);
+    expect(said.join('\n')).toContain('npx tsc -b --force');
     expect(deps.build).toHaveBeenCalledTimes(1);
     expect(deps.load).not.toHaveBeenCalled();
   });

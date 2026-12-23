@@ -54,6 +54,10 @@ const REFUSALS = {
   older: `This build is older than the script that starts it. Run "npm run build".\n${STILL_WORK}`,
 };
 
+// tsc keeps its record of what it compiled beside dist/, and writes nothing when only dist/ was deleted.
+const NOTHING_WRITTEN =
+  'The build wrote no compiled CLI. If dist/ was deleted by hand, run "npx tsc -b --force" and then "npm run build". Nothing was started.';
+
 /** `npm run build`, with its output on stderr so that it does not mix into a command's `--json`. */
 function build() {
   const opts = { cwd: ROOT, stdio: ['inherit', 2, 2] };
@@ -76,7 +80,7 @@ export async function launch(argv, deps = { look, build, load, say: console.erro
     const built = deps.build();
     if (built) next = decide(argv, deps.look());
     if (!built || next === 'build') {
-      deps.say(built ? 'The build left no compiled CLI. Nothing was started.' : 'The build failed. Nothing was started.');
+      deps.say(built ? NOTHING_WRITTEN : 'The build failed. Nothing was started.');
       return 1;
     }
   }
