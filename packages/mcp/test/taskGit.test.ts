@@ -12,7 +12,8 @@ afterEach(async () => {
   for (const client of clients.splice(0)) await client.close();
   for (const repo of repos.splice(0)) {
     if (dirname(repo) !== realpathSync(tmpdir()) || !basename(repo).startsWith('af-task-git-') || realpathSync(repo) !== repo) throw new Error('Unexpected temporary fixture path');
-    rmSync(repo, { recursive: true, force: true });
+    // Windows refuses while a git process of the case, or a virus scanner, still has a file open.
+    rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 function git(cwd: string, ...args: string[]): string {
@@ -80,7 +81,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     expect(git(origin, 'rev-parse', core.getTask('AF-1').branch!)).toBe(git(worktree, 'rev-parse', 'HEAD'));
     core.updateStatus('AF-1', 'blocked', 'agent');
     for (const action of ['status', 'diff', 'log', 'merge_default', 'continue_merge']) expect((await call(action)).isError).toBe(true);
-  }, 90_000);
+  });
 
   /** A published task branch whose merge_default conflicts on shared.txt; returns the pre-merge HEAD. */
   async function conflictingMerge(f: Awaited<ReturnType<typeof fixture>>) {
@@ -112,7 +113,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     expect(status.mergeHead).toBeNull();
     expect(status.files).toEqual([]);
     expect(status.conflicts).toEqual([]);
-  }, 90_000);
+  });
 
   it('refuses abort_merge with no merge in progress', async () => {
     const { call, worktree } = await fixture();
@@ -132,7 +133,7 @@ describe('task-scoped Git lifecycle', { timeout: 180_000 }, () => {
     expect((await f.call('abort_merge')).isError).not.toBe(true);
     expect((await f.call('cleanup')).isError).not.toBe(true);
     expect(existsSync(f.worktree)).toBe(false);
-  }, 90_000);
+  });
 
   it('refuses abort_merge after the claim is lost and keeps the merge open', async () => {
     const f = await fixture();

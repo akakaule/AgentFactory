@@ -269,7 +269,8 @@ describe('sanitizeVerifyEnv / verifySecrets', () => {
     });
   });
 
-  it('runs clean Dagger verification from an isolated snapshot of HEAD without gitignored worktree files', async () => {
+  // A repository, a claim, a worktree and a second worktree for the snapshot, all with real git.
+  it('runs clean Dagger verification from an isolated snapshot of HEAD without gitignored worktree files', { timeout: 30_000 }, async () => {
     const f = await fixture();
     const binDir = realpathSync(mkdtempSync(join(tmpdir(), 'af-fake-dagger-')));
     try {

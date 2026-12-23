@@ -12,7 +12,10 @@ const track = (dir: string) => { dirs.push(dir); return dir; };
 const repo = (opts?: { defaultBranch?: string }) => track(initGitRepo(opts));
 afterEach(() => { while (dirs.length) cleanupRepo(dirs.pop()!); });
 
-describe('resolveBaseRef', () => {
+/** Every case here runs several real git processes. */
+const REAL_GIT = { timeout: 30_000 };
+
+describe('resolveBaseRef', REAL_GIT, () => {
   it('resolves local main', async () => {
     expect(await resolveBaseRef(repo())).toBe('main');
   });
@@ -43,7 +46,7 @@ describe('resolveBaseRef', () => {
   });
 });
 
-describe('branchDiff', () => {
+describe('branchDiff', REAL_GIT, () => {
   it('diffs a branch against the merge-base (excludes later main commits)', async () => {
     const dir = repo();
     addBranchWithChange(dir, 'task/AF-1', 'feature.txt', 'agent work\n');
@@ -99,7 +102,7 @@ describe('branchDiff', () => {
   );
 });
 
-describe('fetchRemoteRef', () => {
+describe('fetchRemoteRef', REAL_GIT, () => {
   it('qualifies a bare ref as a branch, so a pseudo-ref fails loudly instead of reviewing the default', async () => {
     const remote = repo(); // origin, has main
     addBranchWithChange(remote, 'pr-head', 'f.txt', 'pr work\n');

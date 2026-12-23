@@ -163,14 +163,21 @@ describe('Antigravity ACP runner', () => {
     expect(agentLog().find((e) => 'promptText' in e)).toEqual({ promptText: 'Do the task' });
   });
 
-  it('exits non-zero on a refusal, an RPC error and an agent crash', async () => {
+  // One agent per case: on Windows ending it runs taskkill, which alone takes 0.5 to 3 s.
+  it('exits non-zero on a refusal', { timeout: 12_000 }, async () => {
     expect((await run({ skipPermissions: true }, 'refuse')).code).not.toBe(0);
-    const rpc = await run({}, 'rpc-error');
-    expect(rpc.code).not.toBe(0);
-    expect(rpc.events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('model quota exhausted') });
-    const crash = await run({}, 'crash');
-    expect(crash.code).not.toBe(0);
-    expect(crash.events.at(-1)).toMatchObject({ type: 'error' });
+  });
+
+  it('exits non-zero on an RPC error, with its message', { timeout: 12_000 }, async () => {
+    const { code, events } = await run({}, 'rpc-error');
+    expect(code).not.toBe(0);
+    expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('model quota exhausted') });
+  });
+
+  it('exits non-zero on an agent crash', { timeout: 12_000 }, async () => {
+    const { code, events } = await run({}, 'crash');
+    expect(code).not.toBe(0);
+    expect(events.at(-1)).toMatchObject({ type: 'error' });
   });
 
   it('spawns detached on POSIX (own process group for descendant cleanup) and attached on Windows', () => {
