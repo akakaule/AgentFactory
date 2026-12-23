@@ -1,63 +1,74 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { mountStatic } from '../../server/static.js';
 
-// a file named `vanishing…` is still there for stat and gone for the read
-vi.mock('node:fs', async (importOriginal) => {
-  const fs = await importOriginal<typeof import('node:fs')>();
-  const readFileSync = ((path: string, ...rest: unknown[]) => {
-    if (String(path).includes('vanishing')) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
-    return (fs.readFileSync as (...a: unknown[]) => unknown)(path, ...rest);
-  }) as typeof fs.readFileSync;
-  return { ...fs, readFileSync, default: { ...fs, readFileSync } };
-});
+const HASHED = '/assets/index-AbC12345.js';
+const JS = `export const data = '${'hello world '.repeat(400)}';\n`;
 
 describe('serving the client folder', () => {
   let dir: string;
+  let client: string;
   let app: Hono;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'af-static-'));
-    mkdirSync(join(dir, 'client', 'assets'), { recursive: true });
+    client = join(dir, 'client');
+    mkdirSync(join(client, 'assets'), { recursive: true });
     mkdirSync(join(dir, 'outside'));
-    writeFileSync(join(dir, 'client', 'index.html'), 'the shell');
-    writeFileSync(join(dir, 'outside', 'secret-AbCd1234.js'), 'not for the browser');
+    for (const [name, text] of [['index.html', '<!doctype html>'], ['sw.js', 'worker one'], ['icon.svg', '<svg/>'], ['manifest.webmanifest', '{}'], ['assets/logo.svg', '<svg/>'], [HASHED, JS]] as const) {
+      writeFileSync(join(client, name), text);
+    }
     app = new Hono();
-    mountStatic(app, join(dir, 'client'));
+    mountStatic(app, client);
   });
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
-  it('does not follow a link out of the folder', async () => {
-    symlinkSync(join(dir, 'outside'), join(dir, 'client', 'assets', 'linked'), 'junction');
-    symlinkSync(join(dir, 'outside'), join(dir, 'client', 'linked'), 'junction');
-    expect((await app.request('/assets/linked/secret-AbCd1234.js')).status).toBe(404);
-    expect(await (await app.request('/linked/secret-AbCd1234.js')).text()).toBe('the shell');
+  it('keeps hashed files for good, compressed as the browser asks, and answers 304 for a known one', async () => {
+    const get = (headers: Record<string, string>) => app.request(HASHED, { headers });
+    const br = await get({ 'accept-encoding': 'gzip, br' });
+    expect(Object.fromEntries(br.headers)).toMatchObject({
+      'cache-control': 'public, max-age=31536000, immutable', 'content-encoding': 'br', vary: 'Accept-Encoding', 'content-type': 'text/javascript; charset=utf-8',
+    });
+    expect(brotliDecompressSync(Buffer.from(await br.arrayBuffer())).toString()).toBe(JS);
+    expect(gunzipSync(Buffer.from(await (await get({ 'accept-encoding': 'gzip' })).arrayBuffer())).toString()).toBe(JS);
+    expect(await (await get({})).text()).toBe(JS);
+    expect((await get({ 'if-none-match': br.headers.get('etag')! })).status).toBe(304);
+    const head = await app.request(HASHED, { method: 'HEAD' });
+    expect([head.status, head.headers.get('content-length'), await head.text()]).toEqual([200, String(JS.length), '']);
   });
 
-  it('caches for good only what carries a content hash', async () => {
-    const cacheOf = async (name: string) => {
-      writeFileSync(join(dir, 'client', 'assets', name), 'x');
-      return (await app.request(`/assets/${name}`)).headers.get('cache-control');
-    };
-    expect(await cacheOf('index-BoT8iAU-.css')).toBe('public, max-age=31536000, immutable');
-    expect(await cacheOf('logo.svg')).toBe('no-cache');
-    expect(await cacheOf('user-document.txt')).toBe('no-cache');
+  it('does not keep a file that a link brings in from outside', async () => {
+    writeFileSync(join(dir, 'outside', 'other-AbCd1234.js'), 'from outside');
+    symlinkSync(join(dir, 'outside'), join(client, 'assets', 'linked'), 'junction');
+    expect((await app.request('/assets/linked/other-AbCd1234.js')).headers.get('cache-control')).toBeNull();
   });
 
-  it.each(['/', '/index.html'])('sees a rebuilt page of the same size and time at %s, and drops the old build with it', async (url) => {
-    const files = [join(dir, 'client', 'index.html'), join(dir, 'client', 'assets', 'app.js')];
-    const build = (...contents: string[]) => files.forEach((file, i) => { writeFileSync(file, contents[i]!); utimesSync(file, 1_700_000_000, 1_700_000_000); });
-    build('the shell', 'build one');
-    const text = async (path: string) => (await app.request(path)).text();
-    expect([await text(url), await text('/assets/app.js')]).toEqual(['the shell', 'build one']);
-    build('new shell', 'build two');
-    expect([await text(url), await text('/assets/app.js')]).toEqual(['new shell', 'build two']);
+  it('serves the new service worker when only its bytes changed', async () => {
+    const write = (text: string) => { writeFileSync(join(client, 'sw.js'), text); utimesSync(join(client, 'sw.js'), 1_700_000_000, 1_700_000_000); };
+    const get = async () => (await app.request('/sw.js')).text();
+    write('worker one');
+    expect(await get()).toBe('worker one');
+    write('worker two');
+    expect(await get()).toBe('worker two');
   });
 
-  it('answers 404 when a file disappears between the check and the read', async () => {
-    writeFileSync(join(dir, 'client', 'assets', 'vanishing-AbCd1234.js'), 'x');
-    expect((await app.request('/assets/vanishing-AbCd1234.js')).status).toBe(404);
+  it.each([
+    ['GET', '/'], ['GET', '/index.html'], ['GET', '/some/client/route'], ['GET', '/path%99'], ['GET', '/sw.js'], ['GET', '/icon.svg'],
+    ['GET', '/manifest.webmanifest'], ['GET', '/assets/logo.svg'], ['GET', '/assets/missing-AbCd1234.js'], ['HEAD', '/sw.js'],
+    ['POST', '/'], ['DELETE', '/sw.js'], ['OPTIONS', '/sw.js'], ['OPTIONS', HASHED], ['POST', HASHED],
+    ['GET', '/sw.js', 'bytes=0-3'], ['GET', HASHED, 'bytes=0-3'],
+  ])('answers %s %s %s as the plain file handler does', async (method, path, range?: string) => {
+    const plain = new Hono();
+    plain.use('/*', serveStatic({ root: client }));
+    plain.get('*', serveStatic({ path: join(client, 'index.html') }));
+    const [ours, theirs] = await Promise.all([app, plain].map(async (a) => {
+      const res = await a.request(path, { method, headers: { 'accept-encoding': 'br', ...(range ? { range } : {}) } });
+      return { status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() };
+    }));
+    expect(ours).toEqual(theirs);
   });
 });

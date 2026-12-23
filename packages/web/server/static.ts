@@ -1,158 +1,75 @@
+import { serveStatic } from '@hono/node-server/serve-static';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Context, Hono } from 'hono';
+import type { Hono, MiddlewareHandler } from 'hono';
+import { COMPRESSIBLE_CONTENT_TYPE_REGEX } from 'hono/utils/compress';
+import { getMimeType } from 'hono/utils/mime';
 import { compressPayload, etagMatches, negotiateEncoding } from './compress.js';
 
 // Resolve the client dist directory relative to THIS compiled file's location.
 // Compiled output lives at packages/web/server/dist/static.js
 // Client bundle lives at   packages/web/client/dist/
 // Relative from compiled file: ../../client/dist
+//
+// We use import.meta.url so the path is always correct regardless of process.cwd().
+// @hono/node-server serveStatic accepts absolute paths even though the docs mention
+// "relative to cwd" — the implementation uses path.join(root, filename) and
+// fs.statSync, which honour absolute paths correctly.
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CLIENT_DIR = join(__dirname, '../../client/dist');
 
-const MIME_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.txt': 'text/plain; charset=utf-8',
-  '.map': 'application/json; charset=utf-8',
-};
-
-const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg', '.txt', '.map']);
-const MIN_COMPRESS_BYTES = 1024;
-const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
-const REVALIDATE_CACHE = 'no-cache';
 // Vite's content hash: eight base64url characters before the extension. Asking for an upper-case letter,
 // digit or underscore keeps plain names such as `user-document.txt` out.
-const HASHED_ASSET = /^\/assets\/.*-(?=[\w-]{0,7}[A-Z0-9_])[\w-]{8}(?:\.\w+)+$/;
+const HASHED_ASSET = /^\/assets\/[\w./-]*-(?=[\w-]{0,7}[A-Z0-9_])[\w-]{8}(?:\.\w+)+$/;
+const MAX_CACHED = 64; // several builds' worth; a long-lived server then starts over
 
-interface CachedStaticFile {
-  mtimeMs: number;
-  size: number;
-  raw: Buffer;
-  br: Buffer | null;
-  gzip: Buffer | null;
-  etag: string;
-  contentType: string;
-  compressible: boolean;
-}
+interface CachedAsset { mtimeMs: number; size: number; raw: Buffer; br: Buffer | null; gzip: Buffer | null; etag: string; type: string }
 
-/** What `read` makes of the file at `path`, or null when there is none or when its real location is outside
- *  `root`: a link in the client folder must not serve files from elsewhere. */
-function loadStaticFile(root: string, path: string, read: (fullPath: string) => CachedStaticFile | null): CachedStaticFile | null {
-  try {
-    const fullPath = realpathSync.native(path);
-    return fullPath.startsWith(realpathSync.native(root) + sep) ? read(fullPath) : null;
-  } catch {
-    return null; // missing, or gone between the check and the read
-  }
-}
-
-function readStaticFile(cache: Map<string, CachedStaticFile>, fullPath: string): CachedStaticFile | null {
-  const st = statSync(fullPath);
-  if (!st.isFile()) return null;
-  const hit = cache.get(fullPath);
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
-  const entry = { ...newEntry(fullPath), mtimeMs: st.mtimeMs, size: st.size };
-  cache.set(fullPath, entry);
-  return entry;
-}
-
-function newEntry(fullPath: string): CachedStaticFile {
-  const raw = readFileSync(fullPath);
-  const ext = extname(fullPath).toLowerCase();
-  const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-  const compressible = COMPRESSIBLE_EXTS.has(ext) && raw.length >= MIN_COMPRESS_BYTES;
-  const hash = createHash('sha1').update(raw).digest('base64url').slice(0, 16);
-  return {
-    mtimeMs: 0,
-    size: raw.length,
-    raw,
-    br: null,
-    gzip: null,
-    etag: `W/"${hash}"`,
-    contentType,
-    compressible,
-  };
-}
-
-function serveCachedFile(c: Context, file: CachedStaticFile, cacheControl: string): Response {
-  const headers = new Headers();
-  headers.set('content-type', file.contentType);
-  headers.set('cache-control', cacheControl);
-  headers.set('etag', file.etag);
-  if (file.compressible) headers.set('vary', 'Accept-Encoding');
-
-  if (etagMatches(c.req.header('if-none-match'), file.etag)) {
-    return new Response(null, { status: 304, headers });
-  }
-
-  let body = file.raw;
-  if (file.compressible) {
-    const enc = negotiateEncoding(c.req.header('accept-encoding'));
-    if (enc === 'br') {
-      file.br ??= compressPayload(file.raw, 'br', true);
-      body = file.br;
-      headers.set('content-encoding', 'br');
-    } else if (enc === 'gzip') {
-      file.gzip ??= compressPayload(file.raw, 'gzip', true);
-      body = file.gzip;
-      headers.set('content-encoding', 'gzip');
+/** Answers a plain GET or HEAD for a file with a content hash in its name from memory, compressed, and lets the
+ *  browser keep it for good. Everything else is left to the handlers after it. */
+function hashedAssets(clientDir: string): MiddlewareHandler {
+  const cache = new Map<string, CachedAsset>();
+  const load = (path: string): CachedAsset | null => {
+    try {
+      const file = realpathSync.native(join(clientDir, path));
+      if (!file.startsWith(realpathSync.native(clientDir) + sep)) return null; // a link out of the folder
+      const { mtimeMs, size } = statSync(file);
+      const hit = cache.get(file);
+      if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit;
+      const raw = readFileSync(file);
+      const etag = `W/"${createHash('sha1').update(raw).digest('base64url').slice(0, 16)}"`;
+      const asset = { mtimeMs, size, raw, br: null, gzip: null, etag, type: getMimeType(file) ?? 'application/octet-stream' };
+      if (cache.size >= MAX_CACHED) cache.clear();
+      cache.set(file, asset);
+      return asset;
+    } catch {
+      return null; // missing, or not a file
     }
-  }
-  headers.set('content-length', String(body.length));
-  return new Response(c.req.method === 'HEAD' ? null : body, { status: 200, headers });
+  };
+  return async (c, next) => {
+    const plain = (c.req.method === 'GET' || c.req.method === 'HEAD') && !c.req.header('range');
+    const asset = plain && HASHED_ASSET.test(c.req.path) ? load(c.req.path) : null;
+    if (!asset) return next();
+    const headers = new Headers({ 'content-type': asset.type, 'cache-control': 'public, max-age=31536000, immutable', etag: asset.etag });
+    const compressible = asset.raw.length >= 1024 && COMPRESSIBLE_CONTENT_TYPE_REGEX.test(asset.type);
+    if (compressible) headers.set('vary', 'Accept-Encoding');
+    if (etagMatches(c.req.header('if-none-match'), asset.etag)) return new Response(null, { status: 304, headers });
+    const encoding = compressible ? negotiateEncoding(c.req.header('accept-encoding')) : null;
+    const body = encoding ? (asset[encoding] ??= compressPayload(asset.raw, encoding, true)) : asset.raw;
+    if (encoding) headers.set('content-encoding', encoding);
+    headers.set('content-length', String(body.length));
+    return new Response(c.req.method === 'HEAD' ? null : body, { headers });
+  };
 }
 
 // Mounted ONLY in the production entry (server/index.ts), AFTER the API/SSE routes,
 // so /api/* and /events take precedence and everything else is served from the SPA bundle.
 export function mountStatic(app: Hono, clientDir: string = DEFAULT_CLIENT_DIR): void {
-  const root = resolve(clientDir);
-  const indexPath = join(root, 'index.html');
-  const cache = new Map<string, CachedStaticFile>();
-  let shell: CachedStaticFile | null = null;
-  // The shell is small and decides which build the browser runs, so it is read every time and compared by
-  // content. A changed one names new assets: drop the previous build's, so the cache holds one build.
-  const loadShell = (): CachedStaticFile | null => loadStaticFile(root, indexPath, (fullPath) => {
-    const file = newEntry(fullPath);
-    if (file.etag === shell?.etag) return shell;
-    cache.clear();
-    return (shell = file);
-  });
-
-  const handle = (c: Context) => {
-    let reqPath: string;
-    try {
-      reqPath = decodeURIComponent(c.req.path);
-    } catch {
-      return c.text('Bad Request', 400);
-    }
-    const rel = reqPath.replace(/^\/+/, '');
-    const path = resolve(root, rel);
-    if (rel && path !== indexPath) {
-      const file = loadStaticFile(root, path, (fullPath) => readStaticFile(cache, fullPath));
-      if (file) return serveCachedFile(c, file, HASHED_ASSET.test(reqPath) ? IMMUTABLE_CACHE : REVALIDATE_CACHE);
-      // Missing hashed asset must 404 rather than returning HTML (prevents broken script execution).
-      if (reqPath.startsWith('/assets/')) return c.notFound();
-    }
-    const indexFile = loadShell();
-    if (!indexFile) return c.notFound();
-    return serveCachedFile(c, indexFile, REVALIDATE_CACHE);
-  };
-
-  app.get('*', handle);
-  app.on('HEAD', '*', handle);
+  app.use('/assets/*', hashedAssets(clientDir));
+  // Serve any static asset that exists in the client/dist directory.
+  app.use('/*', serveStatic({ root: clientDir }));
+  // SPA fallback: any unmatched request returns index.html so client-side routing works.
+  app.get('*', serveStatic({ path: join(clientDir, 'index.html') }));
 }
