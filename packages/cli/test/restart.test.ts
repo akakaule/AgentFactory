@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
+import type { CheckoutLock } from '../src/lock.js';
 import { sleep } from '../src/runtime.js';
-import { isPidAlive, readRuntimeState, stateFilePath } from '../src/state.js';
+import { isPidAlive, isProcessEntry, readRuntimeState, stateFilePath } from '../src/state.js';
 import {
   BACKOFF_BASE_MS,
   BACKOFF_MAX_MS,
@@ -14,32 +15,16 @@ import {
   STABLE_MS,
   type RestartClock,
 } from '../src/supervisor.js';
-import { checkout, cleanUp, copiesOf, failStateWrites, run, waitForCopy } from './checkout.js';
+import { checkout, cleanUp, copiesOf, failStateWrites, run, startOf, stranger, waitForCopy, writeState } from './checkout.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
-/** Runs `af up` in its own Node process, optionally with a frozen clock so waiting restarts never fire on their own. */
-function spawnUp(root: string, only: string[], frozenClock = false): Promise<{ code: number; said: string }> {
-  const lifecycle = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/commands/lifecycle.ts')).href;
-  const clockExpr = frozenClock
-    ? '{ now: () => 1_700_000_000_000, setTimeout: () => 1, clearTimeout: () => {} }'
-    : 'undefined';
-  const script = `const { runUp } = await import(${JSON.stringify(lifecycle)});
-const code = await runUp({ rootDir: ${JSON.stringify(root)}, only: ${JSON.stringify(only)}, noBuild: true, env: {}, clock: ${clockExpr}, log: console.log, errorLog: console.log });
-process.exit(code);`;
-  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
-    cwd: REPO_ROOT,
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  let said = '';
-  child.stdout.on('data', (chunk) => (said += String(chunk)));
-  return new Promise((done) => child.on('close', (code) => done({ code: code ?? -1, said })));
-}
-
 type Starts = Map<number, string | null>;
 type Read = (pids: readonly number[]) => Starts;
-const system = vi.hoisted(() => ({
+const mocks = vi.hoisted(() => ({
   read: undefined as ((pids: readonly number[], real: Read) => Starts) | undefined,
+  cannotEnd: undefined as ((pid: number) => boolean) | undefined,
+  lock: undefined as ((root: string, real: (r: string) => CheckoutLock | null) => CheckoutLock | null) | undefined,
 }));
 
 vi.mock('../src/processStart.js', async (original) => {
@@ -47,56 +32,59 @@ vi.mock('../src/processStart.js', async (original) => {
   return {
     ...real,
     readStartTimes: (pids: readonly number[]) =>
-      system.read ? system.read(pids, real.readStartTimes) : real.readStartTimes(pids),
+      mocks.read ? mocks.read(pids, real.readStartTimes) : real.readStartTimes(pids),
+  };
+});
+vi.mock('../src/runtime.js', async (original) => {
+  const real = await original<typeof import('../src/runtime.js')>();
+  return {
+    ...real,
+    terminatePid: (...args: Parameters<typeof real.terminatePid>) =>
+      mocks.cannotEnd?.(args[0]) ? Promise.resolve(false) : real.terminatePid(...args),
+  };
+});
+vi.mock('../src/lock.js', async (original) => {
+  const real = await original<typeof import('../src/lock.js')>();
+  return {
+    ...real,
+    tryLock: (root: string) => (mocks.lock ? mocks.lock(root, real.tryLock) : real.tryLock(root)),
   };
 });
 
 afterEach(async () => {
-  system.read = undefined;
+  mocks.read = undefined;
+  mocks.cannotEnd = undefined;
+  mocks.lock = undefined;
   await cleanUp();
 });
 
 interface FakeClock extends RestartClock {
   advance(ms: number): void;
-  pendingCount(): number;
 }
 
 function createFakeClock(startMs = Date.parse('2026-12-23T12:00:00.000Z')): FakeClock {
   let current = startMs;
-  let nextId = 1;
-  const timers = new Map<number, { due: number; fn: () => void }>();
-
   return {
     now: () => current,
-    setTimeout(fn, ms) {
-      const id = nextId++;
-      timers.set(id, { due: current + ms, fn });
-      return id;
-    },
-    clearTimeout(handle) {
-      timers.delete(handle as number);
-    },
     advance(ms) {
-      const target = current + ms;
-      while (true) {
-        let earliestId: number | undefined;
-        let earliestDue = Infinity;
-        for (const [id, entry] of timers) {
-          if (entry.due <= target && entry.due < earliestDue) {
-            earliestDue = entry.due;
-            earliestId = id;
-          }
-        }
-        if (earliestId === undefined) break;
-        const entry = timers.get(earliestId)!;
-        timers.delete(earliestId);
-        current = entry.due;
-        entry.fn();
-      }
-      current = target;
+      current += ms;
     },
-    pendingCount: () => timers.size,
   };
+}
+
+/** Runs `af up` in its own Node process without calling process.exit so leaked handles fail the test. */
+function spawnUp(root: string, only: string[], frozenClock = false): Promise<{ code: number; said: string }> {
+  const lifecycle = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/commands/lifecycle.ts')).href;
+  const clockExpr = frozenClock ? '{ now: () => 1_700_000_000_000 }' : 'undefined';
+  const script = `const { runUp } = await import(${JSON.stringify(lifecycle)});
+process.exitCode = await runUp({ rootDir: ${JSON.stringify(root)}, only: ${JSON.stringify(only)}, noBuild: true, env: {}, clock: ${clockExpr}, log: console.log, errorLog: console.log });`;
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+    cwd: REPO_ROOT,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  let said = '';
+  child.stdout.on('data', (chunk) => (said += String(chunk)));
+  return new Promise((done) => child.on('close', (code) => done({ code: code ?? -1, said })));
 }
 
 /**
@@ -128,7 +116,7 @@ setInterval(() => {
   writeFileSync(join(root, `packages/${name}/dist/index.js`), script, 'utf8');
 }
 
-async function waitUntil(predicate: () => boolean, timeoutMs = 10_000, label = 'condition'): Promise<void> {
+async function waitUntil(predicate: () => boolean, timeoutMs = 15_000, label = 'condition'): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
@@ -156,25 +144,29 @@ describe('PartRestartTracker backoff policy', () => {
     expect(BACKOFF_BASE_MS).toBe(1_000);
     expect(BACKOFF_MAX_MS).toBe(60_000);
 
-    const final = tracker.recordExit(tracker.startedAtMs + 500);
-    expect(final).toEqual({ action: 'give_up', restarts: 10 });
+    expect(tracker.recordExit(tracker.startedAtMs + 500)).toEqual({ action: 'give_up', restarts: 10 });
   });
 
   it('resets backoff to 1s after a healthy run of at least 60s while keeping total restart count', () => {
     const tracker = new PartRestartTracker(0);
-    const d1 = tracker.recordExit(1_000);
-    expect(d1).toEqual({ action: 'restart', delayMs: 1_000, attempt: 1 });
+    expect(tracker.recordExit(1_000)).toEqual({ action: 'restart', delayMs: 1_000, attempt: 1 });
     tracker.recordStart(2_000);
 
-    const d2 = tracker.recordExit(3_000);
-    expect(d2).toEqual({ action: 'restart', delayMs: 2_000, attempt: 2 });
+    expect(tracker.recordExit(3_000)).toEqual({ action: 'restart', delayMs: 2_000, attempt: 2 });
     tracker.recordStart(5_000);
 
-    // Run stays healthy for STABLE_MS (60s)
-    const d3 = tracker.recordExit(5_000 + STABLE_MS);
-    expect(d3).toEqual({ action: 'restart', delayMs: 1_000, attempt: 3 });
+    expect(tracker.recordExit(5_000 + STABLE_MS)).toEqual({ action: 'restart', delayMs: 1_000, attempt: 3 });
     tracker.recordStart(5_000 + STABLE_MS + 1_000);
     expect(tracker.restarts).toBe(3);
+  });
+
+  it('treats only pid 0 without osStart as a non-process entry', () => {
+    const base = { name: 'intake' as const, mode: 'dist' as const, startedAt: '2026-01-01T00:00:00.000Z', logFile: 'x.log' };
+    expect(isProcessEntry({ ...base, pid: 0, status: 'restarting' })).toBe(false);
+    expect(isProcessEntry({ ...base, pid: 0, status: 'given_up' })).toBe(false);
+    expect(isProcessEntry({ ...base, pid: 42, status: 'restarting' })).toBe(true);
+    expect(isProcessEntry({ ...base, pid: 0, osStart: 't', status: 'restarting' })).toBe(true);
+    expect(isProcessEntry({ ...base, pid: 0, status: 'running' })).toBe(true);
   });
 });
 
@@ -184,28 +176,16 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
     const clock = createFakeClock();
     const abort = new AbortController();
-    const lines: string[] = [];
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort.signal,
-      log: (l) => lines.push(l),
-      errorLog: (l) => lines.push(l),
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
 
     const first = await waitForCopy(root, 'intake', 1);
     await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting', 10_000, 'restarting state');
 
-    // Status while waiting shows restarting
     const waitingRow = (await runStatus({ rootDir: root, env: {}, log: () => {} })).find((r) => r.name === 'intake');
     expect(waitingRow?.state).toBe('restarting');
     expect(waitingRow?.pid).toBeNull();
 
-    // Advance fake clock 1s -> respawns
     clock.advance(1_000);
     const second = await waitForCopy(root, 'intake', 2);
     expect(second).not.toBe(first);
@@ -232,22 +212,37 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
   });
 
+  it('does not take the checkout lock while merely waiting for a backoff delay', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
+    const clock = createFakeClock();
+    const abort = new AbortController();
+
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+
+    await waitForCopy(root, 'intake', 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
+
+    let lockCalls = 0;
+    mocks.lock = (r, real) => {
+      lockCalls++;
+      return real(r);
+    };
+    await sleep(700); // ~2-3 poll intervals while nothing is due
+    expect(lockCalls).toBe(0);
+
+    mocks.lock = undefined;
+    abort.abort();
+    expect(await up).toBe(0);
+  });
+
   it('treats an unrequested exit 0 as an exit to restart', async () => {
     const root = checkout();
     writePart(root, 'intake', { failTimes: 1, exitCode: 0 });
     const clock = createFakeClock();
     const abort = new AbortController();
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort.signal,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
 
     await waitForCopy(root, 'intake', 1);
     await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
@@ -266,34 +261,25 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const clock = createFakeClock();
     const lines: string[] = [];
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      log: (l) => lines.push(l),
-      errorLog: (l) => lines.push(l),
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, log: (l) => lines.push(l), errorLog: (l) => lines.push(l) });
 
     const expectedDelays = [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000, 60000];
     for (let i = 0; i < expectedDelays.length; i++) {
       await waitForCopy(root, 'intake', i + 1);
       await waitUntil(
-        () =>
-          readRuntimeState(root).processes['intake']?.status === 'restarting' &&
-          clock.pendingCount() === 1,
+        () => {
+          const entry = readRuntimeState(root).processes['intake'];
+          return entry?.status === 'restarting' && (entry.restarts ?? 0) === i;
+        },
         10_000,
         `waiting state before restart #${i + 1}`,
       );
       const before = copiesOf(root, 'intake').length;
-      // Just before delay expires, nothing has spawned yet
       clock.advance(expectedDelays[i]! - 1);
       expect(copiesOf(root, 'intake').length).toBe(before);
       clock.advance(1);
     }
 
-    // 11th run starts and exits -> gives up
     await waitForCopy(root, 'intake', 11);
     expect(await up).toBe(1);
     expect(copiesOf(root, 'intake')).toHaveLength(11);
@@ -303,13 +289,11 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(gaveUpLines[0]).toContain('10');
     expect(gaveUpLines[0]).toContain('intake.log');
 
-    // given_up stays in state.json after af up exits; launcher is removed
     const state = readRuntimeState(root);
     expect(state.launcher).toBeUndefined();
     expect(state.processes['intake']?.status).toBe('given_up');
     expect(state.processes['intake']?.restarts).toBe(10);
 
-    // af status shows given up
     const statusLines: string[] = [];
     const rows = await runStatus({ rootDir: root, env: {}, log: (l) => statusLines.push(l) });
     const row = rows.find((r) => r.name === 'intake');
@@ -318,19 +302,9 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(row?.detail).toContain('10');
     expect(statusLines.join('\n')).toContain('given up');
 
-    // Next start clears given_up and starts cleanly
     writePart(root, 'intake', { failTimes: 0 });
     const abort2 = new AbortController();
-    const up2 = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort2.signal,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up2 = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort2.signal, log: () => {}, errorLog: () => {} });
     const freshPid = await waitForCopy(root, 'intake', 12);
     expect(isPidAlive(freshPid)).toBe(true);
     abort2.abort();
@@ -343,35 +317,25 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const clock = createFakeClock();
     const abort = new AbortController();
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort.signal,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
 
-    // Crash 1 -> wait 1s -> run 2
     await waitForCopy(root, 'intake', 1);
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
     clock.advance(1_000);
 
-    // Crash 2 -> wait 2s -> run 3 (stays alive)
     await waitForCopy(root, 'intake', 2);
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => {
+      const e = readRuntimeState(root).processes['intake'];
+      return e?.status === 'restarting' && e.restarts === 1;
+    });
     clock.advance(2_000);
     await waitForCopy(root, 'intake', 3);
     await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'running');
 
-    // Part runs well for 60s, then crashes
     clock.advance(STABLE_MS);
     writeFileSync(join(root, 'intake.config.json.crash'), 'boom\n', 'utf8');
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
-    // Should wait 1s (not 4s)
     clock.advance(1_000);
     const fourth = await waitForCopy(root, 'intake', 4);
     expect(isPidAlive(fourth)).toBe(true);
@@ -387,27 +351,17 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const clock = createFakeClock();
     const abort = new AbortController();
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort.signal,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
 
     await waitForCopy(root, 'intake', 1);
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
     abort.abort();
     expect(await up).toBe(0);
-    expect(clock.pendingCount()).toBe(0);
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
 
     clock.advance(120_000);
-    await sleep(100);
+    await sleep(350);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
   });
 
@@ -444,14 +398,9 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
 
   it('bare af restart with one waiting part restarts only that part and not the rest of the manifest', async () => {
     const root = checkout();
-    // Enable both intake and watcher in manifest
     writeFileSync(
       join(root, 'agentfactory.json'),
-      JSON.stringify({
-        version: 1,
-        port: 1,
-        services: { web: { enabled: false }, intake: { enabled: true }, watcher: { enabled: true } },
-      }),
+      JSON.stringify({ version: 1, port: 1, services: { web: { enabled: false }, intake: { enabled: true }, watcher: { enabled: true } } }),
       'utf8',
     );
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
@@ -461,7 +410,6 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const first = await waitForCopy(root, 'intake', 1);
     await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
-    // Bare af restart (no --only) should restart ONLY intake, NOT watcher
     expect((await run(runRestart, root)).code).toBe(0);
     const second = await waitForCopy(root, 'intake', 2);
     expect((await up).code).toBe(0);
@@ -471,8 +419,48 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(isPidAlive(second)).toBe(true);
     expect(readRuntimeState(root).processes['intake']?.pid).toBe(second);
 
-    // Clean up detached restarted intake
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
+  });
+
+  it('bare af restart counts a just-died running part under a living af up, but not a stopping part', async () => {
+    const root = checkout();
+    writeFileSync(
+      join(root, 'agentfactory.json'),
+      JSON.stringify({ version: 1, port: 1, services: { web: { enabled: false }, intake: { enabled: true }, watcher: { enabled: true } } }),
+      'utf8',
+    );
+    writePart(root, 'intake', { failTimes: 0 });
+    writePart(root, 'watcher', { failTimes: 0 });
+    const aliveLauncher = stranger();
+    writeState(root, {
+      launcher: { name: 'af up', pid: aliveLauncher.pid, startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(aliveLauncher.pid) },
+      intake: { pid: 999_999_991, startedAt: '2026-01-01T00:00:00.000Z', osStart: 'dead', status: 'running' },
+    });
+
+    // Bare af restart sees dead running intake under living launcher -> restarts ONLY intake, not watcher
+    expect((await run(runRestart, root)).code).toBe(0);
+    expect(copiesOf(root, 'intake')).toHaveLength(1);
+    expect(copiesOf(root, 'watcher')).toEqual([]);
+    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
+
+    // A 'stopping' entry is NOT counted as active: with watcher running and intake stopping, bare restart restarts only watcher
+    const watcherProc = stranger();
+    writeFileSync(
+      stateFilePath(root),
+      JSON.stringify({
+        version: 1,
+        launcher: { name: 'af up', pid: aliveLauncher.pid, startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(aliveLauncher.pid) },
+        processes: {
+          intake: { name: 'intake', pid: 999_999_991, mode: 'dist', startedAt: '2026-01-01T00:00:00.000Z', osStart: 'dead', logFile: 'i.log', status: 'stopping' },
+          watcher: { name: 'watcher', pid: watcherProc.pid, mode: 'dist', startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(watcherProc.pid), logFile: 'w.log', status: 'running' },
+        },
+      }),
+      'utf8',
+    );
+    expect((await run(runRestart, root)).code).toBe(0);
+    expect(copiesOf(root, 'intake')).toHaveLength(1); // still 1 (not restarted)
+    expect(copiesOf(root, 'watcher')).toHaveLength(1); // watcher restarted
+    expect(await runStop({ rootDir: root, services: ['watcher'], log: () => {}, errorLog: () => {} })).toBe(0);
   });
 
   it('af stop whose state write fails says so, does not signal the part, and exits 1', async () => {
@@ -481,16 +469,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const clock = createFakeClock();
     const abort = new AbortController();
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort.signal,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
 
     const pid = await waitForCopy(root, 'intake', 1);
     await waitUntil(() => readRuntimeState(root).processes['intake']?.osStart !== undefined);
@@ -504,45 +483,163 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(isPidAlive(pid)).toBe(true);
     expect(readRuntimeState(root).processes['intake']?.pid).toBe(pid);
 
-    // Allow cleanup
     rmSync(join(root, `.agentfactory/state.json.${process.pid}.tmp`), { recursive: true, force: true });
     abort.abort();
     expect(await up).toBe(0);
   });
 
-  it('does not retry a child killed in a startAndRecord rollback during restart', async () => {
+  it('does not retry a child killed in a startAndRecord rollback and records given_up with the reason', async () => {
     const root = checkout();
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
     const clock = createFakeClock();
     const lines: string[] = [];
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      log: (l) => lines.push(l),
-      errorLog: (l) => lines.push(l),
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, log: (l) => lines.push(l), errorLog: (l) => lines.push(l) });
 
     const first = await waitForCopy(root, 'intake', 1);
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
-    // Next readStartTimes (on respawn) fails -> startAndRecord rolls back and kills the child
-    system.read = (pids, real) => {
+    let restartedPids: readonly number[] = [];
+    mocks.read = (pids, real) => {
       if (pids.includes(process.pid)) return real(pids);
+      restartedPids = pids;
       throw new Error('WMI did not answer');
     };
 
     clock.advance(1_000);
-    expect(await up).toBe(0);
-    expect(copiesOf(root, 'intake')).toHaveLength(2);
-    const second = copiesOf(root, 'intake')[1]!;
-    expect(second).not.toBe(first);
-    expect(isPidAlive(second)).toBe(false);
+    expect(await up).toBe(1);
+    expect(restartedPids).toHaveLength(1);
+    expect(restartedPids[0]).not.toBe(first);
+    expect(isPidAlive(restartedPids[0]!)).toBe(false);
     expect(lines.join('\n')).toContain('WMI did not answer');
-    expect(clock.pendingCount()).toBe(0);
+
+    // Part does not vanish as stopped: recorded as given_up with reason
+    const entry = readRuntimeState(root).processes['intake'];
+    expect(entry?.status).toBe('given_up');
+    expect(entry?.lastExit).toContain('WMI did not answer');
+    const row = (await runStatus({ rootDir: root, env: {}, log: () => {} })).find((r) => r.name === 'intake');
+    expect(row?.state).toBe('given_up');
+    expect(row?.detail).toContain('WMI did not answer');
+  });
+
+  it('keeps an un-ended child from a failed restart in children so Ctrl-C still ends it', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
+    const clock = createFakeClock();
+    const abort = new AbortController();
+
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+
+    await waitForCopy(root, 'intake', 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
+
+    let leakedPid = 0;
+    mocks.read = (pids, real) => {
+      if (pids.includes(process.pid)) return real(pids);
+      leakedPid = pids[0]!;
+      throw new Error('WMI did not answer');
+    };
+    mocks.cannotEnd = (pid) => pid === leakedPid;
+
+    clock.advance(1_000);
+    await waitUntil(() => leakedPid > 0);
+    await sleep(300);
+    expect(isPidAlive(leakedPid)).toBe(true);
+
+    // Lift cannotEnd and abort (Ctrl-C) -> af up still holds the child and ends it
+    mocks.cannotEnd = undefined;
+    mocks.read = undefined;
+    abort.abort();
+    expect(await up).toBe(0);
+    expect(isPidAlive(leakedPid)).toBe(false);
+  });
+
+  it('keeps waiting restarts across a transient state read failure and restarts once readable again', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
+    const clock = createFakeClock();
+    const abort = new AbortController();
+
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+
+    await waitForCopy(root, 'intake', 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
+
+    // Replace state.json with a directory (EISDIR -> readFailed: true)
+    const sf = stateFilePath(root);
+    renameSync(sf, `${sf}.kept`);
+    mkdirSync(sf);
+
+    clock.advance(1_000);
+    await sleep(450); // poll runs while unreadable: must NOT start
+    expect(copiesOf(root, 'intake')).toHaveLength(1);
+
+    // Restore state.json -> next poll restarts intake
+    rmdirSync(sf);
+    renameSync(`${sf}.kept`, sf);
+    const second = await waitForCopy(root, 'intake', 2);
+    expect(isPidAlive(second)).toBe(true);
+
+    abort.abort();
+    expect(await up).toBe(0);
+  });
+
+  it('shows restarting in af status only while af up lives, else stopped (restart interrupted), and bare restart ignores it', async () => {
+    const root = checkout();
+    writeFileSync(
+      join(root, 'agentfactory.json'),
+      JSON.stringify({ version: 1, port: 1, services: { web: { enabled: false }, intake: { enabled: true }, watcher: { enabled: true } } }),
+      'utf8',
+    );
+    writePart(root, 'intake', { failTimes: 0 });
+    writePart(root, 'watcher', { failTimes: 0 });
+    // Dead launcher + waiting intake
+    writeState(root, {
+      launcher: { name: 'af up', pid: 999_999_991, startedAt: '2026-01-01T00:00:00.000Z', osStart: 'dead' },
+      intake: { pid: 0, startedAt: '2026-01-01T00:00:00.000Z', status: 'restarting', nextRestartAt: '2099-01-01T00:00:00.000Z' },
+    });
+
+    const row = (await runStatus({ rootDir: root, env: {}, log: () => {} })).find((r) => r.name === 'intake');
+    expect(row?.state).toBe('stopped');
+    expect(row?.detail).toContain('restart interrupted');
+
+    // Bare af restart treats interrupted waiting intake as inactive -> starts full manifest (intake + watcher)
+    expect((await run(runRestart, root)).code).toBe(0);
+    expect(copiesOf(root, 'intake')).toHaveLength(1);
+    expect(copiesOf(root, 'watcher')).toHaveLength(1);
+    expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
+  });
+
+  it('stays up with healthy parts when tryLock throws once during a restart', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
+    writePart(root, 'watcher', { failTimes: 0 });
+    const clock = createFakeClock();
+    const abort = new AbortController();
+
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+
+    await waitForCopy(root, 'intake', 1);
+    const watcherPid = await waitForCopy(root, 'watcher', 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
+
+    let threw = false;
+    mocks.lock = (r, real) => {
+      if (!threw) {
+        threw = true;
+        throw new Error('SQLITE_IOERR');
+      }
+      return real(r);
+    };
+
+    clock.advance(1_000);
+    const second = await waitForCopy(root, 'intake', 2);
+    expect(threw).toBe(true);
+    expect(isPidAlive(watcherPid)).toBe(true);
+    expect(isPidAlive(second)).toBe(true);
+
+    abort.abort();
+    expect(await up).toBe(0);
   });
 
   it('never writes over a damaged state file when a waiting restart becomes due', async () => {
@@ -550,18 +647,10 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
     const clock = createFakeClock();
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      clock,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, log: () => {}, errorLog: () => {} });
 
     await waitForCopy(root, 'intake', 1);
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
     const HALF = '{ "version": 1, "processes": {';
     writeFileSync(stateFilePath(root), HALF, 'utf8');
@@ -569,7 +658,6 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     clock.advance(1_000);
     expect(await up).toBe(0);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
-    expect(readRuntimeState).toBeDefined();
     expect(() => readRuntimeState(root)).toThrow(/is not a state file of af/);
   });
 
@@ -580,26 +668,17 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const clock = createFakeClock();
     const abort = new AbortController();
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake', 'watcher'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort.signal,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
 
     await waitForCopy(root, 'intake', 1);
     const watcherPid = await waitForCopy(root, 'watcher', 1);
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
     expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
-    await waitUntil(() => clock.pendingCount() === 0, 5_000, 'intake restart cancelled');
+    await sleep(350);
 
     clock.advance(120_000);
-    await sleep(100);
+    await sleep(350);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(isPidAlive(watcherPid)).toBe(true);
     expect(readRuntimeState(root).processes['intake']).toBeUndefined();
@@ -616,27 +695,17 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const clock = createFakeClock();
     const abort = new AbortController();
 
-    const up = runUp({
-      rootDir: root,
-      only: ['intake', 'watcher'],
-      noBuild: true,
-      env: {},
-      clock,
-      signal: abort.signal,
-      log: () => {},
-      errorLog: () => {},
-    });
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
 
     const firstIntake = await waitForCopy(root, 'intake', 1);
     const watcherPid = await waitForCopy(root, 'watcher', 1);
-    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting' && clock.pendingCount() === 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
     expect((await run(runRestart, root, 'intake')).code).toBe(0);
     const secondIntake = await waitForCopy(root, 'intake', 2);
-    await waitUntil(() => clock.pendingCount() === 0, 5_000, 'waiting restart cancelled by af restart');
 
     clock.advance(120_000);
-    await sleep(100);
+    await sleep(350);
     expect(copiesOf(root, 'intake')).toEqual([firstIntake, secondIntake]);
     expect(isPidAlive(secondIntake)).toBe(true);
     expect(isPidAlive(watcherPid)).toBe(true);

@@ -479,7 +479,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   setLauncher(opts.rootDir, state, launcher);
 
   type ActivePart = StartedPart & { spec: CommandSpec; logStream: WriteStream; armed: boolean; exitedEarly?: { why: string; at: number } };
-  type WaitEntry = { spec: CommandSpec; entry: ManagedProcessState; dueAt: number; timer?: unknown };
+  type WaitEntry = { spec: CommandSpec; entry: ManagedProcessState; dueAt: number };
   type ExitInfo = { spec: CommandSpec; entry: ManagedProcessState; why: string; at: number };
 
   const children = new Map<ManagedProcessName, ActivePart>();
@@ -494,25 +494,20 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   let resolveDone: (() => void) | undefined;
 
   const stopPoll = (): void => { if (pollTimer !== undefined) { clearInterval(pollTimer); pollTimer = undefined; } };
-  const cancelWaiting = (name: ManagedProcessName): void => {
-    const w = waiting.get(name);
-    if (w?.timer !== undefined) clock.clearTimeout(w.timer);
-    waiting.delete(name);
-  };
   const dropWaits = (): ManagedProcessState[] => {
     const entries = [...waiting.values()].map((w) => w.entry);
-    for (const name of [...waiting.keys()]) cancelWaiting(name);
+    waiting.clear();
     pendingExits.clear();
     stopPoll();
     return entries;
   };
   const checkDone = (): void => {
-    if (waiting.size === 0 && pendingExits.size === 0) stopPoll();
-    if (startedAll && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) { stopPoll(); resolveDone?.(); }
+    if (!polling && waiting.size === 0 && pendingExits.size === 0) stopPoll();
+    if (startedAll && !polling && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) { stopPoll(); resolveDone?.(); }
   };
   const cancelChanged = (snap: RuntimeState): boolean => {
     const stillMe = sameRecordedProcess(snap.launcher, launcher);
-    for (const [name, w] of [...waiting]) if (!stillMe || !sameWaitingEntry(snap.processes[name], w.entry)) cancelWaiting(name);
+    for (const [name, w] of [...waiting]) if (!stillMe || !sameWaitingEntry(snap.processes[name], w.entry)) waiting.delete(name);
     for (const [name, p] of [...pendingExits]) if (!stillMe || !sameRunningEntry(snap.processes[name], p.entry)) pendingExits.delete(name);
     return stillMe;
   };
@@ -565,8 +560,25 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    let active: ActivePart | undefined;
+    let settled = false;
+    const onStop = (why: string, dim: boolean): void => {
+      if (settled) return;
+      settled = true;
+      logStream.end();
+      if (children.get(spec.name)?.child === child) children.delete(spec.name);
+      if (!active) return;
+      if (shuttingDown) { forget(active.entry); return; }
+      if (!active.armed) { active.exitedEarly = { why, at: clock.now() }; checkDone(); return; }
+      log(`${servicePrefix(spec.name)} ${paint(`exited (${why})`, dim ? 'dim' : 'red')}`);
+      queueExit({ spec, entry: active.entry, why, at: clock.now() });
+    };
+    child.on('error', (err) => onStop(`spawn error: ${err.message}`, false));
 
-    if (!child.pid) throw new Error(`Failed to spawn ${spec.name}`);
+    if (!child.pid) {
+      logStream.end();
+      throw new Error(`Failed to spawn ${spec.name}`);
+    }
     const entry: ManagedProcessState = {
       name: spec.name,
       pid: child.pid,
@@ -579,24 +591,24 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       status: 'running',
       restarts: restarts > 0 ? restarts : undefined,
     };
-    const active: ActivePart = { spec, child, entry, logStream, armed: false };
+    active = { spec, child, entry, logStream, armed: false };
     children.set(spec.name, active);
     if (!trackers.has(spec.name)) trackers.set(spec.name, new PartRestartTracker(clock.now()));
 
     pipePrefixed(child.stdout, spec.name, logStream, log);
     pipePrefixed(child.stderr, spec.name, logStream, errLog);
 
-    child.on('exit', (code, signal) => {
-      logStream.end();
-      if (children.get(spec.name)?.child === child) children.delete(spec.name);
-      const why = signal ? `signal ${signal}` : `code ${code ?? 0}`;
-      if (shuttingDown) { forget(entry); return; }
-      if (!active.armed) { active.exitedEarly = { why, at: clock.now() }; checkDone(); return; }
-      log(`${servicePrefix(spec.name)} ${paint(`exited (${why})`, code === 0 ? 'dim' : 'red')}`);
-      queueExit({ spec, entry, why, at: clock.now() });
-    });
+    child.on('exit', (code, signal) => onStop(signal ? `signal ${signal}` : `code ${code ?? 0}`, !signal && code === 0));
 
     return active;
+  };
+
+  const recordGivenUp = (curState: RuntimeState, entry: ManagedProcessState, restarts: number, lastExit: string, message: string): void => {
+    try {
+      setProcessState(opts.rootDir, curState, { ...entry, pid: 0, osStart: undefined, status: 'given_up', restarts, lastExit, nextRestartAt: undefined });
+    } catch { /* best-effort when state cannot be written */ }
+    givenUp.add(entry.name);
+    log(`${servicePrefix(entry.name)} ${paint(message, 'red')}`);
   };
 
   const processExitLocked = (curState: RuntimeState, { spec, entry, why, at }: ExitInfo): void => {
@@ -605,63 +617,45 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     trackers.set(spec.name, tracker);
     const decision = tracker.recordExit(at);
     if (decision.action === 'give_up') {
-      setProcessState(opts.rootDir, curState, { ...entry, pid: 0, osStart: undefined, status: 'given_up', restarts: decision.restarts, lastExit: why, nextRestartAt: undefined });
-      givenUp.add(spec.name);
-      log(`${servicePrefix(spec.name)} ${paint(`gave up after ${decision.restarts} quick restarts (${why}); see ${entry.logFile}`, 'red')}`);
+      recordGivenUp(curState, entry, decision.restarts, why, `gave up after ${decision.restarts} quick restarts (${why}); see ${entry.logFile}`);
       return;
     }
     const dueAt = at + decision.delayMs;
     const next: ManagedProcessState = { ...entry, pid: 0, osStart: undefined, status: 'restarting', restarts: tracker.restarts || undefined, lastExit: why, nextRestartAt: new Date(dueAt).toISOString() };
     setProcessState(opts.rootDir, curState, next);
     log(`${servicePrefix(spec.name)} ${paint(`restarting in ${formatDuration(decision.delayMs)} (attempt ${decision.attempt})`, 'yellow')}`);
-    const wait: WaitEntry = { spec, entry: next, dueAt };
-    wait.timer = clock.setTimeout(() => { wait.timer = undefined; void tryRespawn(spec.name, next); }, decision.delayMs);
-    waiting.set(spec.name, wait);
+    waiting.set(spec.name, { spec, entry: next, dueAt });
     ensurePoll();
-  };
-
-  const tryRespawn = async (name: ManagedProcessName, expectedEntry: ManagedProcessState): Promise<void> => {
-    const wait = waiting.get(name);
-    if (shuttingDown || !wait || wait.entry !== expectedEntry) return;
-    const lock = tryLock(opts.rootDir);
-    if (!lock) { ensurePoll(); return; }
-    const spawned: ActivePart[] = [];
-    let spawning = false;
-    try {
-      const curState = readRuntimeState(opts.rootDir);
-      cancelWaiting(name);
-      if (shuttingDown || !sameRecordedProcess(curState.launcher, launcher) || !sameWaitingEntry(curState.processes[name], expectedEntry)) return;
-      const tracker = trackers.get(name)!;
-      spawning = true;
-      await startAndRecord(opts.rootDir, curState, [wait.spec], (s) => {
-        const part = spawnForeground(s, tracker.restarts + 1);
-        spawned.push(part);
-        return part;
-      });
-      tracker.recordStart(clock.now());
-    } catch (err) {
-      cancelWaiting(name);
-      for (const p of spawned.splice(0)) { if (children.get(name)?.child === p.child) children.delete(name); p.logStream.end(); }
-      errLog(`${servicePrefix(name)} ${spawning ? paint(`could not restart: ${(err as Error).message}`, 'red') : `could not read state (${(err as Error).message}); cancelling restart`}`);
-    } finally { lock.release(); }
-    if (spawned.length > 0) armParts(spawned);
-    checkDone();
   };
 
   const pollTick = async (): Promise<void> => {
     if (polling || shuttingDown) return;
     polling = true;
+    const newlySpawned: ActivePart[] = [];
     try {
-      const lock = tryLock(opts.rootDir);
+      const now = clock.now();
+      const hasWork = pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
+      if (!hasWork) {
+        // Nothing due and no exit to write: read without the lock only to cancel stale waits.
+        try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* retry next poll */ }
+        return;
+      }
+      let lock: CheckoutLock | null = null;
+      try { lock = tryLock(opts.rootDir); }
+      catch (err) { errLog(`Could not lock checkout (${(err as Error).message}); retrying.`); return; }
       if (!lock) {
         // Busy lock (e.g. af stop waiting for af up): read without lock ONLY to cancel stale waits.
         try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* retry next poll */ }
-        checkDone();
         return;
       }
-      const due: Array<{ name: ManagedProcessName; entry: ManagedProcessState }> = [];
       try {
-        const curState = readRuntimeState(opts.rootDir);
+        let curState: RuntimeState;
+        try { curState = readRuntimeState(opts.rootDir); }
+        catch (err) {
+          if (err instanceof StateFileError && !err.readFailed) dropWaits();
+          errLog(`Could not read state file (${(err as Error).message}); ${err instanceof StateFileError && !err.readFailed ? 'stopping restarts.' : 'retrying.'}`);
+          return;
+        }
         const stillMe = cancelChanged(curState);
         for (const [name, pending] of [...pendingExits]) {
           pendingExits.delete(name);
@@ -669,14 +663,37 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
           try { processExitLocked(curState, pending); }
           catch (err) { errLog(`${servicePrefix(name)} could not update state (${(err as Error).message}); not restarting`); }
         }
-        for (const [name, w] of [...waiting]) if (w.timer === undefined && clock.now() >= w.dueAt) due.push({ name, entry: w.entry });
-      } catch (err) {
-        dropWaits();
-        errLog(`Could not read state file (${(err as Error).message}); stopping restarts.`);
+        for (const [name, w] of [...waiting]) {
+          if (shuttingDown || !stillMe || clock.now() < w.dueAt) continue;
+          waiting.delete(name);
+          if (!sameWaitingEntry(curState.processes[name], w.entry)) continue;
+          const tracker = trackers.get(name)!;
+          const attemptSpawned: ActivePart[] = [];
+          try {
+            await startAndRecord(opts.rootDir, curState, [w.spec], (s) => {
+              const part = spawnForeground(s, tracker.restarts + 1);
+              attemptSpawned.push(part);
+              return part;
+            });
+            tracker.recordStart(clock.now());
+            newlySpawned.push(...attemptSpawned);
+          } catch (err) {
+            const reason = (err as Error).message;
+            let stillAlive = false;
+            for (const p of attemptSpawned) {
+              if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) stillAlive = true; // keep in children so Ctrl-C still ends it
+              else { if (children.get(name)?.child === p.child) children.delete(name); p.logStream.end(); }
+            }
+            if (stillAlive) errLog(`${servicePrefix(name)} ${paint(`could not restart: ${reason}`, 'red')}`);
+            else recordGivenUp(curState, w.entry, tracker.restarts, `restart failed: ${reason}`, `gave up (restart failed: ${reason}); see ${w.entry.logFile}`);
+          }
+        }
       } finally { lock.release(); }
-      for (const item of due) await tryRespawn(item.name, item.entry);
+    } finally {
+      polling = false;
+      if (newlySpawned.length > 0) armParts(newlySpawned);
       checkDone();
-    } finally { polling = false; }
+    }
   };
 
   const stopAll = async (signalName: string): Promise<void> => {
@@ -954,6 +971,7 @@ async function stopParts(
   for (let found of judged) {
     const { entry } = found;
     const say = (text: string): void => log(`  ${servicePrefix(entry.name)} ${text}`);
+    if (found.verdict === 'ours') found = judgeOne(entry);
     if (found.verdict === 'gone') {
       say(`already stopped (PID ${entry.pid})`);
     } else if (found.verdict === 'another') {
@@ -1003,9 +1021,23 @@ export async function runRestart(opts: LifecycleOptions): Promise<number> {
 async function restartParts(opts: LifecycleOptions, state: RuntimeState, errLog: (line: string) => void): Promise<number> {
   const log = opts.log ?? console.log;
   const allEntries = Object.values(state.processes);
-  const live = judge(allEntries.filter(isProcessEntry)).filter(({ verdict }) => verdict === 'ours' || verdict === 'unverified');
-  const waitingEntries = allEntries.filter((entry) => entry.status === 'restarting');
-  const active = [...live.map(({ entry }) => entry), ...waitingEntries];
+  const nonProcs = allEntries.filter((entry) => !isProcessEntry(entry));
+  const procs = allEntries.filter(isProcessEntry);
+  const judgedAll = judge([...(state.launcher ? [state.launcher] : []), ...procs]);
+  const launcherAlive = state.launcher !== undefined && judgedAll[0]?.verdict === 'ours';
+  const judgedProcs = (state.launcher ? judgedAll.slice(1) : judgedAll) as Judged<ManagedProcessState>[];
+  const live = judgedProcs.filter(({ verdict }) => verdict === 'ours' || verdict === 'unverified');
+  const active = [
+    ...live.filter(({ entry }) => entry.status !== 'stopping').map(({ entry }) => entry),
+    ...(launcherAlive
+      ? [
+          ...judgedProcs
+            .filter(({ entry, verdict }) => (entry.status ?? 'running') === 'running' && (verdict === 'gone' || verdict === 'another'))
+            .map(({ entry }) => entry),
+          ...nonProcs.filter((entry) => entry.status === 'restarting'),
+        ]
+      : []),
+  ];
 
   const runningServices: ServiceName[] = SERVICE_NAMES.filter((s) => active.some((entry) => expandStopTargets([s]).includes(entry.name)));
   const inferredDev = opts.dev === undefined && active.length > 0 ? active.some((entry) => entry.mode === 'dev') : opts.dev;
@@ -1080,17 +1112,20 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   const loadedEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env);
   const { manifest } = loadManifest(opts.rootDir, loadedEnv.merged);
   const plan = resolveRunPlan(opts.rootDir, manifest, {});
-  let recorded: RuntimeState['processes'] = {};
+  let runtimeState: RuntimeState = { version: 1, processes: {} };
   let stateError: string | undefined;
   try {
-    recorded = readRuntimeState(opts.rootDir).processes;
+    runtimeState = readRuntimeState(opts.rootDir);
   } catch (err) {
     if (!(err instanceof StateFileError)) throw err;
     stateError = err.message;
   }
-  const allRecorded = Object.values(recorded);
+  const allRecorded = Object.values(runtimeState.processes);
   const nonProcs = allRecorded.filter((entry) => !isProcessEntry(entry));
-  const judged = judge(allRecorded.filter(isProcessEntry));
+  const procs = allRecorded.filter(isProcessEntry);
+  const judgedAll = judge([...(runtimeState.launcher ? [runtimeState.launcher] : []), ...procs]);
+  const launcherAlive = runtimeState.launcher !== undefined && judgedAll[0]?.verdict === 'ours';
+  const judged = (runtimeState.launcher ? judgedAll.slice(1) : judgedAll) as Judged<ManagedProcessState>[];
   const findPart = (name: ManagedProcessName): Judged<ManagedProcessState> | undefined => judged.find(({ entry }) => entry.name === name);
   const findNonProc = (name: ManagedProcessName): ManagedProcessState | undefined => nonProcs.find((entry) => entry.name === name);
   const health = await probeBoardHealth(plan.port);
@@ -1135,14 +1170,19 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
     let restarts: number | undefined;
 
     if (nonProc?.status === 'restarting' || nonProc?.status === 'given_up') {
-      state = nonProc.status;
+      const restartingLive = nonProc.status === 'restarting' && launcherAlive;
+      state = nonProc.status === 'given_up' ? 'given_up' : restartingLive ? 'restarting' : 'stopped';
       mode = nonProc.foreground ? `${nonProc.mode} (fg)` : nonProc.mode;
       restarts = nonProc.restarts;
       const waitMs = nonProc.nextRestartAt ? Math.max(0, Date.parse(nonProc.nextRestartAt) - Date.now()) : 0;
       detail =
-        nonProc.status === 'restarting'
-          ? `restart #${(restarts ?? 0) + 1} in ${formatDuration(waitMs)}${nonProc.lastExit ? ` (last exit: ${nonProc.lastExit})` : ''}`
-          : `gave up after ${restarts ?? 0} quick restarts${nonProc.lastExit ? ` (${nonProc.lastExit})` : ''}`;
+        nonProc.status === 'given_up'
+          ? nonProc.lastExit?.startsWith('restart failed:')
+            ? `gave up (${nonProc.lastExit})`
+            : `gave up after ${restarts ?? 0} quick restarts${nonProc.lastExit ? ` (${nonProc.lastExit})` : ''}`
+          : restartingLive
+            ? `restart #${(restarts ?? 0) + 1} in ${formatDuration(waitMs)}${nonProc.lastExit ? ` (last exit: ${nonProc.lastExit})` : ''}`
+            : 'restart interrupted';
     } else if (info?.verdict === 'ours') {
       state = 'running';
       pid = info.entry.pid;

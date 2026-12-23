@@ -9,15 +9,9 @@ export const WAIT_POLL_MS = 250;
 
 export interface RestartClock {
   now(): number;
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(handle: unknown): void;
 }
 
-export const REAL_CLOCK: RestartClock = {
-  now: () => Date.now(),
-  setTimeout: (fn, ms) => setTimeout(fn, ms),
-  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
+export const REAL_CLOCK: RestartClock = { now: () => Date.now() };
 
 export type RestartDecision =
   | { action: 'restart'; delayMs: number; attempt: number }

@@ -64,12 +64,24 @@ export function readRuntimeState(rootDir: string): RuntimeState {
   return { version: 1, launcher, processes };
 }
 
+const WIN_RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RETRY_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
 export function writeRuntimeState(rootDir: string, state: RuntimeState): void {
   ensureRuntimeDirs(rootDir);
   const path = stateFilePath(rootDir);
   const tmpPath = `${path}.${process.pid}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
-  renameSync(tmpPath, path);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(tmpPath, path);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (process.platform !== 'win32' || !WIN_RENAME_RETRY_CODES.has(code) || attempt >= 5) throw err;
+      Atomics.wait(RETRY_WAIT, 0, 0, 10 * (attempt + 1));
+    }
+  }
 }
 
 export function setProcessState(rootDir: string, state: RuntimeState, entry: ManagedProcessState): void {
@@ -82,9 +94,9 @@ export function setLauncher(rootDir: string, state: RuntimeState, launcher: Laun
   writeRuntimeState(rootDir, state);
 }
 
-/** Whether an entry names a live OS process (restarting and given_up entries hold no process). */
+/** Only a restarting/given_up entry with pid 0 and no start time holds no OS process; anything else is judged. */
 export function isProcessEntry(entry: LauncherState | ManagedProcessState): boolean {
-  return entry.name === 'af up' || (entry.status !== 'restarting' && entry.status !== 'given_up');
+  return entry.name === 'af up' || !((entry.status === 'restarting' || entry.status === 'given_up') && entry.pid === 0 && entry.osStart === undefined);
 }
 
 export function sameRecordedProcess(a: RecordedProcess | undefined, b: RecordedProcess): boolean {
