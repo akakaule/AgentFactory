@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { I } from '../icons.js';
 import { elapsed, fmtTokens, sessionId, ALIVE_MS } from '../liveFormat.js';
 import { STAGE_LABELS } from '../status.js';
@@ -87,19 +87,34 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
   const [expanded, setExpanded] = useState(false);
   const pan = useRef<HTMLDivElement>(null);
   const [arrows, setArrows] = useState({ prev: false, next: false });
+  const firstShown = useRef(0);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const wasExpanded = useRef(expanded);
+  // Expanding and closing build the floor anew: go back to the station that was in view, and give
+  // the focus to the new button (the dialog can only return it to the one that is gone). Not on
+  // stations.length: a longer belt must not move the view.
+  useLayoutEffect(() => {
+    const el = pan.current!;
+    el.scrollLeft = firstShown.current * el.scrollWidth / stations.length;
+    if (wasExpanded.current && !expanded) expandButton.current!.focus();
+    wasExpanded.current = expanded;
+  }, [expanded]);
   useEffect(() => {
     const el = pan.current!;
     const update = () => {
+      firstShown.current = Math.round(el.scrollLeft * stations.length / el.scrollWidth) || 0;
       const prev = el.scrollLeft > 1;
       const next = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       setArrows(shown => shown.prev === prev && shown.next === next ? shown : { prev, next });
     };
     update();
     el.addEventListener('scroll', update);
-    window.addEventListener('resize', update);
+    // The number of stations in view follows the belt's own width, which also changes without the window's.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(el);
     return () => {
       el.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
+      observer?.disconnect();
     };
   }, [stations.length, expanded]);
 
@@ -120,7 +135,7 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
               <path stroke="currentColor" strokeWidth="4" d="M8 5v14M16 5v14"/>}
           </svg>
         </button>
-        <button aria-label={size} title={size} onClick={() => setExpanded(!expanded)}>
+        <button ref={expandButton} aria-label={size} title={size} onClick={() => setExpanded(!expanded)}>
           {expanded ? I.collapse({}) : I.expand({})}
         </button>
       </div>

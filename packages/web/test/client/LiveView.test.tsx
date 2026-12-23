@@ -259,6 +259,29 @@ describe('LiveView', () => {
       expect(document.querySelectorAll('.worker.quiet')).toHaveLength(1);
       expect(screen.getByRole('heading', { name: 'Live agents 0 active · 1 quiet' })).toBeVisible();
     });
+
+    it('follows the width of the belt itself, not only the window', async () => {
+      const mocked = await getApiMock();
+      mocked.listAgents.mockResolvedValue(fleet(1));
+      let resized!: () => void;
+      const observed: Element[] = [];
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: () => void) { resized = callback; }
+        observe(el: Element) { observed.push(el); }
+        disconnect() {}
+      });
+      const user = userEvent.setup();
+      render(<LiveView onOpen={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+      await screen.findByRole('button', { name: /AF-1,/ });
+      expect(screen.queryByRole('button', { name: 'Next station' })).toBeNull();
+      const pan = document.querySelector('.af-line-pan')!;
+      expect(observed).toContain(pan);
+      Object.defineProperties(pan, { clientWidth: { value: 800 }, scrollWidth: { value: 1000 } });
+      act(() => resized());
+      expect(screen.getByRole('button', { name: 'Next station' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Previous station' })).toBeDisabled();
+    });
   });
 
   describe('actions belong to a session', () => {
@@ -401,6 +424,32 @@ describe('LiveView', () => {
       await poll();
       expect(filter).toHaveValue('');
     });
+  });
+
+  it('keeps focus and place when the expanded view closes, and focus on the switch with a note open', async () => {
+    const mocked = await getApiMock();
+    mocked.listAgents.mockResolvedValue(fleet(1, 2, 3, 4, 5, 6));
+    // jsdom has no layout: 200 units per station
+    const total = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1200);
+    const inView = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
+    const user = userEvent.setup();
+    render(<LiveView onOpen={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Note for AF-1' }));
+    await user.click(screen.getByRole('button', { name: 'Assembly line' }));
+    expect(screen.getByRole('textbox')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Assembly line' })).toHaveFocus();
+    const pan = () => document.querySelector('.af-line-pan')!;
+    const old = pan();
+    old.scrollLeft = 600;
+    act(() => { old.dispatchEvent(new Event('scroll')); });
+    await user.click(screen.getByRole('button', { name: 'Expand view' }));
+    expect(pan()).not.toBe(old);
+    expect(pan().scrollLeft).toBe(600);
+    await user.keyboard('{Escape}');
+    expect(pan().scrollLeft).toBe(600);
+    expect(screen.getByRole('button', { name: 'Expand view' })).toHaveFocus();
+    total.mockRestore();
+    inView.mockRestore();
   });
 
   it('renders a row per running agent with its current phase', async () => {
