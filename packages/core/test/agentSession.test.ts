@@ -5,6 +5,7 @@ import { createTask } from '../src/ops/createTask.js';
 import { updateStatus } from '../src/ops/updateStatus.js';
 import { claimNextTask } from '../src/ops/claimNextTask.js';
 import { submitResult } from '../src/ops/submitResult.js';
+import { reviewRequestChanges } from '../src/ops/reviewRequestChanges.js';
 import { releaseClaim } from '../src/ops/releaseClaim.js';
 import { answerBlock } from '../src/ops/answerBlock.js';
 import { reserveExecution } from '../src/ops/execution.js';
@@ -327,5 +328,20 @@ describe('endAgentSession scoped to an execution', () => {
 
     endAgentSession(db, t.key, undefined, second);
     expect(listLiveAgents(db)).toHaveLength(0);
+  });
+
+  it('retires a running worker execution on reviewRequestChanges so a later claim does not adopt it', () => {
+    const db = makeTestDb();
+    const t = queued(db);
+    const reserved = reserveExecution(db, t.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'worker-1', startImmediately: true })!;
+    const first = claimNextTask(db, { taskKey: t.key, claimedBy: 'worker-1', executionId: reserved.id })!.executionId;
+    updateStatus(db, t.key, 'in_review', 'agent', undefined, null, undefined, first);
+    reviewRequestChanges(db, t.key, { feedback: 'needs changes' });
+
+    const second = claimNextTask(db, { taskKey: t.key, claimedBy: 'worker-2' })!.executionId;
+    expect(second).not.toBe(first);
+
+    endAgentSession(db, t.key, undefined, first);
+    expect(listLiveAgents(db).map((s) => s.label)).toEqual(['worker-2']);
   });
 });

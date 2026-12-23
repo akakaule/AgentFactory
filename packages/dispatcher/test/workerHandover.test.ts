@@ -127,15 +127,19 @@ describe('the scan for stale claims, and a stale task that goes to a new worker 
     expect(calls).toHaveLength(0);
   });
 
-  it('skips an in_progress row whose claimed_at is null', async () => {
+  it('skips an in_progress row whose claimed_at is null even with a stale live session', async () => {
     const key = seedQueued(board, 'ws', 'UnclaimedInProgress');
-    const exec = board.reserveExecution(key, {
-      operation: 'worker:implementation', maxAttempts: 2, owner: 'worker-1', startImmediately: true,
+    const first = board.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: 'alice' })!;
+    board.updateStatus(key, 'blocked', 'agent', null, 'which API?', first.executionId);
+    board.answerBlock(key, { answer: 'the new one' }); // clears claimed_at while alice's live session stays open
+    const second = board.reserveExecution(key, {
+      operation: 'worker:implementation', maxAttempts: 2, owner: 'worker-2', startImmediately: true,
     })!;
-    board.updateStatus(key, 'in_progress', 'agent', null, undefined, exec.id);
+    board.updateStatus(key, 'in_progress', 'agent', null, undefined, second.id);
     expect(board.getTask(key)).toMatchObject({ status: 'in_progress', claimedAt: null });
+    expect(board.listLiveAgents().map((a) => a.label)).toEqual(['alice']);
 
-    pass(180);
+    pass(180); // alice's open session is now older than staleClaimMinutes
     const { d, calls } = dispatcher();
     await d.tick();
     expect(board.getTask(key)).toMatchObject({ status: 'in_progress', claimedAt: null, failure: null });
@@ -219,21 +223,52 @@ describe('two dispatchers, and a blocked task that is answered before its worker
     await one.calls[0]!.child.exit(0);
     expect(state(key)).toEqual({ status: 'queued', claimedBy: null, live: ['bob'] });
   });
+
+  it('keeps B session open after A moves to in_review via updateStatus, request changes, B claims without an id, and A exits', async () => {
+    const key = seedQueued(board, 'ws', 'ReviewRequestChanges');
+    const one = dispatcher();
+    await one.d.tick();
+    const first = claimSpawned(one, key);
+    board.updateStatus(key, 'in_review', 'agent', null, undefined, first.executionId);
+    board.reviewRequestChanges(key, { feedback: 'please adjust' });
+    const second = board.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: first.claimedBy })!;
+    expect(second.executionId).not.toBe(first.executionId);
+
+    await one.calls[0]!.child.exit(0);
+    expect(state(key)).toEqual({ status: 'in_progress', claimedBy: first.claimedBy, live: [first.claimedBy] });
+  });
 });
 
 describe('exiting without an execution fence or against an older board', () => {
-  it('neither ends the session nor releases the claim when a worker claimed another task than predicted', async () => {
+  it('neither ends the session nor releases the claim when a worker claimed another task than predicted, and stale recovery costs one attempt total', async () => {
     const predicted = seedQueued(board, 'ws', 'Predicted');
     const actual = seedQueued(board, 'ws', 'Actual');
     const one = dispatcher();
+    // Burn attempt 1 on predicted so the next spawn carries -a2 (predicted's attempt number, not actual's).
     await one.d.tick();
-    const label = one.calls[0]!.req.env['AGENTFACTORY_WORKER']!;
+    claimSpawned(one, predicted);
+    await one.calls[0]!.child.exit(1);
+
+    await one.d.tick();
+    const label = one.calls.at(-1)!.req.env['AGENTFACTORY_WORKER']!;
+    expect(label).toContain('-a2');
     const dep = board.createTask({ title: 'Dep', spec: 's', acceptanceCriteria: 'a', workspace: 'ws' });
     board.addTaskDependency(predicted, dep.key);
     expect(board.claimNextTask({ workspace: 'ws', claimedBy: label })?.key).toBe(actual);
 
-    await one.calls[0]!.child.exit(1);
+    await one.calls.at(-1)!.child.exit(1);
     expect(state(actual)).toEqual({ status: 'in_progress', claimedBy: label, live: [label] });
+    expect(board.getRetryBudget(actual, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2 });
+
+    // Stale-claim scan later releases actual: the single crash must still cost only 1 attempt total
+    // (leaving 1 attempt remaining so a replacement worker is spawned, not skip-listed).
+    pass(180);
+    const two = dispatcher();
+    await two.d.tick();
+    expect(board.getTask(actual).failure).toMatchObject({ reason: 'stale', attempt: 1, maxAttempts: 2, skipListed: false });
+    expect(two.calls).toHaveLength(1);
+    expect(two.calls[0]!.req.env['AGENTFACTORY_WORKER']).toBe(`ws#${actual}-a2`);
+    expect(board.getRetryBudget(actual, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2, maxAttempts: 2 });
   });
 
   it('catches NotFoundError from an older board on fenced session end without charging an attempt or looping', async () => {

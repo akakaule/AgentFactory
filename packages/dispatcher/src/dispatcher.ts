@@ -472,12 +472,16 @@ export class Dispatcher {
 
         const ageMinutes = Math.round((now - freshSeenMs) / 60_000);
         const label = task.claimedBy ?? 'unknown';
-        const orphanAttempt = this.parseAttempt(task.claimedBy);
         const retryOperation = `dispatcher:${task.stage}`;
+        const labelAttempt = this.parseAttempt(task.claimedBy);
+        let orphanAttempt = this.parseAttempt(task.claimedBy, task.key);
         let orphanMaxAttempts = task.failure?.maxAttempts ?? this.config.maxAttempts;
-        if (orphanAttempt !== undefined && this.deps.core.recordRetryFailure) {
+        if (labelAttempt !== undefined && this.deps.core.recordRetryFailure) {
           const budget = await this.deps.core.getRetryBudget?.(task.key, retryOperation);
           orphanMaxAttempts = budget?.maxAttempts ?? orphanMaxAttempts;
+          // If the label names another task (worker claimed a different task than predicted),
+          // trust this task's recorded retry budget instead of the other task's attempt number.
+          orphanAttempt ??= budget && budget.attemptsUsed > 0 ? budget.attemptsUsed : 1;
           await this.deps.core.recordRetryFailure(task.key, {
             operation: retryOperation,
             maxAttempts: orphanMaxAttempts,
@@ -511,11 +515,13 @@ export class Dispatcher {
 
   /**
    * Attempt number embedded in a dispatcher worker label (`ws#KEY-aN`), or undefined for a plain
-   * (interactive `/work-task`) label. Gates whether a reaped claim carries a retry/skip-list budget.
+   * (interactive `/work-task`) label. When `taskKey` is given, only matches labels for that task.
    */
-  private parseAttempt(label: string | null): number | undefined {
-    const m = label?.match(/^.+#.+-a(\d+)$/);
-    return m ? Number(m[1]) : undefined;
+  private parseAttempt(label: string | null, taskKey?: string): number | undefined {
+    const m = label?.match(/^.+#(.+)-a(\d+)$/);
+    if (!m) return undefined;
+    if (taskKey !== undefined && m[1] !== taskKey) return undefined;
+    return Number(m[2]);
   }
 
   // -- liveness --------------------------------------------------------------
