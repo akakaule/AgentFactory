@@ -61,6 +61,8 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   }
   const listCache = new Map<string, CachedTaskList>();
   const LIST_CACHE_MAX = 16;
+  // Some fields change with time alone (a dispatcher's health, an intake hold), so no entry lives longer.
+  const LIST_CACHE_MAX_AGE_MS = 5_000;
 
   const healthyDispatcherStamp = (): string =>
     core.listSupervisors()
@@ -101,10 +103,11 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
       listCache.delete(cacheKey);
       listCache.set(cacheKey, entry);
     } else {
+      const dispatcherStamp = healthyDispatcherStamp(); // before the list: one that expires meanwhile must not match
       const tasks = core.listTasks({ status, workspace, archived: archived === 'true' ? true : undefined });
       const payload = isSummary ? tasks.map(summarizeTaskForList) : tasks;
       const raw = Buffer.from(JSON.stringify(payload), 'utf8');
-      let expiresAt = Infinity;
+      let expiresAt = now + LIST_CACHE_MAX_AGE_MS;
       let hasBoundQueued = false;
       for (const t of tasks) {
         if (t.intakeHold) {
@@ -116,7 +119,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
       const hash = createHash('sha1').update(raw).digest('base64url').slice(0, 16);
       entry = {
         stamp: dbStamp,
-        dispatcherStamp: hasBoundQueued ? healthyDispatcherStamp() : null,
+        dispatcherStamp: hasBoundQueued ? dispatcherStamp : null,
         expiresAt,
         etag: `W/"${hash}"`,
         raw,
