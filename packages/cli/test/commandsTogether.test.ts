@@ -1,20 +1,22 @@
 import { spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { tryLock } from '../src/lock.js';
 import { readStartTimes } from '../src/processStart.js';
+import { sleep } from '../src/runtime.js';
 import { isPidAlive, readRuntimeState } from '../src/state.js';
-import { checkout, cleanUp, copiesOf, run, stillRuns, stranger, waitForCopy, writeState, type Outcome } from './checkout.js';
+import { checkout, cleanUp, copiesOf, failStateWrites, run, stillRuns, stranger, waitForCopy, writeState, type Outcome } from './checkout.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 afterEach(cleanUp);
 
 /** Runs a command to its end in a process of its own, as a person in another terminal does. */
-function inOwnProcess(command: 'runStart' | 'runRestart', root: string): Promise<Outcome> {
+function inOwnProcess(command: 'runStart' | 'runRestart' | 'runUp', root: string): Promise<Outcome> {
   const lifecycle = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/commands/lifecycle.ts')).href;
   const script = `const { ${command} } = await import(${JSON.stringify(lifecycle)});
 process.exit(await ${command}({ rootDir: ${JSON.stringify(root)}, only: ['intake'], noBuild: true, env: {}, errorLog: console.log }));`;
@@ -22,6 +24,12 @@ process.exit(await ${command}({ rootDir: ${JSON.stringify(root)}, only: ['intake
   let said = '';
   child.stdout.on('data', (chunk) => (said += String(chunk)));
   return new Promise((done) => child.on('close', (code) => done({ code: code ?? -1, said })));
+}
+
+function isFree(root: string): boolean {
+  const lock = tryLock(root);
+  lock?.release();
+  return lock !== null;
 }
 
 function freePort(): Promise<number> {
@@ -82,18 +90,22 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
 describe('beside a running af up', { timeout: 60_000 }, () => {
   it('af restart starts a part that does not run, and af stop ends the parts, after which af up ends by itself', async () => {
     const root = checkout();
-    const up = run(runUp, root, 'intake');
+    const up = inOwnProcess('runUp', root);
     const intake = await waitForCopy(root, 'intake');
+    while (!isFree(root)) await sleep(50); // af up holds the lock until its parts are recorded
+    const launcher = readRuntimeState(root).launcher!.pid;
 
     expect((await run(runRestart, root, 'watcher')).code).toBe(0);
     const watcher = await waitForCopy(root, 'watcher');
     expect(isPidAlive(intake)).toBe(true);
 
-    await runStop({ rootDir: root, log: () => {}, errorLog: () => {} });
+    expect(launcher).not.toBe(process.pid);
+
+    expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
 
     expect((await up).code).toBe(0);
-    expect([intake, watcher].map(isPidAlive)).toEqual([false, false]);
-    expect(readRuntimeState(root).processes).toEqual({});
+    expect([launcher, intake, watcher].map(isPidAlive)).toEqual([false, false, false]);
+    expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
   });
 
   it('af restart of the part af up started replaces it, and the entry of the new one stays when af up ends', async () => {
@@ -107,6 +119,19 @@ describe('beside a running af up', { timeout: 60_000 }, () => {
     expect((await up).code).toBe(0);
     expect([first, second].map(isPidAlive)).toEqual([false, true]);
     expect(readRuntimeState(root).processes['intake']?.pid).toBe(second);
+  });
+
+  it('the lock is free again when af up could not write that a part has ended', async () => {
+    const root = checkout();
+    const up = run(runUp, root, 'intake');
+    await waitForCopy(root, 'intake');
+    while (!isFree(root)) await sleep(50);
+    failStateWrites(root);
+
+    rmSync(join(root, 'intake.config.json')); // the part ends by itself
+
+    expect((await up).code).toBe(0);
+    expect(isFree(root)).toBe(true);
   });
 
   it('af stop does not end an af up that stays, names it and exits 1', async () => {

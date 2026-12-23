@@ -115,14 +115,17 @@ function judgeOne<E extends RecordedProcess>(entry: E): Judged<E> {
   return judge([entry])[0]!;
 }
 
+/** What the state file and the system say of a process that is not verified. */
+function whatWasFound({ entry, systemStart, readError }: Judged): string {
+  const recorded = entry.osStart === undefined ? 'without a start time' : `with start time ${entry.osStart}`;
+  if (readError !== undefined) return `recorded ${recorded}; its start time could not be read: ${readError}`;
+  return `recorded ${recorded}; ${systemStart ? `the process with this id started ${systemStart}` : 'the system reports no start time for it'}`;
+}
+
 /** Names what was found of processes that are neither ended nor replaced, and what a person can do. */
 function sayUnverified(rootDir: string, found: readonly Judged[], errLog: (line: string) => void): void {
   errLog('Recorded for this checkout, but not verified as its process. It is not ended and not replaced:');
-  for (const { entry, systemStart, readError } of found) {
-    const recorded = entry.osStart === undefined ? 'without a start time' : `with start time ${entry.osStart}`;
-    const seen = readError === undefined ? `the process with this id started ${systemStart}` : `its start time could not be read: ${readError}`;
-    errLog(`  ${entry.name}: PID ${entry.pid}, recorded ${entry.startedAt} ${recorded}; ${seen}`);
-  }
+  for (const one of found) errLog(`  ${one.entry.name}: PID ${one.entry.pid}, entry written ${one.entry.startedAt}, ${whatWasFound(one)}`);
   errLog(`Make sure whether it is this checkout's part, and end it yourself if it is. Once nothing of this checkout runs, delete ${stateFilePath(rootDir)}.`);
 }
 
@@ -174,17 +177,27 @@ async function startAndRecord(rootDir: string, specs: readonly CommandSpec[], sp
       started.push(part);
       setProcessState(rootDir, part.entry);
     }
-    const starts = started.length > 0 ? readStartTimes(started.map(({ entry }) => entry.pid)) : new Map<number, string>();
+    if (started.length === 0) return started;
+    const starts = readStartTimes(started.map(({ entry }) => entry.pid));
     for (const { entry } of started) {
-      entry.osStart = starts.get(entry.pid);
+      const start = starts.get(entry.pid);
+      if (start === undefined && isPidAlive(entry.pid)) throw new Error(`the system reports no start time for ${entry.name} (PID ${entry.pid})`);
+      if (!start) continue; // it has ended already, which the caller looks for
+      entry.osStart = start;
       setProcessState(rootDir, entry);
     }
     return started;
   } catch (err) {
     const left: string[] = [];
     for (const { child, entry } of started) {
-      if (await endChild(child)) removeEntry(rootDir, entry);
-      else left.push(`${entry.name} (PID ${entry.pid})`);
+      if (!(await endChild(child))) left.push(`${entry.name} (PID ${entry.pid})`);
+      else {
+        try {
+          removeEntry(rootDir, entry);
+        } catch {
+          // the entry of an ended process is found gone later; the next child must still be ended
+        }
+      }
     }
     const what = specs.map((spec) => spec.name).join(', ');
     throw new Error(`Could not start and record ${what}: ${(err as Error).message.trim()}${left.length > 0 ? ` Still running: ${left.join(', ')}.` : ''}`);
@@ -370,8 +383,15 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
   try {
     return nothingRuns(opts.rootDir, errLog) ? await runForeground(opts, hold) : 1;
   } finally {
-    hold.lock?.release();
+    giveBack(hold);
   }
+}
+
+/** Gives the lock back once. Whoever looks at `hold` afterwards sees that it is no longer held. */
+function giveBack(hold: { lock: CheckoutLock | null }): void {
+  const { lock } = hold;
+  hold.lock = null;
+  lock?.release();
 }
 
 /** The work of `up`. It gives the lock back as soon as every part is started and recorded. */
@@ -416,7 +436,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   );
 
   const osStart = readStartTimes([process.pid]).get(process.pid);
-  if (osStart === undefined) throw new Error(`The system reports no start time for this process (PID ${process.pid}).`);
+  if (!osStart) throw new Error(`The system reports no start time for this process (PID ${process.pid}).`);
   const launcher: LauncherState = { name: 'af up', pid: process.pid, startedAt: new Date().toISOString(), osStart };
   setLauncher(opts.rootDir, launcher);
 
@@ -426,12 +446,14 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   // While another command holds the lock the state is its to write. The entry then stays, and that
   // command or the next one finds the process gone.
   const forget = (entry: LauncherState | ManagedProcessState): void => {
+    let own: CheckoutLock | null = null;
     try {
-      const own = hold.lock ? null : tryLock(opts.rootDir);
+      own = hold.lock ? null : tryLock(opts.rootDir);
       if (hold.lock || own) removeEntry(opts.rootDir, entry);
-      own?.release();
     } catch {
       // an entry that stays is found gone later; failing here would leave the other parts alone
+    } finally {
+      own?.release();
     }
   };
 
@@ -518,8 +540,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     const supervisorSpecs = plan.services.filter(isSupervisorName).flatMap((svc) => expandServiceSpecs(svc, plan, loadedEnv.merged));
     await startAndRecord(opts.rootDir, [...(clientSpec ? [clientSpec] : []), ...supervisorSpecs], spawnForeground);
     if (clientSpec) log(paint('Vite dev client starting at http://localhost:5173', 'cyan'));
-    hold.lock?.release();
-    hold.lock = null;
+    giveBack(hold);
 
     log(paint('All services started. Press Ctrl+C to stop.', 'dim'));
 
@@ -881,9 +902,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
           ? `stale PID ${pid} (check logs)`
           : info.verdict === 'another'
             ? `PID ${pid} is another process, started ${info.systemStart} (check logs)`
-            : info.readError !== undefined
-              ? `start time of PID ${pid} could not be read: ${info.readError}`
-              : `recorded without a start time; PID ${pid} started ${info.systemStart}`;
+            : whatWasFound(info);
     }
 
     if (name === 'web') {
@@ -900,7 +919,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
         detail = `port ${plan.port} (${enabled ? 'enabled' : 'disabled'})`;
       }
     } else if (name === 'web-client') {
-      detail = state === 'running' ? 'http://localhost:5173 (Vite dev)' : 'stopped';
+      if (state === 'running') detail = 'http://localhost:5173 (Vite dev)';
     } else {
       const hb = heartbeats.get(name);
       const hbText = hb ? heartbeatText(hb) : '';

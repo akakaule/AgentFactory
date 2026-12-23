@@ -439,12 +439,12 @@ export async function waitForBoardHealth(
 
 /**
  * Ends a process and what it started. The caller has just made sure that the id is still the
- * process it means; `isStillIt` asks again before the second attempt, because the id can have been
- * freed and given out while the first one was waited for. Returns whether the id is free.
+ * process it means; `isStillIt` asks again before every later signal, because the id can have been
+ * freed and given out while the one before was waited for. Returns whether the id is free.
  */
 export async function terminatePid(pid: number, graceMs: number, isStillIt: () => boolean): Promise<boolean> {
   const signalTree = (signal: NodeJS.Signals): void =>
-    killProcessTree({ pid, kill: (sig) => process.kill(pid, sig ?? signal) }, signal);
+    killProcessTree({ pid, kill: (sig) => isStillIt() && process.kill(pid, sig ?? signal) }, signal);
 
   signalTree('SIGTERM');
   const deadline = Date.now() + graceMs;

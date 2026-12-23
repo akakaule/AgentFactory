@@ -2,28 +2,30 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/** What the system says of each id: a start time, null for a process that has ended, or nothing. */
+export type StartTimes = Map<number, string | null>;
+
 /** The WMI form of a time, `20261223091803.047189+060`, as UTC with every digit it came with. */
-export function wmiTimeToUtc(raw: string): string {
+export function wmiTimeToUtc(raw: string): string | undefined {
   const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\.(\d{6})([+-]\d{3})$/.exec(raw);
-  if (!m) throw new Error(`unexpected process start time "${raw}"`);
+  if (!m) return undefined;
   const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
   const utc = new Date(Date.UTC(year, month - 1, day, hour, minute - Number(m[8]), second));
   return `${utc.toISOString().slice(0, 19)}.${m[7]}Z`;
 }
 
 /**
- * The start of a process in `/proc/<pid>/stat`, in clock ticks after boot; undefined for a zombie,
- * which has ended. The name comes in brackets and may hold spaces and brackets itself, so the
- * fields are counted from the last one.
+ * The start of a process in `/proc/<pid>/stat`, in clock ticks after boot; null for a zombie, which
+ * has ended. The name comes in brackets and may hold spaces and brackets itself, so the fields are
+ * counted from the last one.
  */
-export function linuxStartTicks(stat: string): string | undefined {
+export function linuxStartTicks(stat: string): string | null | undefined {
   const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  const ticks = fields[19];
-  if (ticks === undefined || !/^\d+$/.test(ticks)) throw new Error('unexpected content of /proc/<pid>/stat');
-  return fields[0] === 'Z' ? undefined : ticks;
+  if (fields[0] === 'Z') return null;
+  return /^\d+$/.test(fields[19] ?? '') ? fields[19] : undefined;
 }
 
-function readWindows(pids: readonly number[]): Map<number, string> {
+function readWindows(pids: readonly number[]): StartTimes {
   // WMI and not Get-Process: that one gives no start time for a process of another account, and
   // after a reboot such a process can hold the id a part had.
   const query = `select ProcessId,CreationDate from Win32_Process where ${pids.map((pid) => `ProcessId=${pid}`).join(' or ')}`;
@@ -35,28 +37,32 @@ function readWindows(pids: readonly number[]): Map<number, string> {
     timeout: 20_000,
     windowsHide: true,
   });
-  const lines = out.split(/\r?\n/).filter(Boolean).map((line) => line.split(' ') as [string, string]);
-  return new Map(lines.map(([pid, time]) => [Number(pid), wmiTimeToUtc(time)]));
+  const starts: StartTimes = new Map();
+  for (const line of out.split(/\r?\n/)) {
+    const [pid, time] = line.split(' ');
+    const start = wmiTimeToUtc(time ?? '');
+    if (start) starts.set(Number(pid), start);
+  }
+  return starts;
 }
 
-function readLinux(pids: readonly number[]): Map<number, string> {
+function readLinux(pids: readonly number[]): StartTimes {
   // ticks start again at every boot, so they name a process only together with the boot
   const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-  const starts = new Map<number, string>();
+  const starts: StartTimes = new Map();
   for (const pid of pids) {
     try {
       const ticks = linuxStartTicks(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-      if (ticks !== undefined) starts.set(pid, `${ticks} ticks after boot ${boot}`);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ESRCH') throw err;
+      if (ticks !== undefined) starts.set(pid, ticks && `${ticks} ticks after boot ${boot}`);
+    } catch {
+      // nothing is said of this id; the others are read all the same
     }
   }
   return starts;
 }
 
 /** Fixed language and time zone: `ps` writes the same start differently under others. */
-export function readWithPs(pids: readonly number[]): Map<number, string> {
+export function readWithPs(pids: readonly number[]): StartTimes {
   let out: string;
   try {
     out = execFileSync('ps', ['-o', 'pid=,stat=,lstart=', '-p', pids.join(',')], {
@@ -71,20 +77,21 @@ export function readWithPs(pids: readonly number[]): Map<number, string> {
     if (failed.status !== 1 || failed.stderr) throw err;
     out = failed.stdout ?? '';
   }
-  const starts = new Map<number, string>();
+  const starts: StartTimes = new Map();
   for (const line of out.split('\n')) {
     const [pid, state, ...start] = line.trim().split(/\s+/);
-    if (pid && state && !state.startsWith('Z')) starts.set(Number(pid), `${start.join(' ')} UTC`);
+    if (state?.startsWith('Z')) starts.set(Number(pid), null);
+    else if (start.length > 0) starts.set(Number(pid), `${start.join(' ')} UTC`);
   }
   return starts;
 }
 
 /**
  * When each of these processes started, as the operating system reports it. The same process always
- * reads the same, and a later process under its id reads differently. An id that is not in the
- * result is not in use. Throws when the system could not be asked.
+ * reads the same, and a later process under its id reads differently. An id that is missing from the
+ * result says nothing about whether it is in use. Throws when the system could not be asked at all.
  */
-export function readStartTimes(pids: readonly number[]): Map<number, string> {
+export function readStartTimes(pids: readonly number[]): StartTimes {
   if (process.platform === 'win32') return readWindows(pids);
   return process.platform === 'linux' ? readLinux(pids) : readWithPs(pids);
 }

@@ -98,6 +98,11 @@ export function writeState(root: string, state: { launcher?: unknown; intake?: P
   writeFileSync(join(root, '.agentfactory/state.json'), JSON.stringify({ version: 1, launcher: state.launcher, processes: intake ? { intake } : {} }), 'utf8');
 }
 
+/** From here on this process cannot write the state file: a folder is in the place of its temporary file. */
+export function failStateWrites(root: string): void {
+  mkdirSync(join(root, `.agentfactory/state.json.${process.pid}.tmp`));
+}
+
 export async function cleanUp(): Promise<void> {
   for (const child of strangers.splice(0)) child.kill();
   for (const root of roots) for (const name of ['web', 'intake', 'watcher']) rmSync(join(root, `${name}.config.json`), { force: true });

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readStartTimes } from './processStart.js';
+import { readStartTimes, type StartTimes } from './processStart.js';
 import type { LauncherState, ManagedProcessName, ManagedProcessState, RecordedProcess, RuntimeState } from './types.js';
 
 export const STATE_DIR_NAME = '.agentfactory';
@@ -88,10 +88,10 @@ export function isPidAlive(pid: number): boolean {
 /**
  * What became of a recorded process:
  * - `ours`: it runs, its id and its start time are the recorded ones;
- * - `gone`: no process has its id;
+ * - `gone`: no process has its id, or the one that had it has ended;
  * - `another`: its id belongs to a process with another start time;
  * - `unverified`: its id is in use and nothing says by whom, because the entry holds no start time
- *   or the system could not be asked. Such a process is neither ended nor replaced.
+ *   or the system gave none. Such a process is neither ended nor replaced.
  */
 export type Verdict = 'ours' | 'gone' | 'another' | 'unverified';
 
@@ -107,7 +107,7 @@ export interface Judged<E extends RecordedProcess = LauncherState | ManagedProce
 /** Asks the system once for all entries, and not at all when none of the ids is in use. */
 export function judge<E extends RecordedProcess>(entries: readonly E[]): Judged<E>[] {
   const live = entries.filter((entry) => isPidAlive(entry.pid));
-  let starts = new Map<number, string>();
+  let starts: StartTimes = new Map();
   let readError: string | undefined;
   try {
     if (live.length > 0) starts = readStartTimes(live.map((entry) => entry.pid));
@@ -115,15 +115,14 @@ export function judge<E extends RecordedProcess>(entries: readonly E[]): Judged<
     readError = (err as Error).message.trim();
   }
   return entries.map((entry) => {
-    const systemStart = starts.get(entry.pid);
+    const start = starts.get(entry.pid);
     const verdict = (): Verdict => {
-      if (!live.includes(entry)) return 'gone';
-      if (readError !== undefined) return 'unverified';
-      if (systemStart === undefined) return 'gone';
-      if (entry.osStart === undefined) return 'unverified';
-      return entry.osStart === systemStart ? 'ours' : 'another';
+      // asked again after the read: what ended meanwhile is gone, what lives without a start time is not
+      if (!live.includes(entry) || start === null || !isPidAlive(entry.pid)) return 'gone';
+      if (start === undefined || entry.osStart === undefined) return 'unverified';
+      return entry.osStart === start ? 'ours' : 'another';
     };
-    return { entry, verdict: verdict(), systemStart, readError };
+    return { entry, verdict: verdict(), systemStart: start ?? undefined, readError };
   });
 }
 

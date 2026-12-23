@@ -1,14 +1,16 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import { linuxStartTicks, readStartTimes, readWithPs, wmiTimeToUtc } from '../src/processStart.js';
 import { sleep, terminatePid } from '../src/runtime.js';
-import { isPidAlive, readRuntimeState, removeEntry } from '../src/state.js';
-import { checkout, cleanUp, copiesOf, run, stillRuns, stranger, waitForCopy, writeState } from './checkout.js';
+import { isPidAlive, readRuntimeState, removeEntry, setProcessState } from '../src/state.js';
+import { checkout, cleanUp, copiesOf, failStateWrites, run, stillRuns, stranger, waitForCopy, writeState } from './checkout.js';
 
-type Read = (pids: readonly number[]) => Map<number, string>;
-const system = vi.hoisted(() => ({ read: undefined as ((pids: readonly number[], real: Read) => Map<number, string>) | undefined, cannotEnd: false }));
+type Starts = Map<number, string | null>;
+type Read = (pids: readonly number[]) => Starts;
+const system = vi.hoisted(() => ({ read: undefined as ((pids: readonly number[], real: Read) => Starts) | undefined, cannotEnd: false }));
 
 vi.mock('../src/processStart.js', async (original) => {
   const real = await original<typeof import('../src/processStart.js')>();
@@ -100,21 +102,21 @@ it('an entry is dropped only for the process it was read for, not for a later on
 });
 
 describe('a live id that nothing verifies', { timeout: 60_000 }, () => {
-  const cases = [
+  const failing = (): Starts => {
+    throw new Error('WMI did not answer');
+  };
+  const cases: [what: string, osStart: string | undefined, read: Read | undefined, expected: string][] = [
     ['recorded without a start time', undefined, undefined, 'without a start time; the process with this id started '],
-    ['whose start time cannot be read', LONG_AGO, 'WMI did not answer', 'its start time could not be read: WMI did not answer'],
-  ] as const;
+    ['whose start time cannot be read', LONG_AGO, failing, 'its start time could not be read: WMI did not answer'],
+    ['the system says nothing about', LONG_AGO, () => new Map(), 'the system reports no start time for it'],
+  ];
 
-  for (const [what, osStart, failure, expected] of cases) {
+  for (const [what, osStart, read, expected] of cases) {
     const setUp = (): { root: string; other: ReturnType<typeof stranger> } => {
       const root = checkout();
       const other = stranger();
       writeState(root, { intake: { pid: other.pid, startedAt: LONG_AGO, osStart } });
-      if (failure) {
-        system.read = () => {
-          throw new Error(failure);
-        };
-      }
+      system.read = read;
       return { root, other };
     };
     const untouched = async (root: string, other: ReturnType<typeof stranger>): Promise<void> => {
@@ -128,7 +130,7 @@ describe('a live id that nothing verifies', { timeout: 60_000 }, () => {
         const { root, other } = setUp();
         const { code, said } = await run(command, root, 'intake');
         expect(code).toBe(1);
-        expect(said).toContain(`intake: PID ${other.pid}, recorded ${LONG_AGO} `);
+        expect(said).toContain(`intake: PID ${other.pid}, entry written ${LONG_AGO}, recorded with`);
         expect(said).toContain(expected);
         expect(said).toContain('othing was started');
         await untouched(root, other);
@@ -145,7 +147,9 @@ describe('a live id that nothing verifies', { timeout: 60_000 }, () => {
 
     it(`af status calls one ${what} unverified`, async () => {
       const { root } = setUp();
-      expect((await intakeRow(root))?.state).toBe('unverified');
+      const row = await intakeRow(root);
+      expect(row?.state).toBe('unverified');
+      expect(row?.detail).toContain(expected);
     });
   }
 
@@ -161,24 +165,90 @@ describe('a live id that nothing verifies', { timeout: 60_000 }, () => {
   });
 });
 
+it('one id the system says nothing about does not keep a verified part from a restart', { timeout: 60_000 }, async () => {
+  const root = checkout();
+  await run(runStart, root, 'intake');
+  const first = await waitForCopy(root, 'intake');
+  const other = stranger();
+  setProcessState(root, { name: 'watcher', pid: other.pid, mode: 'dist', startedAt: LONG_AGO, osStart: LONG_AGO, logFile: join(root, 'watcher.log') });
+  system.read = (pids, real) => real(pids.filter((pid) => pid !== other.pid));
+
+  expect((await run(runRestart, root, 'intake')).code).toBe(0);
+
+  expect(isPidAlive(first)).toBe(false);
+  expect(copiesOf(root, 'intake')).toHaveLength(2);
+  expect(await stillRuns(other)).toBe(true);
+  expect(readRuntimeState(root).processes['watcher']?.pid).toBe(other.pid);
+});
+
+it('af status says of a client that is not verified what it found', async () => {
+  const root = checkout();
+  const other = stranger();
+  setProcessState(root, { name: 'web-client', pid: other.pid, mode: 'dev', startedAt: LONG_AGO, logFile: join(root, 'web-client.log') });
+
+  const row = (await runStatus({ rootDir: root, env: {}, log: () => {} })).find((r) => r.name === 'web-client');
+
+  expect(row?.state).toBe('unverified');
+  expect(row?.detail).toContain('without a start time');
+});
+
 describe('a part that cannot be settled', { timeout: 60_000 }, () => {
-  for (const [name, command] of [['af start', runStart], ['af up', runUp]] as const) {
-    it(`${name} ends a part again whose start time cannot be read, and fails`, async () => {
+  const failed = (): Starts => {
+    throw new Error('WMI did not answer');
+  };
+  for (const [name, command, what, read, expected] of [
+    ['af start', runStart, 'cannot be read', failed, 'WMI did not answer'],
+    ['af up', runUp, 'cannot be read', failed, 'WMI did not answer'],
+    ['af start', runStart, 'the system leaves out', (): Starts => new Map(), 'the system reports no start time for intake'],
+    ['af up', runUp, 'the system leaves out', (): Starts => new Map(), 'the system reports no start time for intake'],
+  ] as const) {
+    it(`${name} ends a part again whose start time ${what}, and fails`, async () => {
       const root = checkout();
+      let started: readonly number[] = [];
       system.read = (pids, real) => {
         if (pids.includes(process.pid)) return real(pids);
-        throw new Error('WMI did not answer');
+        started = pids;
+        return read();
       };
 
       await expect(command({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).rejects.toThrow(
-        'Could not start and record intake: WMI did not answer',
+        `Could not start and record intake: ${expected}`,
       );
 
-      expect(copiesOf(root, 'intake').some(isPidAlive)).toBe(false);
+      expect(started.map(isPidAlive)).toEqual([false]);
       expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
       await sleep(200); // the log file of af up is opened a moment later; the folder must still be there
     });
   }
+
+  it('af start ends every part again, also when the state file cannot be written', async () => {
+    const root = checkout();
+    let started: readonly number[] = [];
+    system.read = (pids) => {
+      started = pids;
+      failStateWrites(root);
+      return failed();
+    };
+
+    await expect(
+      runStart({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} }),
+    ).rejects.toThrow('Could not start and record watcher, intake: WMI did not answer');
+
+    expect(started.map(isPidAlive)).toEqual([false, false]);
+  });
+
+  it('is not signalled by its bare id when ending its tree failed and the id has changed hands', async () => {
+    const other = stranger(); // leads no process group, so on Linux and macOS the first signal finds nothing
+    const { SystemRoot } = process.env;
+    if (process.platform === 'win32') process.env['SystemRoot'] = 'C:\\no-taskkill-here';
+    try {
+      expect(await terminatePid(other.pid, 300, () => false)).toBe(false);
+      expect(await stillRuns(other)).toBe(true);
+      expect(await terminatePid(other.pid, 3000, () => true)).toBe(true);
+    } finally {
+      if (process.platform === 'win32') process.env['SystemRoot'] = SystemRoot;
+    }
+  });
 
   it('af stop keeps the entry of a part that still lives and exits 1; af restart then starts nothing', async () => {
     const root = checkout();
@@ -212,7 +282,7 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
 });
 
 describe('the start time of a process', { timeout: 60_000 }, () => {
-  it('reads the same twice, differs between processes, and leaves out an id that is gone', async () => {
+  it('reads the same twice, and leaves out an id that is gone', async () => {
     const ended = stranger();
     ended.kill();
     await once(ended, 'exit');
@@ -221,21 +291,20 @@ describe('the start time of a process', { timeout: 60_000 }, () => {
     const first = readStartTimes([process.pid, ended.pid, other.pid]);
 
     expect([...first.keys()].sort()).toEqual([process.pid, other.pid].sort());
-    expect(first.get(process.pid)).not.toBe(first.get(other.pid));
-    expect(readStartTimes([other.pid]).get(other.pid)).toBe(first.get(other.pid));
+    expect(readStartTimes([other.pid, process.pid])).toEqual(first);
   });
 
   it('is taken from WMI in UTC with every digit', () => {
     expect(wmiTimeToUtc('20261223091803.047189+060')).toBe('2026-12-23T08:18:03.047189Z');
     expect(wmiTimeToUtc('20261231203000.000001-300')).toBe('2027-01-01T01:30:00.000001Z');
-    expect(() => wmiTimeToUtc('')).toThrow('unexpected process start time');
+    expect(wmiTimeToUtc('')).toBeUndefined();
   });
 
-  it('is found on Linux behind a process name with spaces and brackets, and not for a zombie', () => {
+  it('is found on Linux behind a process name with spaces and brackets; a zombie has ended', () => {
     const stat = (state: string): string => `42 (a) b (c) R 9) ${state} 1 42 42 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 11 0 987654 1000 200`;
     expect(linuxStartTicks(stat('S'))).toBe('987654');
-    expect(linuxStartTicks(stat('Z'))).toBeUndefined();
-    expect(() => linuxStartTicks('42 (a) S 1')).toThrow('unexpected content');
+    expect(linuxStartTicks(stat('Z'))).toBeNull();
+    expect(linuxStartTicks('42 (a) S 1')).toBeUndefined();
   });
 
   const hasPs = (): boolean => {
