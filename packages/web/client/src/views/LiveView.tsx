@@ -13,16 +13,15 @@ import type { AgentSessionView } from '../types.js';
 const MODE_KEY = 'af_live_mode';
 
 /** A note being written, and what became of sending it. */
-interface Draft { key: string; text: string; sending: boolean; error: Failure | null }
-/** An error as it came, and what is known of the outcome. */
-interface Failure { message: string; outcome: string }
-interface ReassignError extends Failure { key: string }
+interface Draft { key: string; text: string; sending: boolean; error: string | null }
+/** A confirmed reassign, and what became of it. */
+type Reassign = Omit<Draft, 'text'>;
 
-/** Only a 4xx answer is the server's no. When the answer is lost, late or a 5xx, it may have done it. */
-function failure(e: unknown, fallback: string, refused: string, unknown: string): Failure {
-  const message = e instanceof Error && e.message ? e.message : fallback;
-  const status = (e as { status?: number } | null)?.status ?? 0;
-  return { message, outcome: `${status >= 400 && status < 500 ? refused : unknown} (${message})` };
+/** Only a 4xx answer is the server's no. When the answer is lost, late or a 5xx, it may have done it. The
+ *  error's own text is left out then: it can advise to reload the page, which loses every note. */
+function outcome(e: unknown, refused: string, unknown: string): string {
+  const { status = 0, message } = e as { status?: number; message?: string };
+  return status >= 400 && status < 500 ? `${refused} (${message})` : unknown;
 }
 
 /** The entries with one of them set, or taken out when there is no value; the others as they are. */
@@ -47,7 +46,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const focusDraft = useRef<string | null>(null);
   const inDraft = useRef<string | null>(null);
-  const [reassignErrors, setReassignErrors] = useState<Record<string, ReassignError>>({});
+  const [reassigns, setReassigns] = useState<Record<string, Reassign>>({});
   const [confirmReassign, setConfirmReassign] = useState<string | null>(null);
   const live = new Set(agents.map(sessionId));
   if (confirmReassign && !live.has(confirmReassign)) setConfirmReassign(null);
@@ -62,15 +61,16 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     try { localStorage.setItem(MODE_KEY, enabled ? 'assembly' : 'list'); } catch { /* private browsing */ }
   };
 
-  const setReassignError = (session: string, error: ReassignError | null) => setReassignErrors(withEntry(session, error));
+  const setReassign = (session: string, state: Reassign | null) => setReassigns(withEntry(session, state));
   // Reassign abandons the current worker, so it's two-click armed to avoid killing a healthy run.
   const reassign = (key: string, session: string) => {
     if (confirmReassign !== session) { setConfirmReassign(session); return; }
     setConfirmReassign(null);
-    setReassignError(session, null);
-    api.setStatus(key, 'queued').catch((e: unknown) => {
-      setReassignError(session, { key, ...failure(e, 'Could not reassign task.', 'Reassign failed', 'Could not confirm the reassign') });
-    });
+    setReassign(session, { key, sending: true, error: null });
+    api.setStatus(key, 'queued').then(() => setReassign(session, null), (e: unknown) => setReassign(session, {
+      key, sending: false,
+      error: outcome(e, 'Reassign failed', 'Could not confirm the reassign. Check the task before reassigning it again.'),
+    }));
   };
   const setDraft = (session: string, draft: Draft | null) => setDrafts(withEntry(session, draft));
   const toggleNote = (key: string, session: string) => {
@@ -99,7 +99,9 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
       await api.addComment(draft.key, body);
       setDraft(session, null);
     } catch (e) {
-      setDraft(session, { ...draft, error: failure(e, 'Could not send note.', 'Note not sent', 'Could not confirm that the note was sent') });
+      setDraft(session, {
+        ...draft, error: outcome(e, 'Note not sent', "Could not confirm that the note was sent. Check the task's activity before sending it again."),
+      });
     }
   };
 
@@ -109,7 +111,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     const confirming = confirmReassign === session;
     return (
       <>
-        {reassignErrors[session] && <div className="af-err" role="alert">{reassignErrors[session].message}</div>}
+        {reassigns[session]?.error && <div className="af-err" role="alert">{reassigns[session].error}</div>}
         <div className="af-live-actions">
           <button
             className="af-mini"
@@ -125,6 +127,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
             className={'af-mini' + (confirming ? ' armed' : '')}
             aria-label={`${confirming ? 'Confirm reassign?' : 'Reassign'} ${a.key}`}
             onClick={() => reassign(a.key, session)}
+            disabled={reassigns[session]?.sending}
             title="Release the claim back to the queue so a fresh agent picks it up. History is preserved."
           >
             {confirming ? 'Confirm reassign?' : 'Reassign'}
@@ -143,7 +146,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
               rows={2}
               disabled={draft.sending}
             />
-            {draft.error && <div className="af-err" role="alert">{draft.error.message}</div>}
+            {draft.error && <div className="af-err" role="alert">{draft.error}</div>}
             <div className="af-live-note-actions">
               <button className="af-mini" aria-label={`Cancel note for ${a.key}`} onClick={() => setDraft(session, null)} disabled={draft.sending}>Cancel</button>
               <button className="af-mini go" aria-label={`Send note for ${a.key}`} onClick={() => void sendNote(session, draft)} disabled={!draft.text.trim() || draft.sending}>
@@ -164,10 +167,10 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
     </div>
   );
   const notices = <>
-    {Object.entries(reassignErrors).filter(([session]) => !live.has(session)).map(([session, { key, outcome }]) =>
-      notice(session, `reassign error for ${key}`, `${key} · ${outcome}`, () => setReassignError(session, null)))}
+    {Object.entries(reassigns).filter(([session, r]) => !live.has(session) && !r.sending).map(([session, { key, error }]) =>
+      notice(session, `reassign error for ${key}`, `${key} · ${error}`, () => setReassign(session, null)))}
     {Object.entries(drafts).filter(([session, d]) => !live.has(session) && !d.sending).map(([session, d]) =>
-      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error?.outcome ?? 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
+      notice('note/' + session, `note for ${d.key}`, `${d.key} · ${d.error ?? 'The agent ended before this note was sent.'}\n${d.text}`, () => setDraft(session, null)))}
   </>;
 
   const answered = agents !== NO_ANSWER_YET;
