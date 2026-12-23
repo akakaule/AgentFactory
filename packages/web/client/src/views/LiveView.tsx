@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useLiveAgents } from '../useLiveAgents.js';
+import { NO_ANSWER_YET, useLiveAgents } from '../useLiveAgents.js';
 import { AssemblyLine, useStations } from '../components/AssemblyLine.js';
 import { SupervisorStrip } from '../components/SupervisorStrip.js';
 import { api } from '../api.js';
@@ -137,11 +137,12 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
       notice('note/' + session, d.key, `${d.error ? `Note not sent (${d.error})` : 'The agent ended before this note was sent'}: ${d.text}`, () => setDraft(session, null)))}
   </>;
 
+  const answered = agents !== NO_ANSWER_YET;
   const active = agents.filter(a => now - Date.parse(a.heartbeatAt) < ALIVE_MS).length;
   return (
     <div className={'af-live' + (assembly ? ' assembly' : '')}>
       <div className="af-live-toolbar">
-        <h2>Live agents <span>{active} active{active < agents.length && ` · ${agents.length - active} quiet`}</span></h2>
+        <h2>Live agents {answered && <span>{active} active{active < agents.length && ` · ${agents.length - active} quiet`}</span>}</h2>
         <div className="af-live-modes" role="group" aria-label="Live view">
           <button aria-pressed={!assembly} onClick={() => switchMode(false)}>{I.list({})}List</button>
           <button aria-pressed={assembly} onClick={() => switchMode(true)}>
@@ -154,10 +155,10 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
       </div>
       <SupervisorStrip />
       {!assembly && notices}
-      {assembly && (
+      {assembly && answered && (
         <AssemblyLine stations={stations} now={now} onOpen={onOpen} renderActions={renderActions} notices={notices} />
       )}
-      {agents.length === 0 ? (
+      {!answered ? <div className="af-live-empty">Loading agents…</div> : agents.length === 0 ? (
         <div className="af-live-empty">
           <div className="ico">{I.bot({})}</div>
           <h2>No agents running</h2>

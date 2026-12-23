@@ -260,6 +260,20 @@ describe('LiveView', () => {
       expect(screen.getByRole('heading', { name: 'Live agents 0 active · 1 quiet' })).toBeVisible();
     });
 
+    it('starts in List when the stored mode cannot be read, and states no count before the first answer', async () => {
+      const mocked = await getApiMock();
+      const answer = deferred<unknown[]>();
+      mocked.listAgents.mockReturnValue(answer.promise);
+      vi.stubGlobal('localStorage', { getItem: () => { throw new Error('Storage disabled'); }, setItem: () => {} });
+      render(<LiveView onOpen={vi.fn()} />);
+      expect(screen.getByRole('button', { name: 'List', pressed: true })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Live agents' })).toBeVisible();
+      expect(screen.queryByText('No agents running')).toBeNull();
+      await act(async () => answer.resolve([]));
+      expect(screen.getByRole('heading', { name: 'Live agents 0 active' })).toBeVisible();
+      expect(screen.getByText('No agents running')).toBeVisible();
+    });
+
     it('follows the width of the belt itself, not only the window', async () => {
       const mocked = await getApiMock();
       mocked.listAgents.mockResolvedValue(fleet(1));
