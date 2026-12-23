@@ -145,3 +145,19 @@ describe('searching', () => {
     expect(String((sent[1] as RequestInit).body)).toContain('rev-1');
   });
 });
+
+describe('Escape right after a dialog was opened', () => {
+  it.each([
+    ['the task drawer', () => screen.getByText('Import')],
+    ['New task', () => screen.getByRole('button', { name: 'New task' })],
+  ])('closes %s and keeps the selection in the list', async (_name, opener) => {
+    render(<App />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'List' })[0]!);
+    fireEvent.click(await screen.findByLabelText('Select AF-1', {}, SLOW));
+    fireEvent.click(opener());
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await act(async () => { await new Promise((r) => setTimeout(r, 500)); }); // a dialog that was on its way would be here
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }, 20_000);
+});

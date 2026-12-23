@@ -9,19 +9,23 @@ import { api, getToken, setToken, setUnauthorizedHandler } from './api.js';
 import { setDisplayCurrencyState } from './currency.js';
 import { BoardView } from './views/BoardView.js';
 import { needsYou } from './needsYou.js';
+import { DetailPanel } from './components/DetailPanel.js';
+import { LazyBoundary } from './components/LazyBoundary.js';
+import { Modal } from './components/Modal.js';
+import { TaskForm } from './components/TaskForm.js';
 import { useWorkerHosts } from './useSupervisors.js';
 import type { WorkspaceSection } from './components/WorkspaceSettings.js';
-import { LazyBoundary } from './components/LazyBoundary.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
+import { AgentPromptsModal } from './components/AgentPromptsModal.js';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher.js';
-import { Modal } from './components/Modal.js';
 import { TokenGate, USER_TOKEN_HINT } from './components/TokenGate.js';
 import { BuildVersion } from './components/BuildVersion.js';
+import { IntakeSettingsPanel } from './components/IntakeSettingsPanel.js';
 import { queueBlockMessage } from './queueGate.js';
 import { Mark, I } from './icons.js';
 
-// Non-initial views and modals are code-split so initial Board load ships only core shell + board JS/CSS.
+// Every view but the board is loaded when it is first opened. Dialogs come with the page: they must answer at once.
 const ListView = lazy(() => import('./views/ListView.js').then((m) => ({ default: m.ListView })));
 const ArchiveView = lazy(() => import('./views/ArchiveView.js').then((m) => ({ default: m.ArchiveView })));
 const AnalyticsView = lazy(() => import('./views/AnalyticsView.js').then((m) => ({ default: m.AnalyticsView })));
@@ -29,10 +33,6 @@ const LiveView = lazy(() => import('./views/LiveView.js').then((m) => ({ default
 const TelemetryView = lazy(() => import('./views/TelemetryView.js').then((m) => ({ default: m.TelemetryView })));
 const NeedsYouView = lazy(() => import('./views/NeedsYouView.js').then((m) => ({ default: m.NeedsYouView })));
 const WorkspacesView = lazy(() => import('./views/WorkspacesView.js').then((m) => ({ default: m.WorkspacesView })));
-const DetailPanel = lazy(() => import('./components/DetailPanel.js').then((m) => ({ default: m.DetailPanel })));
-const TaskForm = lazy(() => import('./components/TaskForm.js').then((m) => ({ default: m.TaskForm })));
-const AgentPromptsModal = lazy(() => import('./components/AgentPromptsModal.js').then((m) => ({ default: m.AgentPromptsModal })));
-const IntakeSettingsPanel = lazy(() => import('./components/IntakeSettingsPanel.js').then((m) => ({ default: m.IntakeSettingsPanel })));
 
 type View = 'needs' | 'board' | 'list' | 'archive' | 'analytics' | 'live' | 'telemetry' | 'workspaces';
 
@@ -371,52 +371,48 @@ export function App() {
       </nav>
 
       {selectedKey && (
-        <LazyBoundary content={selectedKey} floating>
-          <DetailPanel
-            taskKey={selectedKey}
-            tasks={tasks}
-            workspaces={workspaces.map((w) => w.name)}
-            onOpenTask={openTask}
-            onClose={closeTask}
-            onChanged={refetch}
-          />
-        </LazyBoundary>
+        <DetailPanel
+          taskKey={selectedKey}
+          tasks={tasks}
+          workspaces={workspaces.map((w) => w.name)}
+          onOpenTask={openTask}
+          onClose={closeTask}
+          onChanged={refetch}
+        />
       )}
 
       {creating && (
-        <LazyBoundary floating>
-          <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
-            <TaskForm
-              mode="create"
-              hosts={workerHosts}
-              workspaces={workspaces.map((w) => w.name)}
-              initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
-              onSubmit={async (b, images) => {
-                let created = createdTaskRef.current;
-                if (!created) {
-                  const task = await api.createTask(b);
-                  created = { key: task.key, uploaded: 0 };
-                  createdTaskRef.current = created;
-                  if (b.workspace) setLastWorkspace(b.workspace);
-                  refetch();
-                }
-                for (let i = created.uploaded; i < images.length; i++) {
-                  await api.addAttachment(created.key, images[i]!);
-                  created.uploaded = i + 1;
-                }
-                createdTaskRef.current = null;
-                setCreating(false);
+        <Modal ariaLabel="New task" onClose={() => { createdTaskRef.current = null; setCreating(false); }}>
+          <TaskForm
+            mode="create"
+            hosts={workerHosts}
+            workspaces={workspaces.map((w) => w.name)}
+            initialWorkspace={wsFilter !== 'all' ? wsFilter : lastWorkspace}
+            onSubmit={async (b, images) => {
+              let created = createdTaskRef.current;
+              if (!created) {
+                const task = await api.createTask(b);
+                created = { key: task.key, uploaded: 0 };
+                createdTaskRef.current = created;
+                if (b.workspace) setLastWorkspace(b.workspace);
                 refetch();
-              }}
-              onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
-            />
-          </Modal>
-        </LazyBoundary>
+              }
+              for (let i = created.uploaded; i < images.length; i++) {
+                await api.addAttachment(created.key, images[i]!);
+                created.uploaded = i + 1;
+              }
+              createdTaskRef.current = null;
+              setCreating(false);
+              refetch();
+            }}
+            onCancel={() => { createdTaskRef.current = null; setCreating(false); }}
+          />
+        </Modal>
       )}
 
-      {managingIntake && <LazyBoundary floating><IntakeSettingsPanel workspaces={workspaces} onSaved={refetch} onClose={() => setManagingIntake(false)} /></LazyBoundary>}
+      {managingIntake && <IntakeSettingsPanel workspaces={workspaces} onSaved={refetch} onClose={() => setManagingIntake(false)} />}
 
-      {managingPrompts && <LazyBoundary floating><AgentPromptsModal onClose={() => setManagingPrompts(false)} /></LazyBoundary>}
+      {managingPrompts && <AgentPromptsModal onClose={() => setManagingPrompts(false)} />}
 
       {authNeeded && <TokenGate reason={authReason} />}
     </div>

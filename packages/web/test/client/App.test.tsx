@@ -137,7 +137,7 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
 
-    expect(await screen.findByText('New Task')).toBeInTheDocument();
+    expect(screen.getByText('New Task')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Task title')).toBeInTheDocument();
   });
 
@@ -146,7 +146,7 @@ describe('App', () => {
     render(<App />);
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    expect(await screen.findByText('New Task')).toBeInTheDocument();
+    expect(screen.getByText('New Task')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByText('New Task')).not.toBeInTheDocument();
@@ -157,14 +157,14 @@ describe('App', () => {
     const { container } = render(<App />);
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New task' });
+    const dialog = screen.getByRole('dialog', { name: 'New task' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
 
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'New task' }));
-    expect(await screen.findByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
     await user.click(container.querySelector('.af-overlay')!);
     expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
   });

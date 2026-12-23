@@ -131,10 +131,9 @@ a.af-mini { display: inline-flex; align-items: center; text-decoration: none; }
   .af-search input, .af-search input:focus { width: 140px; }
 }
 
-/* Content loaded on demand: on its way (shown only when it takes a moment), or not loadable */
+/* A view loaded on demand: on its way (shown only when it takes a moment), or not loadable */
 .af-lazy { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 12px 16px; font-size: 13px; color: var(--ink-2); }
 .af-lazy.wait { animation: af-lazy-in 0s .2s backwards; }
-.af-lazy.floating { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 200; max-width: calc(100vw - 24px); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 @keyframes af-lazy-in { from { opacity: 0; } }
 
 /* Page foot: the version of the build the board runs. One quiet line under every view. */
