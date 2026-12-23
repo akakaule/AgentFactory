@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
 import type { CheckoutLock } from '../src/lock.js';
 import { sleep } from '../src/runtime.js';
-import { isPidAlive, isProcessEntry, readRuntimeState, stateFilePath } from '../src/state.js';
+import { isPidAlive, isProcessEntry, readRuntimeState, setProcessState, stateFilePath } from '../src/state.js';
 import {
   BACKOFF_BASE_MS,
   BACKOFF_MAX_MS,
@@ -62,10 +62,11 @@ interface FakeClock extends RestartClock {
   advance(ms: number): void;
 }
 
-function createFakeClock(startMs = Date.parse('2026-12-23T12:00:00.000Z')): FakeClock {
+function createFakeClock(startMs = Date.parse('2026-12-23T12:00:00.000Z'), pollMs?: number): FakeClock {
   let current = startMs;
   return {
     now: () => current,
+    pollMs,
     advance(ms) {
       current += ms;
     },
@@ -167,6 +168,27 @@ describe('PartRestartTracker backoff policy', () => {
     expect(isProcessEntry({ ...base, pid: 42, status: 'restarting' })).toBe(true);
     expect(isProcessEntry({ ...base, pid: 0, osStart: 't', status: 'restarting' })).toBe(true);
     expect(isProcessEntry({ ...base, pid: 0, status: 'running' })).toBe(true);
+  });
+
+  it('reverts in-memory state in setProcessState when writing state.json fails', () => {
+    const root = checkout();
+    const state = readRuntimeState(root);
+    const running = { name: 'intake' as const, pid: 100, mode: 'dist' as const, startedAt: '2026-01-01T00:00:00.000Z', logFile: 'i.log', status: 'running' as const };
+    setProcessState(root, state, running);
+    failStateWrites(root);
+
+    expect(() => setProcessState(root, state, { ...running, pid: 0, status: 'restarting' })).toThrow();
+    expect(state.processes['intake']).toEqual(running);
+
+    const added = { ...running, name: 'watcher' as const, pid: 200 };
+    expect(() => setProcessState(root, state, added)).toThrow();
+    expect('watcher' in state.processes).toBe(false);
+
+    // Next good write saves only valid changes, never the failed 'restarting' entry
+    rmSync(join(root, `.agentfactory/state.json.${process.pid}.tmp`), { recursive: true, force: true });
+    setProcessState(root, state, added);
+    expect(readRuntimeState(root).processes['intake']?.status).toBe('running');
+    expect(readRuntimeState(root).processes['watcher']?.pid).toBe(200);
   });
 });
 
@@ -713,5 +735,104 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     abort.abort();
     expect(await up).toBe(0);
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
+  });
+
+  it('refuses a bare af restart when af up is unverified, while a named restart still works', async () => {
+    const root = checkout();
+    writeFileSync(
+      join(root, 'agentfactory.json'),
+      JSON.stringify({ version: 1, port: 1, services: { web: { enabled: false }, intake: { enabled: true }, watcher: { enabled: true } } }),
+      'utf8',
+    );
+    writePart(root, 'intake', { failTimes: 0 });
+    writePart(root, 'watcher', { failTimes: 0 });
+    const unverifiedLauncher = stranger();
+    writeState(root, {
+      launcher: { name: 'af up', pid: unverifiedLauncher.pid, startedAt: '2026-01-01T00:00:00.000Z' },
+    });
+
+    const bare = await run(runRestart, root);
+    expect(bare.code).toBe(1);
+    expect(bare.said).toContain('bare restart is refused');
+    expect(copiesOf(root, 'intake')).toEqual([]);
+    expect(copiesOf(root, 'watcher')).toEqual([]);
+
+    const named = await run(runRestart, root, 'intake');
+    expect(named.code).toBe(0);
+    expect(copiesOf(root, 'intake')).toHaveLength(1);
+    expect(copiesOf(root, 'watcher')).toEqual([]);
+    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
+  });
+
+  it('arms all respawned parts in one poll before polling clears so simultaneous quick exits are both tracked', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 2, exitCode: 1 });
+    writePart(root, 'watcher', { failTimes: 2, exitCode: 1 });
+    const clock = createFakeClock();
+    const abort = new AbortController();
+
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+
+    await waitForCopy(root, 'intake', 1);
+    await waitForCopy(root, 'watcher', 1);
+    await waitUntil(() => {
+      const p = readRuntimeState(root).processes;
+      return p['intake']?.status === 'restarting' && p['watcher']?.status === 'restarting';
+    });
+
+    // Both become due in the same poll, both exit immediately on run 2
+    clock.advance(1_000);
+    await waitForCopy(root, 'intake', 2);
+    await waitForCopy(root, 'watcher', 2);
+    await waitUntil(() => {
+      const p = readRuntimeState(root).processes;
+      return p['intake']?.status === 'restarting' && p['intake'].restarts === 1 && p['watcher']?.status === 'restarting' && p['watcher'].restarts === 1;
+    });
+
+    // Advance 2s -> both reach run 3 and stay alive
+    clock.advance(2_000);
+    const i3 = await waitForCopy(root, 'intake', 3);
+    const w3 = await waitForCopy(root, 'watcher', 3);
+    expect(isPidAlive(i3)).toBe(true);
+    expect(isPidAlive(w3)).toBe(true);
+
+    abort.abort();
+    expect(await up).toBe(0);
+  });
+
+  it('logs a persistent lock error once, drops waits after 20 consecutive failures with exit 1, and does not count busy locks', async () => {
+    const root = checkout();
+    writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
+    const clock = createFakeClock(undefined, 10);
+    const errors: string[] = [];
+
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, log: () => {}, errorLog: (l) => errors.push(l) });
+
+    await waitForCopy(root, 'intake', 1);
+    await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
+
+    // First: 25 busy locks (null) must NOT count as failures
+    let busyCount = 0;
+    let throwCount = 0;
+    let phase: 'busy' | 'throw' = 'busy';
+    mocks.lock = () => {
+      if (phase === 'busy') {
+        busyCount++;
+        return null;
+      }
+      throwCount++;
+      throw new Error('SQLITE_IOERR');
+    };
+    clock.advance(1_000);
+    await waitUntil(() => busyCount >= 25, 5_000, '25 busy polls');
+    phase = 'throw';
+
+    expect(await up).toBe(1);
+    // 20 poll tries + 1 cleanup forget(launcher) attempt in finally
+    expect(throwCount).toBe(21);
+    const lockErrLines = errors.filter((l) => l.includes('Could not lock checkout'));
+    expect(lockErrLines).toHaveLength(2);
+    expect(lockErrLines[0]).toContain('SQLITE_IOERR');
+    expect(lockErrLines[1]).toContain('20 times');
   });
 });

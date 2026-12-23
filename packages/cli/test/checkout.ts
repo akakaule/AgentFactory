@@ -56,7 +56,11 @@ export function checkout(port?: number): string {
 /** The id of every copy of a part that was ever started in this checkout. */
 export function copiesOf(root: string, name: ServiceName): number[] {
   const file = join(root, `${name}.config.json.pids`);
-  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(Number) : [];
+  if (!existsSync(file)) return [];
+  const text = readFileSync(file, 'utf8');
+  const end = text.lastIndexOf('\n');
+  if (end <= 0) return [];
+  return text.slice(0, end).split('\n').filter(Boolean).map(Number);
 }
 
 export async function waitForCopy(root: string, name: ServiceName, count = 1): Promise<number> {

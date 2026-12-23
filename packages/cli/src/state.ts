@@ -64,7 +64,7 @@ export function readRuntimeState(rootDir: string): RuntimeState {
   return { version: 1, launcher, processes };
 }
 
-const WIN_RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WIN_RENAME_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const RETRY_WAIT = new Int32Array(new SharedArrayBuffer(4));
 
 export function writeRuntimeState(rootDir: string, state: RuntimeState): void {
@@ -73,20 +73,24 @@ export function writeRuntimeState(rootDir: string, state: RuntimeState): void {
   const tmpPath = `${path}.${process.pid}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
   for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(tmpPath, path);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code ?? '';
-      if (process.platform !== 'win32' || !WIN_RENAME_RETRY_CODES.has(code) || attempt >= 5) throw err;
+    try { renameSync(tmpPath, path); return; }
+    catch (err) {
+      if (process.platform !== 'win32' || !WIN_RENAME_RETRY.has((err as NodeJS.ErrnoException).code ?? '') || attempt >= 5) throw err;
       Atomics.wait(RETRY_WAIT, 0, 0, 10 * (attempt + 1));
     }
   }
 }
 
 export function setProcessState(rootDir: string, state: RuntimeState, entry: ManagedProcessState): void {
+  const prev = state.processes[entry.name];
   state.processes[entry.name] = entry;
-  writeRuntimeState(rootDir, state);
+  try {
+    writeRuntimeState(rootDir, state);
+  } catch (err) {
+    if (prev !== undefined) state.processes[entry.name] = prev;
+    else delete state.processes[entry.name];
+    throw err;
+  }
 }
 
 export function setLauncher(rootDir: string, state: RuntimeState, launcher: LauncherState): void {

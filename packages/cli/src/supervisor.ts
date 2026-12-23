@@ -6,9 +6,11 @@ export const BACKOFF_MAX_MS = 60_000;
 export const MAX_RAPID_RESTARTS = 10; // 1s..60s waits, ~5 min total
 export const STABLE_MS = 60_000;
 export const WAIT_POLL_MS = 250;
+export const MAX_POLL_ERRORS = 20;
 
 export interface RestartClock {
   now(): number;
+  pollMs?: number | undefined;
 }
 
 export const REAL_CLOCK: RestartClock = { now: () => Date.now() };

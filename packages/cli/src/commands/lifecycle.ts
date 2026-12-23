@@ -54,7 +54,7 @@ import {
   writeRuntimeState,
   type Judged,
 } from '../state.js';
-import { PartRestartTracker, REAL_CLOCK, sameRunningEntry, sameWaitingEntry, WAIT_POLL_MS, type RestartClock } from '../supervisor.js';
+import { MAX_POLL_ERRORS, PartRestartTracker, REAL_CLOCK, sameRunningEntry, sameWaitingEntry, WAIT_POLL_MS, type RestartClock } from '../supervisor.js';
 import {
   ALL_MANAGED_NAMES,
   SERVICE_NAMES,
@@ -487,18 +487,14 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   const waiting = new Map<ManagedProcessName, WaitEntry>();
   const pendingExits = new Map<ManagedProcessName, ExitInfo>();
   const givenUp = new Set<ManagedProcessName>();
-  let shuttingDown = false;
-  let startedAll = false;
-  let polling = false;
+  let shuttingDown = false, startedAll = false, polling = false, pollErrors = 0, pollFailed = false;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let resolveDone: (() => void) | undefined;
 
   const stopPoll = (): void => { if (pollTimer !== undefined) { clearInterval(pollTimer); pollTimer = undefined; } };
   const dropWaits = (): ManagedProcessState[] => {
     const entries = [...waiting.values()].map((w) => w.entry);
-    waiting.clear();
-    pendingExits.clear();
-    stopPoll();
+    waiting.clear(); pendingExits.clear(); stopPoll();
     return entries;
   };
   const checkDone = (): void => {
@@ -513,8 +509,13 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   };
   const ensurePoll = (): void => {
     if (!shuttingDown && pollTimer === undefined && (waiting.size > 0 || pendingExits.size > 0)) {
-      pollTimer = setInterval(() => void pollTick(), WAIT_POLL_MS);
+      pollTimer = setInterval(() => void pollTick(), clock.pollMs ?? WAIT_POLL_MS);
     }
+  };
+  const onPollError = (what: string, err: unknown): void => {
+    if (err instanceof StateFileError && !err.readFailed) { dropWaits(); errLog(`${what} (${err.message}); stopping restarts.`); return; }
+    if (++pollErrors === 1) errLog(`${what} (${(err as Error).message}); retrying.`);
+    if (pollErrors >= MAX_POLL_ERRORS) { dropWaits(); pollFailed = true; errLog(`${what} failed ${pollErrors} times in a row; giving up pending restarts.`); }
   };
   const queueExit = (pending: ExitInfo): void => {
     if (shuttingDown) return;
@@ -636,26 +637,21 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       const now = clock.now();
       const hasWork = pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
       if (!hasWork) {
-        // Nothing due and no exit to write: read without the lock only to cancel stale waits.
-        try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* retry next poll */ }
+        try { cancelChanged(readRuntimeState(opts.rootDir)); pollErrors = 0; }
+        catch (err) { onPollError('Could not read state file', err); }
         return;
       }
       let lock: CheckoutLock | null = null;
       try { lock = tryLock(opts.rootDir); }
-      catch (err) { errLog(`Could not lock checkout (${(err as Error).message}); retrying.`); return; }
+      catch (err) { onPollError('Could not lock checkout', err); return; }
       if (!lock) {
-        // Busy lock (e.g. af stop waiting for af up): read without lock ONLY to cancel stale waits.
-        try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* retry next poll */ }
+        try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* busy lock; retry next poll */ }
         return;
       }
       try {
         let curState: RuntimeState;
-        try { curState = readRuntimeState(opts.rootDir); }
-        catch (err) {
-          if (err instanceof StateFileError && !err.readFailed) dropWaits();
-          errLog(`Could not read state file (${(err as Error).message}); ${err instanceof StateFileError && !err.readFailed ? 'stopping restarts.' : 'retrying.'}`);
-          return;
-        }
+        try { curState = readRuntimeState(opts.rootDir); pollErrors = 0; }
+        catch (err) { onPollError('Could not read state file', err); return; }
         const stillMe = cancelChanged(curState);
         for (const [name, pending] of [...pendingExits]) {
           pendingExits.delete(name);
@@ -681,7 +677,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
             const reason = (err as Error).message;
             let stillAlive = false;
             for (const p of attemptSpawned) {
-              if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) stillAlive = true; // keep in children so Ctrl-C still ends it
+              if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) stillAlive = true;
               else { if (children.get(name)?.child === p.child) children.delete(name); p.logStream.end(); }
             }
             if (stillAlive) errLog(`${servicePrefix(name)} ${paint(`could not restart: ${reason}`, 'red')}`);
@@ -690,8 +686,9 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
         }
       } finally { lock.release(); }
     } finally {
-      polling = false;
       if (newlySpawned.length > 0) armParts(newlySpawned);
+      polling = false;
+      if (pendingExits.size > 0 && !shuttingDown) void pollTick();
       checkDone();
     }
   };
@@ -760,7 +757,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       checkDone();
     });
 
-    return !shuttingDown && givenUp.size > 0 ? 1 : 0;
+    return !shuttingDown && (givenUp.size > 0 || pollFailed) ? 1 : 0;
   } catch (err) {
     await stopAll('startup-failure');
     throw err;
@@ -1022,20 +1019,20 @@ async function restartParts(opts: LifecycleOptions, state: RuntimeState, errLog:
   const log = opts.log ?? console.log;
   const allEntries = Object.values(state.processes);
   const nonProcs = allEntries.filter((entry) => !isProcessEntry(entry));
-  const procs = allEntries.filter(isProcessEntry);
-  const judgedAll = judge([...(state.launcher ? [state.launcher] : []), ...procs]);
-  const launcherAlive = state.launcher !== undefined && judgedAll[0]?.verdict === 'ours';
+  const judgedAll = judge([...(state.launcher ? [state.launcher] : []), ...allEntries.filter(isProcessEntry)]);
+  const launcherJudged = state.launcher ? judgedAll[0] : undefined;
+  const launcherAlive = launcherJudged?.verdict === 'ours';
+  if (!(opts.only && opts.only.length > 0) && launcherJudged?.verdict === 'unverified') {
+    sayUnverified(opts.rootDir, [launcherJudged], errLog);
+    errLog('Cannot tell whether af up still runs, so a bare restart is refused. Nothing was stopped and nothing was started.');
+    return 1;
+  }
   const judgedProcs = (state.launcher ? judgedAll.slice(1) : judgedAll) as Judged<ManagedProcessState>[];
   const live = judgedProcs.filter(({ verdict }) => verdict === 'ours' || verdict === 'unverified');
   const active = [
     ...live.filter(({ entry }) => entry.status !== 'stopping').map(({ entry }) => entry),
     ...(launcherAlive
-      ? [
-          ...judgedProcs
-            .filter(({ entry, verdict }) => (entry.status ?? 'running') === 'running' && (verdict === 'gone' || verdict === 'another'))
-            .map(({ entry }) => entry),
-          ...nonProcs.filter((entry) => entry.status === 'restarting'),
-        ]
+      ? [...judgedProcs.filter(({ entry, verdict }) => (entry.status ?? 'running') === 'running' && (verdict === 'gone' || verdict === 'another')).map(({ entry }) => entry), ...nonProcs.filter((e) => e.status === 'restarting')]
       : []),
   ];
 
