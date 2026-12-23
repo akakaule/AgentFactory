@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { useEscapeToClose } from '../useEscapeToClose.js';
 
 const FOCUSABLE_SELECTOR = [
@@ -16,13 +16,14 @@ function focusablesIn(root: HTMLElement): HTMLElement[] {
   );
 }
 
-/** Whether an element may take a lost focus: no dialog is open over it, and no other control has the
- *  focus. A dialog that holds the focus itself, on none of its controls, does not count as one. */
+/** The dialog on top: a later one in the page is drawn over the ones before it. */
+const topDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1);
+
+/** Whether an element may take a lost focus: no dialog is open over it, and no control has the focus. */
 export function mayTakeFocus(el: HTMLElement): boolean {
-  const top = [...document.querySelectorAll('[role="dialog"]')].at(-1);
-  if (top && !top.contains(el)) return false;
+  const top = topDialog();
   const active = document.activeElement;
-  return !active || active === document.body || active === top || active.matches(':disabled');
+  return (!top || top.contains(el)) && (!active || active === document.body || active.matches(':disabled'));
 }
 
 export interface ModalProps {
@@ -50,7 +51,8 @@ const NOOP = () => {};
 /**
  * Reusable modal dialog primitive: handles stacked Escape-to-close via `useEscapeToClose`,
  * backdrop clicks, `role="dialog"` / `aria-modal="true"`, Tab focus containment, and restoring
- * focus to the previously focused element on close.
+ * focus to the previously focused element on close. While it is the topmost dialog, nothing outside it
+ * can keep the focus.
  */
 export function Modal({
   onClose,
@@ -67,6 +69,39 @@ export function Modal({
 }: ModalProps) {
   useEscapeToClose(closeOnEscape && onClose ? onClose : NOOP);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const place = useRef(-1); // of the control that last had the focus, among the dialog's controls
+
+  // On the document, not on the dialog: when the focused control is removed or disabled the focus is
+  // outside the dialog, and so is the next key press.
+  useEffect(() => {
+    const dialog = dialogRef.current!;
+    const onFocusIn = (e: FocusEvent) => {
+      if (topDialog() !== dialog) return;
+      if (dialog.contains(e.target as Node)) place.current = focusablesIn(dialog).indexOf(e.target as HTMLElement);
+      else dialog.focus({ preventScroll: true });
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.defaultPrevented || topDialog() !== dialog) return;
+      const items = focusablesIn(dialog);
+      const active = document.activeElement;
+      const first = items[0] ?? dialog;
+      const last = items.at(-1) ?? dialog;
+      const lost = !active || !dialog.contains(active) || active.matches(':disabled');
+      const leaving = e.shiftKey ? active === first || active === dialog : active === last;
+      if (!lost && !leaving) return;
+      // A lost focus goes on from where it was: what followed the control has moved to its place.
+      const next = (lost && items[e.shiftKey ? place.current - 1 : place.current]) || (e.shiftKey ? last : first);
+      e.preventDefault();
+      next.focus();
+      if (document.activeElement !== next) dialog.focus(); // it cannot be focused, in a closed section for example
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -79,30 +114,6 @@ export function Modal({
       if (opener && opener.isConnected) opener.focus();
     };
   }, [autoFocusField]);
-
-  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'Tab') return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const items = focusablesIn(dialog);
-    if (items.length === 0) {
-      e.preventDefault();
-      dialog.focus();
-      return;
-    }
-    const first = items[0]!;
-    const last = items[items.length - 1]!;
-    const active = document.activeElement;
-    if (e.shiftKey) {
-      if (active === first || !dialog.contains(active) || active === dialog) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !dialog.contains(active)) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
 
   const overlayCls = unstyled
     ? (overlayClassName ?? '')
@@ -127,7 +138,6 @@ export function Modal({
         aria-labelledby={ariaLabelledBy}
         tabIndex={-1}
         style={style}
-        onKeyDown={handleKeyDown}
         onClick={(e) => e.stopPropagation()}
       >
         {children}

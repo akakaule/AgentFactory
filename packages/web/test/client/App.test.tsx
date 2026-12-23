@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../../client/src/App.js';
 
 const storedToken = vi.hoisted(() => ({ value: null as string | null }));
+const refused = vi.hoisted(() => ({ handler: () => {} }));
 
 // Mock must be at module level, hoisted by vitest
 vi.mock('../../client/src/api.js', () => ({
@@ -51,7 +52,7 @@ vi.mock('../../client/src/api.js', () => ({
     getBuild: vi.fn().mockResolvedValue({ version: '0.3.0-2-gabc1234' }),
   },
   eventsUrl: () => '/events',
-  setUnauthorizedHandler: () => {},
+  setUnauthorizedHandler: (handler: () => void) => { refused.handler = handler; },
   getToken: () => storedToken.value,
   setToken: (t: string | null) => { storedToken.value = t; },
 }));
@@ -81,47 +82,113 @@ beforeEach(() => {
 });
 
 describe('App', () => {
-  it('leaves the expanded assembly line when a task is opened from it, so that Tab reaches the task', async () => {
-    const base = await api.getTask('AF-1');
-    const now = new Date().toISOString();
-    vi.mocked(api.listAgents).mockResolvedValue([{
-      key: 'AF-12', title: 'Build the thing', status: 'in_progress', workspace: 'default', stage: 'implementation',
-      label: 'worker-1', host: null, phase: 'running build', phaseAt: now, recent: [], tokensIn: null, tokensOut: null, startedAt: now, heartbeatAt: now,
-    }] as unknown as Awaited<ReturnType<typeof api.listAgents>>);
+  describe('keeps the focus in the dialog on top', { timeout: 15_000 }, () => {
+    let base: Awaited<ReturnType<typeof api.getTask>>;
     let load!: () => void; // AF-1 loads until it is told to answer
-    vi.mocked(api.getTask).mockImplementation((key: string) => key === 'AF-12'
-      ? Promise.resolve({ ...base, key, dependencies: [{ key: 'AF-1', title: 'First things first', status: 'queued', workspace: 'default' }] } as unknown as typeof base)
-      : new Promise((resolve) => { load = () => resolve({ ...base, title: 'First things first' }); }));
-    try {
-      const user = userEvent.setup();
+    beforeEach(async () => {
+      base = await api.getTask('AF-1');
+      const now = new Date().toISOString();
+      vi.mocked(api.setStatus).mockClear();
+      vi.mocked(api.listAgents).mockResolvedValue([{
+        key: 'AF-12', title: 'Build the thing', status: 'in_progress', workspace: 'default', stage: 'implementation',
+        label: 'worker-1', host: null, phase: 'running build', phaseAt: now, recent: [], tokensIn: null, tokensOut: null, startedAt: now, heartbeatAt: now,
+      }] as unknown as Awaited<ReturnType<typeof api.listAgents>>);
+      vi.mocked(api.getTask).mockImplementation((key: string) => key === 'AF-12'
+        ? Promise.resolve({ ...base, key, title: 'Build the thing', dependencies: [{ key: 'AF-1', title: 'First things first', status: 'queued', workspace: 'default' }] } as unknown as typeof base)
+        : new Promise((resolve) => { load = () => resolve({ ...base, title: 'First things first' }); }));
+    });
+    afterEach(() => {
+      vi.mocked(api.getTask).mockReset().mockResolvedValue(base);
+      vi.mocked(api.listAgents).mockReset().mockResolvedValue([]);
+    });
+
+    const station = () => screen.findByRole('button', { name: /AF-12, Build the thing/ });
+    const line = () => screen.queryByRole('dialog', { name: 'Assembly line' });
+    const openLine = async (user: ReturnType<typeof userEvent.setup>) => {
       render(<App />);
       await user.click(screen.getAllByRole('button', { name: 'Live' })[0]!);
       await user.click(await screen.findByRole('button', { name: 'Assembly line' }));
-      const station = () => screen.findByRole('button', { name: /AF-12, Build the thing/ });
       await station();
-      await user.click(screen.getByRole('button', { name: 'Expand view' }));
-      expect(screen.getByRole('dialog', { name: 'Assembly line' })).toBeVisible();
-
-      (await station()).focus();
+    };
+    /** From the open AF-12 to AF-1, by keyboard: the button goes away while AF-1 loads. */
+    const followDependency = async (user: ReturnType<typeof userEvent.setup>) => {
+      (await screen.findByRole('button', { name: /First things first/ })).focus();
       await user.keyboard('{Enter}');
-      const dependency = await screen.findByRole('button', { name: /First things first/ });
-      expect(screen.queryByRole('dialog', { name: 'Assembly line' })).toBeNull();
-      dependency.focus();
-      await user.keyboard('{Enter}'); // the button goes away while AF-1 loads
       expect(document.body).toHaveFocus();
       await act(async () => load());
-      const task = screen.getByRole('dialog', { name: /AF-1: First things first/ });
-      for (let i = 0; i < 60 && !task.contains(document.activeElement); i++) await user.tab();
-      expect(task).toContainElement(document.activeElement as HTMLElement);
+      return screen.getByRole('dialog', { name: /AF-1: First things first/ });
+    };
+    /** Once around the dialog with Tab, and back over its start with Shift+Tab. */
+    const tabStaysIn = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) => {
+      const around = dialog.querySelectorAll('a[href], button, input, select, textarea').length + 2;
+      for (let i = 0; i < around + 4; i++) {
+        await user.tab({ shift: i >= around });
+        expect(dialog, `step ${i}`).toContainElement(document.activeElement as HTMLElement);
+      }
+    };
 
+    it('when a task opened from the board loses its focused control', async () => {
+      vi.mocked(api.listTasks).mockResolvedValue([{ ...base, key: 'AF-12', title: 'Build the thing' }] as unknown as Awaited<ReturnType<typeof api.listTasks>>);
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByText('Build the thing'));
+      await tabStaysIn(user, await followDependency(user));
+    });
+
+    it('when a task is opened from the expanded assembly line, which it leaves', async () => {
+      const user = userEvent.setup();
+      await openLine(user);
+      await user.click(screen.getByRole('button', { name: 'Expand view' }));
+      expect(line()).toBeVisible();
+      (await station()).focus();
+      await user.keyboard('{Enter}');
+      expect(line()).toBeNull();
+      await tabStaysIn(user, await followDependency(user));
       await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(await station()).toHaveFocus();
-    } finally {
-      vi.mocked(api.getTask).mockReset().mockResolvedValue(base);
-      vi.mocked(api.listAgents).mockReset().mockResolvedValue([]);
-    }
-  }, 15_000);
+    });
+
+    it('when a link opens a task over the expanded assembly line with an armed reassign', async () => {
+      const user = userEvent.setup();
+      await openLine(user);
+      await user.click(screen.getByRole('button', { name: 'Expand view' }));
+      await user.click(screen.getByRole('button', { name: 'Reassign AF-12' }));
+      act(() => { window.location.hash = '#task=AF-12'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
+      await screen.findByRole('dialog', { name: /AF-12: Build the thing/ });
+      const task = await followDependency(user);
+      expect(line()).toBeInTheDocument();
+      await tabStaysIn(user, task);
+      screen.getByRole('button', { name: 'Confirm reassign? AF-12' }).focus();
+      await user.keyboard('{Enter} ');
+      expect(api.setStatus).not.toHaveBeenCalled();
+      expect(task).toContainElement(document.activeElement as HTMLElement);
+    });
+
+    it('when the board asks to sign in over the expanded assembly line', async () => {
+      const user = userEvent.setup();
+      await openLine(user);
+      await user.click(screen.getByRole('button', { name: 'Expand view' }));
+      act(() => refused.handler());
+      const gate = screen.getByRole('dialog', { name: 'Sign in' });
+      expect(gate).toContainElement(document.activeElement as HTMLElement);
+      (document.activeElement as HTMLElement).blur();
+      await tabStaysIn(user, gate);
+    });
+
+    it('when a task is open over the assembly line, whose Expand button cannot be reached', async () => {
+      const user = userEvent.setup();
+      await openLine(user);
+      await user.click(await station());
+      await screen.findByRole('dialog', { name: /AF-12: Build the thing/ });
+      const task = await followDependency(user);
+      await tabStaysIn(user, task);
+      screen.getByRole('button', { name: 'Expand view' }).focus();
+      await user.keyboard('{Enter}');
+      expect(line()).toBeNull();
+      expect(task).toContainElement(document.activeElement as HTMLElement);
+    });
+  });
 
   it('sends a browser holding a service token back to sign-in, saying why', async () => {
     storedToken.value = 'svc';

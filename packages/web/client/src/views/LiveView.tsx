@@ -123,7 +123,7 @@ export function LiveView({ onOpen }: { onOpen: (key: string) => void }) {
         </div>
         {draft && (
           <div className="af-live-note" onFocus={() => { inDraft.current = session; }}
-            onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && !e.relatedTarget.matches('.af-line-expanded')) inDraft.current = null; }}>
+            onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) inDraft.current = null; }}>
             <textarea
               // Focus only when Note was pressed: a switch of mode builds the field anew.
               ref={(el) => { if (el && focusDraft.current === session) { focusDraft.current = null; el.focus(); } }}

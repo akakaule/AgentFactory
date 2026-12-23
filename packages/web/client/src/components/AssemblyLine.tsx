@@ -5,7 +5,7 @@ import { STAGE_LABELS } from '../status.js';
 import { timeAgo } from '../time.js';
 import type { AgentSessionView } from '../types.js';
 import { Avatar, BAY_SIZE, FactoryArt, lookStyle, robotFor, type Robot } from './FactoryArt.js';
-import { mayTakeFocus, Modal } from './Modal.js';
+import { Modal } from './Modal.js';
 
 interface Props {
   stations: Station[];
@@ -112,13 +112,6 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
     openedTask.current = null;
     wasExpanded.current = expanded;
   }, [expanded]);
-  // A focused control that goes away, or is disabled, drops the focus out of the expanded view, and
-  // Tab then reaches the page behind it. Whatever the control was, the view takes the focus. After
-  // every render, because any render can remove one; not while a task is open over the view.
-  useLayoutEffect(() => {
-    const view = pan.current!.closest<HTMLElement>('[role="dialog"]');
-    if (view && mayTakeFocus(view)) view.focus({ preventScroll: true });
-  });
   useEffect(() => {
     const el = pan.current!;
     const update = () => {
@@ -139,7 +132,7 @@ export function AssemblyLine({ stations, now, onOpen, renderActions, notices }: 
     };
   }, [stations.length, expanded]);
 
-  // A task is never opened on top of the expanded view, which would catch the Tab key under it.
+  // A task is not opened on top of the expanded view: closing it returns to the station.
   const openTask = (key: string) => {
     openedTask.current = key;
     setExpanded(false);

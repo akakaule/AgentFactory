@@ -554,10 +554,11 @@ describe('LiveView', () => {
       await act(async () => answer.resolve({}));
       expect(screen.getByRole('textbox', { name: 'Note text for AF-2' })).toHaveFocus();
 
-      // the agent leaves under the open note: the focus stays in the dialog
+      // the agent leaves under the open note: Tab stays in the dialog
       mocked.listAgents.mockResolvedValue([one]);
       await poll();
-      expect(screen.getByRole('dialog')).toHaveFocus();
+      await user.tab();
+      expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
     });
 
     it('shows a reassign error on its own row, and in view when that agent is gone or replaced', async () => {
@@ -650,13 +651,11 @@ describe('LiveView', () => {
       await user.click(screen.getByRole('button', { name: 'Confirm reassign? AF-1' }));
       mocked.listAgents.mockResolvedValue([two, three]);
       await poll();
-      expect(dialog).toHaveFocus();
       await tabStaysInside();
 
       // a message about an agent that is gone, dismissed
       await act(async () => answer.reject(new Error('refused')));
       await user.click(screen.getByRole('button', { name: 'Dismiss reassign error for AF-1' }));
-      expect(dialog).toHaveFocus();
       await tabStaysInside();
 
       // Send is disabled while the note is on its way, and then the note closes
@@ -665,7 +664,6 @@ describe('LiveView', () => {
       await user.click(screen.getByRole('button', { name: 'Note for AF-2' }));
       await user.keyboard('hello');
       await user.click(screen.getByRole('button', { name: 'Send note for AF-2' }));
-      expect(dialog).toHaveFocus();
       await act(async () => sent.resolve({}));
       expect(screen.getByRole('button', { name: 'Note for AF-2' })).toHaveFocus();
     });
@@ -707,9 +705,8 @@ describe('LiveView', () => {
       expect(document.body).toHaveFocus();
       await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog', { name: 'Task' })).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Assembly line' })).toHaveFocus();
-      await poll();
-      expect(screen.getByRole('dialog', { name: 'Assembly line' })).toHaveFocus();
+      await user.tab();
+      expect(screen.getByRole('dialog', { name: 'Assembly line' })).toContainElement(document.activeElement as HTMLElement);
     });
 
     it('settles a note in the draft it was sent from', async () => {
