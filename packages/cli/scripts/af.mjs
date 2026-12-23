@@ -53,18 +53,16 @@ export function look(root = ROOT, list = readdirSync) {
   };
 }
 
-/** A question for the version or the help, short options written together included. */
-const QUERY = /^--(version|help)(=|$)|^-[a-z]*[vh]/;
-
 /**
  * What to do with the command: `run` it, `build` first, or refuse it for one of the reasons in
- * {@link refusal}. `stop` and `logs` are tried on any compiled CLI, so a running stack can still be
- * stopped. `status` is not: it opens the database, and opening it migrates it. Nor is a
- * {@link QUERY}: an older CLI that does not know the option ignores it, and would stop the stack.
+ * {@link refusal}. A bare `stop`, and `logs`, are tried on any compiled CLI, so a running stack can
+ * still be stopped. A `stop` with anything beside it is not: an older CLI ignores what it does not
+ * know, such as `--version`, and would stop the whole stack. Nor is `status`: it opens the database,
+ * and opening it migrates it.
  */
 export function decide(argv, { output, core, cli, stamp, cliCall }) {
   if (!output) return argv.includes('--no-build') ? 'noBuild' : 'build';
-  if (cli && (argv[0] === 'stop' || argv[0] === 'logs') && !argv.some((arg) => QUERY.test(arg))) return 'run';
+  if (cli && (argv[0] === 'logs' || (argv[0] === 'stop' && argv.length === 1))) return 'run';
   if (!core || !cli) return 'incomplete';
   if (!stamp) return 'noStamp';
   return cliCall === CLI_CALL ? 'run' : 'otherCall';
@@ -77,7 +75,7 @@ const DIST_DELETED = 'If files under a dist/ folder were deleted by hand, run "n
 const NOT_FOUND = 'Needed to run the CLI and not found:';
 const BUILD_AGAIN = 'If a build is running, wait for it. Otherwise run "npm run build".';
 const NOTHING_DONE = 'Nothing was started or stopped.';
-const STOP_AND_LOGS = '"npm run stop" and "npm run logs" are still tried.';
+const STOP_AND_LOGS = '"npm run stop" (with no further arguments) and "npm run logs" are still tried.';
 
 /** Why a command is refused. Each says what was found and leaves the cause open: it is not known. */
 function refusal(why, state) {

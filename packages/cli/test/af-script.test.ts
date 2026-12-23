@@ -36,30 +36,24 @@ describe('decide', () => {
     for (const command of ['stop', 'logs']) expect(decide([command], state)).toBe(stopAndLogs);
     const refused = (next: string) => (next === 'build' ? 'noBuild' : next);
     expect(decide(['up', '--no-build'], state)).toBe(refused(rest));
-    expect(decide(['stop', '--no-build'], state)).toBe(refused(stopAndLogs));
+    expect(decide(['logs', '--no-build'], state)).toBe(refused(stopAndLogs));
   });
 
-  // a CLI from before these options existed ignores them, and would carry out the stop
-  it.each(['--version', '-v', '--help', '-h', '--version=true', '-fv'])('does not take a query for a stop: %s', (option) => {
-    for (const command of ['stop', 'logs']) {
-      for (const argv of [[command, option], [command, '--only', 'web', option]]) {
-        expect(decide(argv, FINISHED)).toBe('run');
-        expect(decide(argv, NO_STAMP)).toBe('noStamp');
-        expect(decide(argv, NO_CALL)).toBe('otherCall');
-        expect(decide(argv, NO_CORE)).toBe('incomplete');
-      }
-    }
+  // What follows a stop is read by the compiled CLI, and an older one may read it differently: one
+  // that does not know --version ignores it and stops everything. A bare stop means the same to all.
+  it.each([
+    ['stop', 'web'], ['stop', '--only', 'web'], ['stop', '--version'], ['stop', '-Vv'], ['stop', '--no-build'],
+    ['stop', 'web', '--db', '-v2.db'], ['--only', 'web', 'stop'], ['--db', 'stop', 'start'],
+  ])('tries a stop with anything beside it only on a confirmed build: %s %s', (...argv) => {
+    expect(decide(argv, FINISHED)).toBe('run');
+    expect(decide(argv, NO_STAMP)).toBe('noStamp');
+    expect(decide(argv, NO_CALL)).toBe('otherCall');
+    expect(decide(argv, OTHER_CALL)).toBe('otherCall');
+    expect(decide(argv, NO_CORE)).toBe('incomplete');
   });
 
-  it('still takes stop and logs with their own options', () => {
-    expect(decide(['logs', 'web', '-f', '-n', '20'], NO_STAMP)).toBe('run');
-    expect(decide(['logs', '--follow', '--lines', '20'], NO_STAMP)).toBe('run');
-  });
-
-  it('takes the command from the first argument only', () => {
-    expect(decide(['stop', '--only', 'web'], NO_STAMP)).toBe('run');
-    expect(decide(['--db', 'stop', 'start', '--no-build'], NO_STAMP)).toBe('noStamp');
-    expect(decide(['--only', 'web', 'stop'], NO_STAMP)).toBe('noStamp');
+  it.each([['-f'], ['web', '-n', '20'], ['--version'], ['--no-build']])('tries logs with any arguments, it only reads: %s', (...rest) => {
+    for (const state of [FINISHED, NO_STAMP, NO_CALL, OTHER_CALL, NO_CORE]) expect(decide(['logs', ...rest], state)).toBe('run');
   });
 });
 
@@ -134,7 +128,7 @@ describe('launch', () => {
       expect(notFound.includes('packages/cli/dist/index.js')).toBe(!state.cli);
     }
     // stop and logs are only spoken of where both entry files are there, and never promised
-    expect(text.includes('"npm run stop" and "npm run logs" are still tried.')).toBe(state.core && state.cli);
+    expect(text.includes('"npm run stop" (with no further arguments) and "npm run logs" are still tried.')).toBe(state.core && state.cli);
   });
 
   it.each([

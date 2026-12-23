@@ -56,8 +56,8 @@ What git gives:
 
 A checkout that gets no version still builds and runs. A missing stamp is different: `npm run build`
 removes it first and writes it when the compile is done, so `npm start` and `npm run af` take code
-without a stamp as a compile that may not have finished and refuse it. `npm run stop` and
-`npm run logs` are still tried.
+without a stamp as a compile that may not have finished and refuse it. `npm run stop`
+(with no further arguments) and `npm run logs` are still tried.
 
 ## A process reports the build it started from
 
@@ -264,7 +264,8 @@ after the pull. Two cases before that:
 - **The same commands on a build from before they ran the compiled CLI** are refused and do nothing:
   what runs keeps running. The message is `No call number was found in …`, or
   `Nothing says that the compile finished: …` for a build from before builds had a version. Run
-  `npm run build` first. Only `npm run stop` and `npm run logs` are still tried on such a build.
+  `npm run build` first. Only `npm run stop` (with no further arguments) and
+  `npm run logs` are still tried on such a build.
 
 #### A machine that has already pulled
 
