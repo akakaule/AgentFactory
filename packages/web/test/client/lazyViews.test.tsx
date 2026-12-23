@@ -3,7 +3,6 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../../client/src/App.js';
 import { api } from '../../client/src/api.js';
-import { reloadOnceForNewBuild } from '../../client/src/chunkReload.js';
 import type { Task } from '../../client/src/types.js';
 
 // the file behind this view is gone, as after a rebuild while the tab was open
@@ -16,7 +15,6 @@ const task = (spec: string) => ({
 const long = `${'x'.repeat(400)} needle`;
 
 beforeEach(() => {
-  sessionStorage.clear();
   globalThis.EventSource = vi.fn().mockImplementation(() => ({ addEventListener: vi.fn(), close: vi.fn() })) as unknown as typeof EventSource;
   globalThis.fetch = vi.fn(async () => new Response('[]', { status: 200 })) as unknown as typeof fetch;
   vi.spyOn(api, 'getDisplayCurrency').mockResolvedValue({ currency: 'USD', usdToDkk: null } as Awaited<ReturnType<typeof api.getDisplayCurrency>>);
@@ -34,18 +32,6 @@ describe('a view whose file cannot be loaded', () => {
     await user.click(screen.getAllByRole('button', { name: 'Board' })[0]!);
     expect(await screen.findByPlaceholderText('Search tasks…')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it('reloads the page by itself once, not in a loop', () => {
-    const reload = vi.fn();
-    const failure = () => new Event('vite:preloadError', { cancelable: true });
-    const first = failure();
-    reloadOnceForNewBuild(first, reload);
-    expect(first.defaultPrevented).toBe(true);
-    const second = failure();
-    reloadOnceForNewBuild(second, reload);
-    expect(second.defaultPrevented).toBe(false); // left to the notice
-    expect(reload).toHaveBeenCalledTimes(1);
   });
 });
 

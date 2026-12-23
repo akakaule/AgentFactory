@@ -13,9 +13,6 @@ import './styles/needs-you.css';
 import './styles/workspaces.css';
 import './styles/mobile.css';
 import { App } from './App.js';
-import { reloadOnceForNewBuild } from './chunkReload.js';
-
-window.addEventListener('vite:preloadError', (e: Event) => reloadOnceForNewBuild(e));
 
 const rootEl = document.getElementById('root');
 if (!rootEl) throw new Error('Root element not found');

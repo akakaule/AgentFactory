@@ -15,6 +15,8 @@ import { LazyBoundary } from './components/LazyBoundary.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher.js';
+import { Modal } from './components/Modal.js';
+import { TokenGate, USER_TOKEN_HINT } from './components/TokenGate.js';
 import { BuildVersion } from './components/BuildVersion.js';
 import { queueBlockMessage } from './queueGate.js';
 import { Mark, I } from './icons.js';
@@ -28,12 +30,9 @@ const TelemetryView = lazy(() => import('./views/TelemetryView.js').then((m) => 
 const NeedsYouView = lazy(() => import('./views/NeedsYouView.js').then((m) => ({ default: m.NeedsYouView })));
 const WorkspacesView = lazy(() => import('./views/WorkspacesView.js').then((m) => ({ default: m.WorkspacesView })));
 const DetailPanel = lazy(() => import('./components/DetailPanel.js').then((m) => ({ default: m.DetailPanel })));
-const Modal = lazy(() => import('./components/Modal.js').then((m) => ({ default: m.Modal })));
 const TaskForm = lazy(() => import('./components/TaskForm.js').then((m) => ({ default: m.TaskForm })));
 const AgentPromptsModal = lazy(() => import('./components/AgentPromptsModal.js').then((m) => ({ default: m.AgentPromptsModal })));
 const IntakeSettingsPanel = lazy(() => import('./components/IntakeSettingsPanel.js').then((m) => ({ default: m.IntakeSettingsPanel })));
-const TokenGate = lazy(() => import('./components/TokenGate.js').then((m) => ({ default: m.TokenGate })));
-const USER_TOKEN_HINT = 'Paste a user token: npm run token -- --label <name> --email <you> (without --service).';
 
 type View = 'needs' | 'board' | 'list' | 'archive' | 'analytics' | 'live' | 'telemetry' | 'workspaces';
 
@@ -431,7 +430,7 @@ export function App() {
 
       {managingPrompts && <LazyBoundary floating><AgentPromptsModal onClose={() => setManagingPrompts(false)} /></LazyBoundary>}
 
-      {authNeeded && <LazyBoundary floating><TokenGate reason={authReason} /></LazyBoundary>}
+      {authNeeded && <TokenGate reason={authReason} />}
     </div>
   );
 }
