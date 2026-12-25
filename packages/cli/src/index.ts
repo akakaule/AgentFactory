@@ -115,6 +115,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
       yes: { type: 'boolean', short: 'y' },
       force: { type: 'boolean' },
       dev: { type: 'boolean' },
+      'no-dev': { type: 'boolean' },
       build: { type: 'boolean' },
       'no-build': { type: 'boolean' },
       background: { type: 'boolean' },
@@ -159,7 +160,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
   const db = typeof values.db === 'string' ? values.db : undefined;
   const onlyFlag = typeof values.only === 'string' ? parseServiceList(values.only) : undefined;
   const skipFlag = typeof values.skip === 'string' ? parseServiceList(values.skip) : undefined;
-  const dev = typeof values.dev === 'boolean' ? values.dev : undefined;
+  const dev = values.dev ? true : values['no-dev'] ? false : undefined;
   const build = typeof values.build === 'boolean' ? values.build : undefined;
   const noBuild = typeof values['no-build'] === 'boolean' ? values['no-build'] : undefined;
 

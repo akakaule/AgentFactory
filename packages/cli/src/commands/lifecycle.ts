@@ -434,9 +434,9 @@ async function preparePlan(opts: LifecycleOptions, log: (line: string) => void, 
   return { plan, mergedEnv: merged };
 }
 
-function printStartFooter(plan: ResolvedRunPlan, log: (line: string) => void): void {
+function printStartFooter(plan: ResolvedRunPlan, log: (line: string) => void, boardUrl?: string): void {
   log('');
-  if (plan.services.includes('web')) log(`Board URL: ${paint(plan.dev ? 'http://localhost:5173' : `http://localhost:${plan.port}`, 'green')}  (auth: ${plan.authMode}, db: ${plan.dbPath})`);
+  if (boardUrl) log(`Board URL: ${paint(boardUrl, 'green')}  (auth: ${plan.authMode}, db: ${plan.dbPath})`);
   log(paint('Manage with: npm run status  |  npm run logs -- -f  |  npm run stop', 'dim'));
 }
 
@@ -817,14 +817,13 @@ function childEnvFor(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
   return { ...base, ...env };
 }
 
-function backgroundUpArgs(opts: LifecycleOptions): string[] {
-  const args = ['up', '--background', '--no-build'];
+function backgroundUpArgs(opts: LifecycleOptions, plan: ResolvedRunPlan): string[] {
+  const args = ['up', '--background', '--no-build', plan.dev ? '--dev' : '--no-dev'];
   if (opts.only?.length) args.push('--only', opts.only.join(','));
   if (opts.skip?.length) args.push('--skip', opts.skip.join(','));
   if (opts.port !== undefined) args.push('--port', String(opts.port));
   if (opts.db !== undefined) args.push('--db', opts.db);
   if (opts.authMode !== undefined) args.push('--auth', opts.authMode);
-  if (opts.dev) args.push('--dev');
   const self = fileURLToPath(import.meta.url);
   return self.endsWith('.ts')
     ? ['--import', pathToFileURL(resolve(dirname(self), '../../../../node_modules/tsx/dist/loader.mjs')).href, resolve(dirname(self), '../index.ts'), ...args]
@@ -861,7 +860,7 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
   let child: ChildProcess;
   try {
     writeSync(fd, `\n--- af start ${new Date().toISOString()} ---\n`);
-    child = spawn(process.execPath, backgroundUpArgs(opts), { cwd: opts.rootDir, env: childEnvFor(opts.env), detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
+    child = spawn(process.execPath, backgroundUpArgs(opts, plan), { cwd: opts.rootDir, env: childEnvFor(opts.env), detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
   } finally { closeSync(fd); }
   if (!child.pid) throw new Error('Failed to spawn background launcher');
 
@@ -892,19 +891,21 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
         if (snap.launcher.ready === true && lives(child)) {
           const doneLock = await waitForLock(opts.rootDir, 2_000);
           if (aborted) { doneLock?.release(); break; }
-          if (!doneLock) continue;
+          const doneFallback = (): number => { child.unref(); log(`  ${servicePrefix('launcher')} ${paint('running in background', 'green')} (PID ${launcher.pid}); see af status`); return 0; };
+          if (!doneLock) return doneFallback();
           try {
             let fresh: RuntimeState;
-            try { fresh = readRuntimeState(opts.rootDir); } catch { continue; }
-            if (!fresh.launcher) { missing = true; break; }
+            try { fresh = readRuntimeState(opts.rootDir); } catch { return doneFallback(); }
+            if (!fresh.launcher || !lives(child)) { missing = true; break; }
             if (!sameRecordedProcess(fresh.launcher, launcher)) { replaced = true; break; }
-            if (fresh.launcher.ready !== true || !lives(child)) continue;
             const verdicts = new Map(judge(Object.values(fresh.processes).filter((e) => isProcessEntry(e) && (e.status ?? 'running') === 'running')).map((j) => [j.entry.name, j.verdict]));
             const names = new Set<ManagedProcessName>([...plan.services.flatMap((s): ManagedProcessName[] => (s === 'web' && plan.dev ? ['web', 'web-client'] : [s])), ...(Object.keys(fresh.processes) as ManagedProcessName[])]);
             child.unref();
             for (const name of names) log(describeStartedPart(name, fresh.processes[name], plan.port, verdicts.get(name)));
             log(`  ${servicePrefix('launcher')} ${paint('running in background', 'green')} (PID ${launcher.pid})`);
-            printStartFooter(plan, log);
+            const w = fresh.processes['web'], wv = verdicts.get('web');
+            const url = w && (w.status ?? 'running') === 'running' && w.pid > 0 && (wv === 'ours' || wv === 'unverified') ? (w.mode === 'dev' ? 'http://localhost:5173' : `http://localhost:${w.port ?? plan.port}`) : undefined;
+            printStartFooter(plan, log, url);
             return 0;
           } finally { doneLock.release(); }
         }
@@ -1029,7 +1030,7 @@ async function startDetached(opts: LifecycleOptions, state: RuntimeState): Promi
     }
   }
 
-  printStartFooter(plan, log);
+  printStartFooter(plan, log, plan.services.includes('web') ? (plan.dev ? 'http://localhost:5173' : `http://localhost:${plan.port}`) : undefined);
 
   return hadError ? 1 : 0;
 }

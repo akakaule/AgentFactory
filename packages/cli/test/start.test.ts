@@ -1121,6 +1121,106 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
     expect(isPidAlive(intakePid)).toBe(true);
   });
 
+  it('never ends a ready launcher when the summary lock is busy: prints see af status and exits 0', async () => {
+    const root = checkout();
+    startedRoots.push(root);
+    writeCrashablePart(root, 'intake');
+
+    let lockCalls = 0;
+    mocks.lock = (r, real) => {
+      lockCalls++;
+      return lockCalls === 1 ? real(r) : null; // preflight gets lock; summary lock stays busy
+    };
+
+    const out: string[] = [];
+    const errors: string[] = [];
+    const code = await runStart({
+      rootDir: root,
+      only: ['intake'],
+      noBuild: true,
+      readyTimeoutMs: 10_000,
+      env: {},
+      log: (l) => out.push(l),
+      errorLog: (l) => errors.push(l),
+    });
+
+    expect(code).toBe(0);
+    expect(errors).toEqual([]);
+    const state = readRuntimeState(root);
+    expect(out.join('\n')).toContain(`running in background (PID ${state.launcher!.pid}); see af status`);
+    const intakePid = await waitForCopy(root, 'intake', 1);
+    expect(isPidAlive(state.launcher!.pid)).toBe(true);
+    expect(isPidAlive(intakePid)).toBe(true);
+  });
+
+  it('omits Board URL in the start footer when the web entry is no longer running in the fresh state', async () => {
+    const port = await freePort();
+    const root = checkout(port);
+    startedRoots.push(root);
+    writeFakeBoard(root, 'healthy');
+    writeCrashablePart(root, 'intake');
+
+    let lockCalls = 0;
+    mocks.lock = (r, real) => {
+      lockCalls++;
+      const l = real(r);
+      if (lockCalls === 2 && l) {
+        // Right before af start reads the fresh state for its summary, mark web as stopped/gone
+        const cur = readRuntimeState(r);
+        if (cur.processes['web']) {
+          cur.processes['web'] = { ...cur.processes['web'], pid: 0, osStart: undefined, status: 'restarting' };
+          writeFileSync(stateFilePath(r), JSON.stringify(cur, null, 2), 'utf8');
+        }
+      }
+      return l;
+    };
+
+    const out: string[] = [];
+    const code = await runStart({
+      rootDir: root,
+      only: ['web', 'intake'],
+      port,
+      noBuild: true,
+      env: {},
+      log: (l) => out.push(l),
+      errorLog: () => {},
+    });
+
+    expect(code).toBe(0);
+    expect(out.join('\n')).toContain('restarting');
+    expect(out.join('\n')).not.toContain('Board URL:');
+  });
+
+  it('bare af restart preserves dist mode via --no-dev even when agentfactory.json now sets dev: true', async () => {
+    const root = checkout();
+    startedRoots.push(root);
+    writeFileSync(
+      join(root, 'agentfactory.json'),
+      JSON.stringify({ version: 1, port: 1, dev: false, services: { web: { enabled: false }, intake: { enabled: true } } }),
+      'utf8',
+    );
+    writeCrashablePart(root, 'intake');
+
+    expect(
+      await runStart({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} }),
+    ).toBe(0);
+    await waitForCopy(root, 'intake', 1);
+    expect(readRuntimeState(root).processes['intake']?.mode).toBe('dist');
+
+    // Flip manifest to dev: true; bare restart must keep the running stack's dist mode (dev: false)
+    writeFileSync(
+      join(root, 'agentfactory.json'),
+      JSON.stringify({ version: 1, port: 1, dev: true, services: { web: { enabled: false }, intake: { enabled: true } } }),
+      'utf8',
+    );
+
+    expect(
+      await runRestart({ rootDir: root, noBuild: true, env: {}, log: () => {}, errorLog: () => {} }),
+    ).toBe(0);
+    await waitForCopy(root, 'intake', 2);
+    expect(readRuntimeState(root).processes['intake']?.mode).toBe('dist');
+  });
+
   it('refuses named stop and named restart while a background launcher is starting (not ready), while whole stop ends it at once', async () => {
     const root = checkout();
     startedRoots.push(root);
