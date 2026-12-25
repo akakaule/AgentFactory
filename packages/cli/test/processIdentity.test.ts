@@ -196,11 +196,11 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
   const failed = (): Starts => {
     throw new Error('WMI did not answer');
   };
-  for (const [name, command, what, read, expected] of [
-    ['af start', runStart, 'cannot be read', failed, 'WMI did not answer'],
-    ['af up', runUp, 'cannot be read', failed, 'WMI did not answer'],
-    ['af start', runStart, 'the system leaves out', (): Starts => new Map(), 'no usable start time could be obtained for intake'],
-    ['af up', runUp, 'the system leaves out', (): Starts => new Map(), 'no usable start time could be obtained for intake'],
+  for (const [name, command, what, read, target, expected] of [
+    ['af start', runStart, 'cannot be read', failed, 'af up', 'WMI did not answer'],
+    ['af up', runUp, 'cannot be read', failed, 'intake', 'WMI did not answer'],
+    ['af start', runStart, 'the system leaves out', (): Starts => new Map(), 'af up', 'no usable start time could be obtained for af up'],
+    ['af up', runUp, 'the system leaves out', (): Starts => new Map(), 'intake', 'no usable start time could be obtained for intake'],
   ] as const) {
     it(`${name} ends a part again whose start time ${what}, and fails`, async () => {
       const root = checkout();
@@ -212,7 +212,7 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
       };
 
       await expect(command({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).rejects.toThrow(
-        `Could not start and record intake: ${expected}`,
+        `Could not start and record ${target}: ${expected}`,
       );
 
       expect(started.map(isPidAlive)).toEqual([false]);
@@ -221,7 +221,7 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
     });
   }
 
-  it('af start ends every part again, also when the state file cannot be written', async () => {
+  it('af start ends its launcher again, also when the state file cannot be written', async () => {
     const root = checkout();
     let started: readonly number[] = [];
     system.read = (pids) => {
@@ -232,20 +232,21 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
 
     await expect(
       runStart({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} }),
-    ).rejects.toThrow('Could not start and record watcher, intake: WMI did not answer');
+    ).rejects.toThrow('Could not start and record af up: WMI did not answer');
 
-    expect(started.map(isPidAlive)).toEqual([false, false]);
+    expect(started.map(isPidAlive)).toEqual([false]);
   });
 
   it('a part that got a start time can be stopped, also when the start failed for another and could not end it', async () => {
     const root = checkout();
     let second = 0;
     system.read = (pids, real) => {
+      if (pids.includes(process.pid)) return real(pids);
       second = pids[1]!;
       return real([second]);
     };
     system.cannotEnd = (pid) => pid === second;
-    const failure = await runStart({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} }).catch(String);
+    const failure = await runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} }).catch(String);
     expect(failure).toContain('no usable start time could be obtained for watcher');
     expect(failure).toContain(`Still running: intake (PID ${second}).`);
     expect(isPidAlive(second)).toBe(true);

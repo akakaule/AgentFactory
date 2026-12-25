@@ -8,6 +8,10 @@ export type ServiceName = (typeof SERVICE_NAMES)[number];
 export const ALL_MANAGED_NAMES = ['web', 'web-client', ...SUPERVISOR_NAMES] as const;
 export type ManagedProcessName = (typeof ALL_MANAGED_NAMES)[number];
 
+/** Log files under `.agentfactory/logs/`: the background launcher plus every managed part. */
+export const LOG_TARGETS = ['launcher', ...ALL_MANAGED_NAMES] as const;
+export type LogTarget = (typeof LOG_TARGETS)[number];
+
 export type AuthMode = 'none' | 'token';
 export type RunMode = 'dist' | 'dev';
 export type ProcessStatus = 'running' | 'restarting' | 'given_up' | 'stopping';
@@ -44,6 +48,9 @@ export interface RecordedProcess {
 /** The `af up` that holds the parts it started. */
 export interface LauncherState extends RecordedProcess {
   name: 'af up';
+  background?: boolean | undefined;
+  ready?: boolean | undefined;
+  logFile?: string | undefined;
 }
 
 export interface ManagedProcessState extends RecordedProcess {

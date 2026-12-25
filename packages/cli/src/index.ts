@@ -7,11 +7,11 @@ import { runLogs, runRestart, runStart, runStatus, runStop, runUp } from './comm
 import { paint } from './format.js';
 import { findRepoRoot, parseAuthMode, parsePort } from './manifest.js';
 import {
-  ALL_MANAGED_NAMES,
+  LOG_TARGETS,
   SERVICE_NAMES,
   isServiceName,
   type AuthMode,
-  type ManagedProcessName,
+  type LogTarget,
   type ServiceName,
 } from './types.js';
 
@@ -26,11 +26,11 @@ ${paint('Commands:', 'bold')}
   init                Guided first-time setup (agentfactory.json, supervisor configs, .env, optional token)
   doctor              Check Node, git, agent CLIs, build output, DB, port, configs, and credentials
   up                  Run board + enabled supervisors in the foreground (colour-tagged, Ctrl+C stops all)
-  start               Start board + enabled supervisors in the background (detached, logs in .agentfactory/logs/)
-  stop [services...]  Stop all (or named) background services
+  start               Start board + enabled supervisors under a detached background af up (logs in .agentfactory/logs/)
+  stop [services...]  Stop all (or named) managed services and any background launcher
   restart [svcs...]   Restart services (use --build to rebuild dist/ first)
-  status              Show running state, PID, uptime, board /health, and supervisor heartbeats
-  logs [service]      Show recent logs (pass -f to follow live)
+  status              Show launcher state, running state, PID, uptime, board /health, and supervisor heartbeats
+  logs [service]      Show recent logs for a service or "launcher" (pass -f to follow live)
 
 ${paint('Common Options:', 'bold')}
   --only <a,b>        Run only the listed services (${SERVICE_NAMES.join(', ')})
@@ -89,12 +89,12 @@ function parsePositionalServices(positionals: string[]): ServiceName[] | undefin
   return result;
 }
 
-function parseManagedName(raw: string | undefined): ManagedProcessName | undefined {
+function parseLogTarget(raw: string | undefined): LogTarget | undefined {
   if (!raw?.trim()) return undefined;
-  if ((ALL_MANAGED_NAMES as readonly string[]).includes(raw)) {
-    return raw as ManagedProcessName;
+  if ((LOG_TARGETS as readonly string[]).includes(raw)) {
+    return raw as LogTarget;
   }
-  throw new Error(`Unknown service "${raw}". Valid log targets: ${ALL_MANAGED_NAMES.join(', ')}`);
+  throw new Error(`Unknown service "${raw}". Valid log targets: ${LOG_TARGETS.join(', ')}`);
 }
 
 /**
@@ -117,6 +117,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
       dev: { type: 'boolean' },
       build: { type: 'boolean' },
       'no-build': { type: 'boolean' },
+      background: { type: 'boolean' },
       json: { type: 'boolean' },
       follow: { type: 'boolean', short: 'f' },
       lines: { type: 'string', short: 'n' },
@@ -201,6 +202,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
         dev,
         build,
         noBuild,
+        background: Boolean(values.background) || undefined,
       });
     }
 
@@ -248,7 +250,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
     }
 
     case 'logs': {
-      const service = parseManagedName(rest[0]);
+      const service = parseLogTarget(rest[0]);
       const linesRaw = typeof values.lines === 'string' ? Number(values.lines) : 50;
       const lines = Number.isInteger(linesRaw) && linesRaw >= 0 ? linesRaw : 50;
       return runLogs({

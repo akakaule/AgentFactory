@@ -112,7 +112,7 @@ describe('beside a running af up', { timeout: 60_000 }, () => {
     const up = run(runUp, root, 'intake');
     const first = await waitForCopy(root, 'intake');
 
-    expect((await run(runRestart, root)).code).toBe(0);
+    expect((await run(runRestart, root, 'intake')).code).toBe(0);
 
     const second = await waitForCopy(root, 'intake', 2);
     expect((await up).code).toBe(0);

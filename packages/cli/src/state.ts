@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readStartTimes, type StartTimes } from './processStart.js';
-import type { LauncherState, ManagedProcessName, ManagedProcessState, RecordedProcess, RuntimeState } from './types.js';
+import type { LauncherState, LogTarget, ManagedProcessState, RecordedProcess, RuntimeState } from './types.js';
 
 export const STATE_DIR_NAME = '.agentfactory';
 export const STATE_FILE_NAME = 'state.json';
@@ -14,7 +14,7 @@ export function logsDir(rootDir: string): string {
   return join(stateDir(rootDir), 'logs');
 }
 
-export function serviceLogPath(rootDir: string, name: ManagedProcessName): string {
+export function serviceLogPath(rootDir: string, name: LogTarget): string {
   return join(logsDir(rootDir), `${name}.log`);
 }
 
@@ -94,8 +94,15 @@ export function setProcessState(rootDir: string, state: RuntimeState, entry: Man
 }
 
 export function setLauncher(rootDir: string, state: RuntimeState, launcher: LauncherState): void {
+  const prev = state.launcher;
   state.launcher = launcher;
-  writeRuntimeState(rootDir, state);
+  try {
+    writeRuntimeState(rootDir, state);
+  } catch (err) {
+    if (prev !== undefined) state.launcher = prev;
+    else delete state.launcher;
+    throw err;
+  }
 }
 
 /** Only a restarting/given_up entry with pid 0 and no start time holds no OS process; anything else is judged. */
