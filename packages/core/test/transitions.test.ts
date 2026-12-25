@@ -38,5 +38,3 @@ describe('isValidTransition', () => {
       expect(isValidTransition(f as any, t as any, 'human')).toBe(false);
   });
 });
-
-it('throwaway gate proof failure', () => { expect(true).toBe(false); });
