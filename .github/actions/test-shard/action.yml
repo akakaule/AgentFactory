@@ -1,0 +1,80 @@
+name: Run test shard
+description: Install dependencies, compile packages, run one Vitest shard, and emit the reported files and full sorted test file list.
+
+inputs:
+  shard:
+    description: 1-based shard index (1 to 4)
+    required: true
+  build-client:
+    description: Also build the Vite web client alongside the tests
+    required: false
+    default: 'false'
+
+outputs:
+  files:
+    description: Compact JSON array of relative test file paths reported by Vitest for this shard
+    value: ${{ steps.run.outputs.files }}
+  all:
+    description: Compact JSON array of the full sorted Vitest test file list seen by this shard
+    value: ${{ steps.run.outputs.all }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node 26
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '26'
+
+    - name: Install dependencies
+      shell: bash
+      env:
+        CI: 'true'
+      run: npm ci --no-audit --no-fund
+
+    - name: Build packages and stamp version
+      shell: bash
+      env:
+        CI: 'true'
+      run: |
+        node packages/core/scripts/clearBuildStamp.mjs
+        npx tsc -b
+        node packages/core/dist/bin/stampBuildVersion.js
+
+    - name: Run shard tests
+      id: run
+      shell: bash
+      env:
+        CI: 'true'
+        SHARD: ${{ inputs.shard }}
+        BUILD_CLIENT: ${{ inputs.build-client }}
+      run: |
+        set -euo pipefail
+        report_path="${RUNNER_TEMP}/vitest-shard-${SHARD}.json"
+        manifest_path="${RUNNER_TEMP}/vitest-all-${SHARD}.txt"
+        rm -f "$report_path" "$manifest_path"
+
+        client_pid=""
+        client_log="${RUNNER_TEMP}/build-client.log"
+        if [ "$BUILD_CLIENT" = "true" ]; then
+          npm -w packages/web run build:client > "$client_log" 2>&1 &
+          client_pid=$!
+        fi
+
+        vitest_status=0
+        VITEST_SHARD_MANIFEST="$manifest_path" npx vitest run --shard="${SHARD}/4" --reporter=default --reporter=json --outputFile="$report_path" || vitest_status=$?
+
+        client_status=0
+        if [ -n "$client_pid" ]; then
+          wait "$client_pid" || client_status=$?
+          echo "::group::Build web client (exit ${client_status})"
+          cat "$client_log"
+          echo "::endgroup::"
+        fi
+
+        if [ "$vitest_status" -ne 0 ] || [ "$client_status" -ne 0 ]; then
+          echo "::error::Shard ${SHARD}/4 failed (vitest=${vitest_status}, build:client=${client_status})"
+          exit 1
+        fi
+
+        node .github/scripts/shard-tests.mjs report "$report_path" "$manifest_path" >> "$GITHUB_OUTPUT"
