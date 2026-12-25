@@ -1,14 +1,10 @@
 name: Run test shard
-description: Install dependencies, compile packages, run one Vitest shard, and emit the verified file list.
+description: Install dependencies, compile packages, run one Vitest shard, and emit the reported files and full-list hash.
 
 inputs:
   shard:
-    description: 1-based shard index
+    description: 1-based shard index (1 to 4)
     required: true
-  total:
-    description: Total number of shards
-    required: false
-    default: '4'
   build-client:
     description: Also build the Vite web client alongside the tests
     required: false
@@ -16,8 +12,11 @@ inputs:
 
 outputs:
   files:
-    description: Compact JSON array of relative test file paths verified by Vitest
+    description: Compact JSON array of relative test file paths reported by Vitest for this shard
     value: ${{ steps.run.outputs.files }}
+  all_hash:
+    description: SHA-256 hex digest of the sorted full Vitest test file list seen by this shard
+    value: ${{ steps.run.outputs.all_hash }}
 
 runs:
   using: composite
@@ -48,18 +47,12 @@ runs:
       env:
         CI: 'true'
         SHARD: ${{ inputs.shard }}
-        TOTAL: ${{ inputs.total }}
         BUILD_CLIENT: ${{ inputs.build-client }}
       run: |
         set -euo pipefail
         report_path="${RUNNER_TEMP}/vitest-shard-${SHARD}.json"
-        file_list="$(node .github/scripts/shard-tests.mjs list --absolute "$SHARD" "$TOTAL")"
-        mapfile -t test_files <<< "$file_list"
-        if [ "${#test_files[@]}" -eq 0 ] || [ -z "${test_files[0]}" ]; then
-          echo "::error::Shard ${SHARD}/${TOTAL} resolved zero test files"
-          exit 1
-        fi
-        echo "Shard ${SHARD}/${TOTAL}: running ${#test_files[@]} test files"
+        manifest_path="${RUNNER_TEMP}/vitest-all-${SHARD}.txt"
+        rm -f "$report_path" "$manifest_path"
 
         client_pid=""
         client_log="${RUNNER_TEMP}/build-client.log"
@@ -69,7 +62,7 @@ runs:
         fi
 
         vitest_status=0
-        npx vitest run --reporter=default --reporter=json --outputFile="$report_path" "${test_files[@]}" || vitest_status=$?
+        VITEST_SHARD_MANIFEST="$manifest_path" npx vitest run --shard="${SHARD}/4" --reporter=default --reporter=json --outputFile="$report_path" || vitest_status=$?
 
         client_status=0
         if [ -n "$client_pid" ]; then
@@ -80,9 +73,8 @@ runs:
         fi
 
         if [ "$vitest_status" -ne 0 ] || [ "$client_status" -ne 0 ]; then
-          echo "::error::Shard ${SHARD}/${TOTAL} failed (vitest=${vitest_status}, build:client=${client_status})"
+          echo "::error::Shard ${SHARD}/4 failed (vitest=${vitest_status}, build:client=${client_status})"
           exit 1
         fi
 
-        files_json="$(node .github/scripts/shard-tests.mjs check-report "$SHARD" "$TOTAL" "$report_path")"
-        printf 'files=%s\n' "$files_json" >> "$GITHUB_OUTPUT"
+        node .github/scripts/shard-tests.mjs report "$report_path" "$manifest_path" >> "$GITHUB_OUTPUT"

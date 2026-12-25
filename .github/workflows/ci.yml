@@ -48,7 +48,7 @@ jobs:
                 core.setOutput('verified', 'false');
                 return;
               }
-              const ciPattern = /^(\.dagger\/|dagger\.json|dagger\.toml|\.github\/(workflows|actions|scripts)\/)/;
+              const ciPattern = /^(\.dagger\/|dagger\.json|dagger\.toml|\.github\/(workflows|actions|scripts)\/|vitest\.config\.ts$)/;
               const ciTouched = files.some(
                 (f) => ciPattern.test(f.filename || '') || ciPattern.test(f.previous_filename || '')
               );
@@ -102,6 +102,7 @@ jobs:
       contents: read
     outputs:
       shard1: ${{ steps.shard.outputs.files }}
+      all1: ${{ steps.shard.outputs.all_hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -125,6 +126,7 @@ jobs:
       contents: read
     outputs:
       shard2: ${{ steps.shard.outputs.files }}
+      all2: ${{ steps.shard.outputs.all_hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -149,6 +151,7 @@ jobs:
       contents: read
     outputs:
       shard3: ${{ steps.shard.outputs.files }}
+      all3: ${{ steps.shard.outputs.all_hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -172,6 +175,7 @@ jobs:
       contents: read
     outputs:
       shard4: ${{ steps.shard.outputs.files }}
+      all4: ${{ steps.shard.outputs.all_hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -324,7 +328,7 @@ jobs:
             echo "- **Detail:** ${ATTEST_DESC}"
             if [ -n "${ATTEST_AT}" ]; then echo "- **Recorded at:** ${ATTEST_AT}"; fi
             echo ""
-            echo "Full Dagger CI runs unconditionally on merge to \`main\`. Unverified and fork PRs, and PRs changing \`.dagger/\`, \`dagger.json\`, \`dagger.toml\`, or \`.github/{workflows,actions,scripts}/\`, run the 4 parallel Node 26 test shards."
+            echo "Full Dagger CI runs unconditionally on merge to \`main\`. Unverified and fork PRs, and PRs changing \`.dagger/\`, \`dagger.json\`, \`dagger.toml\`, \`.github/{workflows,actions,scripts}/\`, or \`vitest.config.ts\`, run the 4 parallel Node 26 test shards."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout repository
@@ -333,12 +337,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify every test file ran once
+      - name: Verify shard file coverage
         if: steps.gate.outputs.mode == 'pr-sharded'
         env:
-          SHARD_COUNT: '4'
           SHARD_1: ${{ needs.test-1.outputs.shard1 }}
           SHARD_2: ${{ needs.test-2.outputs.shard2 }}
           SHARD_3: ${{ needs.test-3.outputs.shard3 }}
           SHARD_4: ${{ needs.test-4.outputs.shard4 }}
-        run: node .github/scripts/shard-tests.mjs verify-all
+          ALL_1: ${{ needs.test-1.outputs.all1 }}
+          ALL_2: ${{ needs.test-2.outputs.all2 }}
+          ALL_3: ${{ needs.test-3.outputs.all3 }}
+          ALL_4: ${{ needs.test-4.outputs.all4 }}
+        run: node .github/scripts/shard-tests.mjs verify
