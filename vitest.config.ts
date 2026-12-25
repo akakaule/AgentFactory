@@ -4,8 +4,8 @@ import { defineConfig } from 'vitest/config';
 import { BaseSequencer, type WorkspaceSpec } from 'vitest/node';
 
 // Slowest test files seeded across the four CI shards first; all other files Vitest
-// discovers go round-robin. Vitest calls `shard()` only when `--shard` is passed, so
-// local `npm test` and `BaseSequencer.sort()` stay unchanged.
+// discovers go round-robin. Registered only when `VITEST_SHARD_MANIFEST` is set so
+// local runs (including `--shard` and `--sequence.shuffle`) keep Vitest's defaults.
 const FOUR_SHARD_SEEDS = [
   ['packages/cli/test/restart.test.ts'],
   ['packages/cli/test/commandsTogether.test.ts'],
@@ -63,6 +63,6 @@ class SeededShardSequencer extends BaseSequencer {
 export default defineConfig({
   test: {
     ...(process.platform === 'win32' ? { maxWorkers: 3, minWorkers: 1 } : {}),
-    sequence: { sequencer: SeededShardSequencer },
+    ...(process.env.VITEST_SHARD_MANIFEST ? { sequence: { sequencer: SeededShardSequencer } } : {}),
   },
 });

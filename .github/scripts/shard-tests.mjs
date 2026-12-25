@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 
-const TRACKED_TEST_RE = /^packages\/(?:(?!node_modules\/|dist\/).)*\.test\.tsx?$/;
+const TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+const IGNORED_DIRS = new Set(['node_modules', 'dist']);
 const SHARD_COUNT = 4;
 
 const toPosix = (p) => p.replaceAll('\\', '/');
@@ -88,7 +89,11 @@ function runVerify(root) {
     .split('\0')
     .filter(Boolean)
     .map(toPosix)
-    .filter((rel) => TRACKED_TEST_RE.test(rel))
+    .filter((rel) => {
+      const parts = rel.split('/');
+      if (parts.some((part) => IGNORED_DIRS.has(part))) return false;
+      return TEST_FILE_RE.test(parts[parts.length - 1] ?? '');
+    })
     .sort(cmp);
 
   const expected = [...new Set([...discoveredSet, ...tracked])].sort(cmp);

@@ -1,5 +1,5 @@
 name: Run test shard
-description: Install dependencies, compile packages, run one Vitest shard, and emit the reported files and full-list hash.
+description: Install dependencies, compile packages, run one Vitest shard, and emit the reported files and full sorted test file list.
 
 inputs:
   shard:
