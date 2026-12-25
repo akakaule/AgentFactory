@@ -188,7 +188,7 @@ Each supervisor config takes **exactly one of** `db` (local SQLite, the historic
 
 ## Testing notes
 
-Vitest 2.x with a **workspace file** (`vitest.workspace.ts`) — each package has its own `vitest.config.ts` so the `node:sqlite` shim (core/mcp/web) and the jsdom env (web client) apply per project. Core/mcp/web configs resolve `node:sqlite` to a virtual module re-exporting the native builtin via CJS `require` (Vite misclassifies the prefixed builtin) — production code imports `node:sqlite` directly. Tests open in-memory/temp DBs via `test/helpers.ts`.
+Vitest 2.x with a **workspace file** (`vitest.workspace.ts`) — each package has its own Vitest config (`vitest.config.ts`, with `packages/web` adding `vitest.client.config.ts` via `packages/web/vitest.workspace.ts`) so the `node:sqlite` shim (core/mcp/web) and the jsdom env (web client) apply per project. Web tests use two projects. Tests under `test/client/` default to jsdom with React and browser setup. DOM-free client tests opt into Node with `// @vitest-environment node`. All other web tests default to Node. Core/mcp/web configs resolve `node:sqlite` to a virtual module re-exporting the native builtin via CJS `require` (Vite misclassifies the prefixed builtin) — production code imports `node:sqlite` directly. Tests open in-memory/temp DBs via `test/helpers.ts`.
 
 ## Conventions
 
