@@ -1038,6 +1038,7 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
     });
 
     await waitForCopy(root, 'web', 1);
+    await waitUntil(() => readRuntimeState(root).processes['web']?.osStart !== undefined, 5_000, 'web osStart recorded');
     const firstLauncher = readRuntimeState(root).launcher!;
     expect(isPidAlive(firstLauncher.pid)).toBe(true);
     // Replace recorded launcher with another while firstLauncher is still alive
