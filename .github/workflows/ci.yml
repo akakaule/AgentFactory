@@ -157,11 +157,11 @@ jobs:
           sec_pin=$(jq -er '.dependencies[] | select(.name == "security") | .pin | strings' dagger.json)
           sec_source="${raw_source%%@*}"
           if [ "$sec_source" != "github.com/context-and-oss/cicd/src/security" ]; then
-            echo "::error::Unexpected security module source in dagger.json: '${sec_source}'." >&2
+            echo "::error::Unexpected security module source in dagger.json." >&2
             exit 1
           fi
           if [[ ! "$sec_pin" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Invalid security module pin in dagger.json (expected 40-char lowercase hex SHA): '${sec_pin}'." >&2
+            echo "::error::Invalid security module pin in dagger.json (expected 40-char lowercase hex SHA)." >&2
             exit 1
           fi
           dagger --progress=plain -m "https://${sec_source}@${sec_pin}" call scan-source \
@@ -181,7 +181,7 @@ jobs:
             export --path security-evidence.json
 
       - name: Upload security evidence
-        if: ${{ !cancelled() && hashFiles('security-evidence.json') != '' }}
+        if: ${{ success() && hashFiles('security-evidence.json') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: security-evidence
