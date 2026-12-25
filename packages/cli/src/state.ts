@@ -64,17 +64,33 @@ export function readRuntimeState(rootDir: string): RuntimeState {
   return { version: 1, launcher, processes };
 }
 
+const WIN_RENAME_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RETRY_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
 export function writeRuntimeState(rootDir: string, state: RuntimeState): void {
   ensureRuntimeDirs(rootDir);
   const path = stateFilePath(rootDir);
   const tmpPath = `${path}.${process.pid}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
-  renameSync(tmpPath, path);
+  for (let attempt = 0; ; attempt++) {
+    try { renameSync(tmpPath, path); return; }
+    catch (err) {
+      if (process.platform !== 'win32' || !WIN_RENAME_RETRY.has((err as NodeJS.ErrnoException).code ?? '') || attempt >= 5) throw err;
+      Atomics.wait(RETRY_WAIT, 0, 0, 10 * (attempt + 1));
+    }
+  }
 }
 
 export function setProcessState(rootDir: string, state: RuntimeState, entry: ManagedProcessState): void {
+  const prev = state.processes[entry.name];
   state.processes[entry.name] = entry;
-  writeRuntimeState(rootDir, state);
+  try {
+    writeRuntimeState(rootDir, state);
+  } catch (err) {
+    if (prev !== undefined) state.processes[entry.name] = prev;
+    else delete state.processes[entry.name];
+    throw err;
+  }
 }
 
 export function setLauncher(rootDir: string, state: RuntimeState, launcher: LauncherState): void {
@@ -82,12 +98,25 @@ export function setLauncher(rootDir: string, state: RuntimeState, launcher: Laun
   writeRuntimeState(rootDir, state);
 }
 
-/** Drops this entry. One that was written for another process in the meantime stays. */
+/** Only a restarting/given_up entry with pid 0 and no start time holds no OS process; anything else is judged. */
+export function isProcessEntry(entry: LauncherState | ManagedProcessState): boolean {
+  return entry.name === 'af up' || !((entry.status === 'restarting' || entry.status === 'given_up') && entry.pid === 0 && entry.osStart === undefined);
+}
+
+export function sameRecordedProcess(a: RecordedProcess | undefined, b: RecordedProcess): boolean {
+  return a?.pid === b.pid && a.osStart === b.osStart;
+}
+
+/** Drops this entry. One that was written for another process or state in the meantime stays. */
 export function removeEntry(rootDir: string, state: RuntimeState, entry: LauncherState | ManagedProcessState): void {
   const current = entry.name === 'af up' ? state.launcher : state.processes[entry.name];
-  if (current?.pid !== entry.pid || current.osStart !== entry.osStart) return;
+  if (!sameRecordedProcess(current, entry)) return;
   if (entry.name === 'af up') delete state.launcher;
-  else delete state.processes[entry.name];
+  else {
+    const proc = current as ManagedProcessState;
+    if (proc.status !== entry.status || proc.nextRestartAt !== entry.nextRestartAt) return;
+    delete state.processes[entry.name];
+  }
   writeRuntimeState(rootDir, state);
 }
 

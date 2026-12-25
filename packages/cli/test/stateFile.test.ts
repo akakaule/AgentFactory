@@ -224,7 +224,7 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
     writeFileSync(stateFilePath(root), HALF, 'utf8');
     for (const name of ['watcher', 'intake']) rmSync(join(root, `${name}.config.json`)); // which ends the part
 
-    expect(await up).toBe(0);
+    expect(await up).toBe(1);
     expect([intake, watcher].map(isPidAlive)).toEqual([false, false]);
     expect(readFileSync(stateFilePath(root), 'utf8')).toBe(HALF);
   });
@@ -252,7 +252,12 @@ it('af stop ends every part, also when it cannot write that the first one has en
   const root = checkout();
   await runStart({ rootDir: root, only: ['watcher', 'intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} });
   const parts = [await waitForCopy(root, 'watcher'), await waitForCopy(root, 'intake')];
-  failStateWrites(root);
+  let failed = false;
+  during.ending = async () => {
+    if (failed) return;
+    failed = true;
+    failStateWrites(root);
+  };
 
   await expect(stop(root)).rejects.toThrow('state.json');
 

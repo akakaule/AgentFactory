@@ -10,6 +10,7 @@ export type ManagedProcessName = (typeof ALL_MANAGED_NAMES)[number];
 
 export type AuthMode = 'none' | 'token';
 export type RunMode = 'dist' | 'dev';
+export type ProcessStatus = 'running' | 'restarting' | 'given_up' | 'stopping';
 
 export interface ServiceEntryConfig {
   enabled: boolean;
@@ -52,6 +53,10 @@ export interface ManagedProcessState extends RecordedProcess {
   port?: number | undefined;
   configPath?: string | undefined;
   foreground?: boolean | undefined;
+  status?: ProcessStatus | undefined;
+  restarts?: number | undefined;
+  lastExit?: string | undefined;
+  nextRestartAt?: string | undefined;
 }
 
 export interface RuntimeState {
