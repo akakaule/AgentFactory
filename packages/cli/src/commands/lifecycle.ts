@@ -121,15 +121,26 @@ function readForChange(rootDir: string, errLog: (line: string) => void): Runtime
   }
 }
 
+const LOCK_WAIT_MS = 4_000;
+const LOCK_RETRY_MIN_MS = 150;
+const LOCK_RETRY_SPAN_MS = 100;
+
 /**
- * Runs a command that starts or stops parts while no other one does. It gets the state as read here:
- * nobody else writes it while the lock is held.
+ * Runs a command that starts or stops parts while no other one does. Waits briefly when the lock
+ * is busy (with jittered retries so two simultaneous commands do not collide repeatedly), then
+ * refuses as before. It gets the state as read here: nobody else writes it while the lock is held.
  */
 async function locked(rootDir: string, errLog: (line: string) => void, work: (state: RuntimeState) => Promise<number>): Promise<number> {
-  const lock = tryLock(rootDir);
-  if (!lock) {
-    sayBusy(rootDir, errLog);
-    return 1;
+  const deadline = performance.now() + LOCK_WAIT_MS;
+  let lock = tryLock(rootDir);
+  while (!lock) {
+    const left = deadline - performance.now();
+    if (left <= 0) {
+      sayBusy(rootDir, errLog);
+      return 1;
+    }
+    await sleep(Math.min(Math.ceil(left), LOCK_RETRY_MIN_MS + Math.floor(Math.random() * LOCK_RETRY_SPAN_MS)));
+    lock = tryLock(rootDir);
   }
   try {
     const state = readForChange(rootDir, errLog);

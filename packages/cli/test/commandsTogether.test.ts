@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runRestart, runStart, runStatus, runStop, runUp } from '../src/commands/lifecycle.js';
@@ -83,6 +84,60 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
     expect(said.join('\n')).toContain('Another af command is at work');
     expect(isPidAlive(copiesOf(root, 'intake')[0]!)).toBe(true);
     expect(rows.find((r) => r.name === 'intake')?.state).toBe('running');
+  });
+
+  it('af stop waits when the checkout lock is held briefly and stops the part once it is free', async () => {
+    const root = checkout();
+    expect((await run(runStart, root, 'intake')).code).toBe(0);
+    const intake = await waitForCopy(root, 'intake');
+    expect(isPidAlive(intake)).toBe(true);
+    const lock = tryLock(root);
+    expect(lock).not.toBeNull();
+    let released = false;
+    const releaseLock = (): void => {
+      if (released) return;
+      released = true;
+      lock?.release();
+    };
+    const timer = setTimeout(releaseLock, 400);
+    try {
+      const said: string[] = [];
+      const code = await runStop({ rootDir: root, log: (l) => said.push(l), errorLog: (l) => said.push(l) });
+
+      expect(code).toBe(0);
+      expect(isPidAlive(intake)).toBe(false);
+      expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
+    } finally {
+      clearTimeout(timer);
+      releaseLock();
+    }
+  });
+
+  it('two af start that both meet a busy lock at first still start one intake between them', async () => {
+    const root = checkout();
+    tryLock(root)?.release();
+    const reader = new DatabaseSync(join(root, '.agentfactory/lock.db'));
+    reader.exec('BEGIN');
+    reader.prepare('SELECT 1 FROM sqlite_master').all();
+    let released = false;
+    const releaseReader = (): void => {
+      if (released) return;
+      released = true;
+      reader.exec('COMMIT');
+      reader.close();
+    };
+    const timer = setTimeout(releaseReader, 250);
+    try {
+      const both = await Promise.all([run(runStart, root, 'intake'), run(runStart, root, 'intake')]);
+
+      expect(both.map(({ code }) => code).sort()).toEqual([0, 1]);
+      expect(both.find(({ code }) => code === 1)?.said).toMatch(/Another af command is at work|Already running in/);
+      expect(copiesOf(root, 'intake')).toHaveLength(1);
+      expect(isPidAlive(copiesOf(root, 'intake')[0]!)).toBe(true);
+    } finally {
+      clearTimeout(timer);
+      releaseReader();
+    }
   });
 });
 

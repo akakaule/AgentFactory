@@ -46,7 +46,7 @@ npm run af -- restart --build        # rebuild dist/ and restart running service
 npm run stop                         # stop background services
 ```
 
-The CLI records each part, and the `af up` that holds it, by process id **and** the start time the operating system reports (`packages/cli/src/processStart.ts`), and ends only a process where both match. A live id that cannot be verified (an entry without a start time, or a failed read) is named and neither ended nor replaced. `up` and `start` are refused while anything recorded runs; `restart <part>` replaces a part or starts it. `up`, `start`, `restart` and `stop` exclude each other through a lock (`packages/cli/src/lock.ts`, an open transaction on `.agentfactory/lock.db`, not the board's database); `status` and `logs` take none.
+The CLI records each part, and the `af up` that holds it, by process id **and** the start time the operating system reports (`packages/cli/src/processStart.ts`), and ends only a process where both match. A live id that cannot be verified (an entry without a start time, or a failed read) is named and neither ended nor replaced. `up` and `start` are refused while anything recorded runs; `restart <part>` replaces a part or starts it. `up`, `start`, `restart` and `stop` exclude each other through a lock (`packages/cli/src/lock.ts`, an open transaction on `.agentfactory/lock.db`, not the board's database; `start`, `restart` and `stop` wait up to 4 seconds before refusing with the busy message and act on what runs once they take the lock); `status` and `logs` take none.
 
 Running individual services manually (each is its own process; point them all at the same DB):
 
