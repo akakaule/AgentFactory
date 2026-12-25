@@ -20,6 +20,7 @@ export function shortFolderHint(p: string): string {
 const unknown = (reason: string, cwd?: string): ResolvedRepo => ({
   repo: cwd ? `unknown repository (${reason}: ${shortFolderHint(cwd)})` : `unknown repository (${reason})`,
   source: 'unknown',
+  unknownReason: reason,
 });
 
 /** Strip query, fragment, and userinfo/credentials BEFORE any URL parsing. */

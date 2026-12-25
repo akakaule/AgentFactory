@@ -1,8 +1,8 @@
-export type Engine = 'claude' | 'codex';
+export type Engine = 'claude' | 'codex' | 'antigravity';
 export type SessionKind = 'main' | 'subagent' | 'exec';
 export type ActiveKind = SessionKind | 'all';
 export type RepoSource = 'file' | 'inferred' | 'unknown';
-export type ResolvedRepo = { repo: string; source: RepoSource };
+export type ResolvedRepo = { repo: string; source: RepoSource; unknownReason?: string };
 export type FileIssue = { file: string; kind: string; count: number };
 export type ModelPrice = { input: number; cacheRead: number; cacheWrite5m?: number; cacheWrite1h?: number; output: number };
 export type PriceTable = { asOf: string; models: Record<string, ModelPrice> };
@@ -20,7 +20,7 @@ export type TokenTotals = {
   listPriceUsd: number | null;
 };
 
-export type UsageRow = TokenTotals & { repo: string; repoSource: RepoSource; branch: string; model: string; utcDay: string; engine: Engine };
+export type UsageRow = TokenTotals & { repo: string; repoSource: RepoSource; repoUnknownReason: string; branch: string; model: string; utcDay: string; engine: Engine };
 export type RepoSummaryRow = TokenTotals & { repo: string };
 export type RepoBranchSummaryRow = TokenTotals & { repo: string; branch: string };
 export type ActiveSessionRow = { utcHour: string; repo: string; engine: Engine; kind: ActiveKind; sessionsWithResponse: number; peakConcurrent: number };
@@ -31,10 +31,12 @@ export type ReadStats = {
   filesSkippedBySince: number;
   unreadableFiles: number;
   incompleteFiles: number;
+  unknownFormatFiles: number;
   badLines: number;
   repeatsDropped: number;
   notCountedEvents: number;
   withoutId: number;
+  withoutUsage: number;
   rejected: number;
   conflicts: number;
   fileIssues: FileIssue[];
@@ -57,6 +59,7 @@ export type UsageReportOptions = {
   claudeDir?: string;
   codexSessionsDir?: string;
   codexArchivedDir?: string;
+  antigravityDir?: string;
   writeFiles?: boolean;
 };
 

@@ -7,6 +7,8 @@ import type { UsageReportOptions, UsageReportResult } from './types.js';
 
 export { ACTIVE_WINDOW_MS } from './active.js';
 export { isInsideGitWorkTree, normalizeRepoUrl } from './repo.js';
+export { formatPrUsageReport, generatePrUsageReport, verifyControlSums } from './prs.js';
+export type * from './prs.js';
 export { formatTerminalReport, loadPriceTable } from './report.js';
 export type * from './types.js';
 
@@ -35,6 +37,7 @@ export async function generateUsageReport(options: UsageReportOptions): Promise<
     claudeDir: options.claudeDir ?? join(home, '.claude', 'projects'),
     codexSessionsDir: options.codexSessionsDir ?? join(home, '.codex', 'sessions'),
     codexArchivedDir: options.codexArchivedDir ?? join(home, '.codex', 'archived_sessions'),
+    antigravityDir: options.antigravityDir ?? join(home, '.gemini', 'antigravity-cli'),
     ...(sinceMs !== undefined ? { sinceStartMs: sinceMs } : {}),
   });
   const result = buildUsageReport(read, {
