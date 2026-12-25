@@ -14,9 +14,9 @@ outputs:
   files:
     description: Compact JSON array of relative test file paths reported by Vitest for this shard
     value: ${{ steps.run.outputs.files }}
-  all_hash:
-    description: SHA-256 hex digest of the sorted full Vitest test file list seen by this shard
-    value: ${{ steps.run.outputs.all_hash }}
+  all:
+    description: Compact JSON array of the full sorted Vitest test file list seen by this shard
+    value: ${{ steps.run.outputs.all }}
 
 runs:
   using: composite

@@ -102,7 +102,7 @@ jobs:
       contents: read
     outputs:
       shard1: ${{ steps.shard.outputs.files }}
-      all1: ${{ steps.shard.outputs.all_hash }}
+      all1: ${{ steps.shard.outputs.all }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -126,7 +126,7 @@ jobs:
       contents: read
     outputs:
       shard2: ${{ steps.shard.outputs.files }}
-      all2: ${{ steps.shard.outputs.all_hash }}
+      all2: ${{ steps.shard.outputs.all }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -151,7 +151,7 @@ jobs:
       contents: read
     outputs:
       shard3: ${{ steps.shard.outputs.files }}
-      all3: ${{ steps.shard.outputs.all_hash }}
+      all3: ${{ steps.shard.outputs.all }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -175,7 +175,7 @@ jobs:
       contents: read
     outputs:
       shard4: ${{ steps.shard.outputs.files }}
-      all4: ${{ steps.shard.outputs.all_hash }}
+      all4: ${{ steps.shard.outputs.all }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
