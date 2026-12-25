@@ -168,7 +168,25 @@ jobs:
             --src=. --exclude=.git --exclude=.dagger --exclude=e2e --exclude=demo \
             --sast-rulesets=p/security-audit --fail-on=HIGH \
             --commit-sha="$SCAN_SHA" --branch="$SCAN_BRANCH" --repo-url="$SCAN_REPO_URL" \
-            export --path=security-evidence.json
+            export --path=/tmp/evidence-direct.json
+
+      - name: Run security scan (wrapper comparison)
+        if: github.event_name == 'pull_request'
+        env:
+          SCAN_SHA: ${{ github.sha }}
+          SCAN_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          dagger --progress=plain call security \
+            --commit-sha "$SCAN_SHA" --branch "$SCAN_BRANCH" \
+            export --path /tmp/evidence-wrapper.json
+          cp /tmp/evidence-direct.json security-evidence.json
+
+      - name: Upload wrapper security evidence
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: security-evidence-wrapper
+          path: /tmp/evidence-wrapper.json
 
       - name: Run security scan
         if: github.event_name != 'pull_request'
