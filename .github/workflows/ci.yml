@@ -217,12 +217,50 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify clean evidence path
+        run: |
+          if [ -e security-evidence.json ] || [ -L security-evidence.json ]; then
+            echo "::error::security-evidence.json already exists in the checkout; refusing to scan." >&2
+            exit 1
+          fi
+
       - name: Install Dagger
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: "0.21.11"
 
+      - name: Run security scan (pinned module)
+        if: github.event_name == 'pull_request'
+        env:
+          SCAN_SHA: ${{ github.sha }}
+          SCAN_BRANCH: ${{ github.head_ref || github.ref_name }}
+          SCAN_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          dep_count=$(jq '[.dependencies[]? | select(.name == "security")] | length' dagger.json)
+          if [ "$dep_count" -ne 1 ]; then
+            echo "::error::Expected exactly one 'security' dependency in dagger.json (found ${dep_count})." >&2
+            exit 1
+          fi
+          raw_source=$(jq -er '.dependencies[] | select(.name == "security") | .source | strings' dagger.json)
+          sec_pin=$(jq -er '.dependencies[] | select(.name == "security") | .pin | strings' dagger.json)
+          sec_source="${raw_source%%@*}"
+          if [ "$sec_source" != "github.com/context-and-oss/cicd/src/security" ]; then
+            echo "::error::Unexpected security module source in dagger.json." >&2
+            exit 1
+          fi
+          if [[ ! "$sec_pin" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid security module pin in dagger.json (expected 40-char lowercase hex SHA)." >&2
+            exit 1
+          fi
+          dagger --progress=plain -m "https://${sec_source}@${sec_pin}" call scan-source \
+            --src=. --exclude=.git --exclude=.dagger --exclude=e2e --exclude=demo \
+            --sast-rulesets=p/security-audit --fail-on=HIGH \
+            --commit-sha="$SCAN_SHA" --branch="$SCAN_BRANCH" --repo-url="$SCAN_REPO_URL" \
+            export --path=security-evidence.json
+
       - name: Run security scan
+        if: github.event_name != 'pull_request'
         env:
           SCAN_SHA: ${{ github.sha }}
           SCAN_BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -232,7 +270,7 @@ jobs:
             export --path security-evidence.json
 
       - name: Upload security evidence
-        if: ${{ !cancelled() && hashFiles('security-evidence.json') != '' }}
+        if: ${{ success() && hashFiles('security-evidence.json') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: security-evidence
