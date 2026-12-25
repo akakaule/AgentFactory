@@ -57,6 +57,7 @@ describe('an id in the state file that belongs to a process with another start t
 
     expect((await run(runStart, root, 'intake')).code).toBe(0);
 
+    await waitForCopy(root, 'intake');
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(await stillRuns(other)).toBe(true);
   });

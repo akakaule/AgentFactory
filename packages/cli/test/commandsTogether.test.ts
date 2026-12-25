@@ -49,8 +49,9 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
     expect(both.map(({ code }) => code).sort()).toEqual([0, 1]);
     // the second either met the first at work or came after it
     expect(both.find(({ code }) => code === 1)?.said).toMatch(/Another af command is at work|Already running in/);
-    expect(copiesOf(root, 'intake')).toHaveLength(1);
-    expect(isPidAlive(copiesOf(root, 'intake')[0]!)).toBe(true);
+    const intakePid = await waitForCopy(root, 'intake');
+    expect(copiesOf(root, 'intake')).toEqual([intakePid]);
+    expect(isPidAlive(intakePid)).toBe(true);
   });
 
   it('af restart intake is refused while an af up still waits for its board, which then starts the only intake', async () => {
@@ -72,6 +73,7 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
   it('af stop does nothing while another command holds the lock, and af status still answers', async () => {
     const root = checkout();
     await run(runStart, root, 'intake');
+    const intakePid = await waitForCopy(root, 'intake');
     const lock = tryLock(root);
 
     const said: string[] = [];
@@ -81,7 +83,7 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
 
     expect(code).toBe(1);
     expect(said.join('\n')).toContain('Another af command is at work');
-    expect(isPidAlive(copiesOf(root, 'intake')[0]!)).toBe(true);
+    expect(isPidAlive(intakePid)).toBe(true);
     expect(rows.find((r) => r.name === 'intake')?.state).toBe('running');
   });
 });

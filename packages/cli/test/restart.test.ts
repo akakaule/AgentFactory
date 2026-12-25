@@ -468,6 +468,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
 
     // Bare af restart sees dead running intake under living background launcher -> restarts ONLY intake, not watcher
     expect((await run(runRestart, root)).code).toBe(0);
+    await waitForCopy(root, 'intake');
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(copiesOf(root, 'watcher')).toEqual([]);
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
@@ -488,6 +489,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
       'utf8',
     );
     expect((await run(runRestart, root)).code).toBe(0);
+    await waitForCopy(root, 'watcher');
     expect(copiesOf(root, 'intake')).toHaveLength(1); // still 1 (not restarted)
     expect(copiesOf(root, 'watcher')).toHaveLength(1); // watcher restarted
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
@@ -635,6 +637,8 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
 
     // Bare af restart treats interrupted waiting intake as inactive -> starts full manifest (intake + watcher)
     expect((await run(runRestart, root)).code).toBe(0);
+    await waitForCopy(root, 'intake');
+    await waitForCopy(root, 'watcher');
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(copiesOf(root, 'watcher')).toHaveLength(1);
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);

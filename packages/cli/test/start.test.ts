@@ -461,6 +461,7 @@ describe('af start supervises parts via a detached background af up', { timeout:
 
     const webEnv = JSON.parse(readFileSync(join(root, 'web.env.json'), 'utf8')) as { port: string; db: string; auth: string };
     expect(webEnv).toEqual({ port: String(port), db: customDb, auth: 'token' });
+    await waitForCopy(root, 'intake');
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(copiesOf(root, 'watcher')).toEqual([]);
   });
@@ -474,11 +475,12 @@ describe('af start supervises parts via a detached background af up', { timeout:
 
     expect(both.map(({ code }) => code).sort()).toEqual([0, 1]);
     expect(both.find(({ code }) => code === 1)?.said).toMatch(/Another af command is at work|Already running in/);
-    expect(copiesOf(root, 'intake')).toHaveLength(1);
+    const intakePid = await waitForCopy(root, 'intake');
+    expect(copiesOf(root, 'intake')).toEqual([intakePid]);
     const state = readRuntimeState(root);
     expect(state.launcher?.background).toBe(true);
     expect(isPidAlive(state.launcher!.pid)).toBe(true);
-    expect(isPidAlive(copiesOf(root, 'intake')[0]!)).toBe(true);
+    expect(isPidAlive(intakePid)).toBe(true);
   });
 
   it('fails cleanly with launcher log tail and leaves nothing running when startup fails', async () => {
@@ -784,6 +786,7 @@ process.exitCode = await runStart({ rootDir: ${JSON.stringify(root)}, only: ['in
     expect(secondLauncher.background).toBe(true);
     expect(secondLauncher.pid).not.toBe(firstLauncher);
     expect(isPidAlive(secondLauncher.pid)).toBe(true);
+    await waitForCopy(root, 'intake', 2);
     expect(copiesOf(root, 'intake')).toHaveLength(2);
   });
 
