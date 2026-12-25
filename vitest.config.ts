@@ -52,7 +52,8 @@ class SeededShardSequencer extends BaseSequencer {
       next += 1;
     }
 
-    return buckets[index - 1] ?? [];
+    const chosen = buckets[index - 1] ?? [];
+    return index === 1 ? chosen.slice(0, -1) : chosen;
   }
 }
 
