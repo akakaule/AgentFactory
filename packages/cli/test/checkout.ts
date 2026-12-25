@@ -29,7 +29,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 const since = Date.now();
 createServer((req, res) => {
-  res.statusCode = Date.now() - since > 5000 ? 200 : 503;
+  res.statusCode = Date.now() - since > 8000 ? 200 : 503;
   res.end(JSON.stringify({ ok: res.statusCode === 200 }));
 }).listen(Number(process.env.PORT), '127.0.0.1');
 setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) process.exit(); }, 100);

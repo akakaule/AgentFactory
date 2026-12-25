@@ -129,20 +129,28 @@ function readForChange(rootDir: string, errLog: (line: string) => void): Runtime
   }
 }
 
+const LOCK_WAIT_MS = 4_000;
+const LOCK_RETRY_MIN_MS = 150;
+const LOCK_RETRY_SPAN_MS = 100;
+
 async function waitForLock(rootDir: string, timeoutMs: number): Promise<CheckoutLock | null> {
-  for (const deadline = Date.now() + timeoutMs; ; ) {
-    const lock = tryLock(rootDir);
-    if (lock || Date.now() >= deadline) return lock;
-    await sleep(50);
+  const deadline = performance.now() + timeoutMs;
+  let lock = tryLock(rootDir);
+  while (!lock) {
+    const left = deadline - performance.now();
+    if (left <= 0) return null;
+    await sleep(Math.min(Math.ceil(left), LOCK_RETRY_MIN_MS + Math.floor(Math.random() * LOCK_RETRY_SPAN_MS)));
+    lock = tryLock(rootDir);
   }
+  return lock;
 }
 
 /** Gives the lock back once. Whoever looks at `hold` afterwards sees that it is no longer held. */
 function giveBack(hold: { lock: CheckoutLock | null }): void { const { lock } = hold; hold.lock = null; lock?.release(); }
 
-/** Runs a command while no other one holds the checkout lock; `hold` lets it give the lock back early. */
-async function locked(rootDir: string, errLog: (line: string) => void, work: (state: RuntimeState, hold: { lock: CheckoutLock | null }) => Promise<number>, waitMs = 0): Promise<number> {
-  const hold: { lock: CheckoutLock | null } = { lock: waitMs > 0 ? await waitForLock(rootDir, waitMs) : tryLock(rootDir) };
+/** Runs a command while no other one holds the checkout lock; waits briefly with jittered retries before refusing. */
+async function locked(rootDir: string, errLog: (line: string) => void, work: (state: RuntimeState, hold: { lock: CheckoutLock | null }) => Promise<number>, waitMs = LOCK_WAIT_MS): Promise<number> {
+  const hold: { lock: CheckoutLock | null } = { lock: await waitForLock(rootDir, waitMs) };
   if (!hold.lock) { sayBusy(rootDir, errLog); return 1; }
   try { const state = readForChange(rootDir, errLog); return state ? await work(state, hold) : 1; }
   finally { giveBack(hold); }
@@ -443,7 +451,7 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
     if (!state.launcher?.background || !sameRecordedProcess(state.launcher, me)) { errLog('Background launcher entry no longer matches this process; exiting without starting.'); return 1; }
     if (!nothingRuns(opts.rootDir, state, errLog, true)) { removeEntry(opts.rootDir, state, me); return 1; }
     return runForeground(opts, hold, state, me);
-  }, opts.background ? 30_000 : 0);
+  }, opts.background ? 30_000 : LOCK_WAIT_MS);
 }
 
 /** The work of `up`. It gives the lock back as soon as every part is started and recorded. */
@@ -886,7 +894,8 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
           if (aborted) { doneLock?.release(); break; }
           if (!doneLock) continue;
           try {
-            const fresh = readRuntimeState(opts.rootDir);
+            let fresh: RuntimeState;
+            try { fresh = readRuntimeState(opts.rootDir); } catch { continue; }
             if (!fresh.launcher) { missing = true; break; }
             if (!sameRecordedProcess(fresh.launcher, launcher)) { replaced = true; break; }
             if (fresh.launcher.ready !== true || !lives(child)) continue;
@@ -897,7 +906,7 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
             log(`  ${servicePrefix('launcher')} ${paint('running in background', 'green')} (PID ${launcher.pid})`);
             printStartFooter(plan, log);
             return 0;
-          } catch { continue; } finally { doneLock.release(); }
+          } finally { doneLock.release(); }
         }
       }
       await sleep(100);
