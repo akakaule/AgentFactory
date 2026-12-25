@@ -831,13 +831,14 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
 
 /** Truthful summary line for one part at the end of `af start`. */
 export function describeStartedPart(name: ManagedProcessName, entry: ManagedProcessState | undefined, fallbackPort: number, verdict?: Verdict): string {
-  const p = servicePrefix(name);
-  if (!entry) return `  ${p} ${paint('stopped', 'yellow')}`;
-  if (entry.status === 'restarting') return `  ${p} ${paint('restarting', 'yellow')}`;
-  if (entry.status === 'given_up') return `  ${p} ${paint('given up', 'red')}`;
-  if (entry.status === 'stopping') return `  ${p} ${paint('stopping', 'yellow')}`;
+  const p = `  ${servicePrefix(name)}`;
+  if (!entry) return `${p} ${paint('stopped', 'yellow')}`;
+  if (entry.status === 'restarting' || entry.status === 'stopping') return `${p} ${paint(entry.status, 'yellow')}`;
+  if (entry.status === 'given_up') return `${p} ${paint('given up', 'red')}`;
   const where = name === 'web' ? ` → http://localhost:${entry.port ?? fallbackPort}` : name === 'web-client' ? ' → http://localhost:5173' : '';
-  return entry.pid > 0 && verdict === 'ours' ? `  ${p} ${paint('started', 'green')} (PID ${entry.pid})${where}` : `  ${p} ${paint('exited; af up restarts it', 'yellow')}`;
+  return entry.pid > 0 && (verdict === 'ours' || verdict === 'unverified')
+    ? `${p} ${paint('started', 'green')} (PID ${entry.pid}${verdict === 'unverified' ? ', start time not verified' : ''})${where}`
+    : `${p} ${paint('exited; af up restarts it', 'yellow')}`;
 }
 
 /** Spawns detached `af up --background`, records it under `hold`, releases `hold`, then waits for ready. */
@@ -881,25 +882,22 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
         if (!snap.launcher) { missing = true; break; }
         if (!sameRecordedProcess(snap.launcher, launcher)) { replaced = true; break; }
         if (snap.launcher.ready === true && lives(child)) {
-          const released = await waitForLock(opts.rootDir, 2_000);
-          released?.release();
-          const running = Object.values(snap.processes).filter((e) => isProcessEntry(e) && (e.status ?? 'running') === 'running');
-          const [launcherJ, ...partJs] = judge([launcher, ...running]);
-          let after: RuntimeState | undefined;
-          try { after = readRuntimeState(opts.rootDir); } catch { /* ignore transient read */ }
-          if (after && !after.launcher) { missing = true; break; }
-          if (after && !sameRecordedProcess(after.launcher, launcher)) { replaced = true; break; }
-          if (launcherJ!.verdict !== 'ours' || !lives(child)) { missing = true; break; }
-          const verdicts = new Map(partJs.map((j) => [j.entry.name, j.verdict]));
-          const names = new Set<ManagedProcessName>([
-            ...plan.services.flatMap((s): ManagedProcessName[] => (s === 'web' && plan.dev ? ['web', 'web-client'] : [s])),
-            ...(Object.keys(snap.processes) as ManagedProcessName[]),
-          ]);
-          child.unref();
-          for (const name of names) log(describeStartedPart(name, snap.processes[name], plan.port, verdicts.get(name)));
-          log(`  ${servicePrefix('launcher')} ${paint('running in background', 'green')} (PID ${launcher.pid})`);
-          printStartFooter(plan, log);
-          return 0;
+          const doneLock = await waitForLock(opts.rootDir, 2_000);
+          if (aborted) { doneLock?.release(); break; }
+          if (!doneLock) continue;
+          try {
+            const fresh = readRuntimeState(opts.rootDir);
+            if (!fresh.launcher) { missing = true; break; }
+            if (!sameRecordedProcess(fresh.launcher, launcher)) { replaced = true; break; }
+            if (fresh.launcher.ready !== true || !lives(child)) continue;
+            const verdicts = new Map(judge(Object.values(fresh.processes).filter((e) => isProcessEntry(e) && (e.status ?? 'running') === 'running')).map((j) => [j.entry.name, j.verdict]));
+            const names = new Set<ManagedProcessName>([...plan.services.flatMap((s): ManagedProcessName[] => (s === 'web' && plan.dev ? ['web', 'web-client'] : [s])), ...(Object.keys(fresh.processes) as ManagedProcessName[])]);
+            child.unref();
+            for (const name of names) log(describeStartedPart(name, fresh.processes[name], plan.port, verdicts.get(name)));
+            log(`  ${servicePrefix('launcher')} ${paint('running in background', 'green')} (PID ${launcher.pid})`);
+            printStartFooter(plan, log);
+            return 0;
+          } catch { continue; } finally { doneLock.release(); }
         }
       }
       await sleep(100);

@@ -24,6 +24,8 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const mocks = vi.hoisted(() => ({
   build: undefined as ((rootDir: string, env?: NodeJS.ProcessEnv) => Promise<void>) | undefined,
   terminate: undefined as ((args: Parameters<typeof import('../src/runtime.js').terminatePid>, real: typeof import('../src/runtime.js').terminatePid) => Promise<boolean>) | undefined,
+  afterHealth: undefined as (() => void) | undefined,
+  readStartTimes: undefined as ((pids: readonly number[], real: typeof import('../src/processStart.js').readStartTimes) => Map<number, string | null>) | undefined,
   lock: undefined as ((rootDir: string, real: (r: string) => CheckoutLock | null) => CheckoutLock | null) | undefined,
 }));
 
@@ -35,6 +37,20 @@ vi.mock('../src/runtime.js', async (original) => {
       mocks.build ? mocks.build(rootDir, env) : real.runBuild(rootDir, env),
     terminatePid: (...args: Parameters<typeof real.terminatePid>) =>
       mocks.terminate ? mocks.terminate(args, real.terminatePid) : real.terminatePid(...args),
+    waitForBoardHealth: async (...args: Parameters<typeof real.waitForBoardHealth>) => {
+      const res = await real.waitForBoardHealth(...args);
+      mocks.afterHealth?.();
+      return res;
+    },
+  };
+});
+
+vi.mock('../src/processStart.js', async (original) => {
+  const real = await original<typeof import('../src/processStart.js')>();
+  return {
+    ...real,
+    readStartTimes: (pids: readonly number[]) =>
+      mocks.readStartTimes ? mocks.readStartTimes(pids, real.readStartTimes) : real.readStartTimes(pids),
   };
 });
 
@@ -51,6 +67,8 @@ const startedRoots: string[] = [];
 afterEach(async () => {
   mocks.build = undefined;
   mocks.terminate = undefined;
+  mocks.afterHealth = undefined;
+  mocks.readStartTimes = undefined;
   mocks.lock = undefined;
   for (const root of startedRoots.splice(0)) {
     await runStop({ rootDir: root, log: () => {}, errorLog: () => {} }).catch(() => {});
@@ -866,8 +884,10 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
 
     // Hold terminatePid so stopAll('abort') is still in flight when /health answers 200 after the abort
     let terminateEntered = false;
+    let healthProcessed = false;
     let releaseTerminate!: () => void;
     const terminateGate = new Promise<void>((r) => { releaseTerminate = r; });
+    mocks.afterHealth = () => { healthProcessed = true; };
     mocks.terminate = async (args, real) => {
       terminateEntered = true;
       await terminateGate;
@@ -892,9 +912,10 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
       // Abort first -> stopAll('abort') enters and blocks on terminatePid
       abort.abort();
       await waitUntil(() => terminateEntered, 5_000, 'terminatePid entered');
-      // Now let /health answer 200 AFTER the abort while terminatePid is still held
+      // Now let /health answer 200 AFTER the abort while terminatePid is still held, and wait until waitForBoardHealth processes it
       writeFileSync(goFile, '1\n');
-      await sleep(150);
+      await waitUntil(() => healthProcessed, 5_000, 'health answer processed');
+      await new Promise<void>((r) => setImmediate(r));
       // runUp MUST still be waiting for the shared shutdown promise, and intake MUST NOT have spawned
       expect(upSettled).toBe(false);
       expect(copiesOf(root, 'intake')).toEqual([]);
@@ -1004,6 +1025,10 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
     const base = { name: 'intake' as const, mode: 'dist' as const, startedAt: '2026-01-01T00:00:00.000Z', logFile: 'i.log' };
     expect(describeStartedPart('intake', { ...base, pid: 1234, status: 'running' }, 8787, 'ours')).toContain('started');
     expect(describeStartedPart('intake', { ...base, pid: 1234, status: 'running' }, 8787, 'ours')).toContain('PID 1234');
+    const unverifiedLine = describeStartedPart('intake', { ...base, pid: 1234, status: 'running' }, 8787, 'unverified');
+    expect(unverifiedLine).toContain('started');
+    expect(unverifiedLine).toContain('PID 1234, start time not verified');
+    expect(unverifiedLine).not.toContain('exited');
     const diedLine = describeStartedPart('intake', { ...base, pid: 1234, status: 'running' }, 8787, 'gone');
     expect(diedLine).toContain('exited; af up restarts it');
     expect(diedLine).not.toContain('started');
@@ -1060,6 +1085,40 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
     expect(out.join('\n')).not.toContain('Manage with:');
     expect(isPidAlive(firstLauncher.pid)).toBe(false);
     expect(isPidAlive(replacement.pid)).toBe(true);
+  });
+
+  it('keeps the live stack and exits 0 when start-time lookup fails once ready is set', async () => {
+    const root = checkout();
+    startedRoots.push(root);
+    writeCrashablePart(root, 'intake');
+
+    let reads = 0;
+    mocks.readStartTimes = (pids, real) => {
+      reads++;
+      if (reads === 1) return real(pids); // initial recording of spawned launcher
+      throw new Error('WMI did not answer'); // fails during ready summary judge()
+    };
+
+    const out: string[] = [];
+    const errors: string[] = [];
+    const code = await runStart({
+      rootDir: root,
+      only: ['intake'],
+      noBuild: true,
+      env: {},
+      log: (l) => out.push(l),
+      errorLog: (l) => errors.push(l),
+    });
+
+    expect(code).toBe(0);
+    expect(reads).toBe(2);
+    expect(errors).toEqual([]);
+    const intakePid = await waitForCopy(root, 'intake', 1);
+    expect(out.join('\n')).toContain(`PID ${intakePid}, start time not verified`);
+    expect(out.join('\n')).not.toContain('exited');
+    const state = readRuntimeState(root);
+    expect(isPidAlive(state.launcher!.pid)).toBe(true);
+    expect(isPidAlive(intakePid)).toBe(true);
   });
 
   it('refuses named stop and named restart while a background launcher is starting (not ready), while whole stop ends it at once', async () => {
