@@ -881,6 +881,8 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
         if (!snap.launcher) { missing = true; break; }
         if (!sameRecordedProcess(snap.launcher, launcher)) { replaced = true; break; }
         if (snap.launcher.ready === true && lives(child)) {
+          const released = await waitForLock(opts.rootDir, 2_000);
+          released?.release();
           const running = Object.values(snap.processes).filter((e) => isProcessEntry(e) && (e.status ?? 'running') === 'running');
           const [launcherJ, ...partJs] = judge([launcher, ...running]);
           let after: RuntimeState | undefined;
