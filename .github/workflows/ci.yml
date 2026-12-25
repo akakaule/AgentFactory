@@ -7,18 +7,24 @@ on:
 
 permissions:
   contents: read
-  statuses: read
-  pull-requests: read
 
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
+  attest:
+    runs-on: ubuntu-slim
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      statuses: read
+      pull-requests: read
+    outputs:
+      verified: ${{ steps.attest.outputs.verified }}
+      description: ${{ steps.attest.outputs.description }}
+      updated_at: ${{ steps.attest.outputs.updated_at }}
     steps:
       - name: Check local CI attestation
         id: attest
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository
         env:
           EXPECTED_ISSUER: ${{ vars.AF_ATTESTATION_ISSUER }}
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
@@ -42,7 +48,7 @@ jobs:
                 core.setOutput('verified', 'false');
                 return;
               }
-              const ciPattern = /^(\.dagger\/|dagger\.json|dagger\.toml|\.github\/workflows\/)/;
+              const ciPattern = /^(\.dagger\/|dagger\.json|dagger\.toml|\.github\/(workflows|actions|scripts)\/|vitest\.config\.ts$)/;
               const ciTouched = files.some(
                 (f) => ciPattern.test(f.filename || '') || ciPattern.test(f.previous_filename || '')
               );
@@ -85,32 +91,115 @@ jobs:
               core.setOutput('verified', 'false');
             }
 
-      - name: Verified-commit fast path
-        if: steps.attest.outputs.verified == 'true'
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          ATTEST_DESC: ${{ steps.attest.outputs.description }}
-          ATTEST_AT: ${{ steps.attest.outputs.updated_at }}
-        run: |
-          {
-            echo "### Thin PR validation passed (local Dagger CI attested)"
-            echo ""
-            echo "- **Commit:** \`${HEAD_SHA}\`"
-            echo "- **Status:** \`agentfactory/local-ci = success\`"
-            echo "- **Detail:** ${ATTEST_DESC}"
-            if [ -n "${ATTEST_AT}" ]; then echo "- **Recorded at:** ${ATTEST_AT}"; fi
-            echo ""
-            echo "Full Dagger CI runs unconditionally on merge to \`main\`, on unverified/fork PRs, and whenever \`.dagger/\`, \`dagger.json\`, or \`.github/workflows/\` change."
-          } >> "$GITHUB_STEP_SUMMARY"
-
+  test-1:
+    runs-on: ubuntu-latest
+    needs: attest
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      (needs.attest.result == 'skipped' || (needs.attest.result == 'success' && needs.attest.outputs.verified != 'true'))
+    permissions:
+      contents: read
+    outputs:
+      shard1: ${{ steps.shard.outputs.files }}
+      all1: ${{ steps.shard.outputs.all }}
+    steps:
       - name: Checkout repository
-        if: steps.attest.outputs.verified != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run test shard 1/4
+        id: shard
+        uses: ./.github/actions/test-shard
+        with:
+          shard: '1'
+
+  test-2:
+    runs-on: ubuntu-latest
+    needs: attest
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      (needs.attest.result == 'skipped' || (needs.attest.result == 'success' && needs.attest.outputs.verified != 'true'))
+    permissions:
+      contents: read
+    outputs:
+      shard2: ${{ steps.shard.outputs.files }}
+      all2: ${{ steps.shard.outputs.all }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run test shard 2/4 and build web client
+        id: shard
+        uses: ./.github/actions/test-shard
+        with:
+          shard: '2'
+          build-client: 'true'
+
+  test-3:
+    runs-on: ubuntu-latest
+    needs: attest
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      (needs.attest.result == 'skipped' || (needs.attest.result == 'success' && needs.attest.outputs.verified != 'true'))
+    permissions:
+      contents: read
+    outputs:
+      shard3: ${{ steps.shard.outputs.files }}
+      all3: ${{ steps.shard.outputs.all }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run test shard 3/4
+        id: shard
+        uses: ./.github/actions/test-shard
+        with:
+          shard: '3'
+
+  test-4:
+    runs-on: ubuntu-latest
+    needs: attest
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      (needs.attest.result == 'skipped' || (needs.attest.result == 'success' && needs.attest.outputs.verified != 'true'))
+    permissions:
+      contents: read
+    outputs:
+      shard4: ${{ steps.shard.outputs.files }}
+      all4: ${{ steps.shard.outputs.all }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run test shard 4/4
+        id: shard
+        uses: ./.github/actions/test-shard
+        with:
+          shard: '4'
+
+  dagger-ci:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Run full Dagger CI
-        if: steps.attest.outputs.verified != 'true'
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: "0.21.11"
@@ -198,3 +287,103 @@ jobs:
             jq -r '.sources[]? | "- \(.tool) (\(.concern)): passed=\(.passed), outcome=\(.outcome), findings=\(.findingsCount), errors=\(.errorsCount)"' security-evidence.json
           } | tee -a "$GITHUB_STEP_SUMMARY"
           jq -e '.passed == true' security-evidence.json > /dev/null
+
+  ci:
+    runs-on: ubuntu-slim
+    if: always()
+    needs: [attest, test-1, test-2, test-3, test-4, dagger-ci, security]
+    permissions:
+      contents: read
+    steps:
+      - name: Verify required jobs
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SAME_REPO_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          ATTEST_RESULT: ${{ needs.attest.result }}
+          ATTEST_VERIFIED: ${{ needs.attest.outputs.verified }}
+          TEST_1_RESULT: ${{ needs.test-1.result }}
+          TEST_2_RESULT: ${{ needs.test-2.result }}
+          TEST_3_RESULT: ${{ needs.test-3.result }}
+          TEST_4_RESULT: ${{ needs.test-4.result }}
+          DAGGER_RESULT: ${{ needs.dagger-ci.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+        run: |
+          set -euo pipefail
+          echo "event=${EVENT_NAME} same_repo_pr=${SAME_REPO_PR} verified=${ATTEST_VERIFIED:-<empty>}"
+          echo "attest=${ATTEST_RESULT} test-1=${TEST_1_RESULT} test-2=${TEST_2_RESULT} test-3=${TEST_3_RESULT} test-4=${TEST_4_RESULT} dagger-ci=${DAGGER_RESULT} security=${SECURITY_RESULT}"
+
+          all_tests_eq() {
+            local expected="$1"
+            [ "$TEST_1_RESULT" = "$expected" ] &&
+            [ "$TEST_2_RESULT" = "$expected" ] &&
+            [ "$TEST_3_RESULT" = "$expected" ] &&
+            [ "$TEST_4_RESULT" = "$expected" ]
+          }
+
+          if [ "$SECURITY_RESULT" != "success" ]; then
+            echo "::error::security job did not succeed (result=${SECURITY_RESULT})"
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            if [ "$ATTEST_RESULT" = "skipped" ] && all_tests_eq "skipped" && [ "$DAGGER_RESULT" = "success" ]; then
+              echo "mode=push" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$SAME_REPO_PR" = "false" ]; then
+            if [ "$ATTEST_RESULT" = "skipped" ] && all_tests_eq "success" && [ "$DAGGER_RESULT" = "skipped" ]; then
+              echo "mode=pr-sharded" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$SAME_REPO_PR" = "true" ] && [ "$ATTEST_VERIFIED" = "false" ]; then
+            if [ "$ATTEST_RESULT" = "success" ] && all_tests_eq "success" && [ "$DAGGER_RESULT" = "skipped" ]; then
+              echo "mode=pr-sharded" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$SAME_REPO_PR" = "true" ] && [ "$ATTEST_VERIFIED" = "true" ]; then
+            if [ "$ATTEST_RESULT" = "success" ] && all_tests_eq "skipped" && [ "$DAGGER_RESULT" = "skipped" ]; then
+              echo "mode=pr-fast-path" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "::error::CI gate rejected job results for event=${EVENT_NAME} same_repo_pr=${SAME_REPO_PR} verified=${ATTEST_VERIFIED:-<empty>}"
+          exit 1
+
+      - name: Verified-commit fast path
+        if: steps.gate.outputs.mode == 'pr-fast-path'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ATTEST_DESC: ${{ needs.attest.outputs.description }}
+          ATTEST_AT: ${{ needs.attest.outputs.updated_at }}
+        run: |
+          {
+            echo "### Thin PR validation passed (local Dagger CI attested)"
+            echo ""
+            echo "- **Commit:** \`${HEAD_SHA}\`"
+            echo "- **Status:** \`agentfactory/local-ci = success\`"
+            echo "- **Detail:** ${ATTEST_DESC}"
+            if [ -n "${ATTEST_AT}" ]; then echo "- **Recorded at:** ${ATTEST_AT}"; fi
+            echo ""
+            echo "Full Dagger CI runs unconditionally on merge to \`main\`. Unverified and fork PRs, and PRs changing \`.dagger/\`, \`dagger.json\`, \`dagger.toml\`, \`.github/{workflows,actions,scripts}/\`, or \`vitest.config.ts\`, run the 4 parallel Node 26 test shards."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout repository
+        if: steps.gate.outputs.mode == 'pr-sharded'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Verify shard file coverage
+        if: steps.gate.outputs.mode == 'pr-sharded'
+        env:
+          SHARD_1: ${{ needs.test-1.outputs.shard1 }}
+          SHARD_2: ${{ needs.test-2.outputs.shard2 }}
+          SHARD_3: ${{ needs.test-3.outputs.shard3 }}
+          SHARD_4: ${{ needs.test-4.outputs.shard4 }}
+          ALL_1: ${{ needs.test-1.outputs.all1 }}
+          ALL_2: ${{ needs.test-2.outputs.all2 }}
+          ALL_3: ${{ needs.test-3.outputs.all3 }}
+          ALL_4: ${{ needs.test-4.outputs.all4 }}
+        run: node .github/scripts/shard-tests.mjs verify
