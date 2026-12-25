@@ -131,15 +131,15 @@ const LOCK_RETRY_SPAN_MS = 100;
  * refuses as before. It gets the state as read here: nobody else writes it while the lock is held.
  */
 async function locked(rootDir: string, errLog: (line: string) => void, work: (state: RuntimeState) => Promise<number>): Promise<number> {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = performance.now() + LOCK_WAIT_MS;
   let lock = tryLock(rootDir);
   while (!lock) {
-    const left = deadline - Date.now();
+    const left = deadline - performance.now();
     if (left <= 0) {
       sayBusy(rootDir, errLog);
       return 1;
     }
-    await sleep(Math.min(left, LOCK_RETRY_MIN_MS + Math.floor(Math.random() * LOCK_RETRY_SPAN_MS)));
+    await sleep(Math.min(Math.ceil(left), LOCK_RETRY_MIN_MS + Math.floor(Math.random() * LOCK_RETRY_SPAN_MS)));
     lock = tryLock(rootDir);
   }
   try {

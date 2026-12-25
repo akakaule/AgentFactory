@@ -88,8 +88,9 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
 
   it('af stop waits when the checkout lock is held briefly and stops the part once it is free', async () => {
     const root = checkout();
-    await run(runStart, root, 'intake');
-    const intake = copiesOf(root, 'intake')[0]!;
+    expect((await run(runStart, root, 'intake')).code).toBe(0);
+    const intake = await waitForCopy(root, 'intake');
+    expect(isPidAlive(intake)).toBe(true);
     const lock = tryLock(root);
     expect(lock).not.toBeNull();
     let released = false;
