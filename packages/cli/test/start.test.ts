@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_READY_TIMEOUT_MS,
+  describeStartedPart,
   runLogs,
   runRestart,
   runStart,
@@ -15,7 +16,7 @@ import {
 } from '../src/commands/lifecycle.js';
 import { tryLock, type CheckoutLock } from '../src/lock.js';
 import { sleep, terminatePid } from '../src/runtime.js';
-import { isPidAlive, judge, readRuntimeState, serviceLogPath } from '../src/state.js';
+import { isPidAlive, judge, readRuntimeState, serviceLogPath, stateFilePath } from '../src/state.js';
 import { checkout, cleanUp, copiesOf, startOf, stillRuns, stranger, waitForCopy, writeState, type Outcome } from './checkout.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -49,10 +50,12 @@ afterEach(async () => {
   mocks.lock = undefined;
   for (const root of startedRoots.splice(0)) {
     await runStop({ rootDir: root, log: () => {}, errorLog: () => {} }).catch(() => {});
-    // Belt-and-suspenders cleanup for any launcher/part left by a failing test before implementation
+    // Belt-and-suspenders cleanup for any fixture launcher/part left behind (never touches this vitest process)
     try {
       const st = readRuntimeState(root);
-      const entries = [...(st.launcher ? [st.launcher] : []), ...Object.values(st.processes)].filter((e) => e.pid > 0);
+      const entries = [...(st.launcher ? [st.launcher] : []), ...Object.values(st.processes)].filter(
+        (e) => e.pid > 0 && e.pid !== process.pid,
+      );
       for (const found of judge(entries)) {
         if (found.verdict === 'ours') {
           await terminatePid(found.entry.pid, 2000, () => judge([found.entry])[0]?.verdict === 'ours');
@@ -125,13 +128,13 @@ async function waitUntil(predicate: () => boolean, timeoutMs: number, label: str
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function inOwnProcess(command: 'runStart' | 'runStop', root: string, only: string[] = ['intake'], port?: number): Promise<Outcome> {
+function inOwnProcess(command: 'runStart' | 'runStop' | 'runRestart', root: string, only: string[] = ['intake'], port?: number): Promise<Outcome> {
   const lifecycle = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/commands/lifecycle.ts')).href;
   const portField = port !== undefined ? `, port: ${port}` : '';
   const args =
-    command === 'runStart'
-      ? `{ rootDir: ${JSON.stringify(root)}, only: ${JSON.stringify(only)}${portField}, noBuild: true, env: {}, log: console.log, errorLog: console.log }`
-      : `{ rootDir: ${JSON.stringify(root)}, log: console.log, errorLog: console.log }`;
+    command === 'runStop'
+      ? `{ rootDir: ${JSON.stringify(root)}, log: console.log, errorLog: console.log }`
+      : `{ rootDir: ${JSON.stringify(root)}, only: ${JSON.stringify(only)}${portField}, noBuild: true, env: {}, log: console.log, errorLog: console.log }`;
   const script = `const { ${command} } = await import(${JSON.stringify(lifecycle)});
 process.exit(await ${command}(${args}));`;
   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
@@ -169,7 +172,7 @@ describe('af start supervises parts via a detached background af up', { timeout:
 
     const first = await waitForCopy(root, 'intake', 1);
     expect(stateAfterStart.processes['intake']?.pid).toBe(first);
-    expect(stateAfterStart.processes['intake']?.foreground).toBe(false);
+    expect(stateAfterStart.processes['intake']?.foreground).toBe(true);
 
     writeFileSync(join(root, 'intake.config.json.crash'), 'boom\n', 'utf8');
     await waitUntil(() => !isPidAlive(first), 5_000, 'first intake exit');
@@ -237,14 +240,16 @@ describe('af start supervises parts via a detached background af up', { timeout:
 
     const bgText: string[] = [];
     const bgJson: string[] = [];
-    await runStatus({ rootDir: bgRoot, env: {}, log: (l) => bgText.push(l) });
+    const bgRows = await runStatus({ rootDir: bgRoot, env: {}, log: (l) => bgText.push(l) });
     await runStatus({ rootDir: bgRoot, env: {}, json: true, log: (l) => bgJson.push(l) });
+    expect(bgRows.find((r) => r.name === 'intake')?.mode).toBe('dist');
     expect(bgText.join('\n')).toMatch(/background/i);
     expect(bgText.join('\n')).toContain(String(bgLauncher.pid));
-    const parsedBg = JSON.parse(bgJson.join('\n')) as { launcher?: { state?: string; pid?: number; background?: boolean } };
+    const parsedBg = JSON.parse(bgJson.join('\n')) as { launcher?: { state?: string; pid?: number; background?: boolean; ready?: boolean } };
     expect(parsedBg.launcher?.state).toBe('running');
     expect(parsedBg.launcher?.pid).toBe(bgLauncher.pid);
     expect(parsedBg.launcher?.background).toBe(true);
+    expect(parsedBg.launcher?.ready).toBe(true);
 
     // 2. Foreground launcher
     const fgRoot = checkout();
@@ -252,15 +257,19 @@ describe('af start supervises parts via a detached background af up', { timeout:
     writeCrashablePart(fgRoot, 'intake');
     const abort = new AbortController();
     const up = runUp({ rootDir: fgRoot, only: ['intake'], noBuild: true, env: {}, signal: abort.signal, log: () => {}, errorLog: () => {} });
-    await waitForCopy(fgRoot, 'intake', 1);
-    await waitUntil(() => readRuntimeState(fgRoot).processes['intake']?.osStart !== undefined, 5_000, 'fg intake recorded');
+    try {
+      await waitForCopy(fgRoot, 'intake', 1);
+      await waitUntil(() => readRuntimeState(fgRoot).processes['intake']?.osStart !== undefined, 5_000, 'fg intake recorded');
 
-    const fgText: string[] = [];
-    await runStatus({ rootDir: fgRoot, env: {}, log: (l) => fgText.push(l) });
-    expect(fgText.join('\n')).toMatch(/foreground/i);
-    expect(fgText.join('\n')).toContain(String(process.pid));
-    abort.abort();
-    expect(await up).toBe(0);
+      const fgText: string[] = [];
+      const fgRows = await runStatus({ rootDir: fgRoot, env: {}, log: (l) => fgText.push(l) });
+      expect(fgRows.find((r) => r.name === 'intake')?.mode).toBe('dist (fg)');
+      expect(fgText.join('\n')).toMatch(/foreground/i);
+      expect(fgText.join('\n')).toContain(String(process.pid));
+    } finally {
+      abort.abort();
+      expect(await up).toBe(0);
+    }
 
     // 3. Old unmanaged part (no launcher)
     const oldRoot = checkout();
@@ -416,19 +425,21 @@ describe('af start supervises parts via a detached background af up', { timeout:
     writeCrashablePart(fgRoot, 'intake');
     const abort = new AbortController();
     const up = runUp({ rootDir: fgRoot, only: ['intake'], noBuild: true, env: {}, signal: abort.signal, log: () => {}, errorLog: () => {} });
-    const fgIntake = await waitForCopy(fgRoot, 'intake', 1);
-    await waitUntil(() => readRuntimeState(fgRoot).processes['intake']?.osStart !== undefined, 5_000, 'fg intake recorded');
+    try {
+      const fgIntake = await waitForCopy(fgRoot, 'intake', 1);
+      await waitUntil(() => readRuntimeState(fgRoot).processes['intake']?.osStart !== undefined, 5_000, 'fg intake recorded');
 
-    const fgErrors: string[] = [];
-    const fgCode = await runRestart({ rootDir: fgRoot, noBuild: true, env: {}, log: (l) => fgErrors.push(l), errorLog: (l) => fgErrors.push(l) });
-    expect(fgCode).toBe(1);
-    expect(fgErrors.join('\n')).toMatch(/foreground/i);
-    expect(fgErrors.join('\n')).toContain('Ctrl+C');
-    expect(isPidAlive(fgIntake)).toBe(true);
-    expect(copiesOf(fgRoot, 'intake')).toEqual([fgIntake]);
-
-    abort.abort();
-    expect(await up).toBe(0);
+      const fgErrors: string[] = [];
+      const fgCode = await runRestart({ rootDir: fgRoot, noBuild: true, env: {}, log: (l) => fgErrors.push(l), errorLog: (l) => fgErrors.push(l) });
+      expect(fgCode).toBe(1);
+      expect(fgErrors.join('\n')).toMatch(/foreground/i);
+      expect(fgErrors.join('\n')).toContain('Ctrl+C');
+      expect(isPidAlive(fgIntake)).toBe(true);
+      expect(copiesOf(fgRoot, 'intake')).toEqual([fgIntake]);
+    } finally {
+      abort.abort();
+      expect(await up).toBe(0);
+    }
   });
 
   it('forwards --skip, --port, --db, and --auth to the detached background af up', async () => {
@@ -559,42 +570,68 @@ describe('af start supervises parts via a detached background af up', { timeout:
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
   });
 
-  it('a stop in between wins: af up --background starts nothing if its recorded launcher was cleared or has another osStart', async () => {
+  it('a real stop in between wins when held right at the lock handoff, and af up --background rejects mismatched osStart', async () => {
+    // 1. Real stop in between: hold the real lock when runStart releases it so af stop runs before the spawned child gets it
     const root = checkout();
     startedRoots.push(root);
     writeCrashablePart(root, 'intake');
 
-    // 1. No launcher recorded (e.g. af stop cleared it before child got the lock)
-    const abort1 = new AbortController();
-    const guard1 = setTimeout(() => abort1.abort(), 3_000);
-    let code1: number;
-    try {
-      code1 = await runUp({
-        rootDir: root,
-        only: ['intake'],
-        background: true,
-        noBuild: true,
-        env: {},
-        signal: abort1.signal,
-        log: () => {},
-        errorLog: () => {},
-      });
-    } finally {
-      clearTimeout(guard1);
-    }
-    expect(abort1.signal.aborted).toBe(false);
-    expect(code1).not.toBe(0);
+    let heldLock: CheckoutLock | null = null;
+    let handedToStop = false;
+    let lockCalls = 0;
+    mocks.lock = (r, real) => {
+      lockCalls++;
+      if (lockCalls === 1) {
+        const realLock = real(r);
+        if (!realLock) return null;
+        return { release: () => { heldLock = realLock; } };
+      }
+      if (!handedToStop && heldLock) {
+        handedToStop = true;
+        return heldLock;
+      }
+      return real(r);
+    };
+
+    const startErrors: string[] = [];
+    const startPromise = runStart({
+      rootDir: root,
+      only: ['intake'],
+      noBuild: true,
+      env: {},
+      log: () => {},
+      errorLog: (l) => startErrors.push(l),
+    });
+
+    await waitUntil(() => heldLock !== null, 10_000, 'start reached lock handoff');
+    const recorded = readRuntimeState(root).launcher;
+    expect(recorded?.background).toBe(true);
+    expect(recorded?.ready).toBe(false);
+    expect(isPidAlive(recorded!.pid)).toBe(true);
+
+    // Whole stop runs right in the handoff window and ends the spawned child before it can acquire the lock
+    expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(handedToStop).toBe(true);
+    expect(await startPromise).toBe(1);
+    expect(startErrors.join('\n')).toMatch(/stopped or replaced|exited before becoming ready/i);
+    expect(startErrors.join('\n')).not.toMatch(/timed out/i);
+    expect(isPidAlive(recorded!.pid)).toBe(false);
     expect(copiesOf(root, 'intake')).toEqual([]);
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
 
     // 2. Same PID recorded, but different osStart (compares PID + osStart, never startedAt)
-    writeState(root, {
+    mocks.lock = undefined;
+    const mismatchRoot = checkout();
+    startedRoots.push(mismatchRoot);
+    writeCrashablePart(mismatchRoot, 'intake');
+    writeState(mismatchRoot, {
       launcher: {
         name: 'af up',
         pid: process.pid,
         startedAt: new Date().toISOString(),
         osStart: 'not-my-os-start',
         background: true,
+        ready: false,
       },
     });
     const abort2 = new AbortController();
@@ -602,7 +639,7 @@ describe('af start supervises parts via a detached background af up', { timeout:
     let code2: number;
     try {
       code2 = await runUp({
-        rootDir: root,
+        rootDir: mismatchRoot,
         only: ['intake'],
         background: true,
         noBuild: true,
@@ -616,7 +653,7 @@ describe('af start supervises parts via a detached background af up', { timeout:
     }
     expect(abort2.signal.aborted).toBe(false);
     expect(code2).not.toBe(0);
-    expect(copiesOf(root, 'intake')).toEqual([]);
+    expect(copiesOf(mismatchRoot, 'intake')).toEqual([]);
   });
 
   it('unref after ready lets af start in its own process exit cleanly while the background launcher stays alive', async () => {
@@ -649,9 +686,11 @@ process.exitCode = await runStart({ rootDir: ${JSON.stringify(root)}, only: ['in
     writeFakeBoard(root, 'unhealthy');
 
     let secondStartDone: Promise<Outcome> | undefined;
+    let allowCleanupLock = false;
+    let cleanupGotLock = false;
     let lockCalls = 0;
     // Call 1: initial preflight lock in runStart #1.
-    // Call 2: cleanup lock after child #1 dies — hold off #1 while #2 starts and wins!
+    // Call 2+: cleanup lock after child #1 dies — hold off #1 while #2 starts and wins, then verify #1 acquires the lock!
     mocks.lock = (r, real) => {
       lockCalls++;
       if (lockCalls >= 2) {
@@ -659,7 +698,10 @@ process.exitCode = await runStart({ rootDir: ${JSON.stringify(root)}, only: ['in
           writeFakeBoard(root, 'healthy');
           secondStartDone = inOwnProcess('runStart', root, ['web'], port);
         }
-        return null;
+        if (!allowCleanupLock) return null;
+        const l = real(r);
+        if (l) cleanupGotLock = true;
+        return l;
       }
       return real(r);
     };
@@ -691,15 +733,273 @@ process.exitCode = await runStart({ rootDir: ${JSON.stringify(root)}, only: ['in
     const secondWeb = readRuntimeState(root).processes['web']!.pid;
     expect(secondLauncher.pid).not.toBe(firstLauncher.pid);
 
-    // Unblock #1's cleanup lock so #1 finishes its cleanup check
-    mocks.lock = undefined;
+    // Unblock #1's cleanup lock so #1 acquires the lock and inspects state
+    allowCleanupLock = true;
     expect(await firstStart).toBe(1);
+    expect(cleanupGotLock).toBe(true);
 
     // Second launcher and its web part MUST still be running and recorded
     expect(isPidAlive(secondLauncher.pid)).toBe(true);
     expect(isPidAlive(secondWeb)).toBe(true);
     expect(readRuntimeState(root).launcher?.pid).toBe(secondLauncher.pid);
     expect(readRuntimeState(root).processes['web']?.pid).toBe(secondWeb);
+  });
+
+  it('failed start cleanup leaves a part started meanwhile by named af restart untouched', async () => {
+    const port = await freePort();
+    const root = checkout(port);
+    startedRoots.push(root);
+    writeFakeBoard(root, 'unhealthy');
+    writeCrashablePart(root, 'intake');
+
+    let namedRestartDone: Promise<Outcome> | undefined;
+    let allowCleanupLock = false;
+    let cleanupGotLock = false;
+    let lockCalls = 0;
+    mocks.lock = (r, real) => {
+      lockCalls++;
+      if (lockCalls >= 2) {
+        if (!namedRestartDone) namedRestartDone = inOwnProcess('runRestart', root, ['intake']);
+        if (!allowCleanupLock) return null;
+        const l = real(r);
+        if (l) cleanupGotLock = true;
+        return l;
+      }
+      return real(r);
+    };
+
+    const firstStart = runStart({
+      rootDir: root,
+      only: ['web'],
+      port,
+      noBuild: true,
+      env: {},
+      log: () => {},
+      errorLog: () => {},
+    });
+
+    await waitUntil(() => readRuntimeState(root).launcher?.background === true, 10_000, 'first launcher recorded');
+    const firstLauncher = readRuntimeState(root).launcher!;
+    await waitForCopy(root, 'web', 1);
+    const firstWeb = copiesOf(root, 'web')[0]!;
+
+    await terminatePid(firstLauncher.pid, 4_000, () => isPidAlive(firstLauncher.pid));
+    await waitUntil(() => !isPidAlive(firstWeb), 5_000, 'first web exit');
+
+    await waitUntil(() => namedRestartDone !== undefined, 10_000, 'named restart triggered');
+    expect((await namedRestartDone!).code).toBe(0);
+    const intakePid = await waitForCopy(root, 'intake', 1);
+    expect(readRuntimeState(root).processes['intake']?.foreground).toBe(false);
+
+    allowCleanupLock = true;
+    expect(await firstStart).toBe(1);
+    expect(cleanupGotLock).toBe(true);
+
+    // Dead launcher and its web entry are cleared, while intake started by named restart stays alive and recorded
+    expect(readRuntimeState(root).launcher).toBeUndefined();
+    expect(readRuntimeState(root).processes['web']).toBeUndefined();
+    expect(isPidAlive(intakePid)).toBe(true);
+    expect(readRuntimeState(root).processes['intake']?.pid).toBe(intakePid);
+  });
+
+  it('aborting while board /health response is in flight never starts supervisors and awaits the same shutdown', async () => {
+    const port = await freePort();
+    const root = checkout(port);
+    startedRoots.push(root);
+    writeCrashablePart(root, 'intake');
+    const hitFile = join(root, 'health.hit');
+    const goFile = join(root, 'health.go');
+    writeFileSync(
+      join(root, 'packages/web/server/dist/index.js'),
+      `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+appendFileSync(join(process.cwd(), 'web.config.json.pids'), process.pid + '\\n');
+createServer((_req, res) => {
+  if (!existsSync(${JSON.stringify(hitFile)})) writeFileSync(${JSON.stringify(hitFile)}, '1\\n');
+  const wait = setInterval(() => {
+    if (existsSync(${JSON.stringify(goFile)})) {
+      clearInterval(wait);
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true }));
+    }
+  }, 10);
+}).listen(Number(process.env.PORT), '127.0.0.1');
+setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) process.exit(0); }, 50);
+`,
+      'utf8',
+    );
+
+    const abort = new AbortController();
+    const up = runUp({
+      rootDir: root,
+      only: ['web', 'intake'],
+      port,
+      noBuild: true,
+      env: {},
+      signal: abort.signal,
+      log: () => {},
+      errorLog: () => {},
+    });
+    try {
+      const webPid = await waitForCopy(root, 'web', 1);
+      await waitUntil(() => existsSync(hitFile), 5_000, '/health request in flight');
+      // Release the 200 response AND abort at the same moment
+      writeFileSync(goFile, '1\n');
+      abort.abort();
+
+      expect(await up).toBe(0);
+      expect(copiesOf(root, 'intake')).toEqual([]);
+      expect(isPidAlive(webPid)).toBe(false);
+      expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
+    } finally {
+      abort.abort();
+      await up.catch(() => {});
+    }
+  });
+
+  it('bare af restart stops a live process marked stopping as part of its whole stop and restarts only active parts', async () => {
+    const root = checkout();
+    startedRoots.push(root);
+    writeFileSync(
+      join(root, 'agentfactory.json'),
+      JSON.stringify({ version: 1, port: 1, services: { web: { enabled: false }, intake: { enabled: true }, watcher: { enabled: true } } }),
+      'utf8',
+    );
+    writeCrashablePart(root, 'intake');
+    writeCrashablePart(root, 'watcher');
+
+    const bgLauncher = stranger();
+    const liveStoppingIntake = stranger();
+    const liveWatcher = stranger();
+    mkdirSync(join(root, '.agentfactory'), { recursive: true });
+    writeFileSync(
+      stateFilePath(root),
+      JSON.stringify({
+        version: 1,
+        launcher: { name: 'af up', pid: bgLauncher.pid, startedAt: new Date().toISOString(), osStart: startOf(bgLauncher.pid), background: true, ready: true },
+        processes: {
+          intake: { name: 'intake', pid: liveStoppingIntake.pid, mode: 'dist', startedAt: new Date().toISOString(), osStart: startOf(liveStoppingIntake.pid), logFile: serviceLogPath(root, 'intake'), status: 'stopping' },
+          watcher: { name: 'watcher', pid: liveWatcher.pid, mode: 'dist', startedAt: new Date().toISOString(), osStart: startOf(liveWatcher.pid), logFile: serviceLogPath(root, 'watcher'), status: 'running' },
+        },
+      }),
+      'utf8',
+    );
+
+    expect(await runRestart({ rootDir: root, noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(isPidAlive(liveStoppingIntake.pid)).toBe(false);
+    expect(isPidAlive(liveWatcher.pid)).toBe(false);
+    expect(isPidAlive(bgLauncher.pid)).toBe(false);
+    const newWatcher = await waitForCopy(root, 'watcher', 1);
+    expect(isPidAlive(newWatcher)).toBe(true);
+    expect(copiesOf(root, 'intake')).toEqual([]);
+    expect(readRuntimeState(root).launcher?.background).toBe(true);
+    expect(readRuntimeState(root).launcher?.ready).toBe(true);
+  });
+
+  it('refuses named stop and named restart when a starting background launcher is unverified, and status never claims ready early', async () => {
+    const root = checkout();
+    startedRoots.push(root);
+    writeCrashablePart(root, 'intake');
+
+    // 1. Verified starting launcher without ready:true must report ready:false (never ready:true)
+    const verifiedStarting = stranger();
+    writeState(root, {
+      launcher: {
+        name: 'af up',
+        pid: verifiedStarting.pid,
+        startedAt: new Date().toISOString(),
+        osStart: startOf(verifiedStarting.pid),
+        background: true,
+      },
+    });
+    const statusText: string[] = [];
+    const statusJson: string[] = [];
+    await runStatus({ rootDir: root, env: {}, log: (l) => statusText.push(l) });
+    await runStatus({ rootDir: root, env: {}, json: true, log: (l) => statusJson.push(l) });
+    expect(statusText.join('\n')).toContain('starting');
+    const parsed = JSON.parse(statusJson.join('\n')) as { launcher?: { ready?: boolean } };
+    expect(parsed.launcher?.ready).toBe(false);
+
+    // 2. Unverified starting launcher (no osStart) refuses named stop and named restart
+    const unverifiedStarting = stranger();
+    writeState(root, {
+      launcher: {
+        name: 'af up',
+        pid: unverifiedStarting.pid,
+        startedAt: new Date().toISOString(),
+        background: true,
+        ready: false,
+      },
+    });
+
+    const stopErrors: string[] = [];
+    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: (l) => stopErrors.push(l) })).toBe(1);
+    expect(stopErrors.join('\n')).toMatch(/not verified|still starting/i);
+    expect(await stillRuns(unverifiedStarting)).toBe(true);
+
+    const restartErrors: string[] = [];
+    expect(
+      await runRestart({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: (l) => restartErrors.push(l) }),
+    ).toBe(1);
+    expect(restartErrors.join('\n')).toMatch(/not verified|still starting/i);
+    expect(await stillRuns(unverifiedStarting)).toBe(true);
+    expect(copiesOf(root, 'intake')).toEqual([]);
+  });
+
+  it('start summary truthfully reports running, restarting, given up, and stopped parts, and reports replaced launcher without timing out', async () => {
+    const base = { name: 'intake' as const, mode: 'dist' as const, startedAt: '2026-01-01T00:00:00.000Z', logFile: 'i.log' };
+    expect(describeStartedPart('intake', { ...base, pid: 1234, status: 'running' }, 8787)).toContain('started');
+    expect(describeStartedPart('intake', { ...base, pid: 1234, status: 'running' }, 8787)).toContain('PID 1234');
+    const restartingLine = describeStartedPart('intake', { ...base, pid: 0, status: 'restarting' }, 8787);
+    expect(restartingLine).toContain('restarting');
+    expect(restartingLine).not.toContain('started');
+    expect(restartingLine).not.toContain('PID 0');
+    const givenUpLine = describeStartedPart('intake', { ...base, pid: 0, status: 'given_up' }, 8787);
+    expect(givenUpLine).toContain('given up');
+    expect(givenUpLine).not.toContain('started');
+    const stoppedLine = describeStartedPart('intake', undefined, 8787);
+    expect(stoppedLine).toContain('stopped');
+    expect(stoppedLine).not.toContain('started');
+
+    // When recorded launcher is replaced/removed while child still lives, say stopped or replaced (never timed out)
+    const port = await freePort();
+    const root = checkout(port);
+    startedRoots.push(root);
+    writeFakeBoard(root, 'unhealthy');
+
+    const errors: string[] = [];
+    const startPromise = runStart({
+      rootDir: root,
+      only: ['web'],
+      port,
+      noBuild: true,
+      env: {},
+      log: () => {},
+      errorLog: (l) => errors.push(l),
+    });
+
+    await waitForCopy(root, 'web', 1);
+    const firstLauncher = readRuntimeState(root).launcher!;
+    expect(isPidAlive(firstLauncher.pid)).toBe(true);
+    // Replace recorded launcher with another while firstLauncher is still alive
+    const replacement = stranger();
+    writeState(root, {
+      launcher: {
+        name: 'af up',
+        pid: replacement.pid,
+        startedAt: new Date().toISOString(),
+        osStart: startOf(replacement.pid),
+        background: true,
+        ready: true,
+      },
+    });
+
+    expect(await startPromise).toBe(1);
+    expect(errors.join('\n')).toContain('stopped or replaced by another command');
+    expect(errors.join('\n')).not.toMatch(/timed out/i);
+    expect(isPidAlive(firstLauncher.pid)).toBe(false);
+    expect(isPidAlive(replacement.pid)).toBe(true);
   });
 
   it('refuses named stop and named restart while a background launcher is starting (not ready), while whole stop ends it at once', async () => {

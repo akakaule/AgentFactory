@@ -442,7 +442,7 @@ export async function runUp(opts: LifecycleOptions): Promise<number> {
     if (!state.launcher?.background || !sameRecordedProcess(state.launcher, me)) { errLog('Background launcher entry no longer matches this process; exiting without starting.'); return 1; }
     if (!nothingRuns(opts.rootDir, state, errLog, true)) { removeEntry(opts.rootDir, state, me); return 1; }
     return runForeground(opts, hold, state, me);
-  }, opts.background ? 5_000 : 0);
+  }, opts.background ? 30_000 : 0);
 }
 
 /** The work of `up`. It gives the lock back as soon as every part is started and recorded. */
@@ -605,7 +605,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       logFile: logPath,
       port: spec.name === 'web' ? plan.port : undefined,
       configPath: isSupervisorName(spec.name) ? plan.configPaths[spec.name] : undefined,
-      foreground: !background,
+      foreground: true,
       status: 'running',
       restarts: restarts > 0 ? restarts : undefined,
     };
@@ -710,23 +710,27 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     }
   };
 
-  const stopAll = async (signalName: string): Promise<void> => {
-    if (shuttingDown) return;
+  let shutdownPromise: Promise<void> | undefined;
+  const stopAll = (signalName: string): Promise<void> => {
+    if (shutdownPromise) return shutdownPromise;
     shuttingDown = true;
-    const waitingEntries = dropWaits();
-    log(paint(`\nReceived ${signalName} — stopping ${children.size} service(s)...`, 'yellow'));
-    for (const entry of [...waitingEntries, ...earlyExited]) forget(entry);
-    earlyExited.clear();
-    await Promise.all(
-      [...children.values()].map(async ({ child, entry, logStream }) => {
-        const ended = await endChild(child);
-        logStream.end();
-        if (ended) forget(entry);
-        else errLog(`${servicePrefix(entry.name)} still alive (PID ${entry.pid})`);
-      }),
-    );
-    forget(launcher);
-    resolveDone?.();
+    shutdownPromise = (async () => {
+      const waitingEntries = dropWaits();
+      log(paint(`\nReceived ${signalName} — stopping ${children.size} service(s)...`, 'yellow'));
+      for (const entry of [...waitingEntries, ...earlyExited]) forget(entry);
+      earlyExited.clear();
+      await Promise.all(
+        [...children.values()].map(async ({ child, entry, logStream }) => {
+          const ended = await endChild(child);
+          logStream.end();
+          if (ended) forget(entry);
+          else errLog(`${servicePrefix(entry.name)} still alive (PID ${entry.pid})`);
+        }),
+      );
+      forget(launcher);
+      resolveDone?.();
+    })();
+    return shutdownPromise;
   };
 
   const onSigint = (): void => {
@@ -743,14 +747,16 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   opts.signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    if (opts.signal?.aborted) { await stopAll('abort'); return 0; }
+    if (opts.signal?.aborted || shuttingDown) { await stopAll('abort'); return 0; }
     const initialParts: ActivePart[] = [];
-    const spawnInitial = (s: CommandSpec): ActivePart => { const p = spawnForeground(s); initialParts.push(p); return p; };
+    const spawnInitial = (s: CommandSpec): ActivePart => { if (shuttingDown) throw new Error('shutdown'); const p = spawnForeground(s); initialParts.push(p); return p; };
     // 1. Start web first (if selected) and wait for /health
     const [serverSpec, clientSpec] = plan.services.includes('web') ? expandServiceSpecs('web', plan, mergedEnv) : [];
     if (serverSpec) {
       const [web] = await startAndRecord(opts.rootDir, state, [serverSpec], spawnInitial);
-      const health = await waitForBoardHealth(plan.port, 15_000, () => lives(web!.child));
+      if (shuttingDown) { await stopAll('abort'); return 0; }
+      const health = await waitForBoardHealth(plan.port, 15_000, () => !shuttingDown && lives(web!.child));
+      if (shuttingDown) { await stopAll('abort'); return 0; }
       if (!health.ok) {
         errLog(`Web server failed to become healthy on http://localhost:${plan.port}: ${health.error ?? 'unknown error'}`);
         await stopAll('startup-failure');
@@ -761,7 +767,9 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
 
     // 2. Start the Vite client (dev mode) and the supervisors
     const supervisorSpecs = plan.services.filter(isSupervisorName).flatMap((svc) => expandServiceSpecs(svc, plan, mergedEnv));
+    if (shuttingDown) { await stopAll('abort'); return 0; }
     await startAndRecord(opts.rootDir, state, [...(clientSpec ? [clientSpec] : []), ...supervisorSpecs], spawnInitial);
+    if (shuttingDown) { await stopAll('abort'); return 0; }
     if (clientSpec) log(paint('Vite dev client starting at http://localhost:5173', 'cyan'));
     if (background) { launcher.ready = true; setLauncher(opts.rootDir, state, launcher); }
     giveBack(hold);
@@ -778,7 +786,9 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
 
     return !shuttingDown && (givenUp.size > 0 || pollFailed) ? 1 : 0;
   } catch (err) {
+    const wasShuttingDown = shuttingDown;
     await stopAll('startup-failure');
+    if (wasShuttingDown) return 0;
     throw err;
   } finally {
     for (const entry of dropWaits()) forget(entry);
@@ -818,6 +828,17 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
   return locked(opts.rootDir, errLog, (state, hold) => (nothingRuns(opts.rootDir, state, errLog) ? startBackground(opts, hold, state) : Promise.resolve(1)));
 }
 
+/** Truthful summary line for one part at the end of `af start`. */
+export function describeStartedPart(name: ManagedProcessName, entry: ManagedProcessState | undefined, fallbackPort: number): string {
+  const p = servicePrefix(name);
+  if (!entry) return `  ${p} ${paint('stopped', 'yellow')}`;
+  if (entry.status === 'restarting') return `  ${p} ${paint('restarting', 'yellow')}`;
+  if (entry.status === 'given_up') return `  ${p} ${paint('given up', 'red')}`;
+  if (entry.status === 'stopping') return `  ${p} ${paint('stopping', 'yellow')}`;
+  const where = name === 'web' ? ` → http://localhost:${entry.port ?? fallbackPort}` : name === 'web-client' ? ' → http://localhost:5173' : '';
+  return entry.pid > 0 ? `  ${p} ${paint('started', 'green')} (PID ${entry.pid})${where}` : `  ${p} ${paint('stopped', 'yellow')}`;
+}
+
 /** Spawns detached `af up --background`, records it under `hold`, releases `hold`, then waits for ready. */
 async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLock | null }, state: RuntimeState): Promise<number> {
   const log = opts.log ?? console.log;
@@ -838,7 +859,7 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
   try {
     const osStart = readStartTimes([child.pid]).get(child.pid);
     if (!osStart) throw new Error(`no usable start time could be obtained for af up (PID ${child.pid})`);
-    launcher = { name: 'af up', pid: child.pid, startedAt: new Date().toISOString(), osStart, background: true, logFile: launcherLog };
+    launcher = { name: 'af up', pid: child.pid, startedAt: new Date().toISOString(), osStart, background: true, ready: false, logFile: launcherLog };
     setLauncher(opts.rootDir, state, launcher);
   } catch (err) {
     await endChild(child);
@@ -848,7 +869,7 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
 
   const timeoutMs = opts.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
-  let aborted = false;
+  let aborted = false, replaced = false;
   const onStop = (): void => { aborted = true; };
   process.on('SIGINT', onStop); process.on('SIGTERM', onStop); opts.signal?.addEventListener('abort', onStop, { once: true });
   try {
@@ -856,13 +877,14 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
       let snap: RuntimeState | undefined;
       try { snap = readRuntimeState(opts.rootDir); } catch { /* retry while child renames state */ }
       if (snap) {
-        if (!sameRecordedProcess(snap.launcher, launcher)) break;
+        if (!sameRecordedProcess(snap.launcher, launcher)) { replaced = true; break; }
         if (snap.launcher?.ready === true && lives(child)) {
           child.unref();
-          for (const entry of Object.values(snap.processes)) {
-            const where = entry.name === 'web' ? ` → http://localhost:${entry.port ?? plan.port}` : entry.name === 'web-client' ? ' → http://localhost:5173' : '';
-            log(`  ${servicePrefix(entry.name)} ${paint('started', 'green')} (PID ${entry.pid})${where}`);
-          }
+          const names = new Set<ManagedProcessName>([
+            ...plan.services.flatMap((s): ManagedProcessName[] => (s === 'web' && plan.dev ? ['web', 'web-client'] : [s])),
+            ...(Object.keys(snap.processes) as ManagedProcessName[]),
+          ]);
+          for (const name of names) log(describeStartedPart(name, snap.processes[name], plan.port));
           log(`  ${servicePrefix('launcher')} ${paint('running in background', 'green')} (PID ${launcher.pid})`);
           printStartFooter(plan, log);
           return 0;
@@ -872,14 +894,15 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
     }
   } finally { process.off('SIGINT', onStop); process.off('SIGTERM', onStop); opts.signal?.removeEventListener('abort', onStop); }
 
-  const why = aborted ? 'Startup interrupted.' : !lives(child) ? 'Background launcher exited before becoming ready.' : `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for services to become ready.`;
+  const why = aborted ? 'Startup interrupted.' : replaced ? 'Background launcher was stopped or replaced by another command.' : !lives(child) ? 'Background launcher exited before becoming ready.' : `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for services to become ready.`;
   if (lives(child)) await endChild(child);
   const lock = await waitForLock(opts.rootDir, 15_000);
   if (lock) {
     try {
       const cur = readRuntimeState(opts.rootDir);
       if (sameRecordedProcess(cur.launcher, launcher)) {
-        const settled = await stopParts(opts.rootDir, cur, undefined, () => {}, errLog);
+        const owned = Object.values(cur.processes).filter((e) => e.foreground).map((e) => e.name);
+        const settled = owned.length > 0 ? await stopParts(opts.rootDir, cur, owned, () => {}, errLog) : true;
         await stopLauncher(opts.rootDir, cur, settled, () => {}, errLog);
       }
     } catch { /* leave unreadable state untouched */ } finally { lock.release(); }
@@ -995,6 +1018,13 @@ async function startDetached(opts: LifecycleOptions, state: RuntimeState): Promi
 const STARTING_BG_MSG = (pid: number): string =>
   `Background launcher (PID ${pid}) is still starting; wait until it is ready or run "npm run stop" to cancel it.`;
 
+function refuseStartingBackground(rootDir: string, found: Judged<LauncherState> | undefined, errLog: (line: string) => void): boolean {
+  if (!found || !found.entry.background || found.entry.ready === true) return false;
+  if (found.verdict === 'ours') { errLog(STARTING_BG_MSG(found.entry.pid)); return true; }
+  if (found.verdict === 'unverified') { sayUnverified(rootDir, [found], errLog); errLog(STARTING_BG_MSG(found.entry.pid)); return true; }
+  return false;
+}
+
 /** Waits for `af up` to end after its parts stop, and ends a background launcher by verified PID and start time. */
 async function stopLauncher(rootDir: string, state: RuntimeState, settled: boolean, log: (line: string) => void, errLog: (line: string) => void): Promise<boolean> {
   const { launcher } = state;
@@ -1025,10 +1055,7 @@ export async function runStop(opts: StopOptions): Promise<number> {
   const errLog = opts.errorLog ?? console.error;
   return locked(opts.rootDir, errLog, async (state) => {
     const named = opts.services?.length ? expandStopTargets(opts.services) : undefined;
-    if (named && state.launcher?.background && !state.launcher.ready && judgeOne(state.launcher).verdict === 'ours') {
-      errLog(STARTING_BG_MSG(state.launcher.pid));
-      return 1;
-    }
+    if (named && state.launcher && refuseStartingBackground(opts.rootDir, judgeOne(state.launcher), errLog)) return 1;
     const settled = await stopParts(opts.rootDir, state, named, log, errLog);
     return (named ? settled : await stopLauncher(opts.rootDir, state, settled, log, errLog)) ? 0 : 1;
   });
@@ -1135,14 +1162,14 @@ async function restartParts(opts: LifecycleOptions, hold: { lock: CheckoutLock |
   const allEntries = Object.values(state.processes);
   const nonProcs = allEntries.filter((entry) => !isProcessEntry(entry));
   const judgedAll = judge([...(state.launcher ? [state.launcher] : []), ...allEntries.filter(isProcessEntry)]);
-  const launcherJudged = state.launcher ? judgedAll[0] : undefined;
+  const launcherJudged = state.launcher ? (judgedAll[0] as Judged<LauncherState>) : undefined;
   const launcherAlive = launcherJudged?.verdict === 'ours';
   if (!isNamed && launcherJudged?.verdict === 'unverified') {
     sayUnverified(opts.rootDir, [launcherJudged], errLog);
     errLog('Cannot tell whether af up still runs, so a bare restart is refused. Nothing was stopped and nothing was started.');
     return 1;
   }
-  if (isNamed && launcherAlive && state.launcher?.background && !state.launcher.ready) { errLog(STARTING_BG_MSG(state.launcher.pid)); return 1; }
+  if (isNamed && refuseStartingBackground(opts.rootDir, launcherJudged, errLog)) return 1;
   if (!isNamed && launcherAlive && !state.launcher?.background) {
     errLog(`af up is running in the foreground (PID ${state.launcher!.pid}). A bare restart will not move it to the background: press Ctrl+C there and run "npm start", run "npm run af -- restart <part>", or run "npm run stop" then "npm run af -- start".`);
     return 1;
@@ -1178,7 +1205,7 @@ async function restartParts(opts: LifecycleOptions, hold: { lock: CheckoutLock |
     return 1;
   }
   const targets = targetServices && expandStopTargets(targetServices);
-  const unverified = live.filter(({ entry, verdict }) => verdict === 'unverified' && targets?.includes(entry.name));
+  const unverified = live.filter(({ entry, verdict }) => verdict === 'unverified' && (!isNamed || targets?.includes(entry.name)));
   if (unverified.length > 0) {
     sayUnverified(opts.rootDir, unverified, errLog);
     errLog('Nothing was stopped and nothing was started.');
@@ -1190,7 +1217,7 @@ async function restartParts(opts: LifecycleOptions, hold: { lock: CheckoutLock |
   if (targetServices !== undefined) noteUnconfigured(loaded, plan, opts, log);
 
   log(paint('Restarting AgentFactory services...', 'bold'));
-  const settled = await stopParts(opts.rootDir, state, targets, log, errLog);
+  const settled = await stopParts(opts.rootDir, state, isNamed ? targets : undefined, log, errLog);
   if (!settled || (!isNamed && !(await stopLauncher(opts.rootDir, state, settled, log, errLog)))) {
     errLog('Nothing was started.');
     return 1;
@@ -1247,7 +1274,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
   const launcherJudged = runtimeState.launcher ? judgedAll[0] : undefined;
   const launcherAlive = launcherJudged?.verdict === 'ours';
   const launcherSummary = launcherJudged?.verdict === 'ours'
-    ? { state: 'running' as const, pid: launcherJudged.entry.pid, background: Boolean(runtimeState.launcher!.background), ready: runtimeState.launcher!.ready ?? true, uptime: formatDuration(Date.now() - Date.parse(launcherJudged.entry.startedAt)), logFile: runtimeState.launcher!.logFile }
+    ? { state: 'running' as const, pid: launcherJudged.entry.pid, background: Boolean(runtimeState.launcher!.background), ...(runtimeState.launcher!.background ? { ready: runtimeState.launcher!.ready === true } : {}), uptime: formatDuration(Date.now() - Date.parse(launcherJudged.entry.startedAt)), logFile: runtimeState.launcher!.logFile }
     : launcherJudged?.verdict === 'unverified'
       ? { state: 'unverified' as const, pid: launcherJudged.entry.pid, background: Boolean(runtimeState.launcher!.background), detail: whatWasFound(launcherJudged) }
       : null;
@@ -1295,10 +1322,12 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
     let detail = '';
     let restarts: number | undefined;
 
+    const isFgMode = (entry: ManagedProcessState): boolean => Boolean(entry.foreground && !runtimeState.launcher?.background);
+
     if (nonProc?.status === 'restarting' || nonProc?.status === 'given_up') {
       const restartingLive = nonProc.status === 'restarting' && launcherAlive;
       state = nonProc.status === 'given_up' ? 'given_up' : restartingLive ? 'restarting' : 'stopped';
-      mode = nonProc.foreground ? `${nonProc.mode} (fg)` : nonProc.mode;
+      mode = isFgMode(nonProc) ? `${nonProc.mode} (fg)` : nonProc.mode;
       restarts = nonProc.restarts;
       const waitMs = nonProc.nextRestartAt ? Math.max(0, Date.parse(nonProc.nextRestartAt) - Date.now()) : 0;
       detail =
@@ -1313,7 +1342,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
       state = 'running';
       pid = info.entry.pid;
       uptime = formatDuration(Date.now() - Date.parse(info.entry.startedAt));
-      mode = info.entry.foreground ? `${info.entry.mode} (fg)` : info.entry.mode;
+      mode = isFgMode(info.entry) ? `${info.entry.mode} (fg)` : info.entry.mode;
       restarts = info.entry.restarts;
     } else if (info && !(info.entry.status === 'stopping' && info.verdict === 'gone')) {
       state = info.verdict === 'unverified' ? 'unverified' : 'crashed';
