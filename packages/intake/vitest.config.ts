@@ -1,6 +1,6 @@
 import { defineConfig } from 'vitest/config';
 export default defineConfig({
-  test: { environment: 'node' },
+  test: { environment: 'node', include: ['**/*.{test,spec,check}.?(c|m)[jt]s?(x)'] },
   plugins: [{
     name: 'node-sqlite-virtual', enforce: 'pre' as const,
     resolveId(id: string) { return id === 'node:sqlite' ? '\0virtual:node-sqlite' : null; },
