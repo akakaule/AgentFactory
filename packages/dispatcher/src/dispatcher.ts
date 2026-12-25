@@ -1,5 +1,5 @@
-import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
+import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
@@ -431,10 +431,10 @@ export class Dispatcher {
     const thresholdMs = this.config.staleClaimMinutes * 60_000;
     const now = this.deps.now();
 
-    // task key -> last live heartbeat. Best-effort: an observability read must never break the tick.
-    const heartbeats = new Map<string, string>();
+    // task key -> last live session snapshot. Best-effort: an observability read must never break the tick.
+    const heartbeats = new Map<string, { heartbeatAt: string; agentSessionId: number }>();
     try {
-      for (const a of await this.deps.core.listLiveAgents()) heartbeats.set(a.key, a.heartbeatAt);
+      for (const a of await this.deps.core.listLiveAgents()) heartbeats.set(a.key, { heartbeatAt: a.heartbeatAt, agentSessionId: a.agentSessionId });
     } catch (err) {
       this.console.error(`[dispatcher] stale-claim scan skipped: listLiveAgents failed: ${(err as Error).message}`);
       return;
@@ -442,29 +442,46 @@ export class Dispatcher {
 
     for (const workspace of served) {
       for (const task of await this.deps.core.listTasks({ status: 'in_progress', workspace })) {
+        if (task.claimedAt === null) continue; // not claimed yet (no worker claim to reap)
         if (task.claimedBy !== null && this.running.has(task.claimedBy)) continue; // our own live child
         if (this.hasRunningFor(task.key)) continue; // a session we just spawned, not yet claimed
 
-        const lastSeen = heartbeats.get(task.key) ?? task.claimedAt;
+        const initial = heartbeats.get(task.key);
+        const lastSeen = initial?.heartbeatAt ?? task.claimedAt;
         if (!lastSeen) continue; // no signal at all — leave it for a human
         const seenMs = Date.parse(lastSeen);
         if (!Number.isFinite(seenMs) || now - seenMs <= thresholdMs) continue;
 
-        // Re-read immediately before releasing: in_review→queued and blocked→queued are BOTH legal
-        // human edges, so a raced release against a just-advanced task would SILENTLY succeed and
-        // yank it back. Abort unless it is still the same in_progress claim we scanned; the release
-        // itself also catches InvalidTransitionError for the residual cross-process window.
+        // Read the execution first, then re-verify claim and live heartbeat above recordRetryFailure:
+        // a replacement claim landing anywhere in between either aborts here or makes releaseClaim
+        // fail closed on the stale executionId.
+        const orphanExecution = await this.deps.core.getCurrentExecution?.(task.key);
         const fresh = await this.tryGetTask(task.key);
-        if (!fresh || fresh.status !== 'in_progress' || fresh.claimedBy !== task.claimedBy) continue;
+        if (!fresh || fresh.status !== 'in_progress' || fresh.claimedAt === null
+            || fresh.claimedBy !== task.claimedBy || fresh.claimedAt !== task.claimedAt) continue;
+        let freshLive: AgentSessionView | undefined;
+        try {
+          freshLive = (await this.deps.core.listLiveAgents()).find((a) => a.key === task.key);
+        } catch {
+          continue;
+        }
+        if (freshLive?.agentSessionId !== initial?.agentSessionId) continue;
+        const freshSeen = freshLive?.heartbeatAt ?? fresh.claimedAt;
+        const freshSeenMs = Date.parse(freshSeen);
+        if (!Number.isFinite(freshSeenMs) || now - freshSeenMs <= thresholdMs) continue;
 
-        const ageMinutes = Math.round((now - seenMs) / 60_000);
+        const ageMinutes = Math.round((now - freshSeenMs) / 60_000);
         const label = task.claimedBy ?? 'unknown';
-        const orphanAttempt = this.parseAttempt(task.claimedBy);
         const retryOperation = `dispatcher:${task.stage}`;
+        const labelAttempt = this.parseAttempt(task.claimedBy);
+        let orphanAttempt = this.parseAttempt(task.claimedBy, task.key);
         let orphanMaxAttempts = task.failure?.maxAttempts ?? this.config.maxAttempts;
-        if (orphanAttempt !== undefined && this.deps.core.recordRetryFailure) {
+        if (labelAttempt !== undefined && this.deps.core.recordRetryFailure) {
           const budget = await this.deps.core.getRetryBudget?.(task.key, retryOperation);
           orphanMaxAttempts = budget?.maxAttempts ?? orphanMaxAttempts;
+          // If the label names another task (worker claimed a different task than predicted),
+          // trust this task's recorded retry budget instead of the other task's attempt number.
+          orphanAttempt ??= budget && budget.attemptsUsed > 0 ? budget.attemptsUsed : 1;
           await this.deps.core.recordRetryFailure(task.key, {
             operation: retryOperation,
             maxAttempts: orphanMaxAttempts,
@@ -472,10 +489,6 @@ export class Dispatcher {
             reason: 'stale claim reclaimed',
           });
         }
-        // This process never held the orphan's fence (it died with the previous supervisor), so
-        // release against the execution observed now: a replacement claim landing in between has a
-        // different id and makes the release fail closed instead of yanking the new worker.
-        const orphanExecution = await this.deps.core.getCurrentExecution?.(task.key);
         this.console.log(`[dispatcher] reaping stale claim ${task.key} (claimed by ${label}, no heartbeat for ${ageMinutes}m)`);
         await this.releaseClaim(task.key, {
           ...(orphanExecution ? { executionId: orphanExecution.id } : {}),
@@ -502,11 +515,13 @@ export class Dispatcher {
 
   /**
    * Attempt number embedded in a dispatcher worker label (`ws#KEY-aN`), or undefined for a plain
-   * (interactive `/work-task`) label. Gates whether a reaped claim carries a retry/skip-list budget.
+   * (interactive `/work-task`) label. When `taskKey` is given, only matches labels for that task.
    */
-  private parseAttempt(label: string | null): number | undefined {
-    const m = label?.match(/^.+#.+-a(\d+)$/);
-    return m ? Number(m[1]) : undefined;
+  private parseAttempt(label: string | null, taskKey?: string): number | undefined {
+    const m = label?.match(/^.+#(.+)-a(\d+)$/);
+    if (!m) return undefined;
+    if (taskKey !== undefined && m[1] !== taskKey) return undefined;
+    return Number(m[2]);
   }
 
   // -- liveness --------------------------------------------------------------
@@ -1085,6 +1100,20 @@ export class Dispatcher {
     // unclaimed-denial path equally, so a stranded/failed task stays reviewable post-mortem.
     await this.persistTranscript(session, claimed?.key ?? session.predictedKey);
 
+    // End only this exiting execution's live session (never another worker's). Skip when
+    // executionId is null or the worker claimed a different task than predicted (no fence for it).
+    // An older board without the scoped route returns 404 (NotFoundError): catch it and never fall
+    // back to ending by key.
+    if (session.executionId && (!claimed || claimed.key === session.predictedKey)) {
+      try {
+        await this.deps.core.endAgentSession(claimed?.key ?? session.claimedKey ?? session.predictedKey, session.executionId);
+      } catch (err) {
+        if (err instanceof NotFoundError) {
+          this.console.warn(`[dispatcher] board lacks scoped session-end route for ${session.label}; leaving live session untouched`);
+        }
+      }
+    }
+
     // A human cancelled the task — whether this dispatcher killed the worker or it exited on its
     // own first: core already refunded the attempt, fenced the execution and ended the live
     // session. Not a crash — no failure note, no release, no retry, no skip-list. (A worker that
@@ -1170,16 +1199,15 @@ export class Dispatcher {
     // OTel (when configured) owns token capture — skip the stdout parse to avoid double-counting.
     if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(claimed.key, session, metrics);
 
-    // the process exited: end its live session. submit_result already ended it on success;
-    // this also clears a crashed in_progress session the agent never got to end before dying.
-    try {
-      await this.deps.core.endAgentSession(claimed.key);
-    } catch {
-      /* best-effort */
-    }
-
     if (claimed.status === 'in_progress') {
-      await this.releaseAndRetry(session, claimed.key, code);
+      if (session.executionId) {
+        await this.releaseAndRetry(session, claimed.key, code);
+      } else {
+        if (session.reservationId) {
+          await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: `exited code ${code ?? 'null'} without an execution fence` });
+        }
+        this.console.warn(`[dispatcher] ${session.label} exited on ${claimed.key} without an execution fence; leaving release to the stale-claim scan`);
+      }
     } else {
       if (session.reservationId) {
         await this.deps.core.settleRetry(session.reservationId, { state: 'succeeded', reason: `task advanced to ${claimed.status}` });

@@ -225,6 +225,10 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
     core.endAgentSession(c.req.param('key'));
     return c.json({ ok: true });
   });
+  r.post('/tasks/:key/executions/:executionId/session/end', (c) => {
+    core.endAgentSession(c.req.param('key'), c.req.param('executionId'));
+    return c.json({ ok: true });
+  });
 
   // ── durable retry accounting ─────────────────────────────────────────────
   // Reservation/settlement is service-scoped so the plain reviewer token can use its own budget;

@@ -610,3 +610,9 @@ ALTER TABLE task ADD COLUMN target_host TEXT;
 export const MIGRATION_43_WORKSPACE_SQL = `
 ALTER TABLE workspace ADD COLUMN target_host TEXT;
 `;
+
+// Migration #44 — bind each live agent_session to the execution that opened it, so exit cleanup
+// ends only its own session. NULL for rows created before this migration. Guarded in migrate.ts.
+export const MIGRATION_44_SQL = `
+ALTER TABLE agent_session ADD COLUMN execution_id TEXT;
+`;

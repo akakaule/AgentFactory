@@ -54,7 +54,7 @@ export interface DispatcherCore {
   addTaskMetrics(key: string, input: AddTaskMetricsInput): Awaitable<TaskDetail>;
   // live agent status: keep a running session warm, and end it when the process exits
   touchAgentSession(key: string): Awaitable<void>;
-  endAgentSession(key: string): Awaitable<void>;
+  endAgentSession(key: string, executionId?: string): Awaitable<void>;
   // stale-claim reaper: read live-session heartbeats to detect orphaned in_progress claims
   listLiveAgents(): Awaitable<AgentSessionView[]>;
   // supervisor health: report a heartbeat each poll so the board knows the loop is alive

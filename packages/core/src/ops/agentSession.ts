@@ -37,11 +37,14 @@ export function touchAgentSession(db: DB, key: string, now: () => string = nowIs
   transaction(db, () => touchSession(db, row.id, now()));
 }
 
-/** End a task's live session (dispatcher exit/crash/release safety-net; idempotent). */
-export function endAgentSession(db: DB, key: string, now: () => string = nowIso): void {
-  const row = findRowByKey(db, key);
-  if (!row) return;
-  transaction(db, () => endSession(db, row.id, now()));
+/** End a task's live session (dispatcher exit/crash/release safety-net; idempotent).
+ *  When `executionId` is given, ends only the open session created for that exact execution. */
+export function endAgentSession(db: DB, key: string, now: () => string = nowIso, executionId?: string): void {
+  transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) return;
+    endSession(db, row.id, now(), executionId);
+  });
 }
 
 export function listLiveAgents(db: DB): AgentSessionView[] {

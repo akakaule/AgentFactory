@@ -881,7 +881,9 @@ describe('crash path', () => {
 
     expect(core.getRetryBudget(predicted, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0 });
     expect(core.getRetryBudget(actual, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1 });
-    expect(core.getTask(actual).failure).toMatchObject({ source: 'dispatcher', attempt: 1 });
+    // Without an execution fence for the reconciled task, exit cleanup leaves release to the stale scan.
+    expect(core.getTask(actual).status).toBe('in_progress');
+    expect(core.listLiveAgents().map((a) => a.key)).toEqual([actual]);
   });
 
   it('does not restore a spent retry allowance when the supervisor is reconstructed', async () => {
