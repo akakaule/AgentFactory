@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 
 const TRACKED_TEST_RE = /^packages\/(?:(?!node_modules\/|dist\/).)*\.test\.tsx?$/;
@@ -8,7 +7,15 @@ const SHARD_COUNT = 4;
 
 const toPosix = (p) => p.replaceAll('\\', '/');
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const hashList = (files) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
+
+function parsePathArray(name, raw) {
+  if (!raw) throw new Error(`Missing ${name} output`);
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every((f) => typeof f === 'string')) {
+    throw new Error(`${name} must be a non-empty JSON array of paths`);
+  }
+  return parsed;
+}
 
 function runReport([reportPath, manifestPath], root) {
   if (!reportPath || !manifestPath) {
@@ -41,50 +48,38 @@ function runReport([reportPath, manifestPath], root) {
   }
   reported.sort(cmp);
 
-  process.stdout.write(`files=${JSON.stringify(reported)}\nall_hash=${hashList(allFiles)}\n`);
+  process.stdout.write(`files=${JSON.stringify(reported)}\nall=${JSON.stringify(allFiles)}\n`);
+}
+
+function writeSummary(lines) {
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (!summaryPath) return;
+  appendFileSync(summaryPath, `### Test shard coverage\n\n${lines.join('\n')}\n\n`, 'utf8');
 }
 
 function runVerify(root) {
-  const hashes = [];
-  const seen = new Map();
-  const duplicates = [];
-  const counts = [];
-
+  const allLists = [];
+  const shardLists = [];
   for (let i = 1; i <= SHARD_COUNT; i++) {
-    const hash = (process.env[`ALL_${i}`] || '').trim();
-    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`Missing or invalid ALL_${i} hash`);
-    hashes.push(hash);
+    allLists.push(parsePathArray(`ALL_${i}`, process.env[`ALL_${i}`]).slice().sort(cmp));
+    shardLists.push(parsePathArray(`SHARD_${i}`, process.env[`SHARD_${i}`]));
+  }
 
-    const raw = process.env[`SHARD_${i}`];
-    if (!raw) throw new Error(`Missing SHARD_${i} output`);
-    const files = JSON.parse(raw);
-    if (!Array.isArray(files) || files.length === 0 || !files.every((f) => typeof f === 'string')) {
-      throw new Error(`SHARD_${i} must be a non-empty JSON array of paths`);
+  const canonicalAll = JSON.stringify(allLists[0]);
+  const listMismatches = [];
+  for (let i = 1; i < SHARD_COUNT; i++) {
+    if (JSON.stringify(allLists[i]) !== canonicalAll) {
+      const baseSet = new Set(allLists[0]);
+      const otherSet = new Set(allLists[i]);
+      const onlyBase = allLists[0].filter((f) => !otherSet.has(f));
+      const onlyOther = allLists[i].filter((f) => !baseSet.has(f));
+      listMismatches.push(
+        `ALL_1 vs ALL_${i + 1}: only in ALL_1=[${onlyBase.join(', ')}], only in ALL_${i + 1}=[${onlyOther.join(', ')}]`,
+      );
     }
-    counts.push(files.length);
-
-    for (const file of files) {
-      const prev = seen.get(file);
-      if (prev) duplicates.push(`${file} (${prev}, SHARD_${i})`);
-      else seen.set(file, `SHARD_${i}`);
-    }
   }
 
-  if (new Set(hashes).size !== 1) {
-    throw new Error(`Shards disagreed on the full Vitest file list: ${hashes.join(', ')}`);
-  }
-  if (duplicates.length > 0) {
-    throw new Error(`Duplicate files across shards (${duplicates.length}): ${duplicates.join(', ')}`);
-  }
-
-  const union = [...seen.keys()].sort(cmp);
-  const unionHash = hashList(union);
-  if (unionHash !== hashes[0]) {
-    throw new Error(
-      `Disjoint union of shards (${union.length} files, ${unionHash}) does not match full Vitest list (${hashes[0]})`,
-    );
-  }
-
+  const discoveredSet = new Set(allLists.flat());
   const tracked = execFileSync('git', ['ls-files', '-z', '--', 'packages'], {
     cwd: root,
     encoding: 'utf8',
@@ -96,14 +91,48 @@ function runVerify(root) {
     .filter((rel) => TRACKED_TEST_RE.test(rel))
     .sort(cmp);
 
-  const missingTracked = tracked.filter((f) => !seen.has(f));
-  if (missingTracked.length > 0) {
-    throw new Error(`Tracked test files missing from Vitest discovery (${missingTracked.length}): ${missingTracked.join(', ')}`);
+  const expected = [...new Set([...discoveredSet, ...tracked])].sort(cmp);
+  const seen = new Map();
+  const duplicates = [];
+  const unknown = [];
+  const counts = shardLists.map((s) => s.length);
+  const givenOut = counts.reduce((a, b) => a + b, 0);
+
+  for (let i = 0; i < SHARD_COUNT; i++) {
+    const label = `test-${i + 1}`;
+    for (const file of shardLists[i]) {
+      if (!discoveredSet.has(file)) {
+        unknown.push(`${file} (${label})`);
+        continue;
+      }
+      const prev = seen.get(file);
+      if (prev) duplicates.push(`${file} (${prev}, ${label})`);
+      else seen.set(file, label);
+    }
   }
 
-  console.log(
-    `Verified ${union.length} test files: each test file was given to exactly one shard and reported by it (${counts.join('+')}).`,
-  );
+  const missing = expected.filter((f) => !seen.has(f));
+  const ok = missing.length === 0 && duplicates.length === 0 && unknown.length === 0 && listMismatches.length === 0;
+
+  if (ok) {
+    const line = `${expected.length} test files found, ${givenOut} given out, ${counts.join(' + ')}, none missing, none twice`;
+    console.log(line);
+    writeSummary([line]);
+    return;
+  }
+
+  const line =
+    `${expected.length} test files found, ${givenOut} given out, ${counts.join(' + ')}, ` +
+    `${missing.length} missing, ${duplicates.length} twice, ${unknown.length} unknown`;
+  const details = [line];
+  if (missing.length > 0) details.push(`- **Missing (${missing.length}):** ${missing.join(', ')}`);
+  if (duplicates.length > 0) details.push(`- **Twice (${duplicates.length}):** ${duplicates.join(', ')}`);
+  if (unknown.length > 0) details.push(`- **Unknown (${unknown.length}):** ${unknown.join(', ')}`);
+  if (listMismatches.length > 0) details.push(`- **Full-list mismatch:** ${listMismatches.join('; ')}`);
+
+  console.error(details.join('\n'));
+  writeSummary(details);
+  process.exit(1);
 }
 
 const [command, ...rest] = process.argv.slice(2);
