@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { composePrReview } from '../../client/src/composePrReview.js';
 import type { AiReviewFinding } from '../../client/src/types.js';

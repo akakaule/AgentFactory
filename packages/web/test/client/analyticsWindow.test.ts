@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import {
   monthWindow, periodBuckets, periodValues, priorWindow, qualityStats, rangeWindow, rankTasks, stageStats, windowRows,

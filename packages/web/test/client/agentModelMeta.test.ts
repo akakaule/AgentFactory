@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { commandPreview, engineOffNote, reviewerOffNote, describeProfile, nextEngine } from '../../client/src/agentModelMeta.js';
 import type { EngineSettings } from '../../client/src/types.js';

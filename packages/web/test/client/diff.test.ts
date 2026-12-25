@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { parseUnifiedDiff, toSplitRows, type DiffLine } from '../../client/src/diff.js';
 import {
