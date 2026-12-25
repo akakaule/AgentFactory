@@ -140,7 +140,6 @@ jobs:
 
   test-3:
     runs-on: ubuntu-latest
-    timeout-minutes: 1
     needs: attest
     if: >-
       !cancelled() &&
@@ -151,8 +150,16 @@ jobs:
     outputs:
       shard3: ${{ steps.shard.outputs.files }}
     steps:
-      - name: Force timeout to prove cancelled shard turns ci red
-        run: sleep 90
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run test shard 3/4
+        id: shard
+        uses: ./.github/actions/test-shard
+        with:
+          shard: '3'
 
   test-4:
     runs-on: ubuntu-latest

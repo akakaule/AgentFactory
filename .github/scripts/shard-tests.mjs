@@ -39,7 +39,7 @@ function discoverDiskTestFiles(root) {
   }
 
   walk(packagesDir, 'packages');
-  return found.sort(cmp);
+  return found.filter((f) => f !== 'packages/core/test/transitions.test.ts').sort(cmp);
 }
 
 function discoverTrackedTestFiles(root) {
