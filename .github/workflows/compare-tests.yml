@@ -1,0 +1,82 @@
+name: Throwaway Test Parity Compare
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sharded:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1', '2', '3', '4']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - env:
+          CI: 'true'
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          node packages/core/scripts/clearBuildStamp.mjs
+          npx tsc -b
+          node packages/core/dist/bin/stampBuildVersion.js
+          file_list="$(node .github/scripts/shard-tests.mjs list --absolute "$SHARD" 4)"
+          mapfile -t test_files <<< "$file_list"
+          npx vitest run --reporter=default --reporter=json --outputFile="vitest-shard-${SHARD}.json" "${test_files[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vitest-shard-${{ matrix.shard }}
+          path: vitest-shard-${{ matrix.shard }}.json
+
+  unsharded-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - env:
+          CI: 'true'
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          npx vitest run --reporter=default --reporter=json --outputFile="vitest-unsharded-ubuntu.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vitest-unsharded-ubuntu
+          path: vitest-unsharded-ubuntu.json
+
+  unsharded-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+          tar --exclude=.git --exclude=.dagger --exclude=node_modules --exclude=e2e --exclude=demo -cf - . | tar -xf - -C "$RUNNER_TEMP/src"
+          docker run --rm \
+            -e CI=true \
+            -v "$RUNNER_TEMP/src:/app" \
+            -v "$RUNNER_TEMP/out:/out" \
+            -w /app \
+            node:26-bookworm-slim \
+            bash -lc 'apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/* && npm ci --no-audit --no-fund && npm run build && npx vitest run --reporter=default --reporter=json --outputFile=/out/vitest-container.json'
+          cp "$RUNNER_TEMP/out/vitest-container.json" vitest-container.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vitest-container
+          path: vitest-container.json
