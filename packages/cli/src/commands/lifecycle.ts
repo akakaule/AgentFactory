@@ -55,6 +55,7 @@ import {
   StateFileError,
   writeRuntimeState,
   type Judged,
+  type Verdict,
 } from '../state.js';
 import { MAX_POLL_ERRORS, PartRestartTracker, REAL_CLOCK, sameRunningEntry, sameWaitingEntry, WAIT_POLL_MS, type RestartClock } from '../supervisor.js';
 import {
@@ -829,14 +830,14 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
 }
 
 /** Truthful summary line for one part at the end of `af start`. */
-export function describeStartedPart(name: ManagedProcessName, entry: ManagedProcessState | undefined, fallbackPort: number): string {
+export function describeStartedPart(name: ManagedProcessName, entry: ManagedProcessState | undefined, fallbackPort: number, verdict?: Verdict): string {
   const p = servicePrefix(name);
   if (!entry) return `  ${p} ${paint('stopped', 'yellow')}`;
   if (entry.status === 'restarting') return `  ${p} ${paint('restarting', 'yellow')}`;
   if (entry.status === 'given_up') return `  ${p} ${paint('given up', 'red')}`;
   if (entry.status === 'stopping') return `  ${p} ${paint('stopping', 'yellow')}`;
   const where = name === 'web' ? ` → http://localhost:${entry.port ?? fallbackPort}` : name === 'web-client' ? ' → http://localhost:5173' : '';
-  return entry.pid > 0 ? `  ${p} ${paint('started', 'green')} (PID ${entry.pid})${where}` : `  ${p} ${paint('stopped', 'yellow')}`;
+  return entry.pid > 0 && verdict === 'ours' ? `  ${p} ${paint('started', 'green')} (PID ${entry.pid})${where}` : `  ${p} ${paint('exited; af up restarts it', 'yellow')}`;
 }
 
 /** Spawns detached `af up --background`, records it under `hold`, releases `hold`, then waits for ready. */
@@ -869,7 +870,7 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
 
   const timeoutMs = opts.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
-  let aborted = false, replaced = false;
+  let aborted = false, missing = false, replaced = false;
   const onStop = (): void => { aborted = true; };
   process.on('SIGINT', onStop); process.on('SIGTERM', onStop); opts.signal?.addEventListener('abort', onStop, { once: true });
   try {
@@ -877,14 +878,23 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
       let snap: RuntimeState | undefined;
       try { snap = readRuntimeState(opts.rootDir); } catch { /* retry while child renames state */ }
       if (snap) {
+        if (!snap.launcher) { missing = true; break; }
         if (!sameRecordedProcess(snap.launcher, launcher)) { replaced = true; break; }
-        if (snap.launcher?.ready === true && lives(child)) {
-          child.unref();
+        if (snap.launcher.ready === true && lives(child)) {
+          const running = Object.values(snap.processes).filter((e) => isProcessEntry(e) && (e.status ?? 'running') === 'running');
+          const [launcherJ, ...partJs] = judge([launcher, ...running]);
+          let after: RuntimeState | undefined;
+          try { after = readRuntimeState(opts.rootDir); } catch { /* ignore transient read */ }
+          if (after && !after.launcher) { missing = true; break; }
+          if (after && !sameRecordedProcess(after.launcher, launcher)) { replaced = true; break; }
+          if (launcherJ!.verdict !== 'ours' || !lives(child)) { missing = true; break; }
+          const verdicts = new Map(partJs.map((j) => [j.entry.name, j.verdict]));
           const names = new Set<ManagedProcessName>([
             ...plan.services.flatMap((s): ManagedProcessName[] => (s === 'web' && plan.dev ? ['web', 'web-client'] : [s])),
             ...(Object.keys(snap.processes) as ManagedProcessName[]),
           ]);
-          for (const name of names) log(describeStartedPart(name, snap.processes[name], plan.port));
+          child.unref();
+          for (const name of names) log(describeStartedPart(name, snap.processes[name], plan.port, verdicts.get(name)));
           log(`  ${servicePrefix('launcher')} ${paint('running in background', 'green')} (PID ${launcher.pid})`);
           printStartFooter(plan, log);
           return 0;
@@ -894,7 +904,7 @@ async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLoc
     }
   } finally { process.off('SIGINT', onStop); process.off('SIGTERM', onStop); opts.signal?.removeEventListener('abort', onStop); }
 
-  const why = aborted ? 'Startup interrupted.' : replaced ? 'Background launcher was stopped or replaced by another command.' : !lives(child) ? 'Background launcher exited before becoming ready.' : `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for services to become ready.`;
+  const why = aborted ? 'Startup interrupted.' : replaced ? 'Background launcher was replaced by another command.' : missing || !lives(child) ? 'The background launcher ended before it was ready.' : `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for services to become ready.`;
   if (lives(child)) await endChild(child);
   const lock = await waitForLock(opts.rootDir, 15_000);
   if (lock) {
@@ -1322,7 +1332,7 @@ export async function runStatus(opts: StatusOptions): Promise<ServiceStatusRow[]
     let detail = '';
     let restarts: number | undefined;
 
-    const isFgMode = (entry: ManagedProcessState): boolean => Boolean(entry.foreground && !runtimeState.launcher?.background);
+    const isFgMode = (entry: ManagedProcessState): boolean => Boolean(entry.foreground && launcherAlive && !runtimeState.launcher?.background);
 
     if (nonProc?.status === 'restarting' || nonProc?.status === 'given_up') {
       const restartingLive = nonProc.status === 'restarting' && launcherAlive;
