@@ -427,12 +427,12 @@ function expandServiceSpecs(
   });
 }
 
-async function preparePlan(opts: LifecycleOptions, log: (line: string) => void, errLog: (line: string) => void): Promise<{ plan: ResolvedRunPlan; mergedEnv: NodeJS.ProcessEnv } | null> {
+async function preparePlan(opts: LifecycleOptions, log: (line: string) => void, errLog: (line: string) => void, skipBuild = false): Promise<{ plan: ResolvedRunPlan; mergedEnv: NodeJS.ProcessEnv } | null> {
   const { merged } = loadDotEnv(opts.rootDir, opts.env ?? process.env);
   const loaded = loadManifest(opts.rootDir, merged);
   const plan = resolveRunPlan(opts.rootDir, loaded.manifest, opts);
   if (!startable(loaded, plan, opts, log, errLog)) return null;
-  await prepareBuildIfNeeded(plan, opts, merged, log);
+  if (!skipBuild) await prepareBuildIfNeeded(plan, opts, merged, log);
   ensureRuntimeDirs(opts.rootDir);
   return { plan, mergedEnv: merged };
 }
@@ -583,7 +583,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     }
   };
 
-  const spawnForeground = (spec: CommandSpec, restarts = 0, configPaths = plan.configPaths): ActivePart => {
+  const spawnForeground = (spec: CommandSpec, restarts = 0, configPath?: string): ActivePart => {
     const logPath = serviceLogPath(opts.rootDir, spec.name);
     const logStream = createWriteStream(logPath, { flags: 'a' });
     logStream.on('error', () => {});
@@ -621,7 +621,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       startedAt: new Date(clock.now()).toISOString(),
       logFile: logPath,
       port: spec.name === 'web' ? plan.port : undefined,
-      configPath: isSupervisorName(spec.name) ? configPaths[spec.name] : undefined,
+      configPath: isSupervisorName(spec.name) ? (configPath ?? plan.configPaths[spec.name]) : undefined,
       foreground: true,
       status: 'running',
       restarts: restarts > 0 ? restarts : undefined,
@@ -664,7 +664,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   };
 
   const startServices = async (curState: RuntimeState, runPlan: ResolvedRunPlan, runEnv: NodeJS.ProcessEnv, spawned: ActivePart[]): Promise<{ ok: true } | { ok: false; aborted?: boolean; error: string; failedPart?: ManagedProcessName }> => {
-    const spawnBatch = (s: CommandSpec): ActivePart => { if (shuttingDown) throw new Error('shutdown'); const p = spawnForeground(s, 0, runPlan.configPaths); spawned.push(p); return p; };
+    const spawnBatch = (s: CommandSpec): ActivePart => { if (shuttingDown) throw new Error('shutdown'); const p = spawnForeground(s, 0, isSupervisorName(s.name) ? runPlan.configPaths[s.name] : undefined); spawned.push(p); return p; };
     const [serverSpec, clientSpec] = runPlan.services.includes('web') ? expandServiceSpecs('web', runPlan, runEnv) : [];
     if (serverSpec) {
       const [web] = await startAndRecord(opts.rootDir, curState, [serverSpec], spawnBatch);
@@ -700,6 +700,21 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     if (shuttingDown) return;
 
     const stopNames = expandStopTargets(reqPlan.services);
+    const untracked = stopNames
+      .map((n) => children.get(n))
+      .filter((a): a is ActivePart => Boolean(a && lives(a.child) && (!curState.processes[a.entry.name] || !sameRecordedProcess(curState.processes[a.entry.name], a.entry))));
+    if (untracked.length > 0) {
+      saveReq('failed', `Cannot replace still-running child without a matching state entry: ${untracked.map((a) => `${a.entry.name} (PID ${a.entry.pid})`).join(', ')}. Nothing was stopped.`, untracked[0]!.entry.name);
+      return;
+    }
+    if (reqPlan.services.includes('web')) {
+      const curWeb = curState.processes['web'], activeWeb = children.get('web');
+      const ownWebLive = Boolean(curWeb && ((activeWeb && lives(activeWeb.child) && sameRecordedProcess(curWeb, activeWeb.entry)) || (isProcessEntry(curWeb) && judgeOne(curWeb).verdict === 'ours')));
+      if (!ownWebLive) {
+        const portErr = await checkWebPort(reqPlan.port);
+        if (portErr) { saveReq('failed', `${portErr} Nothing was stopped.`, 'web'); return; }
+      }
+    }
     const saved = new Map<ManagedProcessName, ActivePart>();
     for (const name of stopNames) { const active = children.get(name); if (active) { active.suppressed = true; saved.set(name, active); } }
     const stopErrs: string[] = [];
@@ -752,7 +767,9 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
           try { removeEntry(opts.rootDir, curState, web.entry); } catch { /* best effort */ }
         } else { web.suppressed = false; extra = ` Still running: web (PID ${web.entry.pid}).`; }
       }
-      saveReq('failed', `${res.error}${extra}`, res.failedPart);
+      const down = reqPlan.services.filter((s) => !curState.processes[s]);
+      const downMsg = down.length > 0 ? ` Now stopped: ${down.join(', ')}. To start them again: npm run af -- restart ${down.join(' ')}.` : '';
+      saveReq('failed', `${res.error}${extra}${downMsg}`, res.failedPart);
       return;
     }
 
@@ -800,7 +817,11 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
           catch (err) { onPollError('Could not read state file', err); return; }
           const stillMe = cancelChanged(curState);
           if (stillMe && curState.request?.status === 'pending' && sameRecordedProcess(curState.request.launcher, launcher)) {
-            await handleRestartRequest(curState, curState.request, newlySpawned);
+            try { await handleRestartRequest(curState, curState.request, newlySpawned); }
+            catch (err) {
+              for (const part of children.values()) if (lives(part.child)) part.suppressed = false;
+              errLog(`Could not handle restart request (${(err as Error).message}); continuing.`);
+            }
           }
           for (const [name, pending] of [...pendingExits]) {
             pendingExits.delete(name);
@@ -816,7 +837,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
             const attemptSpawned: ActivePart[] = [];
             try {
               await startAndRecord(opts.rootDir, curState, [w.spec], (s) => {
-                const part = spawnForeground(s, tracker.restarts + 1);
+                const part = spawnForeground(s, tracker.restarts + 1, w.entry.configPath);
                 attemptSpawned.push(part);
                 return part;
               });
@@ -963,10 +984,10 @@ export function describeStartedPart(name: ManagedProcessName, entry: ManagedProc
 }
 
 /** Spawns detached `af up --background`, records it under `hold`, releases `hold`, then waits for ready. */
-async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLock | null }, state: RuntimeState): Promise<number> {
+async function startBackground(opts: LifecycleOptions, hold: { lock: CheckoutLock | null }, state: RuntimeState, skipBuild = false): Promise<number> {
   const log = opts.log ?? console.log;
   const errLog = opts.errorLog ?? console.error;
-  const ready = await preparePlan(opts, log, errLog);
+  const ready = await preparePlan(opts, log, errLog, skipBuild);
   if (!ready) return 1;
   const { plan } = ready;
   const launcherLog = serviceLogPath(opts.rootDir, 'launcher');
@@ -1257,6 +1278,9 @@ async function restartThroughLauncher(
     if (opts.build || !bs.ready) {
       if (!opts.build && opts.noBuild) { await prepareBuildIfNeeded(pre.plan, opts, pre.mergedEnv, log); return 1; }
       if (opts.signal?.aborted) { errLog('Restart interrupted before request was published.'); return 1; }
+      const targetNames = expandStopTargets(pre.plan.services);
+      const snapTargets = (cur: RuntimeState): string => JSON.stringify(targetNames.map((n) => { const e = cur.processes[n]; return e ? [e.pid, e.osStart, e.status] : null; }));
+      const beforeBuild = snapTargets(state);
       giveBack(hold);
       await prepareBuildIfNeeded(pre.plan, opts, pre.mergedEnv, log);
       hold.lock = await waitForLock(opts.rootDir, LOCK_WAIT_MS);
@@ -1264,9 +1288,10 @@ async function restartThroughLauncher(
       const fresh = readForChange(opts.rootDir, errLog);
       if (!fresh) return 1;
       curState = fresh;
-      const freshTargetProcs = Object.values(curState.processes).filter((e) => isProcessEntry(e) && expandStopTargets(pre!.plan.services).includes(e.name));
+      const freshTargetProcs = Object.values(curState.processes).filter((e) => isProcessEntry(e) && targetNames.includes(e.name));
       const rejudged = judge([launcher, ...freshTargetProcs]);
       if (!sameRecordedProcess(curState.launcher, launcher) || rejudged[0]?.verdict !== 'ours') { errLog('The running af up changed or ended during the build; nothing was restarted.'); return 1; }
+      if (snapTargets(curState) !== beforeBuild) { errLog('Target service(s) changed during the build; nothing was restarted.'); return 1; }
       pre = checkPreflight(curState, rejudged.slice(1) as Judged<ManagedProcessState>[]);
       if (!pre) return 1;
     } else if (bs.stale) await prepareBuildIfNeeded(pre.plan, opts, pre.mergedEnv, log);
@@ -1308,10 +1333,15 @@ async function restartThroughLauncher(
           const targetNames = plan.services.flatMap((s): ManagedProcessName[] => (s === 'web' && plan.dev ? ['web', 'web-client'] : [s]));
           const liveTargets = targetNames.map((n) => snap.processes[n]).filter((e): e is ManagedProcessState => Boolean(e && isProcessEntry(e) && (e.status ?? 'running') === 'running'));
           const judged = judge([launcher, ...liveTargets]);
-          if (!sameRecordedProcess(snap.launcher, launcher) || judged[0]?.verdict !== 'ours') { errLog('The launcher ended right after restarting the service(s); see af status.'); return 1; }
+          const lVerdict = judged[0]?.verdict;
+          if (lVerdict === 'unverified') { errLog(`Cannot verify whether af up (PID ${launcher.pid}) is still running; see af status.`); return 1; }
+          if (!sameRecordedProcess(snap.launcher, launcher) || lVerdict !== 'ours') { errLog('The launcher ended right after restarting the service(s); see af status.'); return 1; }
+          let after: RuntimeState | undefined;
+          try { after = readRuntimeState(opts.rootDir); } catch { /* unreadable */ }
+          if (!after || after.request?.id !== req.id || !sameRecordedProcess(after.launcher, launcher)) { errLog('Restart was superseded or the launcher changed while verifying completion; see af status.'); return 1; }
           const verdicts = new Map<ManagedProcessName, Verdict>(judged.slice(1).map((j) => [(j.entry as ManagedProcessState).name, j.verdict]));
-          for (const name of targetNames) log(describeStartedPart(name, snap.processes[name], plan.port, verdicts.get(name)));
-          printStartFooter(plan, log, plan.services.includes('web') ? boardUrlFor(snap.processes, verdicts, plan.port) : undefined);
+          for (const name of targetNames) log(describeStartedPart(name, after.processes[name], plan.port, verdicts.get(name)));
+          printStartFooter(plan, log, plan.services.includes('web') ? boardUrlFor(after.processes, verdicts, plan.port) : undefined);
           return 0;
         }
         if (!snap.launcher || !sameRecordedProcess(snap.launcher, launcher) || !isPidAlive(launcher.pid)) {
@@ -1395,6 +1425,7 @@ async function restartParts(opts: LifecycleOptions, hold: { lock: CheckoutLock |
   if (targetServices !== undefined) noteUnconfigured(loaded, plan, opts, log);
 
   log(paint('Restarting AgentFactory services...', 'bold'));
+  if (isNamed) await prepareBuildIfNeeded(plan, opts, loadedEnv.merged, log);
   if (!isNamed && !cancelPendingRequest(opts.rootDir, state, undefined, log, errLog)) return 1;
   const settled = await stopParts(opts.rootDir, state, targets, log, errLog);
   if (!settled || (!isNamed && !(await stopLauncher(opts.rootDir, state, settled, log, errLog)))) {
@@ -1402,7 +1433,7 @@ async function restartParts(opts: LifecycleOptions, hold: { lock: CheckoutLock |
     return 1;
   }
 
-  return startBackground({ ...opts, only: isNamed ? plan.services : targetServices, dev: inferredDev }, hold, state);
+  return startBackground({ ...opts, only: isNamed ? plan.services : targetServices, dev: inferredDev }, hold, state, isNamed);
 }
 
 export interface ServiceStatusRow {

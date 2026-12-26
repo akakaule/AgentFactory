@@ -1381,6 +1381,18 @@ setInterval(() => {}, 1000);
       'utf8',
     );
 
+    // Hold the summary lock until the fake Vite client has actually exited (avoids racing summary vs exit)
+    let granted = 0;
+    mocks.lock = (r, real) => {
+      if (granted >= 1) {
+        const wc = readRuntimeState(r).processes['web-client'];
+        if (wc && wc.pid > 0 && isPidAlive(wc.pid)) return null;
+      }
+      const l = real(r);
+      if (l) granted++;
+      return l;
+    };
+
     const out: string[] = [];
     const code = await runStart({ rootDir: root, only: ['web'], dev: true, port, noBuild: true, env: {}, log: (l) => out.push(l), errorLog: () => {} });
 
