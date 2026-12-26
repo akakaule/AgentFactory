@@ -1,9 +1,8 @@
 import { z } from 'zod';
 import { reviewSubmissionFingerprint, parseAiReviewComment, type AiReviewFinding, type ReviewRevision, type TaskDetail } from '@agentfactory/core';
-import type { ReviewerProfile } from './config.js';
-import { ensureMarker } from './review.js';
+import type { ReviewEngine, ReviewerProfile } from './config.js';
 import type { ConsensusState } from './consensus.js';
-import { parseReviewJson } from './reviewJson.js';
+import { extractReviewJson } from './reviewJson.js';
 
 export interface ReviewRound {
   fingerprint: string;
@@ -30,17 +29,47 @@ const outputSchema = z.object({
   })),
 }).refine((v) => (v.verdict === 'clean') === (v.findings.length === 0), 'verdict contradicts findings');
 
-/** Fail closed: the core's lenient display parser must not drop malformed findings here. */
+/** Plain-word summary of an outputSchema failure without echoing arbitrary model text. */
+function formatOutputError(err: z.ZodError): string {
+  const issue = err.issues[0];
+  if (!issue) return 'review JSON has an invalid shape';
+  if (issue.code === 'custom') return issue.message;
+  const [first, index, field] = issue.path;
+  if (first === undefined) return 'review JSON must be an object';
+  if (first === 'verdict') return 'missing or invalid verdict (expected clean or findings)';
+  if (first === 'findings') {
+    if (typeof index !== 'number') return 'missing or invalid findings array';
+    if (field === undefined) return `finding #${index + 1} must be an object`;
+    if (field === 'title') return `finding #${index + 1} is missing a non-empty title`;
+    return `finding #${index + 1} has an invalid ${String(field)}`;
+  }
+  return 'review JSON has an invalid shape';
+}
+
+/** Fail closed: validate a reviewer's answer and publish marker, one JSON fence, then remaining text. */
+export function validateReview(body: string, engine: ReviewEngine): { body: string; findings: AiReviewFinding[] } {
+  if (/^ai-review\/v2\b/i.test(body.trimStart())) throw new Error('invalid ai-review/v1 output');
+  const { value, start, end } = extractReviewJson(body);
+  const checked = outputSchema.safeParse(value);
+  if (!checked.success) throw new Error(formatOutputError(checked.error));
+  const before = body.slice(0, start).replace(/^\s*ai-review\/v1[^\r\n]*\r?\n?/i, '').replace(/```(?:json)?[^\S\r\n]*\r?\n?$/i, '');
+  const after = body.slice(end).replace(/^\r?\n?[^\S\r\n]*```[^\S\r\n]*/, '');
+  const rest = [before.trim(), after.trim()].filter(Boolean).join('\n\n');
+  const n = checked.data.findings.length;
+  const head = n === 0 ? `ai-review/v1 - clean (${engine})` : `ai-review/v1 - ${n} findings (${engine})`;
+  const marked = `${head}\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`${rest ? `\n\n${rest}` : ''}`;
+  const parsed = parseAiReviewComment(marked);
+  if (!parsed) throw new Error('invalid ai-review/v1 output');
+  return { body: marked, findings: parsed.findings };
+}
+
 export function collectReview(round: ReviewRound, body: string): void {
   const member = round.members[round.results.length];
   if (!member) throw new Error('review round already complete');
-  const marked = ensureMarker(body, member.profile.engine);
-  outputSchema.parse(parseReviewJson(marked));
-  const parsed = parseAiReviewComment(marked);
-  if (!parsed) throw new Error('invalid ai-review/v1 output');
+  const { body: marked, findings } = validateReview(body, member.profile.engine);
   const { engine, model, reasoningEffort } = member.profile;
   const reviewer = `${engine}${model ? `/${model}` : ''}${reasoningEffort ? ` (${reasoningEffort})` : ''}`;
-  round.results.push({ reviewer, body: marked, findings: parsed.findings });
+  round.results.push({ reviewer, body: marked, findings });
 }
 
 export function combinedReview(round: ReviewRound): string {

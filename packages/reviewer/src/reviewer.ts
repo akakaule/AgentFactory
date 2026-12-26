@@ -5,12 +5,12 @@ import { formatReviewRevision, claudeOtelEnv, resolveHost, buildVersion, type Ag
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
-import { collectReview, combinedReview, reviewFingerprint, type ReviewRound } from './reviewRound.js';
+import { collectReview, combinedReview, reviewFingerprint, validateReview, type ReviewRound } from './reviewRound.js';
 import { createConsensus, collectBallot, consensusReview } from './consensus.js';
 import { buildConsensusPrompt } from './consensusPrompt.js';
 import type { ReviewerDeps, SpawnedChild, LogWriter } from './types.js';
 import { buildEngineArgs, buildAgyReviewConfig } from './engine.js';
-import { buildReviewPrompt, ensureMarker, buildFeedbackEvalPrompt, ensureFeedbackEvalMarker } from './review.js';
+import { buildReviewPrompt, buildFeedbackEvalPrompt, ensureFeedbackEvalMarker } from './review.js';
 import { buildVisualizationPrompt, extractHtml, sanitizeMermaid, MAX_VISUALIZATION_BYTES } from './viz.js';
 import type { BranchDiff } from '@agentfactory/core';
 
@@ -35,6 +35,7 @@ interface ReviewSession {
   executionId: string | null;
   engine: ReviewEngine;
   child: SpawnedChild;
+  logPath: string;
   logWriter: LogWriter;
   startedAtMs: number;
   /** codex final-message file (read for the verdict); null for claude (verdict = stdout). */
@@ -817,7 +818,8 @@ export class Reviewer {
     const outputFile = engine === 'codex' || engine === 'antigravity' ? `${fileBase}.out` : null;
     if (outputFile) this.deps.clearOutput(outputFile);
     const resolved = this.resolveCommand(engine);
-    const logWriter = this.deps.openLog(`${fileBase}.log`);
+    const logPath = `${fileBase}.log`;
+    const logWriter = this.deps.openLog(logPath);
     const otelSession: OtelSession = { taskKey: key, workspace, worker: label, role: OTEL_ROLE[mode] };
     let spawnCommand = resolved.command;
     let args: string[];
@@ -862,6 +864,7 @@ export class Reviewer {
       executionId,
       engine,
       child,
+      logPath,
       logWriter,
       startedAtMs: this.deps.now(),
       outputFile,
@@ -1013,12 +1016,11 @@ export class Reviewer {
       return;
     }
 
-    if (session.timedOut) {
-      this.console.log(`[reviewer] accepting completed verdict for ${session.key} found while terminating timed-out process tree`);
-    }
-
-    let body = session.mode === 'feedback-eval' ? ensureFeedbackEvalMarker(verdict) : ensureMarker(verdict, session.engine);
-    if (session.round) {
+    const rawLocation = session.outputFile ? `Raw output: ${session.outputFile} (log: ${session.logPath})` : `Log: ${session.logPath}`;
+    let body: string;
+    if (session.mode === 'feedback-eval') {
+      body = ensureFeedbackEvalMarker(verdict);
+    } else if (session.round) {
       try {
         if (session.round.consensus) collectBallot(session.round.consensus, verdict);
         else collectReview(session.round, verdict);
@@ -1044,9 +1046,19 @@ export class Reviewer {
           body = consensusReview(session.round.consensus, { key: session.key, fingerprint: session.round.fingerprint, ...session.round.revision });
         } else body = combinedReview(session.round);
       } catch (err) {
-        await this.burnAttempt(session.key, session.attempt, session.maxAttempts, `review round failed: ${(err as Error).message}`, session.reservationId, session.executionId);
+        await this.burnAttempt(session.key, session.attempt, session.maxAttempts, `review round failed: ${(err as Error).message}`, session.reservationId, session.executionId, rawLocation);
         return;
       }
+    } else {
+      try {
+        body = validateReview(verdict, session.engine).body;
+      } catch (err) {
+        await this.burnAttempt(session.key, session.attempt, session.maxAttempts, `invalid review output: ${(err as Error).message}`, session.reservationId, session.executionId, rawLocation);
+        return;
+      }
+    }
+    if (session.timedOut) {
+      this.console.log(`[reviewer] accepting completed verdict for ${session.key} found while terminating timed-out process tree`);
     }
     if (session.mode === 'review') {
       // Link the auto-generated change visualization (attached by the viz pass one tick earlier).
@@ -1178,7 +1190,7 @@ export class Reviewer {
    * needs manual review — instead of it silently sitting in_review with no verdict. A later
    * successful review (an ai-review/v1 comment) supersedes the note (see failureByTaskIds).
    */
-  private async burnAttempt(key: string, attempt: number, maxAttempts: number, reason: string, reservationId?: string, executionId?: string | null): Promise<void> {
+  private async burnAttempt(key: string, attempt: number, maxAttempts: number, reason: string, reservationId?: string, executionId?: string | null, note?: string): Promise<void> {
     this.console.warn(`[reviewer] review of ${key} failed (attempt ${attempt}/${maxAttempts}): ${reason}`);
     const atCap = attempt >= maxAttempts;
     try {
@@ -1190,9 +1202,9 @@ export class Reviewer {
           source: 'reviewer',
           attempt,
           maxAttempts,
-          body: atCap
+          body: `${note ? `${note}\n` : ''}${atCap
             ? 'The automated reviewer is skip-listing this task — review it manually.'
-            : 'The automated reviewer will retry on the next poll.',
+            : 'The automated reviewer will retry on the next poll.'}`,
         }),
         ...(executionId ? { executionId } : {}),
       });
