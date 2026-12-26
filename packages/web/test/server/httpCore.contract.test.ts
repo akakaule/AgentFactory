@@ -483,6 +483,19 @@ describe('createHttpCore ⇄ buildApp contract', () => {
         fetchImpl: (async () => new Response('down', { status: 503 })) as typeof fetch,
       });
       await expect(brokenHttp.getExecution('some-exec-id')).rejects.toThrow(/503/);
+
+      const otherJsonHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => Response.json({ ok: true })) as typeof fetch,
+      });
+      expect(await otherJsonHttp.getExecution('some-exec-id')).toBeNull();
+
+      const truncatedJsonHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => new Response('{"id":"some-exec-id","state":', {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        })) as typeof fetch,
+      });
+      await expect(truncatedJsonHttp.getExecution('some-exec-id')).rejects.toThrow();
     } finally {
       rmSync(clientDir, { recursive: true, force: true });
     }

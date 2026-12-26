@@ -130,10 +130,8 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
       const res = await fetchImpl(`${base}/api/agent/executions/${enc(id)}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) await throwHttpError(res);
       if (!(res.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return null;
-      try {
-        const b = (await res.json()) as { id?: unknown; state?: unknown } | null;
-        return b && typeof b === 'object' && b.id === id && typeof b.state === 'string' ? (b as never) : null;
-      } catch { return null; }
+      const b = (await res.json()) as { id?: unknown; state?: unknown } | null;
+      return b && typeof b === 'object' && b.id === id && typeof b.state === 'string' ? (b as never) : null;
     },
     touchExecution: async (id) => ((await req('POST', `/api/agent/executions/${enc(id)}/touch`, {})) as { touched: boolean }).touched,
     submitResult: async (key, input) => {
