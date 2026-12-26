@@ -1,7 +1,7 @@
 /**
  * `failure-triage-evidence/v2` — turns a stored `failure/v1` note into the local text the triage
  * rules read; v2 unpacks agent stream logs (streamLineEvidence). Pure and deterministic so db and board mode derive identical labels. The stored note
- * is never rewritten; nothing here leaves the machine (Phase 2's outbound redaction is separate).
+ * is never rewritten; nothing here leaves the machine.
  */
 
 export const FAILURE_TRIAGE_EVIDENCE_VERSION = 'failure-triage-evidence/v2';

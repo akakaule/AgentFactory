@@ -25,7 +25,7 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   // doc-stage auto-approve: an AI review with no must-fix issue advances the stage and re-queues (ops/approval.ts).
   // Gated out of ops/updateStatus.ts — an agent can never use it as a raw status move.
   { from: 'in_review',   to: 'queued',      by: 'agent' },
-  { from: 'done',        to: 'queued',      by: 'human' }, // reopen (e.g. CI failed on the PR)
+  { from: 'done',        to: 'queued',      by: 'human' }, // reopen (e.g. CI failed on the PR); no backward stage moves — reopen keeps implementation
   // pr-review-only straight-to-review edges (kind-gated in ops/updateStatus.ts): rescue a
   // pr-review task wrongly parked in the queue, and reopen a closed review to re-review.
   { from: 'queued',      to: 'in_review',   by: 'human' },

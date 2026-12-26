@@ -42,6 +42,7 @@ function entry(n: number, issue: ReviewIssue): string {
  * The request-changes body the agent gets: a line naming the review, the issues decided
  * Must fix and Should fix — each with its criteria, location, problem and fix — and the human's note.
  * Sections with no entries are left out. With nothing selected (or no review) it is the note alone.
+ * Raw AI findings never trigger automatic rework because uncurated findings create noise; human curation is required.
  */
 export function composeReviewFeedback(brief: ReviewBrief | null, decisions: ReviewDecisions, note: string): string {
   const selected = selectedIssues(brief, decisions);

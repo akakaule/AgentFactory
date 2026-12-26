@@ -9,7 +9,7 @@ import { NotFoundError, InvalidTransitionError, ValidationError } from '../error
 import { isBriefEditable } from '../transitions.js';
 import { nowIso } from '../time.js';
 
-/** Attach a pasted spec image. The agent's brief is frozen once the task is claimed. */
+/** Attach a pasted spec image (JSON base64 with a 4 MB decoded cap: avoids multipart deps while bounding SQLite bloat). The agent's brief is frozen once the task is claimed. */
 export function addAttachment(db: DB, key: string, input: AddAttachmentInput, now: () => string = nowIso): Attachment {
   const a = parse(attachmentSchema, input);
   const bytes = Buffer.from(a.dataBase64, 'base64');

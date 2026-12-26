@@ -15,10 +15,11 @@ session per task** — the session claims the task, works it to `submit_result`,
 - **Measured metrics.** Usage is parsed from the CLI's own JSON result and recorded via
   `core.addTaskMetrics` — authoritative numbers, not agent self-estimates.
 
-The **spawned session** claims via `get_next_task`; the dispatcher never claims. N racing
-sessions are pinned to their intended task key and stage (DB claim atomicity), or
-get `{ task: null }` and exit cleanly. A worker cannot claim another stage while
-using the model selected for its original task.
+The **spawned session** claims via `get_next_task` so claim atomicity, protocol delivery,
+and worker attribution share one path. N racing sessions are pinned to their intended task
+key and stage, or get `{ task: null }` and exit cleanly; a worker cannot claim another stage
+while using the model selected for its original task. In DB mode the dispatcher polls SQLite
+directly and needs no web server; board mode polls the board over HTTP.
 
 ## Run
 

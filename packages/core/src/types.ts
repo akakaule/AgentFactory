@@ -38,8 +38,9 @@ export interface RetryReservation {
  * Pipeline stage. The flow is description (writes the spec) → implementation, cycling through
  * the statuses once per stage; approving an in-review doc stage advances it via NEXT_STAGE and
  * re-queues, approving implementation delivers/closes the task. `plan` is a LEGACY stage
- * (pre-2026-10-21 tasks): it still runs and advances to implementation, but the flow never
- * routes a task there. STAGE_ORDER is display/sort order only, never the advance rule.
+ * `plan` remains available for explicit requests, in-flight tasks, and existing dispatcher
+ * configurations; the default flow advances directly from description to implementation.
+ * STAGE_ORDER is display/sort order only, never the advance rule.
  */
 export type Stage = 'description' | 'plan' | 'implementation';
 export const STAGE_ORDER: readonly Stage[] = ['description', 'plan', 'implementation'];

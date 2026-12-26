@@ -39,6 +39,7 @@ export function refFromLabel(label: string): string | null {
   return SAFE_REF.test(head) ? head : null;
 }
 
+// The 32 MiB output cap makes oversized diffs return HTTP 422; GIT_OPTIONAL_LOCKS=0 disables optional Git locking.
 const MAX_DIFF_BYTES = 32 * 1024 * 1024;
 
 interface RunGitOptions {

@@ -3,7 +3,7 @@ import { transaction } from '../transaction.js';
 import { findRowByKey, deleteRowById } from '../repo/tasks.js';
 import { NotFoundError, InvalidTransitionError } from '../errors.js';
 
-/** Human-only hard delete. An in_progress task is protected — release the claim first. */
+/** Human-only hard delete. An in_progress task is protected — release the claim first so a live worker does not hit a confusing NotFoundError mid-flight. */
 export function deleteTask(db: DB, key: string): void {
   transaction(db, () => {
     const row = findRowByKey(db, key);

@@ -8,6 +8,7 @@ import { NotFoundError, InvalidTransitionError } from '../errors.js';
 import { isBriefEditable } from '../transitions.js';
 import { nowIso } from '../time.js';
 
+/** Brief edits bump updated_at without writing an activity row — they are not lifecycle events. */
 export function updateTask(db: DB, key: string, input: UpdateTaskInput, now: () => string = nowIso): Task {
   const fields = parse(updateTaskSchema, input) as UpdateTaskInput;
   const hasBrief = fields.title !== undefined || fields.spec !== undefined || fields.acceptanceCriteria !== undefined || fields.workspace !== undefined;

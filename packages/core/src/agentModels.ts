@@ -30,7 +30,7 @@ export interface AgentModelStages { description?: ModelProfile; plan?: ModelProf
 /** Settings for the roles. Every key is optional: a missing one falls through to the next layer. */
 export interface AgentModelLayer {
   stages?: AgentModelStages;
-  /** Ordered; 1..4; distinct engine+model pairs. A workspace replaces the whole list. */
+  /** Ordered; 1..4; distinct engine+model pairs. A workspace replaces the whole list rather than overriding by position so global list edits never misdirect an override. */
   reviewers?: ModelProfile[];
   /** Overrides reviewer.config consensus.enabled; its timing stays file-driven. Global only. */
   consensus?: boolean;
