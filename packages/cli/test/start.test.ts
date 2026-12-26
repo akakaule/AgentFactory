@@ -1160,11 +1160,15 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
     writeFakeBoard(root, 'healthy');
     writeCrashablePart(root, 'intake');
 
-    let lockCalls = 0;
+    let granted = 0;
+    let forcedBusy = false;
     mocks.lock = (r, real) => {
-      lockCalls++;
+      if (granted === 1 && !forcedBusy) {
+        forcedBusy = true;
+        return null; // cover the retry when ready:true lands before the launcher releases the lock
+      }
       const l = real(r);
-      if (lockCalls === 2 && l) {
+      if (l && ++granted === 2) {
         // Right before af start reads the fresh state for its summary, mark web as stopped/gone
         const cur = readRuntimeState(r);
         if (cur.processes['web']) {
