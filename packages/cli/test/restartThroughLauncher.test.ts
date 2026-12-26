@@ -834,4 +834,74 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
     expect(readRuntimeState(bareRoot).launcher?.pid).not.toBe(standIn2.pid);
     await waitForCopy(bareRoot, 'intake', 1);
   });
+
+  it('upgrades empty checkout or exclusively verified legacy targets to a background launcher, and refuses other live/unverified parts or failed stop', async () => {
+    // 1. Empty checkout -> named restart starts a supervised background launcher
+    const emptyRoot = checkout();
+    startedRoots.push(emptyRoot);
+    writePart(emptyRoot, 'intake');
+    expect(await runRestart({ rootDir: emptyRoot, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
+    const emptyIntake = await waitForCopy(emptyRoot, 'intake', 1);
+    expect(readRuntimeState(emptyRoot).launcher?.background).toBe(true);
+    expect(readRuntimeState(emptyRoot).launcher?.requests).toBe(true);
+    expect(isPidAlive(emptyIntake)).toBe(true);
+
+    // 2. Exclusively verified legacy target -> stops old process and upgrades to a supervised background launcher
+    const singleRoot = checkout();
+    startedRoots.push(singleRoot);
+    writePart(singleRoot, 'intake');
+    const legacyIntake = stranger();
+    writeState(singleRoot, { intake: { pid: legacyIntake.pid, startedAt: new Date().toISOString(), osStart: startOf(legacyIntake.pid) } });
+    expect(await runRestart({ rootDir: singleRoot, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(isPidAlive(legacyIntake.pid)).toBe(false);
+    const upgraded = await waitForCopy(singleRoot, 'intake', 1);
+    expect(isPidAlive(upgraded)).toBe(true);
+    expect(readRuntimeState(singleRoot).launcher?.background).toBe(true);
+
+    // 3. Other live legacy part -> refuses BEFORE stopping anything
+    const multiRoot = checkout();
+    const leg1 = stranger();
+    const leg2 = stranger();
+    writeRuntimeState(multiRoot, {
+      version: 1,
+      processes: {
+        intake: { name: 'intake', pid: leg1.pid, mode: 'dist', startedAt: new Date().toISOString(), osStart: startOf(leg1.pid), logFile: join(multiRoot, 'intake.log'), foreground: false },
+        watcher: { name: 'watcher', pid: leg2.pid, mode: 'dist', startedAt: new Date().toISOString(), osStart: startOf(leg2.pid), logFile: join(multiRoot, 'watcher.log'), foreground: false },
+      },
+    });
+    const multiErr: string[] = [];
+    expect(await runRestart({ rootDir: multiRoot, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: (l) => multiErr.push(l) })).toBe(1);
+    expect(multiErr.join('\n')).toMatch(/without one|bare/i);
+    expect(isPidAlive(leg1.pid)).toBe(true);
+    expect(isPidAlive(leg2.pid)).toBe(true);
+
+    // 4. Other unverified part -> refuses BEFORE stopping verified target
+    const unvRoot = checkout();
+    const legOk = stranger();
+    const legUnv = stranger();
+    writeRuntimeState(unvRoot, {
+      version: 1,
+      processes: {
+        intake: { name: 'intake', pid: legOk.pid, mode: 'dist', startedAt: new Date().toISOString(), osStart: startOf(legOk.pid), logFile: join(unvRoot, 'intake.log'), foreground: false },
+        watcher: { name: 'watcher', pid: legUnv.pid, mode: 'dist', startedAt: new Date().toISOString(), logFile: join(unvRoot, 'watcher.log'), foreground: false },
+      },
+    });
+    const unvErr: string[] = [];
+    expect(await runRestart({ rootDir: unvRoot, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: (l) => unvErr.push(l) })).toBe(1);
+    expect(unvErr.join('\n')).toContain('not verified');
+    expect(isPidAlive(legOk.pid)).toBe(true);
+    expect(isPidAlive(legUnv.pid)).toBe(true);
+
+    // 5. Failed process-tree termination on legacy target -> starts nothing
+    const stuckRoot = checkout();
+    writePart(stuckRoot, 'intake');
+    const stuck = stranger();
+    writeState(stuckRoot, { intake: { pid: stuck.pid, startedAt: new Date().toISOString(), osStart: startOf(stuck.pid) } });
+    mocks.terminate = async () => false;
+    const stuckErr: string[] = [];
+    expect(await runRestart({ rootDir: stuckRoot, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: (l) => stuckErr.push(l) })).toBe(1);
+    expect(stuckErr.join('\n')).toContain('Nothing was started.');
+    expect(copiesOf(stuckRoot, 'intake')).toEqual([]);
+    expect(isPidAlive(stuck.pid)).toBe(true);
+  });
 });
