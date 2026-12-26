@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Hono } from 'hono';
 import { openCore, createHttpCore, buildVersion, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
+import { mountStatic } from '../../server/static.js';
 
 /**
  * #45 acceptance: createHttpCore against an in-process buildApp(core) behaves like the local core —
@@ -457,5 +462,29 @@ describe('createHttpCore ⇄ buildApp contract', () => {
       fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
     });
     await expect(asPlain.getExecution(first.executionId)).rejects.toThrow(/403/);
+  });
+
+  it('getExecution returns null when an older board serves index.html via the real SPA static fallback, and still throws on 5xx', async () => {
+    const clientDir = mkdtempSync(join(tmpdir(), 'af-older-spa-'));
+    try {
+      writeFileSync(join(clientDir, 'index.html'), '<!doctype html><div id="root"></div>');
+      const olderApp = new Hono();
+      mountStatic(olderApp, clientDir);
+      const olderHttp = createHttpCore('http://board', token, {
+        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => olderApp.request(url as string, init)) as typeof fetch,
+      });
+
+      const raw = await olderApp.request('/api/agent/executions/some-exec-id', { headers: { authorization: `Bearer ${token}` } });
+      expect(raw.status).toBe(200);
+      expect(raw.headers.get('content-type')).toContain('text/html');
+      expect(await olderHttp.getExecution('some-exec-id')).toBeNull();
+
+      const brokenHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => new Response('down', { status: 503 })) as typeof fetch,
+      });
+      await expect(brokenHttp.getExecution('some-exec-id')).rejects.toThrow(/503/);
+    } finally {
+      rmSync(clientDir, { recursive: true, force: true });
+    }
   });
 });

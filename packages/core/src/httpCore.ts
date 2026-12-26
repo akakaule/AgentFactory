@@ -126,7 +126,15 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     reserveExecution: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/execution/reserve`, input)) as never,
     reconcileExecutions: async (graceMs) => ((await req('POST', '/api/agent/executions/reconcile', { graceMs })) as { count: number }).count,
     getCurrentExecution: async (key) => (await req('GET', `/api/agent/tasks/${enc(key)}/execution`)) as never,
-    getExecution: async (id) => (await req('GET', `/api/agent/executions/${enc(id)}`)) as never,
+    getExecution: async (id) => {
+      const res = await fetchImpl(`${base}/api/agent/executions/${enc(id)}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) await throwHttpError(res);
+      if (!(res.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return null;
+      try {
+        const b = (await res.json()) as { id?: unknown; state?: unknown } | null;
+        return b && typeof b === 'object' && b.id === id && typeof b.state === 'string' ? (b as never) : null;
+      } catch { return null; }
+    },
     touchExecution: async (id) => ((await req('POST', `/api/agent/executions/${enc(id)}/touch`, {})) as { touched: boolean }).touched,
     submitResult: async (key, input) => {
       const res = await req('POST', `/api/agent/tasks/${enc(key)}/submit`, fenced(key, input));

@@ -1107,15 +1107,15 @@ export class Dispatcher {
   }
 
   private async reapSettled(session: Session, code: number | null): Promise<void> {
-
-    let claimed = await this.findClaimed(session);
-    if (claimed?.cancelled && session.executionId && this.deps.core.getExecution) {
-      try {
-        const own = await this.deps.core.getExecution(session.executionId);
-        if (own !== null && own.state !== 'cancelled') claimed = undefined;
-      } catch (err) {
+    let own: { id: string; state: ExecutionLike['state']; terminalReason: string | null } | null = null;
+    if (session.executionId && this.deps.core.getExecution) {
+      try { own = await this.deps.core.getExecution(session.executionId); } catch (err) {
         if (!(err instanceof NotFoundError)) throw err;
       }
+    }
+    let claimed = await this.findClaimed(session);
+    if (own !== null && own.state !== 'cancelled' && claimed?.key === session.predictedKey && (claimed.cancelled || claimed.mergedCompletion)) {
+      claimed = undefined;
     }
     const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout)
       : session.engine === 'antigravity' ? parseAgyMetrics(session.stdout)
@@ -1139,11 +1139,15 @@ export class Dispatcher {
       }
     }
 
-    if (session.superseded) {
+    if (own !== null && (own.state === 'succeeded' || own.state === 'cancelled') && (!claimed || claimed.key === session.predictedKey)) {
       const key = session.claimedKey ?? session.predictedKey;
       if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(key, session, metrics);
-      if (session.reservationId) { try { await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: 'execution superseded' }); } catch { /* settled */ } }
-      this.console.log(`[dispatcher] ${session.label} stopped: ${key} execution is no longer current`);
+      const state = own.state === 'succeeded' || own.terminalReason === 'delivery already merged' ? 'succeeded'
+        : own.terminalReason === 'task cancelled' ? 'cancelled' : 'failed';
+      if (session.reservationId) {
+        try { await this.deps.core.settleRetry(session.reservationId, { state, reason: own.terminalReason ?? `execution ${own.state}` }); } catch { /* settled */ }
+      }
+      this.console.log(`[dispatcher] ${session.label} ${own.state === 'succeeded' ? 'finished' : 'stopped'} ${key} (${own.terminalReason ?? own.state})`);
       return;
     }
 
@@ -1151,9 +1155,8 @@ export class Dispatcher {
     // own first: core already refunded the attempt, fenced the execution and ended the live
     // session. Not a crash — no failure note, no release, no retry, no skip-list. (A worker that
     // instead holds a claim on another live task falls through to the normal handling below.)
-    const cancelledKey = session.humanCancelled ? (session.claimedKey ?? session.predictedKey)
-      : claimed?.cancelled ? claimed.key
-      : !claimed && (await this.tryGetTask(session.predictedKey))?.status === 'cancelled' ? (session.claimedKey ?? session.predictedKey)
+    const cancelledKey = claimed?.cancelled ? claimed.key
+      : !claimed && (session.humanCancelled || (await this.tryGetTask(session.predictedKey))?.status === 'cancelled') ? session.claimedKey ?? session.predictedKey
       : null;
     if (cancelledKey) {
       if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(cancelledKey, session, metrics);

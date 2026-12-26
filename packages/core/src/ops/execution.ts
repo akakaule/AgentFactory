@@ -117,8 +117,7 @@ export function getCurrentExecution(db: DB, key: string): Execution | null {
 /** Look up one execution by id, whatever its state (reserved, running, or settled), or null. */
 export function getExecution(db: DB, id: string): Execution | null {
   const row = executionById(db, id);
-  if (!row) return null;
-  const task = db.prepare('SELECT key FROM task WHERE id = ?').get(row.task_id) as { key: string } | undefined;
+  const task = row && (db.prepare('SELECT key FROM task WHERE id = ?').get(row.task_id) as { key: string } | undefined);
   return task ? executionForId(db, id, task.key) : null;
 }
 

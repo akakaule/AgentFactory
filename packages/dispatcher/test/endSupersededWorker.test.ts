@@ -522,6 +522,91 @@ describe('ending a superseded worker by execution identity', () => {
       await d.tick();
       expect(core.getTask(key).failure).toMatchObject({ reason: 'crashed', attempt: 1, maxAttempts: 2 });
     });
+
+    it('treats cancel -> reopen -> submit -> immediate request-changes -> exit 1 as a clean submission, not a crash', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Cancel reopen submit changes exit 1');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      claimSpawned(core, one.calls, key);
+      core.updateStatus(key, 'cancelled', 'human');
+      await d.tick();
+      core.updateStatus(key, 'queued', 'human');
+
+      await d.tick(); // spawns worker 2 with the same label ws#AF-1-a1
+      const second = claimSpawned(core, one.calls, key);
+      core.submitResult(key, { summary: 'implemented', executionId: second.executionId });
+      core.reviewRequestChanges(key, { feedback: 'please refine' });
+      expect(core.getTask(key).status).toBe('queued');
+
+      await one.calls[1]!.child.exit(1);
+
+      expect(core.getTask(key).failure).toBeNull();
+      expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0 });
+      expect(d.isSkipListed(key)).toBe(false);
+    });
+
+    it('keeps the attempt counted when a reopened worker under the same label is later released by a human and exits', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Cancel reopen later release');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      claimSpawned(core, one.calls, key);
+      core.updateStatus(key, 'cancelled', 'human');
+      await d.tick();
+      core.updateStatus(key, 'queued', 'human');
+
+      await d.tick(); // spawns worker 2 with the same label ws#AF-1-a1
+      claimSpawned(core, one.calls, key);
+      core.updateStatus(key, 'queued', 'human'); // later human release (task re-queued, NOT task cancelled)
+      await one.calls[1]!.child.exit(1);
+
+      // Must count as a failed/spent attempt, not refunded as an old cancellation.
+      expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1 });
+      expect(core.getTask(key).failure).toBeNull();
+    });
+
+    it.each([0, 1])('handles a reopened worker after a merged repair exiting before claiming with code %i', async (exitCode) => {
+      const core = openCore(':memory:', { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+      trackedCores.push(core);
+      core.createWorkspace({ name: 'ws', repoPath: '/repo/ws' });
+      const key = seedQueued(core, 'ws', `Merged repair reopen exit ${exitCode}`);
+      core.claimNextTask({ taskKey: key, claimedBy: 'seed-worker' });
+      core.submitResult(key, { summary: 'initial' });
+      core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+      core.failDelivery(key, { reason: 'ci_failed', detail: 'build failed' });
+
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+      await d.tick(); // spawns repair worker ws#AF-1-a1
+      claimSpawned(core, one.calls, key);
+      core.recordDeliveryCheck(key, {
+        prUrl: 'https://github.com/acme/widgets/pull/9', prId: '#9',
+        prState: 'merged', checksState: 'passing',
+      });
+      await d.tick(); // ends repair worker cleanly
+      expect(core.getTask(key).status).toBe('done');
+
+      // Reopen the merged task: fresh budget, so the replacement worker gets ws#AF-1-a1 again.
+      core.updateStatus(key, 'queued', 'human');
+      await d.tick();
+      expect(one.calls).toHaveLength(2);
+      expect(one.calls[1]!.req.env['AGENTFACTORY_WORKER']).toBe(one.calls[0]!.req.env['AGENTFACTORY_WORKER']);
+
+      await one.calls[1]!.child.exit(exitCode);
+
+      if (exitCode === 0) {
+        expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0 });
+        expect(core.getTask(key).failure?.source).not.toBe('dispatcher');
+      } else {
+        expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1 });
+        expect(core.getTask(key).failure).toMatchObject({ reason: 'crashed', attempt: 1, maxAttempts: 2 });
+      }
+    });
   });
 
   describe('execution state decides regardless of activity history length', () => {
