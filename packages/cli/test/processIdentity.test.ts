@@ -154,14 +154,16 @@ describe('a live id that nothing verifies', { timeout: 60_000 }, () => {
     });
   }
 
-  it('does not keep af restart from another part', async () => {
+  it('with no launcher, refuses af restart of another part beside an unverified one without stopping anything', async () => {
     const root = checkout();
     const other = stranger();
     writeState(root, { intake: { pid: other.pid, startedAt: LONG_AGO } });
 
-    expect((await run(runRestart, root, 'watcher')).code).toBe(0);
+    const { code, said } = await run(runRestart, root, 'watcher');
 
-    expect(copiesOf(root, 'watcher')).toHaveLength(1);
+    expect(code).toBe(1);
+    expect(said).toContain('not verified');
+    expect(copiesOf(root, 'watcher')).toEqual([]);
     expect(await stillRuns(other)).toBe(true);
   });
 });
@@ -276,8 +278,9 @@ describe('a part that cannot be settled', { timeout: 60_000 }, () => {
 
   it('af stop keeps the entry of a part that still lives and exits 1; af restart then starts nothing', async () => {
     const root = checkout();
-    await run(runStart, root, 'intake');
+    void run(runUp, root, 'intake');
     const pid = await waitForCopy(root, 'intake');
+    while (!readRuntimeState(root).processes['intake']?.osStart) await sleep(50);
     system.cannotEnd = () => true;
 
     const stopped = await stop(root);

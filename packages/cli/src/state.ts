@@ -60,8 +60,8 @@ export function readRuntimeState(rootDir: string): RuntimeState {
   if (parsed['version'] === undefined) throw notOurs('it holds no "version"');
   if (parsed['version'] !== 1) throw new StateFileError(`The state file ${path} has version ${JSON.stringify(parsed['version'])}, which this af does not know.`);
   if (!isObject(parsed['processes'])) throw notOurs('it holds no "processes" object');
-  const { launcher, processes } = parsed as unknown as RuntimeState;
-  return { version: 1, launcher, processes };
+  const { launcher, processes, request } = parsed as unknown as RuntimeState;
+  return request !== undefined ? { version: 1, launcher, processes, request } : { version: 1, launcher, processes };
 }
 
 const WIN_RENAME_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']);

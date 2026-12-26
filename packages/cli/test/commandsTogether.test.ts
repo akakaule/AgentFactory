@@ -189,17 +189,22 @@ describe('beside a running af up', { timeout: 60_000 }, () => {
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
   });
 
-  it('af restart of the part af up started replaces it, and the entry of the new one stays when af up ends', async () => {
+  it('af restart of the part af up started replaces it under the same af up, which stays alive until af stop', async () => {
     const root = checkout();
-    const up = run(runUp, root, 'intake');
+    const up = inOwnProcess('runUp', root);
     const first = await waitForCopy(root, 'intake');
+    while (!isFree(root)) await sleep(50);
+    const launcher = readRuntimeState(root).launcher!.pid;
 
     expect((await run(runRestart, root, 'intake')).code).toBe(0);
 
     const second = await waitForCopy(root, 'intake', 2);
-    expect((await up).code).toBe(0);
-    expect([first, second].map(isPidAlive)).toEqual([false, true]);
+    expect([first, second, launcher].map(isPidAlive)).toEqual([false, true, true]);
     expect(readRuntimeState(root).processes['intake']?.pid).toBe(second);
+
+    expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect((await up).code).toBe(0);
+    expect([launcher, second].map(isPidAlive)).toEqual([false, false]);
   });
 
   it('the lock is free again when af up could not write that a part has ended', async () => {

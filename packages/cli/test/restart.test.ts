@@ -749,7 +749,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
   });
 
-  it('refuses a bare af restart when af up is unverified, while a named restart still works', async () => {
+  it('refuses both bare and named af restart when af up is unverified', async () => {
     const root = checkout();
     writeFileSync(
       join(root, 'agentfactory.json'),
@@ -766,14 +766,12 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     const bare = await run(runRestart, root);
     expect(bare.code).toBe(1);
     expect(bare.said).toContain('bare restart is refused');
-    expect(copiesOf(root, 'intake')).toEqual([]);
-    expect(copiesOf(root, 'watcher')).toEqual([]);
 
     const named = await run(runRestart, root, 'intake');
-    expect(named.code).toBe(0);
-    expect(copiesOf(root, 'intake')).toHaveLength(1);
+    expect(named.code).toBe(1);
+    expect(named.said).toContain('the restart is refused');
+    expect(copiesOf(root, 'intake')).toEqual([]);
     expect(copiesOf(root, 'watcher')).toEqual([]);
-    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
   });
 
   it('arms all respawned parts in one poll before polling clears so simultaneous quick exits are both tracked', async () => {
