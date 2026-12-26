@@ -1055,16 +1055,58 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
       });
       failStateWrites(root);
       await waitUntil(() => launcherErrs.some((l) => l.includes('Could not handle restart request')));
-      // Restore state writability; launcher is still alive and processes the request (or supervises intake)
+      await sleep(150);
+      expect(launcherErrs.filter((l) => l.includes('Could not handle restart request'))).toHaveLength(1);
+      // Restore state writability: owed 'failed' answer is flushed and the thrown request is NEVER run a second time
       rmSync(join(root, `.agentfactory/state.json.${process.pid}.tmp`), { recursive: true, force: true });
-      await waitUntil(() => readRuntimeState(root).request?.status === 'done');
-      const intake2 = await waitForCopy(root, 'intake', 2);
-      expect(isPidAlive(intake1)).toBe(false);
-      expect(isPidAlive(intake2)).toBe(true);
+      await waitUntil(() => readRuntimeState(root).request?.status === 'failed');
+      expect(isPidAlive(intake1)).toBe(true);
+      expect(copiesOf(root, 'intake')).toEqual([intake1]);
     } finally {
       rmSync(join(root, `.agentfactory/state.json.${process.pid}.tmp`), { recursive: true, force: true });
       abort.abort();
       expect(await up).toBe(0);
+    }
+
+    // 1b. Claimed request where stopParts throws writeError after stopping intake while watcher survives as 'stopping':
+    //     watcher is restored to 'running' (still auto-restarted on crash) and the request ends as 'failed' once writable
+    const throwRoot = checkout();
+    writePart(throwRoot, 'intake');
+    writePart(throwRoot, 'watcher');
+    const clock2 = createFakeClock(undefined, 50);
+    const abort2 = new AbortController();
+    const errs2: string[] = [];
+    const up2 = runUp({ rootDir: throwRoot, only: ['intake', 'watcher'], noBuild: true, env: {}, clock: clock2, signal: abort2.signal, log: () => {}, errorLog: (l) => errs2.push(l) });
+    try {
+      const intakePid = await waitForCopy(throwRoot, 'intake', 1);
+      const watcherPid = await waitForCopy(throwRoot, 'watcher', 1);
+      await waitUntil(() => readRuntimeState(throwRoot).processes['intake']?.osStart !== undefined && readRuntimeState(throwRoot).processes['watcher']?.osStart !== undefined);
+      let blocked = false;
+      mocks.terminate = async (args, real) => {
+        if (args[0] === watcherPid) return false;
+        const ok = await real(...args);
+        if (args[0] === intakePid && !blocked) { blocked = true; failStateWrites(throwRoot); }
+        return ok;
+      };
+      const restartWait = runRestart({ rootDir: throwRoot, only: ['intake', 'watcher'], noBuild: true, readyTimeoutMs: 10_000, env: {}, log: () => {}, errorLog: () => {} });
+      await waitUntil(() => errs2.some((l) => l.includes('Could not handle restart request')));
+      // Restore writability -> launcher writes owed failure and restores surviving watcher to 'running'
+      mocks.terminate = undefined;
+      rmSync(join(throwRoot, `.agentfactory/state.json.${process.pid}.tmp`), { recursive: true, force: true });
+      expect(await restartWait).toBe(1);
+      expect(readRuntimeState(throwRoot).request?.status).toBe('failed');
+      expect(readRuntimeState(throwRoot).processes['watcher']?.status).toBe('running');
+      expect(isPidAlive(watcherPid)).toBe(true);
+      // Surviving watcher is still supervised and auto-restarts on crash
+      writeFileSync(join(throwRoot, 'watcher.config.json.crash'), 'boom\n', 'utf8');
+      await waitUntil(() => readRuntimeState(throwRoot).processes['watcher']?.status === 'restarting');
+      clock2.advance(1_000);
+      expect(isPidAlive(await waitForCopy(throwRoot, 'watcher', 2))).toBe(true);
+    } finally {
+      mocks.terminate = undefined;
+      rmSync(join(throwRoot, `.agentfactory/state.json.${process.pid}.tmp`), { recursive: true, force: true });
+      abort2.abort();
+      expect(await up2).toBe(0);
     }
 
     // 2. Live child without a matching state entry (failed recording + failed termination) is refused with its PID and never dropped from children
@@ -1161,5 +1203,104 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
     expect(await wait2).toBe(1);
     expect(errs2.join('\n')).toMatch(/superseded|changed/i);
     expect(errs2.join('\n')).toContain('af status');
+  });
+
+  it('names every now-stopped service (excluding live survivors) on startup recording failure and partial stop failure', async () => {
+    // 1. Failed readStartTimes while recording replacement web in 'restart web intake' names both web and intake
+    const port = await freePort();
+    const root = checkout(port);
+    writeBoard(root, 'healthy');
+    writePart(root, 'intake');
+    const abort = new AbortController();
+    const up = runUp({ rootDir: root, only: ['web', 'intake'], port, noBuild: true, env: {}, signal: abort.signal, log: () => {}, errorLog: () => {} });
+    try {
+      const web1 = await waitForCopy(root, 'web', 1);
+      const intake1 = await waitForCopy(root, 'intake', 1);
+      await waitUntil(() => readRuntimeState(root).processes['intake']?.osStart !== undefined);
+      mocks.readStartTimes = (pids, real) => {
+        if (pids.length === 1 && !pids.includes(process.pid) && pids[0] !== web1 && pids[0] !== intake1) throw new Error('WMI recording failed');
+        return real(pids);
+      };
+      const errs: string[] = [];
+      expect(await runRestart({ rootDir: root, only: ['web', 'intake'], noBuild: true, env: {}, log: () => {}, errorLog: (l) => errs.push(l) })).toBe(1);
+      expect(errs.join('\n')).toContain('Now stopped: web, intake.');
+      expect(errs.join('\n')).toContain('npm run af -- restart web intake');
+    } finally {
+      mocks.readStartTimes = undefined;
+      abort.abort();
+      await up;
+    }
+
+    // 2. Partial termination in 'restart intake watcher' (intake stops, watcher unkillable) names ONLY intake as stopped
+    const pRoot = checkout();
+    writePart(pRoot, 'intake');
+    writePart(pRoot, 'watcher');
+    const abortP = new AbortController();
+    const upP = runUp({ rootDir: pRoot, only: ['intake', 'watcher'], noBuild: true, env: {}, signal: abortP.signal, log: () => {}, errorLog: () => {} });
+    try {
+      await waitForCopy(pRoot, 'intake', 1);
+      const watcherPid = await waitForCopy(pRoot, 'watcher', 1);
+      await waitUntil(() => readRuntimeState(pRoot).processes['watcher']?.osStart !== undefined);
+      mocks.terminate = async (args, real) => (args[0] === watcherPid ? false : real(...args));
+      const errs: string[] = [];
+      expect(await runRestart({ rootDir: pRoot, only: ['intake', 'watcher'], noBuild: true, env: {}, log: () => {}, errorLog: (l) => errs.push(l) })).toBe(1);
+      expect(errs.join('\n')).toContain('Now stopped: intake.');
+      expect(errs.join('\n')).toContain('npm run af -- restart intake.');
+      expect(errs.join('\n')).not.toContain('Now stopped: intake, watcher');
+    } finally {
+      mocks.terminate = undefined;
+      abortP.abort();
+      expect(await upP).toBe(0);
+    }
+  });
+
+  it('reports state changed while checking and omits Board URL when target entries change during slow completion verification', async () => {
+    const root = checkout(8787);
+    const standIn = stranger();
+    const lEntry = { name: 'af up' as const, pid: standIn.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn.pid), background: true, ready: true, requests: true, mode: 'dist' as const, port: 8787, dbPath: join(root, 'agentfactory.db'), authMode: 'none' as const };
+    writeRuntimeState(root, { version: 1, launcher: lEntry, processes: {} });
+
+    const newIntake = stranger();
+    const newWeb = stranger();
+    const newIntakeStart = startOf(newIntake.pid);
+    const newWebStart = startOf(newWeb.pid);
+    let calls = 0;
+    let savedReq: RestartRequest | undefined;
+    mocks.readStartTimes = (pids, real) => {
+      const res = real(pids);
+      if (++calls === 2 && savedReq) {
+        // While completion judge runs on old dead PIDs, automatic recovery replaces both entries
+        writeRuntimeState(root, {
+          version: 1,
+          launcher: lEntry,
+          processes: {
+            web: { name: 'web', pid: newWeb.pid, mode: 'dist', startedAt: new Date().toISOString(), osStart: newWebStart, logFile: join(root, 'web.log'), port: 8787, foreground: true, status: 'running' },
+            intake: { name: 'intake', pid: newIntake.pid, mode: 'dist', startedAt: new Date().toISOString(), osStart: newIntakeStart, logFile: join(root, 'intake.log'), foreground: true, status: 'running' },
+          },
+          request: { ...savedReq, status: 'done' },
+        });
+      }
+      return res;
+    };
+
+    const out: string[] = [];
+    const wait = runRestart({ rootDir: root, only: ['web', 'intake'], noBuild: true, readyTimeoutMs: 5_000, env: {}, log: (l) => out.push(l), errorLog: () => {} });
+    await waitUntil(() => readRuntimeState(root).request?.status === 'pending');
+    savedReq = readRuntimeState(root).request!;
+    writeRuntimeState(root, {
+      version: 1,
+      launcher: lEntry,
+      processes: {
+        web: { name: 'web', pid: 999_999_991, mode: 'dist', startedAt: new Date().toISOString(), osStart: 'old-web', logFile: join(root, 'web.log'), port: 8787, foreground: true, status: 'running' },
+        intake: { name: 'intake', pid: 999_999_992, mode: 'dist', startedAt: new Date().toISOString(), osStart: 'old-intake', logFile: join(root, 'intake.log'), foreground: true, status: 'running' },
+      },
+      request: { ...savedReq, status: 'done' },
+    });
+
+    expect(await wait).toBe(0);
+    const text = out.join('\n');
+    expect(text).toContain('state changed while checking; see af status');
+    expect(text).not.toContain('exited; af up restarts it');
+    expect(text).not.toContain('Board URL:');
   });
 });

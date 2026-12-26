@@ -520,6 +520,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   let shuttingDown = false, startedAll = false, polling = false, pollErrors = 0, pollFailed = false;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let pollPromise: Promise<void> | undefined;
+  let owedFail: { id: string; error: string } | undefined;
   let resolveDone: (() => void) | undefined;
 
   const stopPoll = (): void => { if (pollTimer !== undefined) { clearInterval(pollTimer); pollTimer = undefined; } };
@@ -682,18 +683,33 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     return { ok: true };
   };
 
+  const restoreSurvivors = (curState: RuntimeState): void => {
+    for (const [name, part] of children) if (lives(part.child) && isPidAlive(part.entry.pid)) {
+      part.suppressed = false;
+      const cur = curState.processes[name];
+      if (cur && sameRecordedProcess(cur, part.entry) && cur.status === 'stopping') cur.status = 'running';
+    }
+  };
+
   const handleRestartRequest = async (curState: RuntimeState, req: RestartRequest, newlySpawned: ActivePart[]): Promise<void> => {
+    let reqEnv: NodeJS.ProcessEnv, reqPlan: ResolvedRunPlan | undefined;
+    let stoppedAny = false;
     const saveReq = (status: RestartRequest['status'], error?: string, failedPart?: ManagedProcessName): void => {
-      Object.assign(req, { status, error, failedPart });
+      let msg = error;
+      if (status === 'failed' && stoppedAny && reqPlan) {
+        const down = reqPlan.services.filter((s) => { const a = children.get(s); return !(a && lives(a.child) && isPidAlive(a.entry.pid)) && !curState.processes[s]; });
+        if (down.length > 0) msg = `${msg ?? 'Restart failed.'} Now stopped: ${down.join(', ')}. To start them again: npm run af -- restart ${down.join(' ')}.`;
+      }
+      Object.assign(req, { status, error: msg, failedPart });
       curState.request = req;
-      try { writeRuntimeState(opts.rootDir, curState); } catch { /* best effort */ }
+      try { writeRuntimeState(opts.rootDir, curState); }
+      catch { if (status === 'failed') owedFail = { id: req.id, error: msg ?? 'Restart failed.' }; }
     };
-    let reqEnv: NodeJS.ProcessEnv, reqPlan: ResolvedRunPlan;
     try {
       reqEnv = loadDotEnv(opts.rootDir, opts.env ?? process.env).merged;
       reqPlan = resolveRunPlan(opts.rootDir, loadManifest(opts.rootDir, reqEnv).manifest, { only: req.services, port: plan.port, db: plan.dbPath, authMode: plan.authMode, dev: plan.dev });
       const missing = missingConfigs(reqPlan);
-      if (missing.length > 0) { saveReq('failed', `Missing supervisor config file(s): ${missing.map((s) => `${s}: ${reqPlan.configPaths[s]}`).join(', ')}`); return; }
+      if (missing.length > 0) { saveReq('failed', `Missing supervisor config file(s): ${missing.map((s) => `${s}: ${reqPlan!.configPaths[s]}`).join(', ')}`); return; }
     } catch (err) { saveReq('failed', `Could not load configuration: ${(err as Error).message}`); return; }
 
     req.status = 'running'; curState.request = req; writeRuntimeState(opts.rootDir, curState);
@@ -717,13 +733,11 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     }
     const saved = new Map<ManagedProcessName, ActivePart>();
     for (const name of stopNames) { const active = children.get(name); if (active) { active.suppressed = true; saved.set(name, active); } }
+    stoppedAny = true;
     const stopErrs: string[] = [];
     if (!(await stopParts(opts.rootDir, curState, stopNames, () => {}, (l) => stopErrs.push(l)))) {
-      for (const [name, active] of saved) if (lives(active.child)) {
-        active.suppressed = false; children.set(name, active);
-        const cur = curState.processes[name];
-        if (cur && sameRecordedProcess(cur, active.entry) && cur.status === 'stopping') cur.status = 'running';
-      }
+      for (const [name, active] of saved) if (lives(active.child)) children.set(name, active);
+      restoreSurvivors(curState);
       saveReq('failed', `${stopErrs.join('\n') || 'Could not stop existing process(es).'}\nNothing was started.`, stopNames.find((n) => curState.processes[n] !== undefined));
       return;
     }
@@ -767,9 +781,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
           try { removeEntry(opts.rootDir, curState, web.entry); } catch { /* best effort */ }
         } else { web.suppressed = false; extra = ` Still running: web (PID ${web.entry.pid}).`; }
       }
-      const down = reqPlan.services.filter((s) => !curState.processes[s]);
-      const downMsg = down.length > 0 ? ` Now stopped: ${down.join(', ')}. To start them again: npm run af -- restart ${down.join(' ')}.` : '';
-      saveReq('failed', `${res.error}${extra}${downMsg}`, res.failedPart);
+      saveReq('failed', `${res.error}${extra}`, res.failedPart);
       return;
     }
 
@@ -790,7 +802,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       try {
         const now = clock.now();
         const wantsExit = startedAll && children.size === 0 && waiting.size === 0 && pendingExits.size === 0;
-        let hasWork = wantsExit || pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
+        let hasWork = wantsExit || Boolean(owedFail) || pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
         if (!hasWork) {
           try {
             const snap = readRuntimeState(opts.rootDir);
@@ -816,11 +828,21 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
           try { curState = readRuntimeState(opts.rootDir); pollErrors = 0; }
           catch (err) { onPollError('Could not read state file', err); return; }
           const stillMe = cancelChanged(curState);
-          if (stillMe && curState.request?.status === 'pending' && sameRecordedProcess(curState.request.launcher, launcher)) {
+          const flushOwed = (): void => {
+            if (!owedFail) return;
+            if (!stillMe || curState.request?.id !== owedFail.id) { owedFail = undefined; return; }
+            restoreSurvivors(curState);
+            curState.request = { ...curState.request, status: 'failed', error: owedFail.error };
+            try { writeRuntimeState(opts.rootDir, curState); owedFail = undefined; } catch { /* retry next poll */ }
+          };
+          flushOwed();
+          if (!owedFail && stillMe && curState.request?.status === 'pending' && sameRecordedProcess(curState.request.launcher, launcher)) {
             try { await handleRestartRequest(curState, curState.request, newlySpawned); }
             catch (err) {
-              for (const part of children.values()) if (lives(part.child)) part.suppressed = false;
-              errLog(`Could not handle restart request (${(err as Error).message}); continuing.`);
+              const msg = (err as Error).message;
+              errLog(`Could not handle restart request (${msg}); continuing.`);
+              owedFail = { id: curState.request.id, error: msg };
+              flushOwed();
             }
           }
           for (const [name, pending] of [...pendingExits]) {
@@ -854,7 +876,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
               else recordGivenUp(curState, w.entry, tracker.restarts, `restart failed: ${reason}`, `gave up (restart failed: ${reason}); see ${w.entry.logFile}`);
             }
           }
-          if (!shuttingDown && startedAll && newlySpawned.length === 0 && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) {
+          if (!shuttingDown && startedAll && !owedFail && newlySpawned.length === 0 && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) {
             if (stillMe) { try { removeEntry(opts.rootDir, curState, launcher); } catch { /* leave for next command */ } }
             exitReady = true;
           }
@@ -1339,9 +1361,11 @@ async function restartThroughLauncher(
           let after: RuntimeState | undefined;
           try { after = readRuntimeState(opts.rootDir); } catch { /* unreadable */ }
           if (!after || after.request?.id !== req.id || !sameRecordedProcess(after.launcher, launcher)) { errLog('Restart was superseded or the launcher changed while verifying completion; see af status.'); return 1; }
+          const sameEntry = (a: ManagedProcessState | undefined, b: ManagedProcessState | undefined): boolean => a?.pid === b?.pid && a?.osStart === b?.osStart && a?.status === b?.status;
           const verdicts = new Map<ManagedProcessName, Verdict>(judged.slice(1).map((j) => [(j.entry as ManagedProcessState).name, j.verdict]));
-          for (const name of targetNames) log(describeStartedPart(name, after.processes[name], plan.port, verdicts.get(name)));
-          printStartFooter(plan, log, plan.services.includes('web') ? boardUrlFor(after.processes, verdicts, plan.port) : undefined);
+          const changed = new Set(targetNames.filter((n) => !sameEntry(snap.processes[n], after.processes[n])));
+          for (const name of targetNames) log(changed.has(name) ? `  ${servicePrefix(name)} ${paint('state changed while checking; see af status', 'yellow')}` : describeStartedPart(name, after.processes[name], plan.port, verdicts.get(name)));
+          printStartFooter(plan, log, plan.services.includes('web') && !changed.has('web') && !changed.has('web-client') ? boardUrlFor(after.processes, verdicts, plan.port) : undefined);
           return 0;
         }
         if (!snap.launcher || !sameRecordedProcess(snap.launcher, launcher) || !isPidAlive(launcher.pid)) {
