@@ -1,15 +1,29 @@
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runRestart, runStart, runStop, runUp } from '../src/commands/lifecycle.js';
-import type { CheckoutLock } from '../src/lock.js';
+import { tryLock, type CheckoutLock } from '../src/lock.js';
 import { sleep, terminatePid } from '../src/runtime.js';
 import { isPidAlive, judge, readRuntimeState, stateFilePath, writeRuntimeState } from '../src/state.js';
 import type { RestartClock } from '../src/supervisor.js';
 import type { RestartRequest } from '../src/types.js';
 import { checkout, cleanUp, copiesOf, startOf, stranger, waitForCopy, writeState } from './checkout.js';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+function spawnUp(root: string, only: string[]): Promise<{ code: number; said: string }> {
+  const lifecycle = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/commands/lifecycle.ts')).href;
+  const script = `const { runUp } = await import(${JSON.stringify(lifecycle)});
+process.exitCode = await runUp({ rootDir: ${JSON.stringify(root)}, only: ${JSON.stringify(only)}, noBuild: true, env: {}, log: console.log, errorLog: console.log });`;
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
+  let said = '';
+  child.stdout.on('data', (c) => (said += String(c)));
+  return new Promise((done) => child.on('close', (code) => done({ code: code ?? -1, said })));
+}
 
 const mocks = vi.hoisted(() => ({
   build: undefined as ((rootDir: string, env?: NodeJS.ProcessEnv) => Promise<void>) | undefined,
@@ -689,5 +703,135 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
 
     expect(await wait).toBe(1);
     expect(errs.join('\n')).toMatch(/launcher ended/i);
+  });
+
+  it('checks for pending requests under the lock before exiting and exits cleanly on whole stop without deadlock', async () => {
+    const root = checkout();
+    writePart(root, 'intake');
+    writePart(root, 'watcher');
+    const clock = createFakeClock(undefined, 50);
+    const abort = new AbortController();
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+    try {
+      const intakePid = await waitForCopy(root, 'intake', 1);
+      await waitUntil(() => readRuntimeState(root).processes['intake']?.osStart !== undefined);
+
+      // Hold the checkout lock while the last child (intake) is stopped and a restart request for watcher is published
+      const lock = tryLock(root);
+      expect(lock).not.toBeNull();
+      try {
+        const cur = readRuntimeState(root);
+        // Mark intake stopping so af up won't auto-restart it, then end intake so children becomes empty while lock is held
+        cur.processes['intake']!.status = 'stopping';
+        writeRuntimeState(root, cur);
+        await terminatePid(intakePid, 4_000, () => isPidAlive(intakePid));
+        delete cur.processes['intake'];
+        // Give af up several poll ticks while empty & lock busy — it MUST NOT exit!
+        writeRuntimeState(root, cur);
+        await sleep(250);
+        // Publish pending request for watcher before releasing the lock
+        const req: RestartRequest = {
+          id: 'last-look-req',
+          launcher: { pid: cur.launcher!.pid, startedAt: cur.launcher!.startedAt, osStart: cur.launcher!.osStart },
+          services: ['watcher'],
+          status: 'pending',
+        };
+        cur.request = req;
+        writeRuntimeState(root, cur);
+      } finally {
+        lock!.release();
+      }
+
+      // Launcher picks up the watcher request instead of exiting!
+      const watcherPid = await waitForCopy(root, 'watcher', 1);
+      await waitUntil(() => readRuntimeState(root).request?.status === 'done');
+      expect(isPidAlive(watcherPid)).toBe(true);
+    } finally {
+      abort.abort();
+      expect(await up).toBe(0);
+    }
+
+    // 2. Whole af stop on a foreground af up in its own process sets launcher.stopping and exits cleanly without deadlock
+    const fgRoot = checkout();
+    writePart(fgRoot, 'intake');
+    const fgUp = spawnUp(fgRoot, ['intake']);
+    const fgIntake = await waitForCopy(fgRoot, 'intake', 1);
+    await waitUntil(() => readRuntimeState(fgRoot).processes['intake']?.osStart !== undefined);
+    await waitUntil(() => { const l = tryLock(fgRoot); l?.release(); return l !== null; });
+
+    const t0 = Date.now();
+    expect(await runStop({ rootDir: fgRoot, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect((await fgUp).code).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(4_500);
+    expect(isPidAlive(fgIntake)).toBe(false);
+    expect(readRuntimeState(fgRoot)).toEqual({ version: 1, processes: {} });
+  });
+
+  it('named stop cancels overlapping pending requests (even without process entries), while keeping non-overlapping ones', async () => {
+    const root = checkout();
+    const standIn = stranger();
+    const lEntry = { name: 'af up' as const, pid: standIn.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn.pid), background: true, ready: true, requests: true, mode: 'dist' as const, port: 1, dbPath: join(root, 'agentfactory.db'), authMode: 'none' as const };
+    writeRuntimeState(root, { version: 1, launcher: lEntry, processes: {} });
+
+    // Start a pending restart for watcher (watcher has NO process entry in state.processes)
+    const waitErr: string[] = [];
+    const waiter = runRestart({ rootDir: root, only: ['watcher'], noBuild: true, readyTimeoutMs: 5_000, env: {}, log: () => {}, errorLog: (l) => waitErr.push(l) });
+    await waitUntil(() => readRuntimeState(root).request?.status === 'pending');
+
+    // Non-overlapping named stop (intake) leaves watcher's pending request intact
+    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(readRuntimeState(root).request?.status).toBe('pending');
+
+    // Overlapping named stop (watcher) cancels the pending request even with no watcher entry -> waiter exits 1
+    const stopLog: string[] = [];
+    expect(await runStop({ rootDir: root, services: ['watcher'], log: (l) => stopLog.push(l), errorLog: () => {} })).toBe(0);
+    expect(readRuntimeState(root).request).toBeUndefined();
+    expect(stopLog.join('\n')).toMatch(/cancelled pending restart/i);
+    expect(await waiter).toBe(1);
+    expect(waitErr.join('\n')).toMatch(/cancelled/i);
+
+    // Multi-service batch ['intake', 'watcher']: named stop of 'watcher' cancels the overlapping batch
+    const batchWait = runRestart({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, readyTimeoutMs: 5_000, env: {}, log: () => {}, errorLog: () => {} });
+    await waitUntil(() => readRuntimeState(root).request?.status === 'pending');
+    expect(await runStop({ rootDir: root, services: ['watcher'], log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(readRuntimeState(root).request).toBeUndefined();
+    expect(await batchWait).toBe(1);
+  });
+
+  it('whole af stop and bare af restart cancel pending work', async () => {
+    // 1. Whole af stop cancels pending request and ends background launcher
+    const stopRoot = checkout();
+    const standIn1 = stranger();
+    const lEntry1 = { name: 'af up' as const, pid: standIn1.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn1.pid), background: true, ready: true, requests: true, mode: 'dist' as const, port: 1, dbPath: join(stopRoot, 'agentfactory.db'), authMode: 'none' as const };
+    writeRuntimeState(stopRoot, { version: 1, launcher: lEntry1, processes: {} });
+
+    const stopWaiter = runRestart({ rootDir: stopRoot, only: ['intake'], noBuild: true, readyTimeoutMs: 10_000, env: {}, log: () => {}, errorLog: () => {} });
+    await waitUntil(() => readRuntimeState(stopRoot).request?.status === 'pending');
+    expect(await runStop({ rootDir: stopRoot, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(await stopWaiter).toBe(1);
+    expect(isPidAlive(standIn1.pid)).toBe(false);
+    expect(readRuntimeState(stopRoot)).toEqual({ version: 1, processes: {} });
+
+    // 2. Bare af restart cancels pending request and starts a fresh background launcher
+    const bareRoot = checkout();
+    startedRoots.push(bareRoot);
+    writePart(bareRoot, 'intake');
+    writeFileSync(
+      join(bareRoot, 'agentfactory.json'),
+      JSON.stringify({ version: 1, port: 1, services: { web: { enabled: false }, intake: { enabled: true } } }),
+      'utf8',
+    );
+    const standIn2 = stranger();
+    const lEntry2 = { name: 'af up' as const, pid: standIn2.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn2.pid), background: true, ready: true, requests: true, mode: 'dist' as const, port: 1, dbPath: join(bareRoot, 'agentfactory.db'), authMode: 'none' as const };
+    writeRuntimeState(bareRoot, { version: 1, launcher: lEntry2, processes: {} });
+
+    const bareWaiter = runRestart({ rootDir: bareRoot, only: ['watcher'], noBuild: true, readyTimeoutMs: 15_000, env: {}, log: () => {}, errorLog: () => {} });
+    await waitUntil(() => readRuntimeState(bareRoot).request?.status === 'pending');
+    expect(await runRestart({ rootDir: bareRoot, noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(await bareWaiter).toBe(1);
+    expect(isPidAlive(standIn2.pid)).toBe(false);
+    expect(readRuntimeState(bareRoot).request).toBeUndefined();
+    expect(readRuntimeState(bareRoot).launcher?.pid).not.toBe(standIn2.pid);
+    await waitForCopy(bareRoot, 'intake', 1);
   });
 });

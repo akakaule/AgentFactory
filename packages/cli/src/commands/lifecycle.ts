@@ -528,8 +528,11 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     waiting.clear(); pendingExits.clear(); stopPoll();
     return entries;
   };
-  const checkDone = (): void => {
-    if (startedAll && !polling && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) { stopPoll(); resolveDone?.(); }
+  const checkDone = (fromPoll = false): void => {
+    if (!startedAll || polling || children.size > 0 || waiting.size > 0 || pendingExits.size > 0) return;
+    if (shuttingDown || pollFailed) { stopPoll(); resolveDone?.(); return; }
+    ensurePoll();
+    if (!fromPoll) void pollTick();
   };
   const cancelChanged = (snap: RuntimeState): boolean => {
     const stillMe = sameRecordedProcess(snap.launcher, launcher);
@@ -766,9 +769,11 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     polling = true;
     const run = (async (): Promise<void> => {
       const newlySpawned: ActivePart[] = [];
+      let exitReady = false;
       try {
         const now = clock.now();
-        let hasWork = pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
+        const wantsExit = startedAll && children.size === 0 && waiting.size === 0 && pendingExits.size === 0;
+        let hasWork = wantsExit || pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
         if (!hasWork) {
           try {
             const snap = readRuntimeState(opts.rootDir);
@@ -782,7 +787,11 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
         try { lock = tryLock(opts.rootDir); }
         catch (err) { onPollError('Could not lock checkout', err); return; }
         if (!lock) {
-          try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* busy lock; retry next poll */ }
+          try {
+            const snap = readRuntimeState(opts.rootDir);
+            const stillMe = cancelChanged(snap);
+            if (wantsExit && (!stillMe || snap.launcher?.stopping)) exitReady = true;
+          } catch { /* busy lock; retry next poll */ }
           return;
         }
         try {
@@ -824,12 +833,17 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
               else recordGivenUp(curState, w.entry, tracker.restarts, `restart failed: ${reason}`, `gave up (restart failed: ${reason}); see ${w.entry.logFile}`);
             }
           }
+          if (!shuttingDown && startedAll && newlySpawned.length === 0 && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) {
+            if (stillMe) { try { removeEntry(opts.rootDir, curState, launcher); } catch { /* leave for next command */ } }
+            exitReady = true;
+          }
         } finally { lock.release(); }
       } finally {
         if (!shuttingDown && newlySpawned.length > 0) armParts(newlySpawned);
         polling = false;
         pollPromise = undefined;
-        if (!shuttingDown) { ensurePoll(); checkDone(); }
+        if (exitReady) { stopPoll(); resolveDone?.(); }
+        else if (!shuttingDown) { ensurePoll(); checkDone(true); }
       }
     })();
     pollPromise = run;
@@ -1145,6 +1159,17 @@ function refuseStartingBackground(rootDir: string, found: Judged<LauncherState> 
   return false;
 }
 
+function cancelPendingRequest(rootDir: string, state: RuntimeState, services: readonly ServiceName[] | undefined, log: (line: string) => void, errLog: (line: string) => void): boolean {
+  const req = state.request;
+  if (req?.status !== 'pending') return true;
+  if (services && !req.services.some((s) => services.includes(s))) return true;
+  delete state.request;
+  try { writeRuntimeState(rootDir, state); }
+  catch (err) { state.request = req; errLog(`Could not update ${stateFilePath(rootDir)}: ${(err as Error).message}. Nothing was stopped.`); return false; }
+  log(`Cancelled pending restart for [${req.services.join(', ')}].`);
+  return true;
+}
+
 /** Waits for `af up` to end after its parts stop, and ends a background launcher by verified PID and start time. */
 async function stopLauncher(rootDir: string, state: RuntimeState, settled: boolean, log: (line: string) => void, errLog: (line: string) => void): Promise<boolean> {
   const { launcher } = state;
@@ -1156,6 +1181,7 @@ async function stopLauncher(rootDir: string, state: RuntimeState, settled: boole
   if (found.verdict === 'ours') {
     if (launcher.background && !launcher.ready) await terminatePid(launcher.pid, 4000, () => judgeOne(launcher).verdict === 'ours');
     else {
+      if (!launcher.stopping) { launcher.stopping = true; try { writeRuntimeState(rootDir, state); } catch { /* best effort */ } }
       for (let i = 0; i < 50 && isPidAlive(launcher.pid); i++) await sleep(100);
       found = judgeOne(launcher);
       if (found.verdict === 'ours' && launcher.background && settled) await terminatePid(launcher.pid, 4000, () => judgeOne(launcher).verdict === 'ours');
@@ -1180,6 +1206,7 @@ export async function runStop(opts: StopOptions): Promise<number> {
   return locked(opts.rootDir, errLog, async (state) => {
     const named = opts.services?.length ? expandStopTargets(opts.services) : undefined;
     if (named && state.launcher && refuseStartingBackground(opts.rootDir, judgeOne(state.launcher), errLog)) return 1;
+    if (!cancelPendingRequest(opts.rootDir, state, opts.services, log, errLog)) return 1;
     const settled = await stopParts(opts.rootDir, state, named, log, errLog);
     return (named ? settled : await stopLauncher(opts.rootDir, state, settled, log, errLog)) ? 0 : 1;
   });
@@ -1459,6 +1486,7 @@ async function restartParts(opts: LifecycleOptions, hold: { lock: CheckoutLock |
   if (targetServices !== undefined) noteUnconfigured(loaded, plan, opts, log);
 
   log(paint('Restarting AgentFactory services...', 'bold'));
+  if (!isNamed && !cancelPendingRequest(opts.rootDir, state, undefined, log, errLog)) return 1;
   const settled = await stopParts(opts.rootDir, state, isNamed ? targets : undefined, log, errLog);
   if (!settled || (!isNamed && !(await stopLauncher(opts.rootDir, state, settled, log, errLog)))) {
     errLog('Nothing was started.');
