@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkSubmission, authConfigEnv } from '../src/git.js';
@@ -281,5 +281,92 @@ describe('checkSubmission — resolves the handed-over revision (AF-148)', GIT_S
     const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.message).toContain(`branch ${BRANCH} is not on origin`);
+  });
+});
+
+describe('checkSubmission — failed git probes refuse (fail closed)', GIT_SUITE, () => {
+  it('refuses when git worktree list fails (a leftover worktree must not slip through)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    git(repo, 'worktree', 'add', join(repo, '.worktrees', KEY), '-b', 'feature/AF-1-leftover');
+    // Invalid worktree-only config breaks `git worktree list` while git-dir, remote, ls-remote, and rev-parse still succeed.
+    git(repo, 'config', 'worktree.guessRemote', 'notabool');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git worktree list');
+    expect(res.message).toContain('worktree.guessremote');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses when git remote fails (push checks must not be skipped)', async () => {
+    const repo = initRepo();
+    addOrigin(repo); // branch is never pushed
+    // Invalid remote-only config breaks `git remote` while git-dir and worktree list still succeed.
+    git(repo, 'config', 'remote.origin.mirror', 'notabool');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git remote');
+    expect(res.message).toContain('remote.origin.mirror');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses when git rev-parse fails on the local branch (an older head on origin must not pass)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    git(repo, 'commit', '--allow-empty', '-m', 'newer, unpushed');
+    git(repo, 'checkout', 'main');
+    // Corrupt packed-refs breaks `git rev-parse` (exit 128) while git-dir, worktree list, remote, and ls-remote still succeed.
+    writeFileSync(join(repo, '.git', 'packed-refs'), 'corrupt-line\n');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse');
+    expect(res.message).toContain('packed-refs');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses when the local branch ref is broken (exit 1 with warning on stderr)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    git(repo, 'checkout', 'main');
+    writeFileSync(join(repo, '.git', 'refs', 'heads', ...BRANCH.split('/')), 'not-a-sha\n');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse');
+    expect(res.message).toContain('broken ref');
+  });
+
+  it('still accepts a branch deleted locally after push and cleanup (clean exit 1, empty stderr)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    const pushedSha = git(repo, 'rev-parse', BRANCH).trim();
+    git(repo, 'checkout', 'main');
+    git(repo, 'branch', '-D', BRANCH);
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res).toEqual({ ok: true, revision: { headSha: pushedSha, baseSha: null, source: 'origin' } });
+  });
+
+  it('refuses a repository with a corrupt config instead of skipping it as not a git repository', async () => {
+    const repo = initRepo();
+    addOrigin(repo); // branch never pushed
+    writeFileSync(join(repo, '.git', 'config'), '[broken\n');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse --git-dir');
+    expect(res.message).toContain('bad config line');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('redacts embedded URL credentials from git stderr in refusal messages', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'config', 'remote.origin.mirror', 'https://user:top-secret-token@example.com/org/repo.git');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('https://<redacted>@example.com/org/repo.git');
+    expect(res.message).not.toContain('top-secret-token');
   });
 });
