@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { reviewSubmissionFingerprint, parseAiReviewComment, type AiReviewFinding, type ReviewRevision, type TaskDetail } from '@agentfactory/core';
 import type { ReviewEngine, ReviewerProfile } from './config.js';
-import { ensureMarker } from './review.js';
 import type { ConsensusState } from './consensus.js';
 import { extractReviewJson } from './reviewJson.js';
 
@@ -47,25 +46,21 @@ function formatOutputError(err: z.ZodError): string {
   return 'review JSON has an invalid shape';
 }
 
-/** Fail closed: validate a reviewer's answer before marking or posting it. */
+/** Fail closed: validate a reviewer's answer and publish marker, one JSON fence, then remaining text. */
 export function validateReview(body: string, engine: ReviewEngine): { body: string; findings: AiReviewFinding[] } {
   if (/^ai-review\/v2\b/i.test(body.trimStart())) throw new Error('invalid ai-review/v1 output');
   const { value, start, end } = extractReviewJson(body);
   const checked = outputSchema.safeParse(value);
   if (!checked.success) throw new Error(formatOutputError(checked.error));
-  const jsonText = JSON.stringify(value);
-  const canonical = parseAiReviewComment(`ai-review/v1\n\`\`\`json\n${jsonText}\n\`\`\``);
-  const fenced = /```(?:json)?\s*$/i.test(body.slice(0, start)) && /^\s*```/.test(body.slice(end));
-  const same = (text: string) => {
-    try { const m = ensureMarker(text, engine), p = parseAiReviewComment(m); return p && canonical && JSON.stringify(p.findings) === JSON.stringify(canonical.findings) ? { body: m, findings: p.findings } : null; }
-    catch { return null; }
-  };
-  const direct = same(fenced ? `${body.slice(0, start)}${jsonText}${body.slice(end)}` : `${body.slice(0, start)}\n\`\`\`json\n${jsonText}\n\`\`\`\n${body.slice(end)}`);
-  if (direct) return direct;
-  const prose = `${body.slice(0, start).replace(/```(?:json)?\s*$/i, '')}${body.slice(end).replace(/^\s*```/, '')}`.trim();
-  const placed = same(`\`\`\`json\n${jsonText}\n\`\`\`${prose ? `\n\n${prose}` : ''}`);
-  if (!placed) throw new Error('invalid ai-review/v1 output');
-  return placed;
+  const before = body.slice(0, start).replace(/^\s*ai-review\/v1[^\r\n]*\r?\n?/i, '').replace(/```(?:json)?[^\S\r\n]*\r?\n?$/i, '');
+  const after = body.slice(end).replace(/^\r?\n?[^\S\r\n]*```[^\S\r\n]*/, '');
+  const rest = [before.trim(), after.trim()].filter(Boolean).join('\n\n');
+  const n = checked.data.findings.length;
+  const head = n === 0 ? `ai-review/v1 - clean (${engine})` : `ai-review/v1 - ${n} findings (${engine})`;
+  const marked = `${head}\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`${rest ? `\n\n${rest}` : ''}`;
+  const parsed = parseAiReviewComment(marked);
+  if (!parsed) throw new Error('invalid ai-review/v1 output');
+  return { body: marked, findings: parsed.findings };
 }
 
 export function collectReview(round: ReviewRound, body: string): void {

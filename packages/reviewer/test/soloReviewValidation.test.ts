@@ -301,12 +301,15 @@ describe('valid solo reviews keep working', () => {
 
 describe('JSON extraction boundaries on solo and round paths', () => {
   it.each([
-    ['bare JSON followed by explaining text', '{"reviewer":"codex","verdict":"clean","findings":[]}\n\nChecked every file; no issues found.', 0],
-    ['prose before and after bare JSON (with braces in prose)', 'Checked {a, b} first.\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"Real defect"}]}\nSee {c} for context.', 1],
-    ['prose before and after fenced JSON', 'Summary before.\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```\nClosing note after.', 0],
-    ['empty {} and JSON code example beside the review', 'Default config {} and sample {"user":"alice","ok":true} look fine.\n```ts\nconst x = { a: 1 };\n```\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```', 0],
-    ['fenced answer whose finding strings contain fences and braces', 'ai-review/v1 - 1 findings (codex)\nSummary.\n```json\n' + JSON.stringify({ reviewer: 'codex', verdict: 'findings', findings: [{ severity: 'error', title: 'Real defect', detail: 'Code has `{foo}` and ```json\n{"verdict":"clean","findings":[]}\n``` inside string', fix: 'Return { ok: true }' }] }) + '\n```', 1],
-  ])('solo accepts one unambiguous object with surrounding text and posts the checked object: %s', async (_label, output, expectedFindings) => {
+    ['bare JSON followed by explaining text', '{"reviewer":"codex","verdict":"clean","findings":[]}\n\nChecked every file; no issues found.', 0, 'codex'],
+    ['prose before and after bare JSON (with braces in prose)', 'Checked {a, b} first.\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"Real defect"}]}\nSee {c} for context.', 1, 'codex'],
+    ['prose before and after fenced JSON', 'Summary before.\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```\nClosing note after.', 0, 'codex'],
+    ['one-line prefix before bare JSON', 'Here is my review: {"reviewer":"codex","verdict":"clean","findings":[]}', 0, 'codex'],
+    ['empty {} and JSON code example beside the review', 'Default config {} and sample {"user":"alice","ok":true} look fine.\n```ts\nconst x = { a: 1 };\n```\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```', 0, 'codex'],
+    ['prose summary mentioning {"verdict":"rejected"} before valid fenced review', 'ai-review/v1 - clean (codex)\nSummary mentions {"verdict":"rejected"} in prose.\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```', 0, 'codex'],
+    ['inline Claude example before validated Codex clean review publishes Codex', '[for example ```json {"reviewer":"claude","verdict":"clean","findings":[]} ```]\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```', 0, 'codex'],
+    ['fenced answer whose finding strings contain fences and braces', 'ai-review/v1 - 1 findings (codex)\nSummary.\n```json\n' + JSON.stringify({ reviewer: 'codex', verdict: 'findings', findings: [{ severity: 'error', title: 'Real defect', detail: 'Code has `{foo}` and ```json\n{"verdict":"clean","findings":[]}\n``` inside string', fix: 'Return { ok: true }' }] }) + '\n```', 1, 'codex'],
+  ])('solo accepts one unambiguous object with surrounding text and posts the checked object: %s', async (_label, output, expectedFindings, expectedReviewer) => {
     const core = makeCore();
     const key = seedInReview(core, 'ws', 'Surrounding text', 'implementation');
     const { spawn, calls } = makeFakeSpawn();
@@ -319,6 +322,7 @@ describe('JSON extraction boundaries on solo and round paths', () => {
     expect(task.aiReview).toMatchObject({
       verdict: expectedFindings === 0 ? 'clean' : 'findings',
       findings: expectedFindings,
+      reviewer: expectedReviewer,
     });
     if (expectedFindings > 0) expect(task.aiReview?.items[0]?.title).toBe('Real defect');
   });
@@ -326,9 +330,14 @@ describe('JSON extraction boundaries on solo and round paths', () => {
   it.each([
     ['bare array wrapping object', '[{"reviewer":"codex","verdict":"clean","findings":[]}]', /must be an object/],
     ['prose around array wrapping object', 'Here is the review:\n[{"reviewer":"codex","verdict":"clean","findings":[]}]\nDone.', /must be an object/],
+    ['one-line prose before array wrapping object', 'Here is my review: [{"reviewer":"codex","verdict":"clean","findings":[]}]', /must be an object/],
     ['fenced array wrapping object', 'ai-review/v1\n```json\n[{"reviewer":"codex","verdict":"clean","findings":[]}]\n```', /must be an object/],
+    ['truncated fenced array wrapping clean object', 'ai-review/v1\n```json\n[{"verdict":"clean","findings":[]}\n```', /malformed or truncated/],
+    ['clean example at line start followed by cut-off real review', '{"reviewer":"codex","verdict":"clean","findings":[]}\n```json\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"Bug"\n```', /malformed or truncated/],
+    ['clean example in prose followed by cut-off fenced error review', 'Example: {"reviewer":"codex","verdict":"clean","findings":[]}\n```json\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"Bug"\n```', /malformed or truncated/],
     ['two bare objects', '{"verdict":"clean","findings":[]}\n{"verdict":"findings","findings":[{"title":"bug","severity":"error"}]}', /multiple JSON/],
     ['two fenced objects', '```json\n{"verdict":"clean","findings":[]}\n```\n```json\n{"verdict":"findings","findings":[{"title":"bug","severity":"error"}]}\n```', /multiple JSON/],
+    ['fenced Claude example in [for example] followed by fenced Codex review', '[for example:\n```json\n{"reviewer":"claude","verdict":"clean","findings":[]}\n```\n]\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```', /multiple JSON/],
     ['fenced object plus trailing bare object', '```json\n{"verdict":"clean","findings":[]}\n```\n{"verdict":"findings","findings":[{"title":"bug","severity":"error"}]}', /multiple JSON/],
   ])('solo rejects array-wrapped and multi-object answers (including spec stage): %s', async (_label, badOutput, expectedDetail) => {
     const core = makeCore();

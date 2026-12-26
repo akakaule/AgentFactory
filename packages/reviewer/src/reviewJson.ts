@@ -1,36 +1,44 @@
 export interface ExtractedJson { value: unknown; start: number; end: number; }
 
-/** Linear-time scan for top-level JSON values; rejects array-wrapped or multiple review objects. */
+const LINE_START = /[ \t]*(\{\s*"|\[\s*[\{\]])/y;
+const MALFORMED = 'Reviewer produced malformed or truncated review JSON; no verdict was recorded.';
+
+function readBracketed(s: string, start: number): number {
+  let depth = 0, str = false, esc = false;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i]!;
+    if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true;
+    else if (c === '{' || c === '[') depth++;
+    else if ((c === '}' || c === ']') && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/** Extract one top-level JSON object from a reviewer/ballot answer (fail-closed, linear scan). */
 export function extractReviewJson(body: string, keys: readonly string[] = ['verdict', 'findings']): ExtractedJson {
-  const stack: Array<{ ch: '{' | '['; pos: number }> = [], spans: Array<{ start: number; end: number }> = [];
-  let saw = false, str = false, esc = false;
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i]!;
-    if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"' || c === '\n') str = false; continue; }
-    if (c === '"' && stack.length > 0) { str = true; continue; }
-    if (c === '{' || c === '[') {
-      saw = true;
-      let j = i + 1; while (j < body.length && /\s/.test(body[j]!)) j++;
-      const next = body[j] ?? '';
-      if (c === '{' ? next === '"' || next === '}' : next !== '' && '{["-tfn0123456789]'.includes(next)) stack.push({ ch: c, pos: i });
-    } else if ((c === '}' || c === ']') && stack.at(-1)?.ch === (c === '}' ? '{' : '[')) {
-      const { pos } = stack.pop()!;
-      while (spans.length && spans.at(-1)!.start > pos) spans.pop();
-      spans.push({ start: pos, end: i + 1 });
-    }
+  let sawLine = false, hit: ExtractedJson | null = null, fallback: ExtractedJson | null = null;
+  for (let pos = 0; pos < body.length; ) {
+    LINE_START.lastIndex = pos;
+    const m = LINE_START.exec(body);
+    if (!m) { const nl = body.indexOf('\n', pos); pos = nl === -1 ? body.length : nl + 1; continue; }
+    sawLine = true;
+    const start = pos + m[0].length - m[1]!.length, end = readBracketed(body, start);
+    if (end === -1) throw new Error(MALFORMED);
+    let value: unknown;
+    try { value = JSON.parse(body.slice(start, end)); } catch { throw new Error(MALFORMED); }
+    if (Array.isArray(value)) throw new Error('review JSON must be an object');
+    if (value && typeof value === 'object' && keys.some((k) => k in value)) {
+      if (hit) throw new Error('Reviewer produced multiple JSON objects; no verdict was recorded.');
+      hit = { value, start, end };
+    } else fallback ??= { value, start, end };
+    pos = end;
   }
-  const hasKey = (v: unknown): boolean => v !== null && typeof v === 'object' && (Array.isArray(v) ? v.some(hasKey) : keys.some((k) => k in v));
-  const hits: ExtractedJson[] = [];
-  let fallback: ExtractedJson | null = null;
-  for (const { start, end } of spans) {
-    try {
-      const value: unknown = JSON.parse(body.slice(start, end));
-      if (hasKey(value)) hits.push({ value, start, end }); else fallback ??= { value, start, end };
-    } catch { /* non-JSON braces in prose */ }
-  }
-  if (hits.length > 1) throw new Error('Reviewer produced multiple JSON objects; no verdict was recorded.');
-  if (hits[0] ?? fallback) return (hits[0] ?? fallback)!;
-  throw new Error(saw ? 'Reviewer produced malformed or truncated review JSON; no verdict was recorded.' : 'Reviewer produced no review JSON');
+  if (sawLine) return (hit ?? fallback)!;
+  const start = body.indexOf('{'), end = body.lastIndexOf('}');
+  if (start === -1 || end < start) throw new Error(body.includes('{') || body.includes('[') ? MALFORMED : 'Reviewer produced no review JSON');
+  if (/\[\s*$/.test(body.slice(0, start))) throw new Error('review JSON must be an object');
+  try { return { value: JSON.parse(body.slice(start, end + 1)), start, end: end + 1 }; } catch { throw new Error(MALFORMED); }
 }
 
 export const parseReviewJson = (body: string, keys?: readonly string[]): unknown => extractReviewJson(body, keys).value;
