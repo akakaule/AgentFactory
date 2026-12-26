@@ -117,6 +117,7 @@ export function submitResult(
     advanceRetryBudget(db, row.id, `reviewer:${row.stage}`, ts, 'new submission');
     // applyEdit is the repo primitive shared with updateTask; the unclaimed-only rule for
     // human edits lives in that op, not here — a description-stage submit IS the edit.
+    // The description stage cannot rewrite task.title: it holds the AB#<id>: import dedup prefix and stays human-owned.
     if (row.stage === 'description') {
       // capture the human's original wording once, before the stage overwrites it (the guard
       // in snapshotOriginal keeps re-submits from clobbering the first snapshot)

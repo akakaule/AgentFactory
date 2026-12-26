@@ -18,7 +18,8 @@ session per task** — the session claims the task, works it to `submit_result`,
 The **spawned session** claims via `get_next_task`; the dispatcher never claims. N racing
 sessions are pinned to their intended task key and stage (DB claim atomicity), or
 get `{ task: null }` and exit cleanly. A worker cannot claim another stage while
-using the model selected for its original task.
+using the model selected for its original task. Polling the DB directly instead of
+subscribing to SSE keeps dispatching independent of the web server.
 
 ## Run
 

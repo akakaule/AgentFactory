@@ -10,7 +10,7 @@ export const WORKER_ENGINES = ['claude', 'codex', 'antigravity'] as const;
 export type WorkerEngine = (typeof WORKER_ENGINES)[number];
 
 /**
- * `dispatcher.config.json` schema. Defaults match the design: one session per
+ * `dispatcher.config.json` schema. Defaults: one session per
  * workspace, a 15 s poll, `acceptEdits` permissions, a 60 min session cap, two attempts.
  * Exactly one of `db` (local sqlite) or `board` (remote board over HTTP, #46) must be set.
  */

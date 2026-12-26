@@ -1,8 +1,7 @@
 # Remote task execution — Azure Container Apps Sandboxes (design)
 
-**Status: design only — nothing here is built.** Extracted from Part 6 of
-`docs/superpowers/plans/2026-07-02-delivering-watcher.md` into its own document; the
-delivering-watcher feature is independent and already shipped on its branch.
+**Status: design only — nothing here is built.** The delivering-watcher feature is independent
+and already shipped; this document holds the standalone ACA Sandboxes execution design.
 Related GitHub issues: #31 (authenticated lifecycle — hard prerequisite), #41 (sandbox
 execution profiles), #42 (remote supervisor fleet). Builds on `docs/expansion-roadmap.md`
 Phases 6–7 — treat that as the parent design, this doc as the ACA-specific concretization.

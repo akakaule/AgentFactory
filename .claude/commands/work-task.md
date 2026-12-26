@@ -7,7 +7,7 @@ You are an AgentFactory worker for the `agentfactory` workspace (this repository
 ## Claim
 
 1. Call `get_next_task` (the workspace is pinned via the MCP server env). If `{ task: null }`, report "queue empty" and stop.
-2. Read the full claim payload: spec, acceptance criteria, activity log (a reclaim carries prior feedback — read it before coding), and any spec images. Task specs may reference a design doc under `docs/superpowers/specs/` — that doc is the authoritative design; read it first.
+2. Read the full claim payload: spec, acceptance criteria, activity log (a reclaim carries prior feedback — read it before coding), and any spec images. Task specs may reference a design doc — if one is linked, read it first.
 
 ## Stage
 

@@ -2,7 +2,7 @@
  * Advisory failure triage — the taxonomy, the episode/evidence rule, the display policy, and the
  * `failure-triage-feedback/v1` marker convention.
  *
- * Phase 1 labels are derived at read time from the `failure/v1` notes by local rules; only human
+ * Labels are derived at read time from the `failure/v1` notes by local rules; only human
  * feedback is persisted. Nothing here changes a claim, retry budget, status, or notification, and
  * none of it reaches a worker (the MCP layer strips it).
  */
@@ -12,7 +12,7 @@ import { parseFailureComment, type ParsedFailure } from './failure.js';
 import { failureEvidenceText } from './failureTriageEvidence.js';
 import { classifyByRules } from './failureTriageRules.js';
 
-/** Reserved for Phase 2 provider assessments; reserved now so no comment can squat the prefix. */
+/** Reserved for provider-backed triage assessments so no comment can squat the prefix. */
 export const FAILURE_TRIAGE_MARKER = 'failure-triage/v1';
 export const FAILURE_TRIAGE_FEEDBACK_MARKER = 'failure-triage-feedback/v1';
 export const FAILURE_TRIAGE_MARKER_PREFIXES = [FAILURE_TRIAGE_MARKER, FAILURE_TRIAGE_FEEDBACK_MARKER] as const;
@@ -22,7 +22,17 @@ export const FAILURE_TRIAGE_NOTE_MAX = 500;
 /** Fixed category order — deterministic reporting and the correction selector. */
 export const FAILURE_TRIAGE_CATEGORIES: readonly FailureTriageCategory[] = ['access', 'configuration', 'infrastructure', 'build_test', 'agent_execution', 'delivery', 'unknown'];
 
-/** Display label and fixed next-check suggestion per category. Never model-generated. */
+/**
+ * Display label and fixed next-check suggestion per category. Never model-generated.
+ * Category boundaries (what the evidence must explicitly establish):
+ * - access: authentication, authorization, quota/credit entitlement, or execution permission denial
+ * - configuration: missing executable/dependency, incompatible runtime, invalid config, or absent required setting
+ * - infrastructure: service/network outage, rate limiting, or host resource exhaustion (timeout alone is insufficient)
+ * - build_test: concrete compiler, analyzer, or test failure with no explicit access/configuration/infrastructure cause
+ * - agent_execution: invalid agent output/protocol, context exhaustion, or missing required step (exit code alone is insufficient)
+ * - delivery: explicit Git/PR state problem (merge conflict, rejected push, closed unmerged PR) without a more specific access cause
+ * - unknown: missing, contradictory, out-of-taxonomy, or insufficient evidence
+ */
 export const FAILURE_TRIAGE_TAXONOMY: Record<FailureTriageCategory, { label: string; suggestion: string }> = {
   access: { label: 'Access or credentials', suggestion: 'Check the reported credential, account entitlement, or execution permission.' },
   configuration: { label: 'Setup or configuration', suggestion: 'Check the reported setup, dependency, or configuration.' },
@@ -65,7 +75,7 @@ export function classifyFailureNote(
   return { evidenceActivityId: evidence.note.id, rules: classifyByRules(evidence.parsed.reason, evidence.parsed.detail, text) };
 }
 
-/** Display policy v2 (Phase 1 sources): the latest human label wins, else the rule result. */
+/** Display policy v2: the latest human label wins, else the rule result. */
 export function summarizeFailureTriage(
   sourceActivityId: number, classification: FailureTriageClassification, human: FailureTriageFeedback | null,
 ): FailureTriageSummary {

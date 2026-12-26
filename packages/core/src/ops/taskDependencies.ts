@@ -11,6 +11,12 @@ import {
   insertDependency,
 } from '../repo/taskDependencies.js';
 
+/**
+ * Waiting on unmet dependencies stays `queued` (derived claim-time predicate) rather than `blocked`
+ * (`blocked` means stalled work; waiting chains auto-start once prerequisites reach `done`).
+ * Reopening a prerequisite blocks future claims without interrupting an active claim, and a
+ * cancelled prerequisite keeps blocking dependents until a human removes the edge.
+ */
 function requireTask(db: DB, key: string): TaskRow {
   const row = findRowByKey(db, key);
   if (!row) throw new NotFoundError(`task not found: ${key}`);

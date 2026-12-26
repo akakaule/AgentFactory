@@ -1,5 +1,5 @@
 /**
- * The Phase 1 failure-triage evaluation corpus. Every case is synthetic:
+ * The failure-triage evaluation corpus. Every case is synthetic:
  * note shapes mirror what the dispatcher/reviewer/watcher writers emit (see shapes.ts), the log
  * text is invented or generic tool output, and no credential, proprietary log, or production task
  * id appears. Labels follow the category boundaries — what the evidence establishes —

@@ -99,6 +99,7 @@ function headlineOf(review: AiReviewSummary, issues: ReviewIssue[]): ReviewHeadl
   return issues.length ? 'minor' : 'clean';
 }
 
+// Criterion status uses "concerns" rather than "untested" so reviewers never have to split every finding into a test gap vs a defect.
 function rowStatus(linked: ReviewIssue[]): ReviewCriterionRow['status'] {
   if (linked.some((i) => i.group === 'must')) return 'not_met';
   if (linked.some((i) => i.group === 'call')) return 'your_call';

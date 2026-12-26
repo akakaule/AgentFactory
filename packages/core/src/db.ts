@@ -1,3 +1,4 @@
+// Built-in node:sqlite (DatabaseSync) avoids native-module compilation on Windows.
 import { DatabaseSync } from 'node:sqlite';
 
 export type DB = DatabaseSync;
