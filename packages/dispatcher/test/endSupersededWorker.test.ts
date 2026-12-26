@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { openCore, killProcessTree, expectedRevisionOf } from '@agentfactory/core';
+import { openCore, killProcessTree, expectedRevisionOf, NotFoundError } from '@agentfactory/core';
 import { Dispatcher } from '../src/dispatcher.js';
 import type { DispatcherCore, SpawnedChild } from '../src/types.js';
 import { makeConfig, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedQueued, seedQueuedStage } from './helpers.js';
@@ -480,26 +480,19 @@ describe('ending a superseded worker by execution identity', () => {
       expect(core.getTask(key).failure).toMatchObject({ reason: 'crashed', attempt: 1, maxAttempts: 2 });
     });
 
-    it('retries an inconclusive execution read during reap after reopen without misclassifying the exit', async () => {
+    it('retries an inconclusive getExecution read during reap after reopen without misclassifying the exit', async () => {
       const core = makeCore();
       const key = seedQueued(core, 'ws', 'Reopen transient reap');
       const one = makeFakeSpawn();
-      let failSpawnGetTask = false;
       let failExecRead = false;
       let execAttempts = 0;
       const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
         get(target, prop) {
-          if (prop === 'getTask') {
-            return (k: string) => {
-              if (failSpawnGetTask) { failSpawnGetTask = false; throw new Error('spawn getTask 503'); }
-              return target.getTask(k);
-            };
-          }
-          if (prop === 'getCurrentExecution') {
-            return (k: string) => {
+          if (prop === 'getExecution') {
+            return (id: string) => {
               execAttempts += 1;
               if (failExecRead) throw new Error('board 503');
-              return target.getCurrentExecution?.(k) ?? null;
+              return target.getExecution?.(id) ?? null;
             };
           }
           const val = target[prop as keyof DispatcherCore];
@@ -514,8 +507,6 @@ describe('ending a superseded worker by execution identity', () => {
       await d.tick();
       core.updateStatus(key, 'queued', 'human');
 
-      // Spawn worker 2 with no watermark (simulating transient getTask failure on spawn), then fail getCurrentExecution on exit.
-      failSpawnGetTask = true;
       await d.tick();
       expect(one.calls).toHaveLength(2);
       execAttempts = 0;
@@ -533,7 +524,7 @@ describe('ending a superseded worker by execution identity', () => {
     });
   });
 
-  describe('submitted workers are never killed (positive proof required)', () => {
+  describe('execution state decides regardless of activity history length', () => {
     it('keeps a worker alive when it submits between the task list read and the execution read', async () => {
       const core = makeCore();
       const key = seedQueued(core, 'ws', 'Submit between reads');
@@ -541,14 +532,14 @@ describe('ending a superseded worker by execution identity', () => {
       let submitOnExecRead: string | null = null;
       const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
         get(target, prop) {
-          if (prop === 'getCurrentExecution') {
-            return (k: string) => {
+          if (prop === 'getExecution') {
+            return (id: string) => {
               if (submitOnExecRead !== null) {
                 const execId = submitOnExecRead;
                 submitOnExecRead = null;
-                core.submitResult(k, { summary: 'submitted mid-tick', executionId: execId });
+                core.submitResult(key, { summary: 'submitted mid-tick', executionId: execId });
               }
-              return target.getCurrentExecution?.(k) ?? null;
+              return target.getExecution?.(id) ?? null;
             };
           }
           const val = target[prop as keyof DispatcherCore];
@@ -559,7 +550,6 @@ describe('ending a superseded worker by execution identity', () => {
 
       await d.tick();
       const claimed = claimSpawned(core, one.calls, key);
-      // During the next tick: listTasks sees in_progress, then worker submits right before getCurrentExecution returns null.
       submitOnExecRead = claimed.executionId;
       await d.tick();
 
@@ -581,7 +571,6 @@ describe('ending a superseded worker by execution identity', () => {
         acceptanceCriteria: '1. Works - passes test',
         executionId: claimed.executionId,
       });
-      // Approved right away: stage advances description -> implementation and task re-enters queued.
       core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
       expect(core.getTask(key)).toMatchObject({ status: 'queued', stage: 'implementation' });
 
@@ -604,10 +593,53 @@ describe('ending a superseded worker by execution identity', () => {
       await d.tick();
       expect(one.calls[0]!.child.killed).toBe(false);
     });
+
+    it('handles more than 50 activities after claim: submitted+cancelled stays alive, human release ends child', async () => {
+      const core = makeCore();
+      const kSubmitted = seedQueued(core, 'ws', 'Busy submitted');
+      const kReleased = seedQueued(core, 'ws', 'Busy released');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxConcurrent: 2, maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      expect(one.calls).toHaveLength(2);
+      const subExec = one.calls[0]!.req.env['AGENTFACTORY_EXECUTION_ID']!;
+      const relExec = one.calls[1]!.req.env['AGENTFACTORY_EXECUTION_ID']!;
+      core.claimNextTask({ workspace: 'ws', taskKey: kSubmitted, claimedBy: one.calls[0]!.req.env['AGENTFACTORY_WORKER']!, executionId: subExec });
+      core.claimNextTask({ workspace: 'ws', taskKey: kReleased, claimedBy: one.calls[1]!.req.env['AGENTFACTORY_WORKER']!, executionId: relExec });
+
+      // Push both claims well past the 50-entry recentActivity window.
+      for (let i = 0; i < 60; i++) {
+        core.addComment(kSubmitted, { actor: 'human', body: `note ${i}` });
+        core.addComment(kReleased, { actor: 'human', body: `note ${i}` });
+      }
+      core.submitResult(kSubmitted, { summary: 'done after busy thread', executionId: subExec });
+      core.updateStatus(kSubmitted, 'cancelled', 'human');
+      core.updateStatus(kReleased, 'queued', 'human');
+
+      await d.tick();
+      expect(one.calls[0]!.child.killed).toBe(false);
+      expect(one.calls[1]!.child.killed).toBe(true);
+    });
+
+    it('does not end the child when the stale-claim reaper releases its claim (execution state failed)', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Reaper release');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 3 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      const claimed = claimSpawned(core, one.calls, key);
+      core.releaseClaim(key, undefined, claimed.executionId);
+      expect(core.getExecution(claimed.executionId)?.state).toBe('failed');
+
+      await d.tick();
+      expect(one.calls[0]!.child.killed).toBe(false);
+    });
   });
 
-  describe('transient read errors and healthy sessions end nobody', () => {
-    it('ends nobody when getCurrentExecution throws a transient error', async () => {
+  describe('transient read errors, older-board 404 fallback, and healthy sessions', () => {
+    it('ends nobody when getExecution throws a transient error', async () => {
       const core = makeCore();
       const key = seedQueued(core, 'ws', 'Transient exec error');
       const one = makeFakeSpawn();
@@ -615,11 +647,11 @@ describe('ending a superseded worker by execution identity', () => {
       let execReadAttempts = 0;
       const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
         get(target, prop) {
-          if (prop === 'getCurrentExecution') {
-            return (k: string) => {
+          if (prop === 'getExecution') {
+            return (id: string) => {
               execReadAttempts += 1;
               if (failExecRead) throw new Error('board 503');
-              return target.getCurrentExecution?.(k) ?? null;
+              return target.getExecution?.(id) ?? null;
             };
           }
           const val = target[prop as keyof DispatcherCore];
@@ -631,7 +663,7 @@ describe('ending a superseded worker by execution identity', () => {
       await d.tick();
       claimSpawned(core, one.calls, key);
 
-      // Even after a human release, a failed execution read must reach getCurrentExecution and kill nobody.
+      // Even after a human release, a failed execution read must reach getExecution and kill nobody.
       core.updateStatus(key, 'queued', 'human');
       execReadAttempts = 0;
       failExecRead = true;
@@ -641,29 +673,17 @@ describe('ending a superseded worker by execution identity', () => {
       expect(one.calls[0]!.child.killed).toBe(false);
     });
 
-    it('ends nobody when the fresh getTask verification read throws a transient error', async () => {
+    it('falls back to legacy cancel detection when an older board returns 404 on getExecution', async () => {
       const core = makeCore();
-      const key = seedQueued(core, 'ws', 'Transient task error');
+      const key = seedQueued(core, 'ws', 'Older board 404');
       const one = makeFakeSpawn();
-      let failFreshGetTask = false;
-      let freshGetTaskAttempts = 0;
-      let sawNullExecution = false;
+      let execReadAttempts = 0;
       const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
         get(target, prop) {
-          if (prop === 'getCurrentExecution') {
-            return (k: string) => {
-              const res = target.getCurrentExecution?.(k) ?? null;
-              if (res === null) sawNullExecution = true;
-              return res;
-            };
-          }
-          if (prop === 'getTask') {
-            return (k: string) => {
-              if (failFreshGetTask && sawNullExecution) {
-                freshGetTaskAttempts += 1;
-                throw new Error('ECONNRESET');
-              }
-              return target.getTask(k);
+          if (prop === 'getExecution') {
+            return () => {
+              execReadAttempts += 1;
+              throw new NotFoundError('not found');
             };
           }
           const val = target[prop as keyof DispatcherCore];
@@ -674,14 +694,11 @@ describe('ending a superseded worker by execution identity', () => {
 
       await d.tick();
       claimSpawned(core, one.calls, key);
-      // Human releases the claim, so getCurrentExecution returns null and cancelCompletedSessions reaches fresh getTask(key).
-      core.updateStatus(key, 'queued', 'human');
-      failFreshGetTask = true;
-      await d.tick();
+      core.updateStatus(key, 'cancelled', 'human');
 
-      expect(sawNullExecution).toBe(true);
-      expect(freshGetTaskAttempts).toBeGreaterThan(0);
-      expect(one.calls[0]!.child.killed).toBe(false);
+      await d.tick();
+      expect(execReadAttempts).toBeGreaterThan(0);
+      expect(one.calls[0]!.child.killed).toBe(true);
     });
 
     it('does not end a healthy pre-claim session or a session that just submitted for review', async () => {

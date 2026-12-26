@@ -16,7 +16,7 @@ export { listTasks } from './ops/listTasks.js';
 export { getTask } from './ops/getTask.js';
 export { addTaskDependency, removeTaskDependency } from './ops/taskDependencies.js';
 export { claimNextTask, type ClaimOptions, type ClaimResult } from './ops/claimNextTask.js';
-export { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, EXECUTION_LEASE_MS, type ReserveExecutionInput } from './ops/execution.js';
+export { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, getExecution, EXECUTION_LEASE_MS, type ReserveExecutionInput } from './ops/execution.js';
 export { featureBranch, kebabTitle } from './branch.js';
 export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, removeCancelledWorktree, listTaskWorktreeKeys, GitError, type BranchDiff, type RemoteHead, type CancelledWorktreeCleanup } from './git.js';
 export { observeRevision, issueRevisionReadTicket, type RevisionObservationInput } from './ops/observeRevision.js';
@@ -128,7 +128,7 @@ import { updateStatus } from './ops/updateStatus.js';
 import { releaseClaim } from './ops/releaseClaim.js';
 import { restartTask } from './ops/restartTask.js';
 import { reserveRetry, settleRetry, reconcileRetry, reconcileAbandonedRetryReservations, recordRetryFailure, getRetryBudget, resetRetryBudget } from './ops/retry.js';
-import { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution } from './ops/execution.js';
+import { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, getExecution } from './ops/execution.js';
 import { executionById } from './repo/execution.js';
 import { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 import { applyFeedbackFix } from './ops/applyFeedbackFix.js';
@@ -240,6 +240,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     reconcileExecutions: (graceMs: number) => reconcileExecutions(db, graceMs),
     touchExecution: (id: string) => touchExecution(db, id),
     getCurrentExecution: (key: string) => getCurrentExecution(db, key),
+    getExecution: (id: string) => getExecution(db, id),
     createWorkspace: (input: CreateWorkspaceInput) => createWorkspace(db, input),
     updateWorkspace: (name: string, input: UpdateWorkspaceInput) => updateWorkspace(db, name, input),
     listWorkspaces: () => listWorkspaces(db),

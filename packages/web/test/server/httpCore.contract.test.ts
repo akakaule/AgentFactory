@@ -430,4 +430,32 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     expect(seenPaths).toEqual([`/api/agent/tasks/${encodeURIComponent(t.key)}/executions/${encodeURIComponent(first.executionId)}/session/end`]);
     expect(core.listLiveAgents().map((a) => a.label)).toEqual(['worker-2']);
   });
+
+  it('getExecution returns running and settled executions by id over HTTP and requires a supervisor token', async () => {
+    const t = core.createTask({ title: 'Exec lookup', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const first = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-1' })!;
+    expect(await http.getExecution(first.executionId)).toEqual(core.getExecution(first.executionId));
+    expect((await http.getExecution(first.executionId))?.state).toBe('running');
+
+    core.updateStatus(t.key, 'queued', 'human');
+    expect(await http.getExecution(first.executionId)).toMatchObject({
+      id: first.executionId, taskKey: t.key, state: 'cancelled', terminalReason: 'task re-queued',
+    });
+
+    const second = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-2' })!;
+    core.submitResult(t.key, { summary: 'done', executionId: second.executionId });
+    expect(await http.getExecution(second.executionId)).toMatchObject({
+      id: second.executionId, taskKey: t.key, state: 'succeeded', terminalReason: 'result submitted',
+    });
+
+    expect(await http.getExecution('no-such-execution')).toBeNull();
+
+    const plain = core.createApiToken({ label: 'plain-worker', isService: true }).token;
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const asPlain = createHttpCore('http://board', plain, {
+      fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+    });
+    await expect(asPlain.getExecution(first.executionId)).rejects.toThrow(/403/);
+  });
 });

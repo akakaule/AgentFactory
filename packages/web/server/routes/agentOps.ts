@@ -76,6 +76,7 @@ type AgentOpsCore = Core & {
   reserveExecution(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null }): unknown;
   reconcileExecutions(graceMs: number): number;
   getCurrentExecution(key: string): unknown;
+  getExecution(id: string): unknown;
   touchExecution(id: string): boolean;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): unknown;
   reconcileRetry(id: string, input: { actualKey: string; operation: string; maxAttempts: number }): unknown;
@@ -189,6 +190,8 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
   // read the current fence and replay it from a superseded session.
   r.get('/tasks/:key/execution', requireSupervisor, (c) =>
     c.json(agentCore.getCurrentExecution(c.req.param('key'))));
+  r.get('/executions/:id', requireSupervisor, (c) =>
+    c.json(agentCore.getExecution(c.req.param('id'))));
   r.post('/executions/reconcile', validated('json', executionReconcileBody), (c) =>
     c.json({ count: agentCore.reconcileExecutions(c.req.valid('json').graceMs) }));
   r.post('/executions/:id/touch', (c) => {

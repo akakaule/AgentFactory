@@ -49,8 +49,6 @@ interface Session {
   humanCancelled: boolean;
   /** Set when this worker's execution is no longer the current one for its task. */
   superseded: boolean;
-  /** Highest activity id on `predictedKey` before spawn; null if unread. */
-  activityWatermark: number | null;
   /** Temporary per-session config files (`*.mcp.json`, `*.agy.json`) deleted on reap/stop. */
   tempConfigPaths: string[];
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
@@ -597,34 +595,33 @@ export class Dispatcher {
   }
 
   /** Stop a worker whose approved delivery was completed by another supervisor while it ran,
-   *  whose task a human cancelled, or whose claim a human released/reassigned. */
+   *  whose task a human cancelled, or whose execution was cancelled (e.g. human release/reassign). */
   private async cancelCompletedSessions(tickClaims?: TickClaimCache): Promise<void> {
     for (const session of this.running.values()) {
       if (session.settled || session.cancelled || session.humanCancelled || session.superseded) continue;
       const claimed = await this.findClaimed(session, tickClaims);
       const key = claimed?.key ?? session.claimedKey ?? session.predictedKey;
-      if (session.executionId !== null && key === session.predictedKey && this.deps.core.getCurrentExecution) {
-        let current: { id: string } | null;
-        try { current = await this.deps.core.getCurrentExecution(key); } catch (err) {
-          this.console.warn(`[dispatcher] could not read current execution for ${key}: ${(err as Error).message}`);
+      if (session.executionId !== null && key === session.predictedKey && this.deps.core.getExecution) {
+        let own: { id: string; state: ExecutionLike['state']; terminalReason: string | null } | null;
+        try { own = await this.deps.core.getExecution(session.executionId); } catch (err) {
+          if (err instanceof NotFoundError) own = null; // older board without GET /executions/:id
+          else {
+            this.console.warn(`[dispatcher] could not read execution ${session.executionId} for ${key}: ${(err as Error).message}`);
+            continue;
+          }
+        }
+        if (own !== null) {
+          if (own.state === 'cancelled') {
+            if (own.terminalReason === 'task cancelled') {
+              this.terminateSession(session, 'humanCancelled', `\n[dispatcher] ${key} was cancelled by a human; terminating worker\n`, `cancelled ${key}`);
+            } else if (own.terminalReason === 'delivery already merged') {
+              this.terminateSession(session, 'cancelled', '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n', `completed repair ${key}`);
+            } else {
+              this.terminateSession(session, 'superseded', `\n[dispatcher] ${key} execution ${session.executionId} was cancelled (${own.terminalReason ?? 'superseded'}); terminating worker\n`, `superseded ${key}`);
+            }
+          }
           continue;
         }
-        if (current?.id === session.executionId) continue;
-        // Read the task fresh (never cached) AFTER the execution check so a concurrent submit is visible.
-        let fresh: TaskDetail;
-        try { fresh = await this.deps.core.getTask(key); } catch (err) {
-          this.console.warn(`[dispatcher] could not read ${key} to verify execution end: ${(err as Error).message}`);
-          continue;
-        }
-        const outcome = this.episodeOutcome(fresh, session);
-        if (outcome === 'released') {
-          this.terminateSession(session, 'superseded', `\n[dispatcher] ${key} execution ${session.executionId} was released; terminating worker\n`, `superseded ${key}`);
-        } else if (outcome === 'cancelled' || (session.activityWatermark === null && fresh.status === 'cancelled')) {
-          this.terminateSession(session, 'humanCancelled', `\n[dispatcher] ${key} was cancelled by a human; terminating worker\n`, `cancelled ${key}`);
-        } else if (outcome === 'merged' || (session.activityWatermark === null && fresh.status === 'done' && fresh.delivery?.prState === 'merged')) {
-          this.terminateSession(session, 'cancelled', '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n', `completed repair ${key}`);
-        }
-        continue;
       }
       const cachedRow = tickClaims?.workspaceTasks.get(session.workspace)?.find((t) => t.key === key);
       const task = cachedRow
@@ -637,22 +634,6 @@ export class Dispatcher {
       if (!merged && !claimed?.mergedCompletion) continue;
       this.terminateSession(session, 'cancelled', '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n', `completed repair ${key}`);
     }
-  }
-
-  /** Positive proof from post-spawn activity that this worker's run was ended externally (not submitted). */
-  private episodeOutcome(detail: TaskDetail, session: Session): 'cancelled' | 'released' | 'merged' | 'none' {
-    if (session.activityWatermark === null) return 'none';
-    const events = detail.activity.filter((a) => a.id > session.activityWatermark!);
-    const claimIdx = events.findIndex((a) => a.type === 'status_change' && a.toStatus === 'in_progress' && a.body === session.label);
-    if (claimIdx === -1) {
-      return events.some((a) => a.type === 'status_change' && a.actor === 'human' && a.toStatus === 'cancelled') ? 'cancelled' : 'none';
-    }
-    const exit = events.slice(claimIdx + 1).find((a) => a.type === 'status_change' && a.fromStatus === 'in_progress');
-    if (!exit) return 'none';
-    if (exit.actor === 'human' && exit.toStatus === 'cancelled') return 'cancelled';
-    if (exit.actor === 'human' && exit.toStatus === 'queued') return 'released';
-    if (exit.actor === 'agent' && exit.toStatus === 'done') return 'merged';
-    return 'none';
   }
 
   private terminateSession(session: Session, flag: 'cancelled' | 'humanCancelled' | 'superseded', note: string, desc: string): void {
@@ -950,7 +931,6 @@ export class Dispatcher {
     // the worker token, so no other engine gets one on disk.
     const tempConfigPaths: string[] = [];
     let child: SpawnedChild;
-    let activityWatermark: number | null = null;
     const sessionId = this.deps.uuid();
     try {
       if (engine === 'claude') {
@@ -1017,8 +997,6 @@ export class Dispatcher {
         appendSystemPrompt: systemPrompt,
       });
 
-      const beforeSpawn = await this.tryGetTask(key);
-      activityWatermark = beforeSpawn ? (beforeSpawn.activity.at(-1)?.id ?? 0) : null;
       const claudeCommand = agy === null && codexCommand === null ? this.resolveCommand() : null;
       child = this.deps.spawn({
         command: agy !== null ? this.deps.agyRunner!.command : codexCommand?.command ?? claudeCommand!.command,
@@ -1055,7 +1033,6 @@ export class Dispatcher {
       cancelled: false,
       humanCancelled: false,
       superseded: false,
-      activityWatermark,
       tempConfigPaths,
     };
     this.running.set(label, session);
@@ -1132,8 +1109,13 @@ export class Dispatcher {
   private async reapSettled(session: Session, code: number | null): Promise<void> {
 
     let claimed = await this.findClaimed(session);
-    if (claimed?.cancelled && session.executionId && this.deps.core.getCurrentExecution) {
-      if ((await this.deps.core.getCurrentExecution(claimed.key))?.id === session.executionId) claimed = undefined;
+    if (claimed?.cancelled && session.executionId && this.deps.core.getExecution) {
+      try {
+        const own = await this.deps.core.getExecution(session.executionId);
+        if (own !== null && own.state !== 'cancelled') claimed = undefined;
+      } catch (err) {
+        if (!(err instanceof NotFoundError)) throw err;
+      }
     }
     const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout)
       : session.engine === 'antigravity' ? parseAgyMetrics(session.stdout)
@@ -1325,9 +1307,7 @@ export class Dispatcher {
       let claimed = false;
       let mergedCompletion = false;
       let cancelled = false;
-      const watermark = key === session.predictedKey ? session.activityWatermark : null;
       for (const activity of detail.activity) {
-        if (watermark !== null && activity.id <= watermark) continue;
         if (activity.type === 'status_change' && activity.toStatus === 'in_progress' && activity.body === session.label)
           claimed = true;
         if (claimed && activity.type === 'status_change' && activity.actor === 'agent' && activity.fromStatus === 'in_progress' && activity.toStatus === 'done')
