@@ -330,4 +330,72 @@ describe('reopened task must not complete from a spent pull request', () => {
     expect(adoRes.pr).toMatchObject({ id: '!11', state: 'open' });
     expect(adoFetch.calls.some((c) => c.url.includes('/pullrequests/10?'))).toBe(false);
   });
+
+  it('Azure DevOps branch search excludes foreign forkSource PRs before ranking', async () => {
+    const core = makeCore(ADO_ORIGIN);
+    const t = core.createTask({ title: 'Fork safe', spec: 'spec', acceptanceCriteria: 'ac' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'worker-1' });
+    submitAndApprove(core, t.key, HEAD_1);
+    core.recordDeliveryCheck(t.key, { prUrl: 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/10', prId: '!10', prState: 'merged', checksState: 'passing' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'worker-2' });
+    submitAndApprove(core, t.key, HEAD_2, 'reopened');
+
+    const foreignCompleted = { ...adoPr(55, 'completed', HEAD_1, MERGE_1), forkSource: { repository: { id: 'fork-repo-guid' } } };
+    const foreignActive = { ...adoPr(56, 'active', HEAD_2), forkSource: { repository: { id: 'fork-repo-guid' } } };
+    const fetchJson = apiFake((method, url) => {
+      if (method === 'GET' && url.startsWith(`${ADO_BASE}?`)) return { body: { defaultBranch: 'refs/heads/main' } };
+      if (method === 'GET' && url.startsWith(`${ADO_BASE}/pullrequests?searchCriteria`)) {
+        return { body: { value: [adoPr(10, 'completed', HEAD_1, MERGE_1), foreignCompleted, foreignActive] } };
+      }
+      if (method === 'POST' && url.startsWith(`${ADO_BASE}/pullrequests?`)) {
+        return { status: 201, body: adoPr(11, 'active', HEAD_2) };
+      }
+      if (method === 'GET' && url.includes('/statuses')) return { body: greenAdoStatuses };
+      if (method === 'GET' && url.includes('/_apis/policy/evaluations?')) return { body: { value: [] } };
+      return undefined;
+    });
+    await new Watcher(makeConfig(), makeDeps(core, fetchJson, { resolveOrigin: () => ADO_ORIGIN })).tick();
+    expect(core.getTask(t.key)).toMatchObject({ status: 'delivering', delivery: { prId: '!11', prState: 'open' } });
+    expect(fetchJson.calls.some((c) => c.method === 'PATCH' && c.url.includes('/pullrequests/56'))).toBe(false);
+  });
+
+  it('watcher does not resurrect an older closed PR link (#9) when the newest PR link (#10) is spent', async () => {
+    const core = makeCore();
+    const t = core.createTask({ title: 'No resurrection', spec: 'spec', acceptanceCriteria: 'ac' });
+    const pr9 = 'https://github.com/acme/widgets/pull/9';
+    const pr10 = 'https://github.com/acme/widgets/pull/10';
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w1' });
+    submitAndApprove(core, t.key, HEAD_1, 'try 1', [{ kind: 'pr', label: '#9', url: pr9 }]);
+    core.failDelivery(t.key, { reason: 'pr_closed', detail: 'PR #9 closed' });
+    core.claimNextTask({ claimedBy: 'w2' });
+    submitAndApprove(core, t.key, HEAD_1, 'try 2', [{ kind: 'pr', label: '#10', url: pr10 }]);
+    core.recordDeliveryCheck(t.key, { prUrl: pr10, prId: '#10', prState: 'merged', checksState: 'passing' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w3' });
+    submitAndApprove(core, t.key, HEAD_2, 'reopened');
+
+    const fetchJson = apiFake((method, url) => {
+      if (method === 'GET' && url === GH_REPO) return { body: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${GH_REPO}/pulls?head=`)) {
+        return {
+          body: [
+            ghPr({ number: 10, html_url: pr10, state: 'closed', merged: true, merged_at: '2026-10-28T00:00:00Z' }),
+            ghPr({ number: 9, html_url: pr9, state: 'closed', merged: false, merged_at: null }),
+          ],
+        };
+      }
+      if (method === 'POST' && url === `${GH_REPO}/pulls`) {
+        return { status: 201, body: ghPr({ number: 11, html_url: 'https://github.com/acme/widgets/pull/11', head: { sha: HEAD_2 } }) };
+      }
+      if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
+      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      return undefined;
+    });
+    await new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(core, fetchJson)).tick();
+    expect(fetchJson.calls.some((c) => c.url.endsWith('/pulls/9'))).toBe(false);
+    expect(core.getTask(t.key)).toMatchObject({ status: 'delivering', delivery: { prId: '#11', prState: 'open' } });
+  });
 });

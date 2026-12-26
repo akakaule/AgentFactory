@@ -25,6 +25,7 @@ interface AdoPr {
   lastMergeCommit?: { commitId: string } | null;
   targetRefName?: string;
   repository?: { id?: string; project?: { id?: string } | null } | null;
+  forkSource?: { repository?: { id?: string } | null } | null;
   creationDate?: string;
   description?: string | null;
 }
@@ -272,7 +273,9 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         const list = (await get(
           `${base}/pullrequests?searchCriteria.sourceRefName=${e(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=10&api-version=${apiVersion}`,
         )) as { value?: AdoPr[] };
-        const prs = (list.value ?? []).filter((p) => !isSpentPr(spentPrs, { id: `!${p.pullRequestId}`, url: prWebUrl(remote, p.pullRequestId) }));
+        const isForeignFork = (p: AdoPr): boolean =>
+          p.forkSource != null && (!p.repository?.id || p.forkSource.repository?.id !== p.repository.id);
+        const prs = (list.value ?? []).filter((p) => !isForeignFork(p) && !isSpentPr(spentPrs, { id: `!${p.pullRequestId}`, url: prWebUrl(remote, p.pullRequestId) }));
         // a completed (merged) PR wins, then the active one, then the newest id (abandoned retries)
         pr = prs.find((p) => p.status === 'completed') ?? prs.find((p) => p.status === 'active')
           ?? prs.sort((a, b) => b.pullRequestId - a.pullRequestId)[0] ?? null;

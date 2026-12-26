@@ -176,4 +176,54 @@ describe('merged delivery recovery', () => {
     const seeded = core.beginDelivery(key, { provider: 'github', branch: core.getTask(key).branch!, prUrl });
     expect(seeded).toMatchObject({ prUrl: null, spentPrs: ['#42'] });
   });
+
+  it('recognizes exact historical completion note formats (GitHub, Azure DevOps, URLs) and ignores unrelated text', () => {
+    const { core, db, key } = fixture('delivering');
+    const taskId = (db.prepare('SELECT id FROM task WHERE key = ?').get(key) as { id: number }).id;
+    const adoPr9Url = 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/9';
+    const notes = [
+      'PR #42 merged; checks green',
+      'PR !7 merged; checks not configured',
+      'PR #43 merged; checks failing; merge resolved the original task (CI status retained)',
+      `PR ${adoPr9Url} merged; checks pending; merge resolved the original task (CI status retained)`,
+      'PR current merged; checks green',
+      'PR #99 merged; checks custom text that never existed',
+    ];
+    const ins = db.prepare("INSERT INTO activity (task_id, type, actor, from_status, to_status, body, created_at) VALUES (?, 'status_change', 'agent', 'delivering', 'done', ?, '2026-09-14T12:00:00Z')");
+    for (const body of notes) ins.run(taskId, body);
+
+    expect(core.getTask(key).delivery?.spentPrs).toEqual(['#42', '!7', '#43', adoPr9Url]);
+    expect(core.recordDeliveryCheck(key, { prUrl, prId: '#42', prState: 'merged', checksState: 'passing' })).toMatchObject({ skipped: true });
+    expect(core.recordDeliveryCheck(key, { prUrl: 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7', prId: '!7', prState: 'merged', checksState: 'passing' })).toMatchObject({ skipped: true });
+    expect(core.recordDeliveryCheck(key, { prUrl: prUrl.replace('42', '43'), prId: '#43', prState: 'merged', checksState: 'passing' })).toMatchObject({ skipped: true });
+    expect(core.recordDeliveryCheck(key, { prUrl: adoPr9Url, prId: '!9', prState: 'merged', checksState: 'passing' })).toMatchObject({ skipped: true });
+    // Unrelated text did not mark #99 spent.
+    expect(core.recordDeliveryCheck(key, { prUrl: prUrl.replace('42', '99'), prId: '#99', prState: 'merged', checksState: 'passing' })).toMatchObject({ changed: true, accepted: true });
+    expect(core.getTask(key).status).toBe('done');
+  });
+
+  it('when the newest pr link is spent, latestPrLinkUrl returns null rather than resurrecting an older superseded link', () => {
+    const db = makeTestDb();
+    const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+    const key = core.createTask({ title: 'Superseded link', spec: 's', acceptanceCriteria: 'a' }).key;
+    const pr9 = 'https://github.com/acme/widgets/pull/9';
+    const pr10 = 'https://github.com/acme/widgets/pull/10';
+    core.updateStatus(key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w1' });
+    core.submitResult(key, { summary: 'first try', links: [{ kind: 'pr', label: '#9', url: pr9 }] });
+    core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+    core.failDelivery(key, { reason: 'pr_closed', detail: 'PR #9 closed' });
+    core.claimNextTask({ claimedBy: 'w2' });
+    core.submitResult(key, { summary: 'second try', links: [{ kind: 'pr', label: '#10', url: pr10 }] });
+    core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+    core.recordDeliveryCheck(key, { prUrl: pr10, prId: '#10', prState: 'merged', checksState: 'passing' });
+    expect(core.getTask(key).status).toBe('done');
+
+    // Reopen without submitting a new PR link: #10 is newest and spent, so #9 must NOT be resurrected.
+    core.updateStatus(key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w3' });
+    core.submitResult(key, { summary: 'reopened' });
+    core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+    expect(core.getTask(key).delivery).toMatchObject({ prUrl: null, spentPrs: ['#10'] });
+  });
 });

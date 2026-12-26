@@ -319,7 +319,8 @@ export class Watcher {
     const scope = this.pauseScopeFor(remote);
     if (this.isScopePaused(scope)) return;
 
-    const prUrl = delivery.prUrl ?? [...detail.links].reverse().find((l) => l.kind === 'pr' && !isSpentPr(delivery.spentPrs, { url: l.url }))?.url ?? null;
+    const latestLinkUrl = [...detail.links].reverse().find((l) => l.kind === 'pr')?.url ?? null;
+    const prUrl = delivery.prUrl ?? (latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null);
     // Resolve this workspace's credential (its stored PAT set in the board UI, else — on GitHub — its
     // token command, else its own <BASE>_<WORKSPACE> var, else the shared base) and build the
     // provider bound to it — different workspaces can live in different orgs/hosts.

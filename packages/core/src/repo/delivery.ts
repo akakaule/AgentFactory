@@ -156,7 +156,7 @@ export function updateDeliveryObservation(db: DB, row: DeliveryRow, obs: Deliver
 /** Writer and reader for merged-PR completion notes sit side by side so they stay in lockstep. */
 export const formatMergedCompletionBody = (prRef: string, checksState: string, followUp: string | null): string =>
   `PR ${prRef} merged; checks ${checksState}. Original delivery complete; ` + (followUp ? `follow-up ${followUp} tracks the post-merge check repair.` : 'further CI repair is separate work.');
-const MERGED_COMPLETION_RE = /^PR (\S+) merged; checks \S+\. Original delivery complete; /;
+const MERGED_COMPLETION_RE = /^PR (\S+) merged; checks (?:(?:green|not configured)$|\S+; merge resolved the original task \(CI status retained\)$|\S+\. Original delivery complete; (?:further CI repair is separate work\.|follow-up \S+ tracks the post-merge check repair\.)(?:\n|$))/;
 const prIdFromUrl = (url: string | null | undefined): string | null => {
   const gh = url ? /\/pull\/(\d+)(?:$|[/?#])/.exec(url) : null;
   if (gh) return `#${gh[1]}`;
@@ -177,7 +177,7 @@ export function spentPrsByTaskIds(db: DB, taskIds: number[]): Map<number, string
   const rows = (db.prepare(`SELECT a.task_id, a.body FROM activity a JOIN task t ON t.id = a.task_id WHERE a.task_id IN (${taskIds.map(() => '?').join(',')}) AND t.status != 'done' AND a.type = 'status_change' AND a.actor = 'agent' AND a.to_status = 'done' ORDER BY a.id ASC`).all as (...a: any[]) => unknown)(...taskIds) as Array<{ task_id: number; body: string | null }>;
   for (const r of rows) {
     const m = r.body ? MERGED_COMPLETION_RE.exec(r.body) : null;
-    if (!m) continue;
+    if (!m || m[1] === 'current') continue;
     const list = out.get(r.task_id) ?? [];
     if (!list.includes(m[1]!)) list.push(m[1]!);
     out.set(r.task_id, list);
