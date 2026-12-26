@@ -363,10 +363,10 @@ export interface DeliverySummary {
   checkedAt: string | null;            // last watcher poll; null until the first one
   stateChangedAt: string;              // last time the observed state actually changed
   approvedHeadSha?: string | null;     // the submitted head the human approved (migration #30)
-  approvedAt?: string;                 // when this delivery episode was approved (task_delivery.created_at)
   headSha?: string | null;             // the PR head the provider last reported; differs ⇒ pushed after approval
   submissionId?: number | null;        // the approved submission this delivery episode is bound to (migration #30)
   repairExhausted?: boolean;           // derived on task reads: the repair budget is spent and its repair_exhausted note posted (until Restart task)
+  spentPrs?: string[];                 // PR refs that already completed this task once (omitted when empty or task is done)
 }
 
 /** Why a blocked task is blocked: the reason the agent gave when it blocked, and the structured

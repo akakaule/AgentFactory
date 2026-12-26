@@ -1,4 +1,4 @@
-import { InvalidTransitionError, LOCAL_CI_STATUS_CONTEXT, adoIdFromTitle, awaitingPostMergeChecks, findProvenVerification, isDaggerCommand, resolveHost, buildVersion, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
+import { InvalidTransitionError, LOCAL_CI_STATUS_CONTEXT, adoIdFromTitle, awaitingPostMergeChecks, findProvenVerification, isDaggerCommand, isSpentPr, resolveHost, buildVersion, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
 import type { WatcherConfig } from './config.js';
 import type { WatcherDeps } from './types.js';
 import { makeGitHubProvider } from './providers/github.js';
@@ -319,7 +319,7 @@ export class Watcher {
     const scope = this.pauseScopeFor(remote);
     if (this.isScopePaused(scope)) return;
 
-    const prUrl = delivery.prUrl ?? [...detail.links].reverse().find((l) => l.kind === 'pr')?.url ?? null;
+    const prUrl = delivery.prUrl ?? [...detail.links].reverse().find((l) => l.kind === 'pr' && !isSpentPr(delivery.spentPrs, { url: l.url }))?.url ?? null;
     // Resolve this workspace's credential (its stored PAT set in the board UI, else — on GitHub — its
     // token command, else its own <BASE>_<WORKSPACE> var, else the shared base) and build the
     // provider bound to it — different workspaces can live in different orgs/hosts.
@@ -341,8 +341,7 @@ export class Watcher {
     try {
       result = await provider.check(remote, delivery.branch, prUrl, {
         postMergeChecks: this.config.postMergeChecks,
-        approvedHeadSha: delivery.approvedHeadSha ?? null,
-        approvedAt: delivery.approvedAt ?? null,
+        ...(delivery.spentPrs ? { spentPrs: delivery.spentPrs } : {}),
       });
     } catch (err) {
       this.noteFailure(key, err, cred, 'provider check', { scope, workspace: detail.workspace });
@@ -401,8 +400,6 @@ export class Watcher {
       // the PR head as the host reports it: persisted next to the approved head, so a push after
       // approval marks the approved submission stale (only full SHAs — the board validates them)
       ...(pr?.headSha && FULL_SHA.test(pr.headSha) ? { headSha: pr.headSha } : {}),
-      ...(pr?.mergedAt ? { mergedAt: pr.mergedAt } : {}),
-      ...(pr?.approvedHeadIncluded ? { approvedHeadIncluded: true } : {}),
       ...fence,
     });
     if (recorded.skipped) return;

@@ -1,6 +1,6 @@
-import { LOCAL_CI_STATUS_CONTEXT, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, resolveDeliveryPr, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
 /**
  * GitHub via REST with a token — deliberately not the `gh` CLI: a long-lived poller wants the
@@ -50,7 +50,6 @@ function toPr(pr: GitHubPr): PrObservation {
     state: merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
     headSha: pr.head.sha,
     mergeCommitSha: pr.merge_commit_sha,
-    mergedAt: pr.merged_at,
     ...(pr.body !== undefined ? { body: pr.body ?? '' } : {}),
   };
   return detail ? { ...obs, mergeConflict: { detail } } : obs;
@@ -140,29 +139,32 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
   const repoUrl = (remote: { owner: string; repo: string }): string =>
     `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 
-  const containsCommit = async (repo: string, baseSha: string, headSha: string): Promise<boolean> => {
-    const url = `${repo}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}?per_page=1`;
-    const res = await fetchJson(url, { headers });
-    if (res.status === 404) return false;
-    const status = (guard(res, url).body as { status?: string } | null)?.status;
-    return status === 'ahead' || status === 'identical';
-  };
-
   return {
     key: 'github',
-    async check(remote, branch, prUrl, checkOpts): Promise<DeliveryCheckResult> {
-      const { postMergeChecks } = checkOpts;
+    async check(remote, branch, prUrl, { postMergeChecks, spentPrs }): Promise<DeliveryCheckResult> {
       if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
       const repo = `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 
-      const num = prUrl ? /\/pull\/(\d+)(?:$|[/?#])/.exec(prUrl)?.[1] : undefined;
-      const picked = await resolveDeliveryPr(
-        num ? () => get(`${repo}/pulls/${num}`) as Promise<GitHubPr> : null,
-        () => get(`${repo}/pulls?head=${encodeURIComponent(`${remote.owner}:${branch}`)}&state=all&sort=updated&direction=desc&per_page=10`) as Promise<GitHubPr[]>,
-        toPr, checkOpts, (b, h) => containsCommit(repo, b, h),
-      );
-      if (!picked) return { pr: null, checks: { state: 'unknown', failing: [] } };
-      const { obs } = picked;
+      // The finish protocol's pr link is authoritative when present (unless spent by an earlier
+      // completion); head-branch search is the fallback. state=all → a merged/closed PR is still
+      // found after its branch is deleted, with spent PRs excluded.
+      let pr: GitHubPr | null = null;
+      const num = prUrl && !isSpentPr(spentPrs, { url: prUrl }) ? /\/pull\/(\d+)(?:$|[/?#])/.exec(prUrl)?.[1] : undefined;
+      if (num) {
+        const direct = (await get(`${repo}/pulls/${num}`)) as GitHubPr;
+        if (!isSpentPr(spentPrs, { id: `#${direct.number}`, url: direct.html_url })) pr = direct;
+      }
+      if (!pr) {
+        const list = ((await get(
+          `${repo}/pulls?head=${encodeURIComponent(`${remote.owner}:${branch}`)}&state=all&sort=updated&direction=desc&per_page=10`,
+        )) as GitHubPr[]).filter((p) => !isSpentPr(spentPrs, { id: `#${p.number}`, url: p.html_url }));
+        // a merged PR wins, then the open one, then the most recently updated (a closed retry
+        // can be updated more recently than the PR that is still open)
+        pr = list.find((p) => p.merged_at !== null) ?? list.find((p) => p.state === 'open') ?? list[0] ?? null;
+      }
+      if (!pr) return { pr: null, checks: { state: 'unknown', failing: [] } };
+
+      const obs = toPr(pr);
       if (obs.state === 'open' && obs.mergeConflict) {
         return { pr: obs, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
       }

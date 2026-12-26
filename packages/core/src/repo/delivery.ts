@@ -34,8 +34,6 @@ export interface DeliveryObservation {
   ciMode?: CiMode | undefined;
   /** The PR's head commit as the provider reports it; undefined = not reported (keeps the stored one). */
   headSha?: string | null | undefined;
-  mergedAt?: string | null | undefined;
-  approvedHeadIncluded?: boolean | undefined;
   /** When the watcher started the provider request, on its own clock: display only ("as of"). */
   readStartedAt?: string | undefined;
   /** The read ticket the watcher took from the board before its provider request: when a read that
@@ -86,7 +84,7 @@ export function toDeliverySummary(r: DeliveryRow): DeliverySummary {
     prState: r.pr_state, checksState: r.checks_state,
     ...parseDetail(r.detail),
     checkedAt: r.checked_at, stateChangedAt: r.state_changed_at,
-    approvedHeadSha: r.approved_head_sha, approvedAt: r.created_at, headSha: r.head_sha, submissionId: r.submission_id,
+    approvedHeadSha: r.approved_head_sha, headSha: r.head_sha, submissionId: r.submission_id,
   };
 }
 
@@ -124,8 +122,10 @@ export function deliveryByTaskIds(db: DB, ids: number[]): Map<number, DeliverySu
   const placeholders = ids.map(() => '?').join(',');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = (db.prepare(`${DELIVERY_SELECT} WHERE d.task_id IN (${placeholders})`).all as (...a: any[]) => unknown)(...ids) as DeliveryRow[];
-  const exhausted = deliveryExhaustionReportedByTaskIds(db, rows.map((r) => r.task_id));
-  for (const r of rows) out.set(r.task_id, { ...toDeliverySummary(r), repairExhausted: exhausted.has(r.task_id) });
+  const taskIds = rows.map((r) => r.task_id);
+  const exhausted = deliveryExhaustionReportedByTaskIds(db, taskIds);
+  const spent = spentPrsByTaskIds(db, taskIds);
+  for (const r of rows) { const spentPrs = spent.get(r.task_id); out.set(r.task_id, { ...toDeliverySummary(r), repairExhausted: exhausted.has(r.task_id), ...(spentPrs ? { spentPrs } : {}) }); }
   return out;
 }
 
@@ -152,3 +152,36 @@ export function updateDeliveryObservation(db: DB, row: DeliveryRow, obs: Deliver
   ).run(prUrl, prId, obs.prState, obs.checksState, detail, headSha, ts, changed ? ts : row.state_changed_at, ts, row.task_id);
   return { changed, accepted: true };
 }
+
+/** Writer and reader for merged-PR completion notes sit side by side so they stay in lockstep. */
+export const formatMergedCompletionBody = (prRef: string, checksState: string, followUp: string | null): string =>
+  `PR ${prRef} merged; checks ${checksState}. Original delivery complete; ` + (followUp ? `follow-up ${followUp} tracks the post-merge check repair.` : 'further CI repair is separate work.');
+const MERGED_COMPLETION_RE = /^PR (\S+) merged; checks \S+\. Original delivery complete; /;
+const prIdFromUrl = (url: string | null | undefined): string | null => {
+  const gh = url ? /\/pull\/(\d+)(?:$|[/?#])/.exec(url) : null;
+  if (gh) return `#${gh[1]}`;
+  const ado = url ? /\/pullrequest\/(\d+)(?:$|[/?#])/i.exec(url) : null;
+  return ado ? `!${ado[1]}` : null;
+};
+export function isSpentPr(spent: readonly string[] | undefined, pr: { id?: string | null; url?: string | null }): boolean {
+  if (!spent?.length) return false;
+  const keys = new Set<string>();
+  for (const s of spent) { keys.add(s); const id = prIdFromUrl(s); if (id) keys.add(id); }
+  const urlId = prIdFromUrl(pr.url);
+  return (pr.id != null && keys.has(pr.id)) || (pr.url != null && keys.has(pr.url)) || (urlId !== null && keys.has(urlId));
+}
+export function spentPrsByTaskIds(db: DB, taskIds: number[]): Map<number, string[]> {
+  const out = new Map<number, string[]>();
+  if (taskIds.length === 0) return out;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rows = (db.prepare(`SELECT a.task_id, a.body FROM activity a JOIN task t ON t.id = a.task_id WHERE a.task_id IN (${taskIds.map(() => '?').join(',')}) AND t.status != 'done' AND a.type = 'status_change' AND a.actor = 'agent' AND a.to_status = 'done' ORDER BY a.id ASC`).all as (...a: any[]) => unknown)(...taskIds) as Array<{ task_id: number; body: string | null }>;
+  for (const r of rows) {
+    const m = r.body ? MERGED_COMPLETION_RE.exec(r.body) : null;
+    if (!m) continue;
+    const list = out.get(r.task_id) ?? [];
+    if (!list.includes(m[1]!)) list.push(m[1]!);
+    out.set(r.task_id, list);
+  }
+  return out;
+}
+export const spentPrsFor = (db: DB, taskId: number, status: Status): string[] => status === 'done' ? [] : (spentPrsByTaskIds(db, [taskId]).get(taskId) ?? []);

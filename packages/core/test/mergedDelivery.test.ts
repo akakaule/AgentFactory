@@ -141,53 +141,39 @@ describe('merged delivery recovery', () => {
     expect(core.getTask(key).delivery?.prState).toBe('unknown');
   });
 
-  it('rejects a pre-approval merged PR with another head unless containment is confirmed, and accepts post-approval rebases', () => {
-    const A = 'a'.repeat(40);
-    const B = 'b'.repeat(40);
-    const db = makeTestDb();
-    const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
-    const key = core.createTask({ title: 'Revision-checked merge', spec: 's', acceptanceCriteria: 'a' }).key;
-    core.updateStatus(key, 'queued', 'human');
-    core.claimNextTask({ claimedBy: 'worker' });
-    const sub = core.submitResult(key, { summary: 'v2', revision: { headSha: B, source: 'origin' } }).submission!;
-    core.reviewApprove(key, undefined, undefined, { submissionId: sub.id, headSha: B });
-    const approvedAt = core.getTask(key).delivery!.approvedAt!;
-
-    // Old PR merged before approval with another head → skipped without polluting delivery or marking stale.
-    const oldObs = { prUrl, prId: '#42', prState: 'merged' as const, checksState: 'passing' as const, headSha: A, mergedAt: '2020-01-01T00:00:00Z' };
-    expect(core.recordDeliveryCheck(key, oldObs)).toMatchObject({ skipped: true, accepted: false });
-    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, prState: 'unknown' }, submission: { freshness: 'current' } });
-
-    // Same pre-approval merge with host-confirmed containment → completes.
-    expect(core.recordDeliveryCheck(key, { ...oldObs, approvedHeadIncluded: true })).toMatchObject({ changed: true, accepted: true });
+  it('refuses a spent PR after reopen across recordDeliveryCheck and reconcileMergedDelivery, while letting the new PR complete even with the old link', () => {
+    const { core, key } = fixture('delivering');
+    core.recordDeliveryCheck(key, merged);
     expect(core.getTask(key).status).toBe('done');
+    // While done, spentPrs is empty so post-merge checks on the completing PR stay observed.
+    expect(core.getTask(key).delivery?.spentPrs).toBeUndefined();
 
-    // Reopen, approve again, then a rebase merged AFTER approval (different head, mergedAt >= approvedAt) completes.
+    // Reopen, resubmit without a new PR link (the historical #42 link remains), and approve again.
     core.updateStatus(key, 'queued', 'human');
     core.claimNextTask({ claimedBy: 'worker-2' });
-    const sub2 = core.submitResult(key, { summary: 'v3', revision: { headSha: B, source: 'origin' } }).submission!;
-    core.reviewApprove(key, undefined, undefined, { submissionId: sub2.id, headSha: B });
-    const afterApproval = new Date(Date.parse(approvedAt) + 60_000).toISOString();
-    expect(core.recordDeliveryCheck(key, { prUrl: prUrl.replace('42', '43'), prId: '#43', prState: 'merged', checksState: 'passing', headSha: A, mergedAt: afterApproval })).toMatchObject({ changed: true, accepted: true });
-    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: '#43' } });
+    core.submitResult(key, { summary: 'second round' });
+    core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+    expect(core.getTask(key).delivery).toMatchObject({ prUrl: null, spentPrs: ['#42'] });
+
+    // An observation of spent #42 (by id, or by url alone) is skipped and cannot complete.
+    expect(core.recordDeliveryCheck(key, merged)).toMatchObject({ skipped: true, accepted: false });
+    expect(core.recordDeliveryCheck(key, { prUrl, prId: null, prState: 'merged', checksState: 'passing' })).toMatchObject({ skipped: true, accepted: false });
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, prState: 'unknown' } });
+
+    // A fresh PR #43 completes the task even though the historical #42 link is still on the task.
+    const pr43 = prUrl.replace('42', '43');
+    expect(core.recordDeliveryCheck(key, { prUrl: pr43, prId: '#43', prState: 'merged', checksState: 'passing' })).toMatchObject({ changed: true, accepted: true });
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: '#43', prUrl: pr43, prState: 'merged' } });
   });
 
-  it('beginDelivery on a raw drag uses the approval status_change time as approvedAt', () => {
-    const A = 'a'.repeat(40);
-    const R = 'c'.repeat(40);
-    const db = makeTestDb();
-    const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
-    const key = core.createTask({ title: 'Dragged', spec: 's', acceptanceCriteria: 'a' }).key;
+  it('beginDelivery on a raw drag of a reopened task drops a spent prUrl and exposes spentPrs', () => {
+    const { core, key } = fixture('delivering');
+    core.recordDeliveryCheck(key, merged);
     core.updateStatus(key, 'queued', 'human');
-    core.claimNextTask({ claimedBy: 'worker' });
-    const sub = core.submitResult(key, { summary: 'v1', revision: { headSha: A, source: 'origin' } }).submission!;
-    const dragTime = '2026-10-01T10:00:00.000Z';
-    core.updateStatus(key, 'delivering', 'human', undefined, undefined, undefined, { submissionId: sub.id, headSha: A });
-    db.prepare("UPDATE activity SET created_at = ? WHERE task_id = (SELECT id FROM task WHERE key = ?) AND to_status = 'delivering'").run(dragTime, key);
-    const seeded = core.beginDelivery(key, { provider: 'github', branch: core.getTask(key).branch! });
-    expect(seeded.approvedAt).toBe(dragTime);
-    // A rebase merged after the drag (before beginDelivery ran) still counts.
-    expect(core.recordDeliveryCheck(key, { prUrl, prId: '#42', prState: 'merged', checksState: 'passing', headSha: R, mergedAt: '2026-10-01T10:00:30.000Z' })).toMatchObject({ changed: true, accepted: true });
-    expect(core.getTask(key).status).toBe('done');
+    core.claimNextTask({ claimedBy: 'worker-2' });
+    core.submitResult(key, { summary: 'drag round' });
+    core.updateStatus(key, 'delivering', 'human', undefined, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+    const seeded = core.beginDelivery(key, { provider: 'github', branch: core.getTask(key).branch!, prUrl });
+    expect(seeded).toMatchObject({ prUrl: null, spentPrs: ['#42'] });
   });
 });
