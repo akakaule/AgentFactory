@@ -257,7 +257,8 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
       lockCalls++;
       return real(r);
     };
-    await sleep(100); // ~10 poll intervals while nothing is due
+    const nowSpy = vi.spyOn(clock, 'now');
+    await waitUntil(() => nowSpy.mock.calls.length >= 2, 5_000, 'idle backoff polls');
     expect(lockCalls).toBe(0);
 
     mocks.lock = undefined;

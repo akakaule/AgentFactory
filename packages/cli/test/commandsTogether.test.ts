@@ -88,6 +88,7 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
       if (Date.now() >= deadline) throw new Error('Timed out waiting for checkout lock release');
       await sleep(20);
     }
+    await sleep(450);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
   });
 
