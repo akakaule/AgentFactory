@@ -37,11 +37,17 @@ it('accepts one unambiguous object with surrounding text and publishes that chec
   const r6 = round();
   collectReview(r6, 'Here is my review: {"reviewer":"codex","verdict":"clean","findings":[]}');
   expect(r6.results[0]?.findings).toEqual([]);
+  const r7 = round();
+  collectReview(r7, 'Here it is,\n{"reviewer":"codex","verdict":"clean","findings":[]}');
+  expect(r7.results[0]?.findings).toEqual([]);
 });
 it('rejects array-wrapped, truncated, and ambiguous multi-object answers in a round', () => {
   expect(() => collectReview(round(), '[{"verdict":"clean","findings":[]}]')).toThrow(/must be an object/);
   expect(() => collectReview(round(), 'Here is my review: [{"verdict":"clean","findings":[]}]')).toThrow(/must be an object/);
+  expect(() => collectReview(round(), 'Here is my review: [\n{"verdict":"clean","findings":[]},\n{"verdict":"findings","findings":[{"title":"Bug"}]}\n]')).toThrow(/must be an object/);
+  expect(() => collectReview(round(), 'Here is my review: [\n{"verdict":"clean","findings":[]}\n]')).toThrow(/must be an object/);
   expect(() => collectReview(round(), 'ai-review/v1\n```json\n[{"verdict":"clean","findings":[]}\n```')).toThrow(/malformed or truncated/);
+  expect(() => collectReview(round(), 'Example: {"verdict":"clean","findings":[]}\n{\n  ')).toThrow(/malformed or truncated/);
   expect(() => collectReview(round(), '{"reviewer":"codex","verdict":"clean","findings":[]}\n```json\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"Bug"\n```')).toThrow(/malformed or truncated/);
   expect(() => collectReview(round(), '{"verdict":"clean","findings":[]}\n{"verdict":"findings","findings":[{"title":"Bug"}]}')).toThrow(/multiple JSON/);
   expect(() => collectReview(round(), '[for example:\n```json\n{"reviewer":"claude","verdict":"clean","findings":[]}\n```\n]\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```')).toThrow(/multiple JSON/);

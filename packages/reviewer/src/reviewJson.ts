@@ -1,6 +1,6 @@
 export interface ExtractedJson { value: unknown; start: number; end: number; }
 
-const LINE_START = /[ \t]*(\{\s*"|\[\s*[\{\]])/y;
+const LINE_START = /[ \t]*(\{\s*(?:"|$)|\[\s*[\{\]])/y;
 const MALFORMED = 'Reviewer produced malformed or truncated review JSON; no verdict was recorded.';
 
 function readBracketed(s: string, start: number): number {
@@ -29,6 +29,7 @@ export function extractReviewJson(body: string, keys: readonly string[] = ['verd
     try { value = JSON.parse(body.slice(start, end)); } catch { throw new Error(MALFORMED); }
     if (Array.isArray(value)) throw new Error('review JSON must be an object');
     if (value && typeof value === 'object' && keys.some((k) => k in value)) {
+      if (/\[\s*$/.test(body.slice(0, start)) || /^\s*[,\]]/.test(body.slice(end))) throw new Error('review JSON must be an object');
       if (hit) throw new Error('Reviewer produced multiple JSON objects; no verdict was recorded.');
       hit = { value, start, end };
     } else fallback ??= { value, start, end };
