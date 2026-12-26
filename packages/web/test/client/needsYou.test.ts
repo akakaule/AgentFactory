@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { needsYou, canQuickApprove } from '../../client/src/needsYou.js';
 import type { Task, FailureSummary, AiReviewSummary, DeliverySummary } from '../../client/src/types.js';

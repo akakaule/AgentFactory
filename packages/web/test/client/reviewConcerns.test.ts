@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { cardConcerns, nextAction, nextActionHint, remainingConcerns } from '../../client/src/reviewConcerns.js';
 import type { ReviewBrief, ReviewIssue, TaskDetailView } from '../../client/src/types.js';
