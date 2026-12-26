@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, lstatSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { gitAuthEnv, type GitAuth } from '@agentfactory/core';
 import { redact as redactSecrets } from './verify.js';
 
@@ -148,10 +148,11 @@ function probeFailure(cmd: string, impact: string, stderr: string, next: string)
 }
 
 function gitEntryState(repoPath: string): 'absent' | 'present' | string {
-  try { lstatSync(join(repoPath, '.git')); return 'present'; } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    return e.code === 'ENOENT' ? 'absent' : (e.message || String(err));
+  for (let dir = resolve(repoPath), prev = ''; dir !== prev; prev = dir, dir = dirname(dir)) {
+    try { lstatSync(join(dir, '.git')); return 'present'; }
+    catch (err) { const e = err as NodeJS.ErrnoException; if (e.code !== 'ENOENT') return e.message || String(err); }
   }
+  return 'absent';
 }
 
 const blocked = (branch: string, failures: string[]): SubmitGuardResult => ({

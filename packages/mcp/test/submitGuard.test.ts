@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkSubmission, authConfigEnv } from '../src/git.js';
@@ -385,6 +385,18 @@ describe('checkSubmission — failed git probes refuse (fail closed)', GIT_SUITE
     addOrigin(repo); // branch never pushed
     unlinkSync(join(repo, '.git', 'HEAD'));
     const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse --git-dir');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses a subfolder workspace when an ancestor repository has a broken .git/HEAD', async () => {
+    const repo = initRepo();
+    addOrigin(repo); // branch never pushed
+    const sub = join(repo, 'packages', 'sub');
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(repo, '.git', 'HEAD'), 'broken\n');
+    const res = await checkSubmission({ repoPath: sub, branch: BRANCH, key: KEY });
     expect(res.ok).toBe(false);
     expect(res.message).toContain('git rev-parse --git-dir');
     expect(res.message).toContain('submit_result');
