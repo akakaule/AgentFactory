@@ -38,15 +38,15 @@ Unified CLI (cross-platform setup, diagnostics, and foreground/background servic
 npm run init                         # guided setup (or --yes for defaults)
 npm run doctor                       # preflight checks (Node, git, agent CLIs, build, DB, port, configs)
 npm start                            # foreground runner (`af up`) — web + enabled supervisors in 1 terminal
-npm run af -- start                  # detached background runner (state & logs under .agentfactory/)
-npm run status                       # live process status, /health, and supervisor heartbeats
-npm run logs -- -f                   # tail/follow per-service logs (pass a service name to filter)
+npm run af -- start                  # supervised background runner (detached `af up`, logs in .agentfactory/logs/)
+npm run status                       # launcher state, live process status, /health, and supervisor heartbeats
+npm run logs -- -f                   # tail/follow logs (pass `launcher` or a service name to filter)
 npm run usage -- --since YYYY-MM-DD  # standalone local Claude/Codex token usage & list-price report (no board/DB)
-npm run af -- restart --build        # rebuild dist/ and restart running services
-npm run stop                         # stop background services
+npm run af -- restart --build        # rebuild dist/ and restart background launcher + services
+npm run stop                         # stop background services and background launcher
 ```
 
-The CLI records each part, and the `af up` that holds it, by process id **and** the start time the operating system reports (`packages/cli/src/processStart.ts`), and ends only a process where both match. A live id that cannot be verified (an entry without a start time, or a failed read) is named and neither ended nor replaced. `up` and `start` are refused while anything recorded runs; `restart <part>` replaces a part or starts it. `up`, `start`, `restart` and `stop` exclude each other through a lock (`packages/cli/src/lock.ts`, an open transaction on `.agentfactory/lock.db`, not the board's database; `start`, `restart` and `stop` wait up to 4 seconds before refusing with the busy message and act on what runs once they take the lock); `status` and `logs` take none.
+The CLI records each part, and the `af up` that holds it (foreground or detached background via `af start`), by process id **and** the start time the operating system reports (`packages/cli/src/processStart.ts`), and ends only a process where both match. A live id that cannot be verified (an entry without a start time, or a failed read) is named and neither ended nor replaced. `up` and `start` are refused while anything recorded runs; `af start` records its detached `af up` launcher under the lock, releases the lock, and waits up to 60s for `ready` — on failure/abort it checks under the lock that its recorded launcher is still current and stops only its own launcher-owned parts (leaving a winning second `start` or a part started by a named `restart` alone); whole `stop` also ends a background launcher while never ending a foreground `af up`; bare `restart` does a whole stop, replaces a background launcher (or legacy parts without a launcher), and refuses beside a foreground `af up`; `restart <part>` replaces or starts a part. `up`, `start`, `restart` and `stop` exclude each other through a lock (`packages/cli/src/lock.ts`, an open transaction on `.agentfactory/lock.db`, not the board's database; all four wait up to 4 seconds before refusing with the busy message and act on what runs once they take the lock); `status` and `logs` take none.
 
 Running individual services manually (each is its own process; point them all at the same DB):
 

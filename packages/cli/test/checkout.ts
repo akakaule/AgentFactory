@@ -4,13 +4,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { runUp } from '../src/commands/lifecycle.js';
 import { readStartTimes } from '../src/processStart.js';
-import { sleep } from '../src/runtime.js';
-import type { ManagedProcessState, ServiceName } from '../src/types.js';
+import { sleep, terminatePid } from '../src/runtime.js';
+import { judge, readRuntimeState } from '../src/state.js';
+import type { LauncherState, ManagedProcessState, ServiceName } from '../src/types.js';
 
 const roots: string[] = [];
 const strangers: ChildProcess[] = [];
 const running: Promise<unknown>[] = [];
 const aborts: AbortController[] = [];
+const launchers: LauncherState[] = [];
 
 /**
  * A part that does nothing but stay alive. It writes down its id, so a second copy cannot hide, and
@@ -84,6 +86,14 @@ export async function run(command: typeof runUp, root: string, only?: ServiceNam
   const work = command({ rootDir: root, only: only && [only], noBuild: true, env: {}, signal: abort.signal, log: say, errorLog: say });
   running.push(work.catch(() => {}));
   const code = await Promise.race([work, sleep(15_000).then(() => 'still running' as const)]);
+  if (command.name === 'runStart') {
+    try {
+      const l = readRuntimeState(root).launcher;
+      if (l?.background) launchers.push(l);
+    } catch {
+      // ignore damaged/absent state
+    }
+  }
   return { code, said: lines.join('\n') };
 }
 
@@ -121,6 +131,17 @@ export function failStateWrites(root: string): void {
 export async function cleanUp(): Promise<void> {
   for (const abort of aborts.splice(0)) abort.abort();
   for (const child of strangers.splice(0)) child.kill();
+  for (const root of roots) {
+    try {
+      const l = readRuntimeState(root).launcher;
+      if (l?.background) launchers.push(l);
+    } catch {
+      // ignore damaged/absent state
+    }
+  }
+  for (const l of launchers.splice(0)) {
+    if (judge([l])[0]?.verdict === 'ours') await terminatePid(l.pid, 4000, () => judge([l])[0]?.verdict === 'ours');
+  }
   for (const root of roots) for (const name of ['web', 'intake', 'watcher']) rmSync(join(root, `${name}.config.json`), { force: true });
   await Promise.all(running.splice(0));
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

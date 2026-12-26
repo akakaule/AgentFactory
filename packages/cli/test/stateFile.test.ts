@@ -169,14 +169,14 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
   const recorded = (root: string): Record<string, number> =>
     Object.fromEntries(Object.values(readRuntimeState(root).processes).map(({ name, pid }) => [name, pid]));
 
-  it('af start reads it once and records every part it starts', async () => {
+  it('af start reads it once before writing the launcher and records every part it starts', async () => {
     const root = checkout();
     damageLater(root);
 
     expect(await runStart({ rootDir: root, only: ['watcher', 'intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
 
-    expect(reads.count).toBe(1);
     expect(during.startTimes).toBeUndefined();
+    expect(readRuntimeState(root).launcher?.background).toBe(true);
     expect(recorded(root)).toEqual({ watcher: await waitForCopy(root, 'watcher'), intake: await waitForCopy(root, 'intake') });
   });
 

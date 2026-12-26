@@ -74,11 +74,18 @@ function createFakeClock(startMs = Date.parse('2026-12-23T12:00:00.000Z'), pollM
 }
 
 /** Runs `af up` in its own Node process without calling process.exit so leaked handles fail the test. */
-function spawnUp(root: string, only: string[], frozenClock = false): Promise<{ code: number; said: string }> {
+function spawnUp(root: string, only: string[], frozenClock = false, background = false): Promise<{ code: number; said: string }> {
   const lifecycle = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/commands/lifecycle.ts')).href;
+  const stateMod = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/state.ts')).href;
+  const procStart = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/processStart.ts')).href;
   const clockExpr = frozenClock ? '{ now: () => 1_700_000_000_000 }' : 'undefined';
-  const script = `const { runUp } = await import(${JSON.stringify(lifecycle)});
-process.exitCode = await runUp({ rootDir: ${JSON.stringify(root)}, only: ${JSON.stringify(only)}, noBuild: true, env: {}, clock: ${clockExpr}, log: console.log, errorLog: console.log });`;
+  const prepBg = background
+    ? `const { readRuntimeState, setLauncher } = await import(${JSON.stringify(stateMod)});
+const { readStartTimes } = await import(${JSON.stringify(procStart)});
+setLauncher(${JSON.stringify(root)}, readRuntimeState(${JSON.stringify(root)}), { name: 'af up', pid: process.pid, startedAt: new Date(1_700_000_000_000).toISOString(), osStart: readStartTimes([process.pid]).get(process.pid), background: true });\n`
+    : '';
+  const script = `${prepBg}const { runUp } = await import(${JSON.stringify(lifecycle)});
+process.exitCode = await runUp({ rootDir: ${JSON.stringify(root)}, only: ${JSON.stringify(only)}, background: ${background}, noBuild: true, env: {}, clock: ${clockExpr}, log: console.log, errorLog: console.log });`;
   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -428,7 +435,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
     writePart(root, 'watcher', { failTimes: 0 });
 
-    const up = spawnUp(root, ['intake'], true);
+    const up = spawnUp(root, ['intake'], true, true);
     const first = await waitForCopy(root, 'intake', 1);
     await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
@@ -444,7 +451,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
   });
 
-  it('bare af restart counts a just-died running part under a living af up, but not a stopping part', async () => {
+  it('bare af restart counts a just-died running part under a living background af up, but not a stopping part', async () => {
     const root = checkout();
     writeFileSync(
       join(root, 'agentfactory.json'),
@@ -455,23 +462,25 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     writePart(root, 'watcher', { failTimes: 0 });
     const aliveLauncher = stranger();
     writeState(root, {
-      launcher: { name: 'af up', pid: aliveLauncher.pid, startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(aliveLauncher.pid) },
+      launcher: { name: 'af up', pid: aliveLauncher.pid, startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(aliveLauncher.pid), background: true },
       intake: { pid: 999_999_991, startedAt: '2026-01-01T00:00:00.000Z', osStart: 'dead', status: 'running' },
     });
 
-    // Bare af restart sees dead running intake under living launcher -> restarts ONLY intake, not watcher
+    // Bare af restart sees dead running intake under living background launcher -> restarts ONLY intake, not watcher
     expect((await run(runRestart, root)).code).toBe(0);
+    await waitForCopy(root, 'intake');
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(copiesOf(root, 'watcher')).toEqual([]);
-    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
 
     // A 'stopping' entry is NOT counted as active: with watcher running and intake stopping, bare restart restarts only watcher
+    const aliveLauncher2 = stranger();
     const watcherProc = stranger();
     writeFileSync(
       stateFilePath(root),
       JSON.stringify({
         version: 1,
-        launcher: { name: 'af up', pid: aliveLauncher.pid, startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(aliveLauncher.pid) },
+        launcher: { name: 'af up', pid: aliveLauncher2.pid, startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(aliveLauncher2.pid), background: true },
         processes: {
           intake: { name: 'intake', pid: 999_999_991, mode: 'dist', startedAt: '2026-01-01T00:00:00.000Z', osStart: 'dead', logFile: 'i.log', status: 'stopping' },
           watcher: { name: 'watcher', pid: watcherProc.pid, mode: 'dist', startedAt: '2026-01-01T00:00:00.000Z', osStart: startOf(watcherProc.pid), logFile: 'w.log', status: 'running' },
@@ -480,9 +489,10 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
       'utf8',
     );
     expect((await run(runRestart, root)).code).toBe(0);
+    await waitForCopy(root, 'watcher');
     expect(copiesOf(root, 'intake')).toHaveLength(1); // still 1 (not restarted)
     expect(copiesOf(root, 'watcher')).toHaveLength(1); // watcher restarted
-    expect(await runStop({ rootDir: root, services: ['watcher'], log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
   });
 
   it('af stop whose state write fails says so, does not signal the part, and exits 1', async () => {
@@ -627,6 +637,8 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
 
     // Bare af restart treats interrupted waiting intake as inactive -> starts full manifest (intake + watcher)
     expect((await run(runRestart, root)).code).toBe(0);
+    await waitForCopy(root, 'intake');
+    await waitForCopy(root, 'watcher');
     expect(copiesOf(root, 'intake')).toHaveLength(1);
     expect(copiesOf(root, 'watcher')).toHaveLength(1);
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
