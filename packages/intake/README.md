@@ -55,15 +55,17 @@ open a new terminal or load them explicitly into the launching process.
 Use the board's Task Intelligence settings to select Advisory mode and explicitly
 opt in workspaces. Workspace policy text is sent only when the live setting permits it.
 
-**Pending hold** holds queued implementation tasks (and queued spec tasks when `skipSpec` is on)
-for up to `maxHoldMinutes` until a current assessment arrives, then fails open. Held task IDs are
-computed in JS and excluded from claim SQL (no separate table or migration), and a forged
-assessment can only release the hold early, matching unheld behavior.
+**Pending hold** delays claims of queued implementation tasks and, when `skipSpec` is enabled,
+queued spec tasks in opted-in workspaces. A current or unavailable assessment releases the hold,
+which otherwise expires after `maxHoldMinutes`. Held IDs are computed in JS and excluded from
+claim selection. The hold ignores the verdict; assessments also inform queueing, spec skipping,
+and opt-in automatic approval.
 
-**Queue gate** (`queueGate`) applies only to human `backlog → queued` / `cancelled → queued` moves
-and `importTask`, never to claims, delivery bounces, claim releases, or `done → queued`. An older
-stored `intake_settings` document without `queueGate` defaults to `block`; switch it to
-`acknowledge` to keep advisory queueing.
+**Queue gate** (`queueGate`) applies to human backlog and cancelled-task queueing, `importTask`,
+and agent backlog queueing. Agents must give a reason and receive `allow` outright; only humans
+can acknowledge a flag or reopen a cancelled task. Claims, delivery bounces, claim releases, and
+`done → queued` bypass this gate. Older settings without `queueGate` default to `block`; select
+`acknowledge` to retain advisory queueing.
 
 **Skip spec for simple tasks** (Task Intelligence settings, off by default) is the one routing
 decision intake makes. With it on, a queued spec-stage task in an opted-in workspace waits (at most

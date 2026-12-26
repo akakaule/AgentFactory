@@ -55,10 +55,9 @@ protects `.git`, without changing the worker's sandbox permissions.
 
 The server derives the repository, branch and worktree from the active owned
 claim. Callers cannot supply commands, paths or remote names. Reclaims preserve
-existing local or published task commits. `merge_default` merges rather than
-rebasing and refuses dirty worktrees (never auto-stashing or discarding), so
-pushed branch history stays intact without force push and uncommitted edits are
-never lost. Cleanup refuses dirty or unpublished work and uses native Git
+existing local or published task commits. `merge_default` merges without rewriting pushed history and refuses to start a
+merge when Git reports uncommitted changes; it never automatically stashes or
+discards those changes. Cleanup refuses dirty or unpublished work and uses native Git
 removal without force. Git hooks do not run through this interface; required
 checks must run in the worker's verification command. Edits, tests and builds
 continue in the worker sandbox. Rebuild the MCP package before retrying a
