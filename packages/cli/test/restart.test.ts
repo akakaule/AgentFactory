@@ -590,7 +590,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
   it('keeps waiting restarts across a transient state read failure and restarts once readable again', async () => {
     const root = checkout();
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
-    const clock = createFakeClock();
+    const clock = createFakeClock(undefined, 50); // 450 ms must stay below 20 read errors in a row, where the launcher gives up
     const abort = new AbortController();
 
     const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
