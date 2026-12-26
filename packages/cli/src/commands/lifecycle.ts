@@ -715,82 +715,89 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     req.status = 'running'; curState.request = req; writeRuntimeState(opts.rootDir, curState);
     if (shuttingDown) return;
 
-    const stopNames = expandStopTargets(reqPlan.services);
-    const untracked = stopNames
-      .map((n) => children.get(n))
-      .filter((a): a is ActivePart => Boolean(a && lives(a.child) && (!curState.processes[a.entry.name] || !sameRecordedProcess(curState.processes[a.entry.name], a.entry))));
-    if (untracked.length > 0) {
-      saveReq('failed', `Cannot replace still-running child without a matching state entry: ${untracked.map((a) => `${a.entry.name} (PID ${a.entry.pid})`).join(', ')}. Nothing was stopped.`, untracked[0]!.entry.name);
-      return;
-    }
-    if (reqPlan.services.includes('web')) {
-      const curWeb = curState.processes['web'], activeWeb = children.get('web');
-      const ownWebLive = Boolean(curWeb && ((activeWeb && lives(activeWeb.child) && sameRecordedProcess(curWeb, activeWeb.entry)) || (isProcessEntry(curWeb) && judgeOne(curWeb).verdict === 'ours')));
-      if (!ownWebLive) {
-        const portErr = await checkWebPort(reqPlan.port);
-        if (portErr) { saveReq('failed', `${portErr} Nothing was stopped.`, 'web'); return; }
+    try {
+      const stopNames = expandStopTargets(reqPlan.services);
+      const untracked = stopNames
+        .map((n) => children.get(n))
+        .filter((a): a is ActivePart => Boolean(a && lives(a.child) && (!curState.processes[a.entry.name] || !sameRecordedProcess(curState.processes[a.entry.name], a.entry))));
+      if (untracked.length > 0) {
+        saveReq('failed', `Cannot replace still-running child without a matching state entry: ${untracked.map((a) => `${a.entry.name} (PID ${a.entry.pid})`).join(', ')}. Nothing was stopped.`, untracked[0]!.entry.name);
+        return;
       }
-    }
-    const saved = new Map<ManagedProcessName, ActivePart>();
-    for (const name of stopNames) { const active = children.get(name); if (active) { active.suppressed = true; saved.set(name, active); } }
-    stoppedAny = true;
-    const stopErrs: string[] = [];
-    if (!(await stopParts(opts.rootDir, curState, stopNames, () => {}, (l) => stopErrs.push(l)))) {
-      for (const [name, active] of saved) if (lives(active.child)) children.set(name, active);
+      if (reqPlan.services.includes('web')) {
+        const curWeb = curState.processes['web'], activeWeb = children.get('web');
+        const ownWebLive = Boolean(curWeb && ((activeWeb && lives(activeWeb.child) && sameRecordedProcess(curWeb, activeWeb.entry)) || (isProcessEntry(curWeb) && judgeOne(curWeb).verdict === 'ours')));
+        if (!ownWebLive) {
+          const portErr = await checkWebPort(reqPlan.port);
+          if (portErr) { saveReq('failed', `${portErr} Nothing was stopped.`, 'web'); return; }
+        }
+      }
+      const saved = new Map<ManagedProcessName, ActivePart>();
+      for (const name of stopNames) { const active = children.get(name); if (active) { active.suppressed = true; saved.set(name, active); } }
+      stoppedAny = true;
+      const stopErrs: string[] = [];
+      if (!(await stopParts(opts.rootDir, curState, stopNames, () => {}, (l) => stopErrs.push(l)))) {
+        for (const [name, active] of saved) if (lives(active.child)) children.set(name, active);
+        restoreSurvivors(curState);
+        saveReq('failed', `${stopErrs.join('\n') || 'Could not stop existing process(es).'}\nNothing was started.`, stopNames.find((n) => curState.processes[n] !== undefined));
+        return;
+      }
+      for (const name of stopNames) {
+        const old = saved.get(name);
+        if (old) { old.logStream.end(); if (children.get(name)?.child === old.child) children.delete(name); }
+        waiting.delete(name); pendingExits.delete(name); givenUp.delete(name); trackers.delete(name);
+        for (const e of [...earlyExited]) if (e.name === name) earlyExited.delete(e);
+      }
+      if (shuttingDown) return;
+
+      const portErr = reqPlan.services.includes('web') ? await checkWebPort(reqPlan.port) : null;
+      if (portErr) { saveReq('failed', portErr, 'web'); return; }
+
+      const batch: ActivePart[] = [];
+      let res: Awaited<ReturnType<typeof startServices>>;
+      try { res = await startServices(curState, reqPlan, reqEnv, batch); }
+      catch (err) {
+        for (const p of batch) {
+          if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) { if (curState.processes[p.entry.name]?.osStart) newlySpawned.push(p); }
+          else { if (children.get(p.entry.name)?.child === p.child) children.delete(p.entry.name); p.logStream.end(); }
+        }
+        if (!shuttingDown) {
+          const failedPart = batch.find((p) => !curState.processes[p.entry.name]?.osStart)?.entry.name
+            ?? reqPlan.services.find((s) => !curState.processes[s]?.osStart)
+            ?? reqPlan.services[0];
+          saveReq('failed', (err as Error).message, failedPart);
+        }
+        return;
+      }
+      if (!res.ok) {
+        if (res.aborted || shuttingDown) return;
+        const web = batch.find((p) => p.entry.name === 'web');
+        let extra = '';
+        if (web) {
+          web.suppressed = true;
+          earlyExited.delete(web.entry);
+          if (await endChild(web.child)) {
+            if (children.get('web')?.child === web.child) children.delete('web');
+            web.logStream.end();
+            try { removeEntry(opts.rootDir, curState, web.entry); } catch { /* best effort */ }
+          } else { web.suppressed = false; extra = ` Still running: web (PID ${web.entry.pid}).`; }
+        }
+        saveReq('failed', `${res.error}${extra}`, res.failedPart);
+        return;
+      }
+
+      for (let waited = 0; waited < 500 && !shuttingDown; waited += 50) await sleep(50);
+      if (shuttingDown) return;
+      newlySpawned.push(...batch);
+      const crashed = batch.find((p) => p.exitedEarly || !lives(p.child));
+      if (crashed) saveReq('failed', `${crashed.entry.name} exited immediately after start (${crashed.exitedEarly?.why ?? 'unknown'})`, crashed.entry.name);
+      else saveReq('done');
+    } catch (err) {
       restoreSurvivors(curState);
-      saveReq('failed', `${stopErrs.join('\n') || 'Could not stop existing process(es).'}\nNothing was started.`, stopNames.find((n) => curState.processes[n] !== undefined));
-      return;
+      const msg = (err as Error).message;
+      errLog(`Could not handle restart request (${msg}); continuing.`);
+      saveReq('failed', msg);
     }
-    for (const name of stopNames) {
-      const old = saved.get(name);
-      if (old) { old.logStream.end(); if (children.get(name)?.child === old.child) children.delete(name); }
-      waiting.delete(name); pendingExits.delete(name); givenUp.delete(name); trackers.delete(name);
-      for (const e of [...earlyExited]) if (e.name === name) earlyExited.delete(e);
-    }
-    if (shuttingDown) return;
-
-    const portErr = reqPlan.services.includes('web') ? await checkWebPort(reqPlan.port) : null;
-    if (portErr) { saveReq('failed', portErr, 'web'); return; }
-
-    const batch: ActivePart[] = [];
-    let res: Awaited<ReturnType<typeof startServices>>;
-    try { res = await startServices(curState, reqPlan, reqEnv, batch); }
-    catch (err) {
-      for (const p of batch) {
-        if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) { if (curState.processes[p.entry.name]?.osStart) newlySpawned.push(p); }
-        else { if (children.get(p.entry.name)?.child === p.child) children.delete(p.entry.name); p.logStream.end(); }
-      }
-      if (!shuttingDown) {
-        const failedPart = batch.find((p) => !curState.processes[p.entry.name]?.osStart)?.entry.name
-          ?? reqPlan.services.find((s) => !curState.processes[s]?.osStart)
-          ?? reqPlan.services[0];
-        saveReq('failed', (err as Error).message, failedPart);
-      }
-      return;
-    }
-    if (!res.ok) {
-      if (res.aborted || shuttingDown) return;
-      const web = batch.find((p) => p.entry.name === 'web');
-      let extra = '';
-      if (web) {
-        web.suppressed = true;
-        earlyExited.delete(web.entry);
-        if (await endChild(web.child)) {
-          if (children.get('web')?.child === web.child) children.delete('web');
-          web.logStream.end();
-          try { removeEntry(opts.rootDir, curState, web.entry); } catch { /* best effort */ }
-        } else { web.suppressed = false; extra = ` Still running: web (PID ${web.entry.pid}).`; }
-      }
-      saveReq('failed', `${res.error}${extra}`, res.failedPart);
-      return;
-    }
-
-    for (let waited = 0; waited < 500 && !shuttingDown; waited += 50) await sleep(50);
-    if (shuttingDown) return;
-    newlySpawned.push(...batch);
-    const crashed = batch.find((p) => p.exitedEarly || !lives(p.child));
-    if (crashed) saveReq('failed', `${crashed.entry.name} exited immediately after start (${crashed.exitedEarly?.why ?? 'unknown'})`, crashed.entry.name);
-    else saveReq('done');
   };
 
   const pollTick = (): Promise<void> => {
@@ -876,7 +883,8 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
               else recordGivenUp(curState, w.entry, tracker.restarts, `restart failed: ${reason}`, `gave up (restart failed: ${reason}); see ${w.entry.logFile}`);
             }
           }
-          if (!shuttingDown && startedAll && !owedFail && newlySpawned.length === 0 && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) {
+          if (!shuttingDown && startedAll && newlySpawned.length === 0 && children.size === 0 && waiting.size === 0 && pendingExits.size === 0) {
+            if (owedFail) { errLog(`Exiting with undelivered restart failure for request ${owedFail.id}: ${owedFail.error}`); owedFail = undefined; }
             if (stillMe) { try { removeEntry(opts.rootDir, curState, launcher); } catch { /* leave for next command */ } }
             exitReady = true;
           }

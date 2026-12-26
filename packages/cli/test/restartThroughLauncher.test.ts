@@ -1088,12 +1088,15 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
         if (args[0] === intakePid && !blocked) { blocked = true; failStateWrites(throwRoot); }
         return ok;
       };
-      const restartWait = runRestart({ rootDir: throwRoot, only: ['intake', 'watcher'], noBuild: true, readyTimeoutMs: 10_000, env: {}, log: () => {}, errorLog: () => {} });
+      const restartErrs: string[] = [];
+      const restartWait = runRestart({ rootDir: throwRoot, only: ['intake', 'watcher'], noBuild: true, readyTimeoutMs: 10_000, env: {}, log: () => {}, errorLog: (l) => restartErrs.push(l) });
       await waitUntil(() => errs2.some((l) => l.includes('Could not handle restart request')));
-      // Restore writability -> launcher writes owed failure and restores surviving watcher to 'running'
+      // Restore writability -> launcher writes owed failure (with Now stopped list) and restores surviving watcher to 'running'
       mocks.terminate = undefined;
       rmSync(join(throwRoot, `.agentfactory/state.json.${process.pid}.tmp`), { recursive: true, force: true });
       expect(await restartWait).toBe(1);
+      expect(restartErrs.join('\n')).toContain('Now stopped: intake.');
+      expect(restartErrs.join('\n')).toContain('npm run af -- restart intake.');
       expect(readRuntimeState(throwRoot).request?.status).toBe('failed');
       expect(readRuntimeState(throwRoot).processes['watcher']?.status).toBe('running');
       expect(isPidAlive(watcherPid)).toBe(true);
