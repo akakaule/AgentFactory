@@ -1,4 +1,4 @@
-import { LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, isSpentPr, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
 import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
 import { azdoGuard, basicPat } from './azdoHttp.js';
@@ -25,6 +25,7 @@ interface AdoPr {
   lastMergeCommit?: { commitId: string } | null;
   targetRefName?: string;
   repository?: { id?: string; project?: { id?: string } | null } | null;
+  forkSource?: { repository?: { id?: string } | null } | null;
   creationDate?: string;
   description?: string | null;
 }
@@ -257,20 +258,24 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
 
   return {
     key: 'azdo',
-    async check(remote, branch, prUrl, { postMergeChecks }): Promise<DeliveryCheckResult> {
+    async check(remote, branch, prUrl, { postMergeChecks, spentPrs }): Promise<DeliveryCheckResult> {
       if (remote.provider !== 'azdo') throw new Error('azdo provider got a non-azdo remote');
       const e = encodeURIComponent;
       const base = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}/_apis/git/repositories/${e(remote.repo)}`;
 
       let pr: AdoPr | null = null;
-      const num = prUrl ? /\/pullrequest\/(\d+)(?:$|[/?#])/i.exec(prUrl)?.[1] : undefined;
+      const num = prUrl && !isSpentPr(spentPrs, { url: prUrl }) ? /\/pullrequest\/(\d+)(?:$|[/?#])/i.exec(prUrl)?.[1] : undefined;
       if (num) {
-        pr = (await get(`${base}/pullrequests/${num}?api-version=${apiVersion}`)) as AdoPr;
-      } else {
+        const direct = (await get(`${base}/pullrequests/${num}?api-version=${apiVersion}`)) as AdoPr;
+        if (!isSpentPr(spentPrs, { id: `!${direct.pullRequestId}`, url: prWebUrl(remote, direct.pullRequestId) })) pr = direct;
+      }
+      if (!pr) {
         const list = (await get(
           `${base}/pullrequests?searchCriteria.sourceRefName=${e(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=10&api-version=${apiVersion}`,
         )) as { value?: AdoPr[] };
-        const prs = list.value ?? [];
+        const isForeignFork = (p: AdoPr): boolean =>
+          p.forkSource != null && (!p.repository?.id || p.forkSource.repository?.id !== p.repository.id);
+        const prs = (list.value ?? []).filter((p) => !isForeignFork(p) && !isSpentPr(spentPrs, { id: `!${p.pullRequestId}`, url: prWebUrl(remote, p.pullRequestId) }));
         // a completed (merged) PR wins, then the active one, then the newest id (abandoned retries)
         pr = prs.find((p) => p.status === 'completed') ?? prs.find((p) => p.status === 'active')
           ?? prs.sort((a, b) => b.pullRequestId - a.pullRequestId)[0] ?? null;

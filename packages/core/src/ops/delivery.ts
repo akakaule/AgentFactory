@@ -7,7 +7,7 @@ import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
-import { deliveryRowFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
+import { deliveryRowFor, formatMergedCompletionBody, isSpentPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
 import { insertDependency } from '../repo/taskDependencies.js';
 import { createTaskWithinTransaction } from './createTask.js';
 import { buildFailureComment } from '../failure.js';
@@ -59,7 +59,9 @@ function requireRow(db: DB, key: string) {
 export function getDelivery(db: DB, key: string): DeliverySummary | null {
   const row = requireRow(db, key);
   const d = deliveryRowFor(db, row.id);
-  return d ? toDeliverySummary(d) : null;
+  if (!d) return null;
+  const spentPrs = spentPrsFor(db, row.id, row.status);
+  return { ...toDeliverySummary(d), ...(spentPrs.length > 0 ? { spentPrs } : {}) };
 }
 
 /**
@@ -73,9 +75,11 @@ export function beginDelivery(db: DB, key: string, seed: { provider: DeliveryPro
     // The drag passed the revision gate on the current implementation submission (nothing can
     // resubmit while delivering): bind it, so a later PR head is compared with what was approved.
     const sub = row.stage === 'implementation' ? latestSubmissionFor(db, row.id, 'implementation') : undefined;
-    upsertDelivery(db, row.id, { provider: seed.provider, branch: seed.branch, prUrl: seed.prUrl ?? null,
+    const spentPrs = spentPrsFor(db, row.id, row.status);
+    const prUrl = seed.prUrl && !isSpentPr(spentPrs, { url: seed.prUrl }) ? seed.prUrl : null;
+    upsertDelivery(db, row.id, { provider: seed.provider, branch: seed.branch, prUrl,
       submissionId: sub?.id ?? null, approvedHeadSha: sub?.head_sha ?? null }, now());
-    return toDeliverySummary(deliveryRowFor(db, row.id)!);
+    return { ...toDeliverySummary(deliveryRowFor(db, row.id)!), ...(spentPrs.length > 0 ? { spentPrs } : {}) };
   });
 }
 
@@ -101,6 +105,9 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     const expected = obs.expected;
     if (expected && (expected.status !== row.status || expected.branch !== d.branch ||
         expected.prUrl !== d.pr_url || expected.stateChangedAt !== d.state_changed_at)) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
+    if (obs.prState === 'merged' && isSpentPr(spentPrsFor(db, row.id, row.status), {
+      id: obs.prId !== undefined ? obs.prId : d.pr_id, url: obs.prUrl !== undefined ? obs.prUrl : d.pr_url,
+    })) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
     // An answer whose read ticket lost to a read that started later reports an outdated head: keep
     // the rest of it (PR/checks state) but not the head, here or on the submission below.
     const lateHead = d.submission_id !== null && !ticketCounts(db, d.submission_id, obs.readTicket);
@@ -201,8 +208,10 @@ export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?:
       !['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(row.status)) return false;
   const d = deliveryRowFor(db, row.id);
   if (!d || d.pr_state !== 'merged' || !d.pr_url || !d.checked_at || d.branch !== row.branch) return false;
+  const spent = spentPrsFor(db, row.id, row.status);
+  if (isSpentPr(spent, { id: d.pr_id, url: d.pr_url })) return false;
   // A repair may already have submitted a replacement PR, pending its own approval.
-  const latestPr = latestPrLinkUrl(db, row.id);
+  const latestPr = latestPrLinkUrl(db, row.id, spent);
   if (latestPr && latestPr !== d.pr_url) return false;
   assertTransition(row.status, 'done', 'agent');
   setStatus(db, row.id, 'done', ts);
@@ -213,8 +222,7 @@ export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?:
   if (live && operationPhase(live.operation) === 'queued') settleExecution(db, live.id, 'cancelled', ts, 'delivery already merged');
   // Failing PR-head checks on a merged PR are history, not post-merge evidence: no follow-up.
   const followUp = postMergeEvidence ? ensurePostMergeFollowUp(db, row, ts) : null;
-  const body = `PR ${d.pr_id ?? d.pr_url} merged; checks ${d.checks_state}. Original delivery complete; ` +
-    (followUp ? `follow-up ${followUp} tracks the post-merge check repair.` : 'further CI repair is separate work.');
+  const body = formatMergedCompletionBody(d.pr_id ?? d.pr_url, d.checks_state, followUp);
   appendActivity(db, { taskId: row.id, type: 'status_change', actor: 'agent', fromStatus: row.status,
     toStatus: 'done', body: note ? `${body}\n${note}` : body, createdAt: ts });
   return true;
