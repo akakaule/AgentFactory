@@ -70,7 +70,7 @@ afterEach(async () => {
     }
   }
   await cleanUp();
-});
+}, 30_000);
 
 function createFakeClock(startMs = Date.parse('2026-12-26T10:00:00.000Z'), pollMs?: number): RestartClock & { advance(ms: number): void } {
   let current = startMs;
@@ -516,7 +516,6 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
   it('refuses older launchers without requests support, unverified launchers, and concurrent pending requests', async () => {
     // 1. Older launcher (no requests: true)
     const oldRoot = checkout();
-    startedRoots.push(oldRoot);
     const oldLauncher = stranger();
     writeState(oldRoot, {
       launcher: { name: 'af up', pid: oldLauncher.pid, startedAt: new Date().toISOString(), osStart: startOf(oldLauncher.pid), background: true, ready: true },
@@ -528,7 +527,6 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
 
     // 2. Unverified launcher
     const unvRoot = checkout();
-    startedRoots.push(unvRoot);
     const unvLauncher = stranger();
     writeState(unvRoot, { launcher: { name: 'af up', pid: unvLauncher.pid, startedAt: new Date().toISOString() } });
     const unvErr: string[] = [];
@@ -537,7 +535,6 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
 
     // 3. Pending request already exists for this launcher
     const pendRoot = checkout();
-    startedRoots.push(pendRoot);
     const standIn = stranger();
     const lEntry = { name: 'af up' as const, pid: standIn.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn.pid), background: true, ready: true, requests: true, mode: 'dist' as const, port: 1, dbPath: join(pendRoot, 'agentfactory.db'), authMode: 'none' as const };
     writeRuntimeState(pendRoot, {
@@ -553,7 +550,6 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
 
   it('handles superseded waiter, requester interrupt/timeout, launcher death, and avoids WMI while polling', async () => {
     const root = checkout();
-    startedRoots.push(root);
     const standIn = stranger();
     const lEntry = { name: 'af up' as const, pid: standIn.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn.pid), background: true, ready: true, requests: true, mode: 'dist' as const, port: 1, dbPath: join(root, 'agentfactory.db'), authMode: 'none' as const };
     writeRuntimeState(root, { version: 1, launcher: lEntry, processes: {} });
@@ -679,7 +675,6 @@ describe('af restart <part> through the living launcher', { timeout: 60_000 }, (
 
   it('requires a still-verified launcher for success even when request status is done', async () => {
     const root = checkout();
-    startedRoots.push(root);
     const standIn = stranger();
     const lEntry = { name: 'af up' as const, pid: standIn.pid, startedAt: new Date().toISOString(), osStart: startOf(standIn.pid), background: true, ready: true, requests: true, mode: 'dist' as const, port: 1, dbPath: join(root, 'agentfactory.db'), authMode: 'none' as const };
     writeRuntimeState(root, { version: 1, launcher: lEntry, processes: {} });

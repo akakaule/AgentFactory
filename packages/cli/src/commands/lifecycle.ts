@@ -519,6 +519,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   const givenUp = new Set<ManagedProcessName>();
   let shuttingDown = false, startedAll = false, polling = false, pollErrors = 0, pollFailed = false;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let pollPromise: Promise<void> | undefined;
   let resolveDone: (() => void) | undefined;
 
   const stopPoll = (): void => { if (pollTimer !== undefined) { clearInterval(pollTimer); pollTimer = undefined; } };
@@ -727,7 +728,12 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
         if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) { if (curState.processes[p.entry.name]?.osStart) newlySpawned.push(p); }
         else { if (children.get(p.entry.name)?.child === p.child) children.delete(p.entry.name); p.logStream.end(); }
       }
-      if (!shuttingDown) saveReq('failed', (err as Error).message, reqPlan.services.find((s) => !curState.processes[s]?.osStart) ?? reqPlan.services[0]);
+      if (!shuttingDown) {
+        const failedPart = batch.find((p) => !curState.processes[p.entry.name]?.osStart)?.entry.name
+          ?? reqPlan.services.find((s) => !curState.processes[s]?.osStart)
+          ?? reqPlan.services[0];
+        saveReq('failed', (err as Error).message, failedPart);
+      }
       return;
     }
     if (!res.ok) {
@@ -736,6 +742,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       let extra = '';
       if (web) {
         web.suppressed = true;
+        earlyExited.delete(web.entry);
         if (await endChild(web.child)) {
           if (children.get('web')?.child === web.child) children.delete('web');
           web.logStream.end();
@@ -754,75 +761,79 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     else saveReq('done');
   };
 
-  const pollTick = async (): Promise<void> => {
-    if (polling || shuttingDown) return;
+  const pollTick = (): Promise<void> => {
+    if (polling || shuttingDown) return pollPromise ?? Promise.resolve();
     polling = true;
-    const newlySpawned: ActivePart[] = [];
-    try {
-      const now = clock.now();
-      let hasWork = pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
-      if (!hasWork) {
-        try {
-          const snap = readRuntimeState(opts.rootDir);
-          pollErrors = 0;
-          const stillMe = cancelChanged(snap);
-          hasWork = Boolean(stillMe && snap.request?.status === 'pending' && sameRecordedProcess(snap.request.launcher, launcher));
-        } catch (err) { onPollError('Could not read state file', err); return; }
-        if (!hasWork) return;
-      }
-      let lock: CheckoutLock | null = null;
-      try { lock = tryLock(opts.rootDir); }
-      catch (err) { onPollError('Could not lock checkout', err); return; }
-      if (!lock) {
-        try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* busy lock; retry next poll */ }
-        return;
-      }
+    const run = (async (): Promise<void> => {
+      const newlySpawned: ActivePart[] = [];
       try {
-        let curState: RuntimeState;
-        try { curState = readRuntimeState(opts.rootDir); pollErrors = 0; }
-        catch (err) { onPollError('Could not read state file', err); return; }
-        const stillMe = cancelChanged(curState);
-        if (stillMe && curState.request?.status === 'pending' && sameRecordedProcess(curState.request.launcher, launcher)) {
-          await handleRestartRequest(curState, curState.request, newlySpawned);
-        }
-        for (const [name, pending] of [...pendingExits]) {
-          pendingExits.delete(name);
-          if (!stillMe) continue;
-          try { processExitLocked(curState, pending); }
-          catch (err) { errLog(`${servicePrefix(name)} could not update state (${(err as Error).message}); not restarting`); }
-        }
-        for (const [name, w] of [...waiting]) {
-          if (shuttingDown || !stillMe || clock.now() < w.dueAt) continue;
-          waiting.delete(name);
-          if (!sameWaitingEntry(curState.processes[name], w.entry)) continue;
-          const tracker = trackers.get(name)!;
-          const attemptSpawned: ActivePart[] = [];
+        const now = clock.now();
+        let hasWork = pendingExits.size > 0 || [...waiting.values()].some((w) => now >= w.dueAt);
+        if (!hasWork) {
           try {
-            await startAndRecord(opts.rootDir, curState, [w.spec], (s) => {
-              const part = spawnForeground(s, tracker.restarts + 1);
-              attemptSpawned.push(part);
-              return part;
-            });
-            tracker.recordStart(clock.now());
-            newlySpawned.push(...attemptSpawned);
-          } catch (err) {
-            const reason = (err as Error).message;
-            let stillAlive = false;
-            for (const p of attemptSpawned) {
-              if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) stillAlive = true;
-              else { if (children.get(name)?.child === p.child) children.delete(name); p.logStream.end(); }
-            }
-            if (stillAlive) errLog(`${servicePrefix(name)} ${paint(`could not restart: ${reason}`, 'red')}`);
-            else recordGivenUp(curState, w.entry, tracker.restarts, `restart failed: ${reason}`, `gave up (restart failed: ${reason}); see ${w.entry.logFile}`);
-          }
+            const snap = readRuntimeState(opts.rootDir);
+            pollErrors = 0;
+            const stillMe = cancelChanged(snap);
+            hasWork = Boolean(stillMe && snap.request?.status === 'pending' && sameRecordedProcess(snap.request.launcher, launcher));
+          } catch (err) { if (waiting.size > 0) onPollError('Could not read state file', err); return; }
+          if (!hasWork) return;
         }
-      } finally { lock.release(); }
-    } finally {
-      if (newlySpawned.length > 0) armParts(newlySpawned);
-      polling = false;
-      ensurePoll();
-      checkDone();
-    }
+        let lock: CheckoutLock | null = null;
+        try { lock = tryLock(opts.rootDir); }
+        catch (err) { onPollError('Could not lock checkout', err); return; }
+        if (!lock) {
+          try { cancelChanged(readRuntimeState(opts.rootDir)); } catch { /* busy lock; retry next poll */ }
+          return;
+        }
+        try {
+          let curState: RuntimeState;
+          try { curState = readRuntimeState(opts.rootDir); pollErrors = 0; }
+          catch (err) { onPollError('Could not read state file', err); return; }
+          const stillMe = cancelChanged(curState);
+          if (stillMe && curState.request?.status === 'pending' && sameRecordedProcess(curState.request.launcher, launcher)) {
+            await handleRestartRequest(curState, curState.request, newlySpawned);
+          }
+          for (const [name, pending] of [...pendingExits]) {
+            pendingExits.delete(name);
+            if (!stillMe) continue;
+            try { processExitLocked(curState, pending); }
+            catch (err) { errLog(`${servicePrefix(name)} could not update state (${(err as Error).message}); not restarting`); }
+          }
+          for (const [name, w] of [...waiting]) {
+            if (shuttingDown || !stillMe || clock.now() < w.dueAt) continue;
+            waiting.delete(name);
+            if (!sameWaitingEntry(curState.processes[name], w.entry)) continue;
+            const tracker = trackers.get(name)!;
+            const attemptSpawned: ActivePart[] = [];
+            try {
+              await startAndRecord(opts.rootDir, curState, [w.spec], (s) => {
+                const part = spawnForeground(s, tracker.restarts + 1);
+                attemptSpawned.push(part);
+                return part;
+              });
+              tracker.recordStart(clock.now());
+              newlySpawned.push(...attemptSpawned);
+            } catch (err) {
+              const reason = (err as Error).message;
+              let stillAlive = false;
+              for (const p of attemptSpawned) {
+                if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) stillAlive = true;
+                else { if (children.get(name)?.child === p.child) children.delete(name); p.logStream.end(); }
+              }
+              if (stillAlive) errLog(`${servicePrefix(name)} ${paint(`could not restart: ${reason}`, 'red')}`);
+              else recordGivenUp(curState, w.entry, tracker.restarts, `restart failed: ${reason}`, `gave up (restart failed: ${reason}); see ${w.entry.logFile}`);
+            }
+          }
+        } finally { lock.release(); }
+      } finally {
+        if (!shuttingDown && newlySpawned.length > 0) armParts(newlySpawned);
+        polling = false;
+        pollPromise = undefined;
+        if (!shuttingDown) { ensurePoll(); checkDone(); }
+      }
+    })();
+    pollPromise = run;
+    return run;
   };
 
   let shutdownPromise: Promise<void> | undefined;
@@ -831,6 +842,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     shuttingDown = true;
     shutdownPromise = (async () => {
       const waitingEntries = dropWaits();
+      if (pollPromise) await pollPromise;
       log(paint(`\nReceived ${signalName} — stopping ${children.size} service(s)...`, 'yellow'));
       for (const entry of [...waitingEntries, ...earlyExited]) forget(entry);
       earlyExited.clear();
@@ -1136,7 +1148,10 @@ function refuseStartingBackground(rootDir: string, found: Judged<LauncherState> 
 /** Waits for `af up` to end after its parts stop, and ends a background launcher by verified PID and start time. */
 async function stopLauncher(rootDir: string, state: RuntimeState, settled: boolean, log: (line: string) => void, errLog: (line: string) => void): Promise<boolean> {
   const { launcher } = state;
-  if (!launcher) return settled;
+  if (!launcher) {
+    if (settled && state.request) { delete state.request; writeRuntimeState(rootDir, state); }
+    return settled;
+  }
   let found = judgeOne(launcher);
   if (found.verdict === 'ours') {
     if (launcher.background && !launcher.ready) await terminatePid(launcher.pid, 4000, () => judgeOne(launcher).verdict === 'ours');
@@ -1148,6 +1163,7 @@ async function stopLauncher(rootDir: string, state: RuntimeState, settled: boole
     found = judgeOne(launcher);
   }
   if (found.verdict === 'gone' || found.verdict === 'another') {
+    if (settled && state.request) delete state.request;
     removeEntry(rootDir, state, launcher);
     if (launcher.background) log(`  ${servicePrefix('launcher')} ${paint('stopped', 'green')} (PID ${launcher.pid})`);
     return settled;
