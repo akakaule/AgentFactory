@@ -47,6 +47,8 @@ interface Session {
   cancelled: boolean;
   /** Set when a human cancels this worker's task: core already settled the attempt and the fence. */
   humanCancelled: boolean;
+  /** Set when this worker's execution is no longer the current one for its task. */
+  superseded: boolean;
   /** Temporary per-session config files (`*.mcp.json`, `*.agy.json`) deleted on reap/stop. */
   tempConfigPaths: string[];
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
@@ -386,7 +388,7 @@ export class Dispatcher {
     const capMs = this.config.maxSessionMinutes * 60_000;
     const idleMs = this.config.sessionIdleMinutes * 60_000;
     const now = this.deps.now();
-    const overdue = [...this.running.values()].filter((s) => !s.timedOut && !s.settled && !s.cancelled && !s.humanCancelled && now - s.startedAtMs > capMs);
+    const overdue = [...this.running.values()].filter((s) => !s.timedOut && !s.settled && !s.cancelled && !s.humanCancelled && !s.superseded && now - s.startedAtMs > capMs);
     if (overdue.length === 0) return;
     const progressAt = idleMs > 0 ? await this.workerProgress() : new Map<string, string>();
     for (const session of overdue) {
@@ -592,17 +594,35 @@ export class Dispatcher {
     }
   }
 
-  /** Stop a worker whose approved delivery was completed by another supervisor while it ran, or
-   *  whose task a human cancelled. */
+  /** Stop a worker whose approved delivery was completed by another supervisor while it ran,
+   *  whose task a human cancelled, or whose execution is no longer current for its task. */
   private async cancelCompletedSessions(tickClaims?: TickClaimCache): Promise<void> {
     for (const session of this.running.values()) {
-      if (session.settled || session.cancelled || session.humanCancelled) continue;
+      if (session.settled || session.cancelled || session.humanCancelled || session.superseded) continue;
       const claimed = await this.findClaimed(session, tickClaims);
       const key = claimed?.key ?? session.claimedKey ?? session.predictedKey;
       const cachedRow = tickClaims?.workspaceTasks.get(session.workspace)?.find((t) => t.key === key);
       const task = cachedRow
         ?? (tickClaims?.details.has(key) ? tickClaims.details.get(key) : await this.tryGetTask(key));
-      if (task?.status === 'cancelled' || claimed?.cancelled) {
+      let executionStillCurrent = false;
+      if (session.executionId !== null && key === session.predictedKey && this.deps.core.getCurrentExecution) {
+        let current: { id: string } | null;
+        try { current = await this.deps.core.getCurrentExecution(key); } catch (err) {
+          this.console.warn(`[dispatcher] could not read current execution for ${key}: ${(err as Error).message}`);
+          continue;
+        }
+        executionStillCurrent = current?.id === session.executionId;
+        if (!executionStillCurrent && task && (task.status === 'queued' || task.status === 'in_progress')) {
+          session.superseded = true;
+          this.appendLog(session, `\n[dispatcher] ${key} execution ${session.executionId} is no longer current; terminating worker\n`);
+          try { this.deps.terminateProcessTree(session.child, 'SIGKILL'); } catch (err) {
+            session.superseded = false;
+            this.console.warn(`[dispatcher] could not stop superseded ${key}: ${(err as Error).message}`);
+          }
+          continue;
+        }
+      }
+      if (task?.status === 'cancelled' || (!executionStillCurrent && claimed?.cancelled)) {
         session.humanCancelled = true;
         this.appendLog(session, `
 [dispatcher] ${key} was cancelled by a human; terminating worker
@@ -616,7 +636,7 @@ export class Dispatcher {
         continue;
       }
       const merged = task?.status === 'done' && task.delivery?.prState === 'merged';
-      if (!merged && !claimed?.mergedCompletion) continue;
+      if (!merged && !(!executionStillCurrent && claimed?.mergedCompletion)) continue;
 
       session.cancelled = true;
       this.appendLog(session, '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n');
@@ -1016,6 +1036,7 @@ export class Dispatcher {
       claimedKey: null,
       cancelled: false,
       humanCancelled: false,
+      superseded: false,
       tempConfigPaths,
     };
     this.running.set(label, session);
@@ -1114,11 +1135,23 @@ export class Dispatcher {
       }
     }
 
+    if (session.superseded) {
+      const key = session.claimedKey ?? session.predictedKey;
+      if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(key, session, metrics);
+      if (session.reservationId) { try { await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: 'execution superseded' }); } catch { /* settled */ } }
+      this.console.log(`[dispatcher] ${session.label} stopped: ${key} execution is no longer current`);
+      return;
+    }
+
     // A human cancelled the task — whether this dispatcher killed the worker or it exited on its
     // own first: core already refunded the attempt, fenced the execution and ended the live
     // session. Not a crash — no failure note, no release, no retry, no skip-list. (A worker that
     // instead holds a claim on another live task falls through to the normal handling below.)
-    const cancelledKey = claimed?.cancelled ? claimed.key
+    let staleCancel = false;
+    if (claimed?.cancelled && session.executionId && this.deps.core.getCurrentExecution) {
+      try { staleCancel = (await this.deps.core.getCurrentExecution(claimed.key))?.id === session.executionId; } catch { /* ignore */ }
+    }
+    const cancelledKey = claimed?.cancelled && !staleCancel ? claimed.key
       : !claimed && (session.humanCancelled || (await this.tryGetTask(session.predictedKey))?.status === 'cancelled') ? session.claimedKey ?? session.predictedKey
       : null;
     if (cancelledKey) {
