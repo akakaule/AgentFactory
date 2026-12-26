@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { fitWithin, MAX_EDGE } from '../../client/src/image.js';
 

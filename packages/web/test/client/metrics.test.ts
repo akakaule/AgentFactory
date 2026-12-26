@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { monthWindow, rangeWindow } from '../../client/src/analyticsWindow.js';
 import { computeAnalytics, computeResultCosts, computeSpend, fmtDur, fmtNum, median, monthLabel, niceTicks, providerOf, recentMonths, shortBranch, PROVIDER_COLORS, SERIES_COLORS, type AnalyticsTaskRow, type AnalyticsData, type SpendMonth, type SpendRow } from '../../client/src/metrics.js';

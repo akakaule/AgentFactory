@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { tasksForColumn } from '../../client/src/status.js';
 import type { Task } from '../../client/src/types.js';
