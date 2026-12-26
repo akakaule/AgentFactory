@@ -11,10 +11,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { openCore, killProcessTree } from '@agentfactory/core';
+import { openCore, killProcessTree, expectedRevisionOf } from '@agentfactory/core';
 import { Dispatcher } from '../src/dispatcher.js';
 import type { DispatcherCore, SpawnedChild } from '../src/types.js';
-import { makeConfig, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedQueued } from './helpers.js';
+import { makeConfig, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedQueued, seedQueuedStage } from './helpers.js';
 
 type OpenedCore = ReturnType<typeof openCore>;
 
@@ -299,10 +299,9 @@ describe('ending a superseded worker by execution identity', () => {
       expect(live).toBeDefined();
       board.updateStatus(key, 'queued', 'human', null, undefined, undefined, null, null, live!.agentSessionId);
 
-      // Dispatcher 1 ticks and must terminate its own superseded worker 1.
+      // Dispatcher 1 ticks and must terminate its own superseded worker 1; wait explicitly for exit.
       await disp1.tick();
-      // Give the OS a moment to reap the killed child if dispatcher 1 ended it.
-      await new Promise((r) => setTimeout(r, 300));
+      await waitFor(() => !isPidAlive(w1.pid), 10_000, 'worker 1 exit after human reassign');
 
       const disp2 = makeRealDispatcher();
       await disp2.tick();
@@ -314,6 +313,7 @@ describe('ending a superseded worker by execution identity', () => {
       );
       trackedPids.add(w2.pid);
 
+      expect(samePath(w1.worktree, w2.worktree)).toBe(true);
       const w1AliveWithW2 = isPidAlive(w1.pid);
       let late: LateWriteResult | null = null;
       let fileAfter = readFileSync(join(w2.worktree, 'shared.txt'), 'utf8');
@@ -334,30 +334,36 @@ describe('ending a superseded worker by execution identity', () => {
         w1PushedSameBranch: late?.gitPushOk ?? false,
       }).toMatchObject({
         w1AliveWhenW2EnteredFolder: false,
+        sameWorktreeFolder: true,
         w1OverwroteW2File: false,
         w1PushedSameBranch: false,
       });
     });
 
-    it('ends its own child on human release without posting a crash note or touching a new claimant', async () => {
+    it('ends its own child on human release even when another dispatcher claims first (reversed order)', async () => {
       const core = makeCore();
       const key = seedQueued(core, 'ws', 'Reassign me');
       const one = makeFakeSpawn();
+      const two = makeFakeSpawn();
       const d1 = new Dispatcher(makeConfig({ maxAttempts: 3 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+      const d2 = new Dispatcher(makeConfig({ maxAttempts: 3 }), makeDeps(core, two.spawn, { console: makeFakeConsole() }));
 
       await d1.tick();
       claimSpawned(core, one.calls, key);
 
-      // Human releases the claim, and another worker already claims it before d1 ticks.
+      // Human releases the claim, and d2 spawns + claims worker 2 BEFORE d1 ticks.
       core.updateStatus(key, 'queued', 'human');
-      const next = core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: 'other-worker' })!;
+      await d2.tick();
+      const next = claimSpawned(core, two.calls, key);
 
       await d1.tick();
+      await d2.tick();
 
       expect(one.calls[0]!.child.killed).toBe(true);
-      expect(core.getTask(key)).toMatchObject({ status: 'in_progress', claimedBy: 'other-worker', failure: null });
+      expect(two.calls[0]!.child.killed).toBe(false);
+      expect(core.getTask(key)).toMatchObject({ status: 'in_progress', claimedBy: next.claimedBy, failure: null });
       expect(core.getCurrentExecution(key)?.id).toBe(next.executionId);
-      expect(core.listLiveAgents().map((a) => a.label)).toEqual(['other-worker']);
+      expect(core.listLiveAgents().map((a) => a.label)).toEqual([next.claimedBy]);
     });
   });
 
@@ -432,6 +438,172 @@ describe('ending a superseded worker by execution identity', () => {
       expect(two.calls[0]!.child.killed).toBe(false);
       expect(core.getCurrentExecution(key)?.id).toBe(two.calls[0]!.req.env['AGENTFACTORY_EXECUTION_ID']);
     });
+
+    it('handles a reopened worker exiting cleanly (code 0) before claiming as a normal unclaimed exit', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Reopen exit 0');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      claimSpawned(core, one.calls, key);
+      core.updateStatus(key, 'cancelled', 'human');
+      await d.tick();
+      core.updateStatus(key, 'queued', 'human');
+
+      await d.tick(); // spawns worker 2 with the same label ws#AF-1-a1
+      expect(one.calls).toHaveLength(2);
+      await one.calls[1]!.child.exit(0);
+
+      expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 0 });
+      expect(core.getTask(key).failure).toBeNull();
+      expect(d.isSkipListed(key)).toBe(false);
+    });
+
+    it('handles a reopened worker crashing (code 1) before claiming as a normal unclaimed failure', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Reopen exit 1');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      claimSpawned(core, one.calls, key);
+      core.updateStatus(key, 'cancelled', 'human');
+      await d.tick();
+      core.updateStatus(key, 'queued', 'human');
+
+      await d.tick(); // spawns worker 2 with the same label ws#AF-1-a1
+      expect(one.calls).toHaveLength(2);
+      await one.calls[1]!.child.exit(1);
+
+      expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1 });
+      expect(core.getTask(key).failure).toMatchObject({ reason: 'crashed', attempt: 1, maxAttempts: 2 });
+    });
+
+    it('retries an inconclusive execution read during reap after reopen without misclassifying the exit', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Reopen transient reap');
+      const one = makeFakeSpawn();
+      let failSpawnGetTask = false;
+      let failExecRead = false;
+      let execAttempts = 0;
+      const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
+        get(target, prop) {
+          if (prop === 'getTask') {
+            return (k: string) => {
+              if (failSpawnGetTask) { failSpawnGetTask = false; throw new Error('spawn getTask 503'); }
+              return target.getTask(k);
+            };
+          }
+          if (prop === 'getCurrentExecution') {
+            return (k: string) => {
+              execAttempts += 1;
+              if (failExecRead) throw new Error('board 503');
+              return target.getCurrentExecution?.(k) ?? null;
+            };
+          }
+          const val = target[prop as keyof DispatcherCore];
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(wrapped as unknown as typeof core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      claimSpawned(core, one.calls, key);
+      core.updateStatus(key, 'cancelled', 'human');
+      await d.tick();
+      core.updateStatus(key, 'queued', 'human');
+
+      // Spawn worker 2 with no watermark (simulating transient getTask failure on spawn), then fail getCurrentExecution on exit.
+      failSpawnGetTask = true;
+      await d.tick();
+      expect(one.calls).toHaveLength(2);
+      execAttempts = 0;
+      failExecRead = true;
+      await one.calls[1]!.child.exit(1);
+
+      // Inconclusive read decided nothing: no crash note, not refunded as cancelled.
+      expect(execAttempts).toBeGreaterThan(0);
+      expect(core.getTask(key).failure).toBeNull();
+
+      // Next tick recovers and records the real unclaimed crash.
+      failExecRead = false;
+      await d.tick();
+      expect(core.getTask(key).failure).toMatchObject({ reason: 'crashed', attempt: 1, maxAttempts: 2 });
+    });
+  });
+
+  describe('submitted workers are never killed (positive proof required)', () => {
+    it('keeps a worker alive when it submits between the task list read and the execution read', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Submit between reads');
+      const one = makeFakeSpawn();
+      let submitOnExecRead: string | null = null;
+      const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
+        get(target, prop) {
+          if (prop === 'getCurrentExecution') {
+            return (k: string) => {
+              if (submitOnExecRead !== null) {
+                const execId = submitOnExecRead;
+                submitOnExecRead = null;
+                core.submitResult(k, { summary: 'submitted mid-tick', executionId: execId });
+              }
+              return target.getCurrentExecution?.(k) ?? null;
+            };
+          }
+          const val = target[prop as keyof DispatcherCore];
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(wrapped as unknown as typeof core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      const claimed = claimSpawned(core, one.calls, key);
+      // During the next tick: listTasks sees in_progress, then worker submits right before getCurrentExecution returns null.
+      submitOnExecRead = claimed.executionId;
+      await d.tick();
+
+      expect(one.calls[0]!.child.killed).toBe(false);
+      expect(core.getTask(key)).toMatchObject({ status: 'in_review', failure: null });
+    });
+
+    it('keeps a spec worker alive when its submission is approved and advances to implementation at once', async () => {
+      const core = makeCore();
+      const key = seedQueuedStage(core, 'ws', 'Spec advances immediately', 'description');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      const claimed = claimSpawned(core, one.calls, key);
+      core.submitResult(key, {
+        summary: 'spec ready',
+        spec: 'Concrete specification',
+        acceptanceCriteria: '1. Works - passes test',
+        executionId: claimed.executionId,
+      });
+      // Approved right away: stage advances description -> implementation and task re-enters queued.
+      core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+      expect(core.getTask(key)).toMatchObject({ status: 'queued', stage: 'implementation' });
+
+      await d.tick();
+      expect(one.calls[0]!.child.killed).toBe(false);
+    });
+
+    it('keeps a worker alive when changes are requested right after its submit', async () => {
+      const core = makeCore();
+      const key = seedQueued(core, 'ws', 'Changes requested immediately');
+      const one = makeFakeSpawn();
+      const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, one.spawn, { console: makeFakeConsole() }));
+
+      await d.tick();
+      const claimed = claimSpawned(core, one.calls, key);
+      core.submitResult(key, { summary: 'first try', executionId: claimed.executionId });
+      core.reviewRequestChanges(key, { feedback: 'please tighten edge case' });
+      expect(core.getTask(key).status).toBe('queued');
+
+      await d.tick();
+      expect(one.calls[0]!.child.killed).toBe(false);
+    });
   });
 
   describe('transient read errors and healthy sessions end nobody', () => {
@@ -440,10 +612,12 @@ describe('ending a superseded worker by execution identity', () => {
       const key = seedQueued(core, 'ws', 'Transient exec error');
       const one = makeFakeSpawn();
       let failExecRead = false;
+      let execReadAttempts = 0;
       const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
         get(target, prop) {
           if (prop === 'getCurrentExecution') {
             return (k: string) => {
+              execReadAttempts += 1;
               if (failExecRead) throw new Error('board 503');
               return target.getCurrentExecution?.(k) ?? null;
             };
@@ -457,31 +631,39 @@ describe('ending a superseded worker by execution identity', () => {
       await d.tick();
       claimSpawned(core, one.calls, key);
 
-      // Even if the claim was released, a failed execution read must never kill the child.
+      // Even after a human release, a failed execution read must reach getCurrentExecution and kill nobody.
       core.updateStatus(key, 'queued', 'human');
+      execReadAttempts = 0;
       failExecRead = true;
       await d.tick();
 
+      expect(execReadAttempts).toBeGreaterThan(0);
       expect(one.calls[0]!.child.killed).toBe(false);
     });
 
-    it('ends nobody when getTask throws a transient error after the execution is no longer current', async () => {
+    it('ends nobody when the fresh getTask verification read throws a transient error', async () => {
       const core = makeCore();
       const key = seedQueued(core, 'ws', 'Transient task error');
       const one = makeFakeSpawn();
-      let failTaskRead = false;
+      let failFreshGetTask = false;
+      let freshGetTaskAttempts = 0;
+      let sawNullExecution = false;
       const wrapped: DispatcherCore = new Proxy(core as unknown as DispatcherCore, {
         get(target, prop) {
-          if (prop === 'getTask') {
+          if (prop === 'getCurrentExecution') {
             return (k: string) => {
-              if (failTaskRead) throw new Error('ECONNRESET');
-              return target.getTask(k);
+              const res = target.getCurrentExecution?.(k) ?? null;
+              if (res === null) sawNullExecution = true;
+              return res;
             };
           }
-          if (prop === 'listTasks') {
-            return (opts: Parameters<DispatcherCore['listTasks']>[0]) => {
-              if (failTaskRead && opts.status === undefined) throw new Error('ECONNRESET');
-              return target.listTasks(opts);
+          if (prop === 'getTask') {
+            return (k: string) => {
+              if (failFreshGetTask && sawNullExecution) {
+                freshGetTaskAttempts += 1;
+                throw new Error('ECONNRESET');
+              }
+              return target.getTask(k);
             };
           }
           const val = target[prop as keyof DispatcherCore];
@@ -491,13 +673,14 @@ describe('ending a superseded worker by execution identity', () => {
       const d = new Dispatcher(makeConfig({ maxAttempts: 3 }), makeDeps(wrapped as unknown as typeof core, one.spawn, { console: makeFakeConsole() }));
 
       await d.tick();
-      const claimed = claimSpawned(core, one.calls, key);
-      // Worker submits cleanly (status -> in_review, execution settles) and has not exited yet.
-      core.submitResult(key, { summary: 'done', executionId: claimed.executionId });
+      claimSpawned(core, one.calls, key);
+      // Human releases the claim, so getCurrentExecution returns null and cancelCompletedSessions reaches fresh getTask(key).
+      core.updateStatus(key, 'queued', 'human');
+      failFreshGetTask = true;
+      await d.tick();
 
-      failTaskRead = true;
-      await d.safeTick();
-
+      expect(sawNullExecution).toBe(true);
+      expect(freshGetTaskAttempts).toBeGreaterThan(0);
       expect(one.calls[0]!.child.killed).toBe(false);
     });
 
