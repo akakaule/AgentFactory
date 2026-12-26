@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { existsSync, lstatSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { gitAuthEnv, type GitAuth } from '@agentfactory/core';
+import { redact as redactSecrets } from './verify.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -43,7 +44,7 @@ async function runGit(repoPath: string, args: string[], opts: { timeoutMs?: numb
 const REMOTE_TIMEOUT_MS = 30_000;
 
 function redact(text: string): string {
-  return text.replace(/Basic [A-Za-z0-9+/=]+/g, 'Basic <redacted>').replace(/https?:\/\/[^/@\s]+@/g, 'https://<redacted>@').trim();
+  return redactSecrets(text, []).replace(/\b(Basic|Bearer)\s+[^\s'"]+/gi, '$1 [redacted]').trim();
 }
 
 /**
@@ -146,6 +147,13 @@ function probeFailure(cmd: string, impact: string, stderr: string, next: string)
   return `\`${cmd}\` failed, so ${impact} — ${next}.${reason ? `\n      git said: ${reason}` : ''}`;
 }
 
+function gitEntryState(repoPath: string): 'absent' | 'present' | string {
+  try { lstatSync(join(repoPath, '.git')); return 'present'; } catch (err) {
+    const e = err as NodeJS.ErrnoException;
+    return e.code === 'ENOENT' ? 'absent' : (e.message || String(err));
+  }
+}
+
 const blocked = (branch: string, failures: string[]): SubmitGuardResult => ({
   ok: false,
   message: `Submission blocked — the finish protocol is not complete for ${branch}:\n\n${failures.map((f) => `  • ${f}`).join('\n\n')}\n\nFix the above, then call submit_result again.`,
@@ -161,8 +169,8 @@ const blocked = (branch: string, failures: string[]): SubmitGuardResult => ({
  * keeps the worktree check but skips the push checks. Failed git probes and an
  * unreachable origin fail *closed* — a check that could not run is not a pass.
  */
-export async function checkSubmission(opts: { repoPath: string; branch: string | null; key: string; auth?: GitAuth | null; remoteTimeoutMs?: number }): Promise<SubmitGuardResult> {
-  const { repoPath, branch, key, auth } = opts;
+export async function checkSubmission(opts: { repoPath: string; branch: string | null; key: string; auth?: GitAuth | null; remoteTimeoutMs?: number; managedGit?: boolean }): Promise<SubmitGuardResult> {
+  const { repoPath, branch, key, auth, managedGit } = opts;
 
   if (branch === null) return skip(`${key} has no branch (claimed before the protocol existed)`);
   if (!repoPath || !isAbsolute(repoPath)) return skip(`repoPath is not absolute (${repoPath || '<empty>'})`);
@@ -177,8 +185,10 @@ export async function checkSubmission(opts: { repoPath: string; branch: string |
     throw err;
   }
   if (!gitDir.ok) {
-    if (gitDir.code === 128 && /^fatal: not a git repository \(or any /im.test(gitDir.stderr)) return skip(`not a git repository (${repoPath})`);
-    return blocked(branch, [probeFailure('git rev-parse --git-dir', 'the repository could not be verified', gitDir.stderr, 'fix the repository error (e.g. git config or safe.directory), verify with `git rev-parse --git-dir`, then retry')]);
+    const entry = gitEntryState(repoPath);
+    if (gitDir.code === 128 && /^fatal: not a git repository \(or any /im.test(gitDir.stderr) && entry === 'absent') return skip(`not a git repository (${repoPath})`);
+    const detail = entry !== 'absent' && entry !== 'present' ? `${gitDir.stderr ? `${gitDir.stderr}\n` : ''}lstat .git: ${entry}` : gitDir.stderr;
+    return blocked(branch, [probeFailure('git rev-parse --git-dir', 'the repository could not be verified', detail, 'fix the repository error (e.g. git config, .git/HEAD, or safe.directory), verify with `git rev-parse --git-dir`, then retry')]);
   }
 
   const worktree = `${repoPath}/.worktrees/${key}`;
@@ -197,7 +207,7 @@ export async function checkSubmission(opts: { repoPath: string; branch: string |
   const remotes = await runGit(repoPath, ['remote']);
   const hasOrigin = remotes.ok && remotes.stdout.split(/\r?\n/).map((s) => s.trim()).includes('origin');
   if (!remotes.ok) {
-    failures.push(probeFailure('git remote', 'whether origin is configured and pushed could not be verified', remotes.stderr, 'fix the git remote config, verify with `git remote -v`, then retry'));
+    failures.push(probeFailure('git remote', 'whether origin is configured and pushed could not be verified', remotes.stderr, 'fix the git remote config, verify with `git remote`, then retry'));
   } else if (hasOrigin) {
     // With a resolved workspace credential, authenticate the check with `http.<origin>.extraheader`
     // via GIT_CONFIG_* env vars (never `-c` on argv) against the bare origin URL — so an expired PAT
@@ -231,11 +241,15 @@ export async function checkSubmission(opts: { repoPath: string; branch: string |
         const remoteSha = match.sha;
         const local = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', expectedRef]);
         const localSha = local.stdout.trim();
-        const localAbsent = !local.ok && local.code === 1 && local.stderr === '';
+        const exists = local.ok ? null : await runGit(repoPath, ['show-ref', '--exists', '--', expectedRef]);
+        const localAbsent = exists !== null && (exists.code === 2 || (exists.code === 129 && local.code === 1 && local.stderr === ''));
         if ((!local.ok && !localAbsent) || (local.ok && !FULL_SHA.test(localSha))) {
-          failures.push(probeFailure(`git rev-parse --verify ${expectedRef}`, 'whether origin is up to date with your local branch could not be verified', local.stderr, `fix the local ref/repo error, verify with \`git rev-parse --verify ${expectedRef}\` (and \`git push origin ${branch}\` if ahead), then retry`));
+          failures.push(probeFailure(`git rev-parse --verify ${expectedRef}`, 'whether origin is up to date with your local branch could not be verified', local.stderr || exists?.stderr || '', `fix the local ref/repo error, verify with \`git rev-parse --verify ${expectedRef}\` (and \`git push origin ${branch}\` if ahead), then retry`));
         } else if (local.ok && localSha !== remoteSha) {
-          failures.push(`origin/${branch} is behind your local branch — push the latest commits:\n      git push origin ${branch}`);
+          const [loc, rem] = [localSha.slice(0, 7), remoteSha.slice(0, 7)];
+          failures.push(managedGit
+            ? `local ${branch} (${loc}) and origin/${branch} (${rem}) differ — call task_git with { action: "prepare" } (if cleaned up), inspect with task_git { action: "log" }, then publish with task_git { action: "push" } and { action: "cleanup" } (never force-push; if push is rejected because origin moved ahead, report blocked).`
+            : `local ${branch} (${loc}) and origin/${branch} (${rem}) differ — fetch and inspect first, then push your commits or bring in origin's commits (never force-push):\n      git fetch origin && git log --oneline --left-right ${branch}...origin/${branch}\n      git push origin ${branch}`);
         } else if (FULL_SHA.test(remoteSha)) {
           // the handed-over revision is what origin holds; its base is computable when the commit is local
           revision = { headSha: remoteSha, baseSha: local.ok ? await mergeBaseWithDefault(repoPath, remoteSha) : null, source: 'origin' };
