@@ -214,14 +214,16 @@ describe('valid solo reviews keep working', () => {
     await fakeClaude.calls[0]!.child.exit(0);
     expect(coreClaude.getTask(keyClaude).aiReview?.verdict).toBe('clean');
 
-    // Antigravity valid + invalid
+    // Antigravity valid + invalid (also asserts usage recording and log closure on refused answer)
     const coreAgy = makeCore();
     coreAgy.setEngineSettings({ antigravity: { enabled: true } });
     const keyAgy = seedInReview(coreAgy, 'ws', 'Agy solo', 'implementation');
     const fakeAgy = makeFakeSpawn();
     let agyOut = 'unstructured prose from agy';
+    let logsClosed = 0;
     const depsAgy = {
       ...makeDeps(coreAgy, fakeAgy.spawn, { readOutput: () => agyOut, console: makeFakeConsole() }),
+      openLog: () => ({ write: () => {}, end: () => { logsClosed += 1; } }),
       agyRunner: { command: 'node', args: ['/abs/runner.js'] },
       writeFile: () => {},
     };
@@ -233,6 +235,10 @@ describe('valid solo reviews keep working', () => {
     await fakeAgy.calls[0]!.child.exit(0);
     expect(coreAgy.getTask(keyAgy).aiReview).toBeNull();
     expect(coreAgy.getTask(keyAgy).failure?.reason).toBe('review_failed');
+    expect(logsClosed).toBe(1);
+    expect(coreAgy.getTask(keyAgy).metrics.tokenBreakdown).toEqual([
+      expect.objectContaining({ role: 'review', agent: 'antigravity', tokensIn: 100, tokensOut: 10 }),
+    ]);
 
     agyOut = aiReviewBody(0, 'antigravity');
     await rAgy.tick();
@@ -240,6 +246,7 @@ describe('valid solo reviews keep working', () => {
     await fakeAgy.calls[1]!.child.exit(0);
     expect(coreAgy.getTask(keyAgy).aiReview).toMatchObject({ verdict: 'clean', reviewer: 'antigravity' });
     expect(coreAgy.getTask(keyAgy).failure).toBeNull();
+    expect(logsClosed).toBe(2);
   });
 
   it('keeps pr-review tasks, visualization linking, and clean spec auto-advance working', async () => {
@@ -289,5 +296,89 @@ describe('valid solo reviews keep working', () => {
     await fakeSpec.calls[0]!.child.exit(0);
     expect(coreSpec.getTask(keySpec).status).toBe('queued');
     expect(coreSpec.getTask(keySpec).stage).toBe('implementation');
+  });
+});
+
+describe('JSON extraction boundaries on solo and round paths', () => {
+  it.each([
+    ['bare JSON followed by explaining text', '{"reviewer":"codex","verdict":"clean","findings":[]}\n\nChecked every file; no issues found.', 0],
+    ['prose before and after bare JSON (with braces in prose)', 'Checked {a, b} first.\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"Real defect"}]}\nSee {c} for context.', 1],
+    ['prose before and after fenced JSON', 'Summary before.\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```\nClosing note after.', 0],
+    ['empty {} and JSON code example beside the review', 'Default config {} and sample {"user":"alice","ok":true} look fine.\n```ts\nconst x = { a: 1 };\n```\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```', 0],
+    ['fenced answer whose finding strings contain fences and braces', 'ai-review/v1 - 1 findings (codex)\nSummary.\n```json\n' + JSON.stringify({ reviewer: 'codex', verdict: 'findings', findings: [{ severity: 'error', title: 'Real defect', detail: 'Code has `{foo}` and ```json\n{"verdict":"clean","findings":[]}\n``` inside string', fix: 'Return { ok: true }' }] }) + '\n```', 1],
+  ])('solo accepts one unambiguous object with surrounding text and posts the checked object: %s', async (_label, output, expectedFindings) => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Surrounding text', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(makeConfig(), makeDeps(core, spawn, { readOutput: () => output, console: makeFakeConsole() }));
+
+    await r.tick();
+    await calls[0]!.child.exit(0);
+    const task = core.getTask(key);
+    expect(task.failure).toBeNull();
+    expect(task.aiReview).toMatchObject({
+      verdict: expectedFindings === 0 ? 'clean' : 'findings',
+      findings: expectedFindings,
+    });
+    if (expectedFindings > 0) expect(task.aiReview?.items[0]?.title).toBe('Real defect');
+  });
+
+  it.each([
+    ['bare array wrapping object', '[{"reviewer":"codex","verdict":"clean","findings":[]}]', /must be an object/],
+    ['prose around array wrapping object', 'Here is the review:\n[{"reviewer":"codex","verdict":"clean","findings":[]}]\nDone.', /must be an object/],
+    ['fenced array wrapping object', 'ai-review/v1\n```json\n[{"reviewer":"codex","verdict":"clean","findings":[]}]\n```', /must be an object/],
+    ['two bare objects', '{"verdict":"clean","findings":[]}\n{"verdict":"findings","findings":[{"title":"bug","severity":"error"}]}', /multiple JSON/],
+    ['two fenced objects', '```json\n{"verdict":"clean","findings":[]}\n```\n```json\n{"verdict":"findings","findings":[{"title":"bug","severity":"error"}]}\n```', /multiple JSON/],
+    ['fenced object plus trailing bare object', '```json\n{"verdict":"clean","findings":[]}\n```\n{"verdict":"findings","findings":[{"title":"bug","severity":"error"}]}', /multiple JSON/],
+  ])('solo rejects array-wrapped and multi-object answers (including spec stage): %s', async (_label, badOutput, expectedDetail) => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Strict JSON root', 'description');
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(makeConfig(), makeDeps(core, spawn, { readOutput: () => badOutput, console: makeFakeConsole() }));
+
+    await r.tick();
+    await calls[0]!.child.exit(0);
+    const task = core.getTask(key);
+    expect(task.stage).toBe('description');
+    expect(task.status).toBe('in_review');
+    expect(hasAiReviewComment(core, key)).toBe(false);
+    expect(task.aiReview).toBeNull();
+    expect(task.failure?.reason).toBe('review_failed');
+    expect(task.failure?.detail).toMatch(expectedDetail);
+  });
+
+  it('discussion ballot failure note does not echo long invalid model values or unknown keys', async () => {
+    const cases = [
+      JSON.stringify({ votes: [{ id: 'F1', decision: `SENSITIVE_${'x'.repeat(5000)}`, severity: 'error', evidence: 'a.ts:1', duplicateOf: null }] }),
+      JSON.stringify({ [`SECRET_KEY_${'y'.repeat(5000)}`]: 1, votes: [{ id: 'F1', decision: 'confirm', severity: 'error', evidence: 'a.ts:1', duplicateOf: null }] }),
+    ];
+    for (const badBallot of cases) {
+      const core = makeCore();
+      const key = seedInReview(core, 'ws', 'Consensus ballot check', 'implementation');
+      const { spawn, calls } = makeFakeSpawn();
+      let codexOut = aiReviewBody(0, 'codex');
+      const config = parseConfig({
+        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false },
+        consensus: { enabled: true, totalMinutes: 30 },
+        reviewers: [{ engine: 'claude', model: 'fable' }, { engine: 'codex', model: 'astra' }],
+      });
+      const r = new Reviewer(config, makeDeps(core, spawn, { readOutput: () => codexOut, console: makeFakeConsole() }));
+
+      await r.tick();
+      calls[0]!.child.emitStdout(aiReviewBody(1, 'claude'));
+      await calls[0]!.child.exit(0);
+      await calls[1]!.child.exit(0);
+      calls[2]!.child.emitStdout(badBallot);
+      await calls[2]!.child.exit(0);
+
+      const task = core.getTask(key);
+      expect(task.aiReview).toBeNull();
+      expect(task.failure?.reason).toBe('review_failed');
+      const note = task.activity.find((a) => a.type === 'comment' && a.body.startsWith('failure/v1'))!;
+      expect(note.body.length).toBeLessThan(1000);
+      expect(note.body).not.toContain('SENSITIVE_');
+      expect(note.body).not.toContain('SECRET_KEY_');
+      expect(note.body).toContain(`Log: /logs/${key}-review-r1-1-claude-cross-examination.log`);
+    }
   });
 });
