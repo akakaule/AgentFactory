@@ -1,4 +1,4 @@
-import type { RemoteRef, DeliveryChecksState, DeliveryChecksTarget, DeliveryFailingCheck } from '@agentfactory/core';
+import { classifyMergedPr, type RemoteRef, type DeliveryChecksState, type DeliveryChecksTarget, type DeliveryFailingCheck } from '@agentfactory/core';
 
 /** What one provider poll observed about a task's PR. */
 export interface PrObservation {
@@ -7,6 +7,8 @@ export interface PrObservation {
   state: 'open' | 'merged' | 'closed'; // closed = closed/abandoned WITHOUT merging
   headSha: string | null;
   mergeCommitSha: string | null;
+  mergedAt?: string | null;
+  approvedHeadIncluded?: boolean;
   mergeConflict?: { detail: string | null };
   /** The PR description as the host returned it ('' when empty); absent when the response did not
    *  carry one, so the watcher leaves the board-managed section alone. */
@@ -46,7 +48,7 @@ export interface DeliveryProviderApi {
    * and its checks. `postMergeChecks` switches a merged PR's check target from the PR head
    * to the merge commit. Throws ProviderHttpError on HTTP failure — the watcher backs off.
    */
-  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean }): Promise<DeliveryCheckResult>;
+  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; approvedHeadSha?: string | null; approvedAt?: string | null }): Promise<DeliveryCheckResult>;
   /**
    * Best-effort: pull concise error excerpts for a failing verdict — the build-log issues (ADO
    * timeline) or check-run output (GitHub) behind the red checks — so the requeue note hands the
@@ -117,6 +119,28 @@ export function capExcerpts(lines: string[]): string[] {
     if (out.length >= MAX_EXCERPTS) break;
   }
   return out;
+}
+
+/** Pick the PR for a delivery using core's `classifyMergedPr` (direct PR first, else branch list). */
+export async function resolveDeliveryPr<T>(
+  direct: (() => Promise<T>) | null, list: () => Promise<T[]>, toObs: (pr: T) => PrObservation,
+  opts: { approvedHeadSha?: string | null | undefined; approvedAt?: string | null | undefined },
+  containsCommit: (baseSha: string, headSha: string) => Promise<boolean>,
+): Promise<{ pr: T; obs: PrObservation } | null> {
+  const pick = async (prs: T[]): Promise<{ pr: T; obs: PrObservation } | null> => {
+    const items = prs.map((pr) => ({ pr, obs: toObs(pr) }));
+    const check: typeof items = [];
+    for (const it of items) {
+      if (it.obs.state !== 'merged') continue;
+      const v = classifyMergedPr({ ...opts, headSha: it.obs.headSha, mergedAt: it.obs.mergedAt ?? null });
+      if (v === 'counts') return it;
+      if (v === 'needs_containment' && it.obs.headSha && opts.approvedHeadSha) check.push(it);
+    }
+    for (const it of check)
+      if (await containsCommit(opts.approvedHeadSha!, it.obs.headSha!)) return { pr: it.pr, obs: { ...it.obs, approvedHeadIncluded: true } };
+    return items.find((i) => i.obs.state === 'open') ?? items.find((i) => i.obs.state === 'closed') ?? null;
+  };
+  return (direct ? await pick([await direct()]) : null) ?? pick(await list());
 }
 
 /** An HTTP-level provider failure; `pauseUntilMs` set ⇒ a rate limit the whole watcher should respect. */

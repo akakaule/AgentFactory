@@ -34,6 +34,8 @@ export interface DeliveryObservation {
   ciMode?: CiMode | undefined;
   /** The PR's head commit as the provider reports it; undefined = not reported (keeps the stored one). */
   headSha?: string | null | undefined;
+  mergedAt?: string | null | undefined;
+  approvedHeadIncluded?: boolean | undefined;
   /** When the watcher started the provider request, on its own clock: display only ("as of"). */
   readStartedAt?: string | undefined;
   /** The read ticket the watcher took from the board before its provider request: when a read that
@@ -84,7 +86,7 @@ export function toDeliverySummary(r: DeliveryRow): DeliverySummary {
     prState: r.pr_state, checksState: r.checks_state,
     ...parseDetail(r.detail),
     checkedAt: r.checked_at, stateChangedAt: r.state_changed_at,
-    approvedHeadSha: r.approved_head_sha, headSha: r.head_sha, submissionId: r.submission_id,
+    approvedHeadSha: r.approved_head_sha, approvedAt: r.created_at, headSha: r.head_sha, submissionId: r.submission_id,
   };
 }
 

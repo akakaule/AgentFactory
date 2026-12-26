@@ -341,6 +341,8 @@ export class Watcher {
     try {
       result = await provider.check(remote, delivery.branch, prUrl, {
         postMergeChecks: this.config.postMergeChecks,
+        approvedHeadSha: delivery.approvedHeadSha ?? null,
+        approvedAt: delivery.approvedAt ?? null,
       });
     } catch (err) {
       this.noteFailure(key, err, cred, 'provider check', { scope, workspace: detail.workspace });
@@ -399,6 +401,8 @@ export class Watcher {
       // the PR head as the host reports it: persisted next to the approved head, so a push after
       // approval marks the approved submission stale (only full SHAs — the board validates them)
       ...(pr?.headSha && FULL_SHA.test(pr.headSha) ? { headSha: pr.headSha } : {}),
+      ...(pr?.mergedAt ? { mergedAt: pr.mergedAt } : {}),
+      ...(pr?.approvedHeadIncluded ? { approvedHeadIncluded: true } : {}),
       ...fence,
     });
     if (recorded.skipped) return;

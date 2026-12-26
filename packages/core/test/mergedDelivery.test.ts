@@ -140,4 +140,54 @@ describe('merged delivery recovery', () => {
     expect(() => core.completeDelivery(key, 'late merge')).toThrow(InvalidTransitionError);
     expect(core.getTask(key).delivery?.prState).toBe('unknown');
   });
+
+  it('rejects a pre-approval merged PR with another head unless containment is confirmed, and accepts post-approval rebases', () => {
+    const A = 'a'.repeat(40);
+    const B = 'b'.repeat(40);
+    const db = makeTestDb();
+    const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+    const key = core.createTask({ title: 'Revision-checked merge', spec: 's', acceptanceCriteria: 'a' }).key;
+    core.updateStatus(key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'worker' });
+    const sub = core.submitResult(key, { summary: 'v2', revision: { headSha: B, source: 'origin' } }).submission!;
+    core.reviewApprove(key, undefined, undefined, { submissionId: sub.id, headSha: B });
+    const approvedAt = core.getTask(key).delivery!.approvedAt!;
+
+    // Old PR merged before approval with another head → skipped without polluting delivery or marking stale.
+    const oldObs = { prUrl, prId: '#42', prState: 'merged' as const, checksState: 'passing' as const, headSha: A, mergedAt: '2020-01-01T00:00:00Z' };
+    expect(core.recordDeliveryCheck(key, oldObs)).toMatchObject({ skipped: true, accepted: false });
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, prState: 'unknown' }, submission: { freshness: 'current' } });
+
+    // Same pre-approval merge with host-confirmed containment → completes.
+    expect(core.recordDeliveryCheck(key, { ...oldObs, approvedHeadIncluded: true })).toMatchObject({ changed: true, accepted: true });
+    expect(core.getTask(key).status).toBe('done');
+
+    // Reopen, approve again, then a rebase merged AFTER approval (different head, mergedAt >= approvedAt) completes.
+    core.updateStatus(key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'worker-2' });
+    const sub2 = core.submitResult(key, { summary: 'v3', revision: { headSha: B, source: 'origin' } }).submission!;
+    core.reviewApprove(key, undefined, undefined, { submissionId: sub2.id, headSha: B });
+    const afterApproval = new Date(Date.parse(approvedAt) + 60_000).toISOString();
+    expect(core.recordDeliveryCheck(key, { prUrl: prUrl.replace('42', '43'), prId: '#43', prState: 'merged', checksState: 'passing', headSha: A, mergedAt: afterApproval })).toMatchObject({ changed: true, accepted: true });
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: '#43' } });
+  });
+
+  it('beginDelivery on a raw drag uses the approval status_change time as approvedAt', () => {
+    const A = 'a'.repeat(40);
+    const R = 'c'.repeat(40);
+    const db = makeTestDb();
+    const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+    const key = core.createTask({ title: 'Dragged', spec: 's', acceptanceCriteria: 'a' }).key;
+    core.updateStatus(key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'worker' });
+    const sub = core.submitResult(key, { summary: 'v1', revision: { headSha: A, source: 'origin' } }).submission!;
+    const dragTime = '2026-10-01T10:00:00.000Z';
+    core.updateStatus(key, 'delivering', 'human', undefined, undefined, undefined, { submissionId: sub.id, headSha: A });
+    db.prepare("UPDATE activity SET created_at = ? WHERE task_id = (SELECT id FROM task WHERE key = ?) AND to_status = 'delivering'").run(dragTime, key);
+    const seeded = core.beginDelivery(key, { provider: 'github', branch: core.getTask(key).branch! });
+    expect(seeded.approvedAt).toBe(dragTime);
+    // A rebase merged after the drag (before beginDelivery ran) still counts.
+    expect(core.recordDeliveryCheck(key, { prUrl, prId: '#42', prState: 'merged', checksState: 'passing', headSha: R, mergedAt: '2026-10-01T10:00:30.000Z' })).toMatchObject({ changed: true, accepted: true });
+    expect(core.getTask(key).status).toBe('done');
+  });
 });

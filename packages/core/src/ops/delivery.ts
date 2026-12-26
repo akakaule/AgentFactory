@@ -44,6 +44,19 @@ export function awaitingPostMergeChecks(
   return Number.isFinite(since) && nowMs - since < POST_MERGE_CHECK_PUBLICATION_MS;
 }
 
+export type MergedPrVerdict = 'counts' | 'needs_containment' | 'rejected';
+export interface MergedPrInput { approvedHeadSha?: string | null | undefined; approvedAt?: string | null | undefined; headSha?: string | null | undefined; mergedAt?: string | null | undefined; approvedHeadIncluded?: boolean | undefined; }
+
+/** A merged PR is rejected only when approvedHeadSha is known, the PR head differs, and the merge
+ *  predates approval (or has no merge time) — unless the host confirms approvedHeadSha is included. */
+export function classifyMergedPr(m: MergedPrInput): MergedPrVerdict {
+  if (!m.approvedHeadSha || (m.headSha && m.headSha.toLowerCase() === m.approvedHeadSha.toLowerCase())) return 'counts';
+  const mergedMs = m.mergedAt ? Date.parse(m.mergedAt) : NaN;
+  const approvedMs = m.approvedAt ? Date.parse(m.approvedAt) : NaN;
+  if (Number.isFinite(mergedMs) && Number.isFinite(approvedMs) && mergedMs >= approvedMs) return 'counts';
+  return m.approvedHeadIncluded === true ? 'counts' : m.approvedHeadIncluded === false ? 'rejected' : 'needs_containment';
+}
+
 /** The watcher's reasons for bouncing a delivering task back to the queue. */
 export type DeliveryFailureReason = 'ci_failed' | 'pr_closed' | 'merge_conflict';
 
@@ -73,8 +86,9 @@ export function beginDelivery(db: DB, key: string, seed: { provider: DeliveryPro
     // The drag passed the revision gate on the current implementation submission (nothing can
     // resubmit while delivering): bind it, so a later PR head is compared with what was approved.
     const sub = row.stage === 'implementation' ? latestSubmissionFor(db, row.id, 'implementation') : undefined;
+    const approvedAt = (db.prepare("SELECT created_at FROM activity WHERE task_id = ? AND type = 'status_change' AND to_status = 'delivering' ORDER BY id DESC LIMIT 1").get(row.id) as { created_at: string } | undefined)?.created_at ?? now();
     upsertDelivery(db, row.id, { provider: seed.provider, branch: seed.branch, prUrl: seed.prUrl ?? null,
-      submissionId: sub?.id ?? null, approvedHeadSha: sub?.head_sha ?? null }, now());
+      submissionId: sub?.id ?? null, approvedHeadSha: sub?.head_sha ?? null }, approvedAt);
     return toDeliverySummary(deliveryRowFor(db, row.id)!);
   });
 }
@@ -101,6 +115,9 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     const expected = obs.expected;
     if (expected && (expected.status !== row.status || expected.branch !== d.branch ||
         expected.prUrl !== d.pr_url || expected.stateChangedAt !== d.state_changed_at)) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
+    if (!awaitingPostMerge && obs.prState === 'merged' && classifyMergedPr({ approvedHeadSha: d.approved_head_sha, approvedAt: d.created_at,
+      headSha: obs.headSha !== undefined ? obs.headSha : d.head_sha, mergedAt: obs.mergedAt ?? null, approvedHeadIncluded: obs.approvedHeadIncluded }) !== 'counts')
+      return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
     // An answer whose read ticket lost to a read that started later reports an outdated head: keep
     // the rest of it (PR/checks state) but not the head, here or on the submission below.
     const lateHead = d.submission_id !== null && !ticketCounts(db, d.submission_id, obs.readTicket);
@@ -123,7 +140,7 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       if (changed) touch(db, row.id, ts);
       return { changed, accepted, stateChangedAt };
     }
-    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence)) return { changed: true, accepted, stateChangedAt };
+    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence, { mergedAt: obs.mergedAt ?? null, approvedHeadIncluded: obs.approvedHeadIncluded })) return { changed: true, accepted, stateChangedAt };
     if (changed) touch(db, row.id, ts);
     return { changed, accepted, stateChangedAt };
   });
@@ -196,11 +213,12 @@ export function completeDelivery(db: DB, key: string, note: string, expectedStat
 }
 
 /** Runs inside the caller's transaction (observation, retry, or claim); never nests a transaction. */
-export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false): boolean {
+export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false, merge?: { mergedAt?: string | null; approvedHeadIncluded?: boolean | undefined }): boolean {
   if (row.archived_at || row.kind !== 'code' || row.stage !== 'implementation' ||
       !['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(row.status)) return false;
   const d = deliveryRowFor(db, row.id);
   if (!d || d.pr_state !== 'merged' || !d.pr_url || !d.checked_at || d.branch !== row.branch) return false;
+  if (classifyMergedPr({ approvedHeadSha: d.approved_head_sha, approvedAt: d.created_at, headSha: d.head_sha, ...merge }) !== 'counts') return false;
   // A repair may already have submitted a replacement PR, pending its own approval.
   const latestPr = latestPrLinkUrl(db, row.id);
   if (latestPr && latestPr !== d.pr_url) return false;

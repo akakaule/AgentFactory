@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, resolveDeliveryPr, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
 import { azdoGuard, basicPat } from './azdoHttp.js';
 import { fitBody } from '../prBody.js';
 
@@ -26,6 +26,7 @@ interface AdoPr {
   targetRefName?: string;
   repository?: { id?: string; project?: { id?: string } | null } | null;
   creationDate?: string;
+  closedDate?: string | null;
   description?: string | null;
 }
 /** One branch-policy evaluation of a PR (`_apis/policy/evaluations`). */
@@ -84,6 +85,7 @@ function toPr(remote: { organization: string; project: string; repo: string }, p
     state: pr.status === 'completed' ? 'merged' : pr.status === 'abandoned' ? 'closed' : 'open',
     headSha: pr.lastMergeSourceCommit?.commitId ?? null,
     mergeCommitSha: pr.lastMergeCommit?.commitId ?? null,
+    mergedAt: pr.status === 'completed' ? (pr.closedDate ?? null) : null,
     // Azure DevOps omits the field when the description is empty
     body: pr.description ?? '',
   };
@@ -255,32 +257,33 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
     return `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}/_apis/git/repositories/${e(remote.repo)}`;
   };
 
+  const containsCommit = async (base: string, baseSha: string, headSha: string): Promise<boolean> => {
+    const e = encodeURIComponent;
+    const url = `${base}/diffs/commits?baseVersion=${e(baseSha)}&baseVersionType=commit&targetVersion=${e(headSha)}&targetVersionType=commit&$top=1&api-version=${apiVersion}`;
+    const res = await fetchJson(url, { headers });
+    if (res.status === 404) return false;
+    const body = guard(res, url).body as { commonCommit?: string; behindCount?: number } | null;
+    return body?.commonCommit ? body.commonCommit.toLowerCase() === baseSha.toLowerCase() : body?.behindCount === 0;
+  };
+
   return {
     key: 'azdo',
-    async check(remote, branch, prUrl, { postMergeChecks }): Promise<DeliveryCheckResult> {
+    async check(remote, branch, prUrl, checkOpts): Promise<DeliveryCheckResult> {
+      const { postMergeChecks } = checkOpts;
       if (remote.provider !== 'azdo') throw new Error('azdo provider got a non-azdo remote');
       const e = encodeURIComponent;
       const base = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}/_apis/git/repositories/${e(remote.repo)}`;
 
-      let pr: AdoPr | null = null;
       const num = prUrl ? /\/pullrequest\/(\d+)(?:$|[/?#])/i.exec(prUrl)?.[1] : undefined;
-      if (num) {
-        pr = (await get(`${base}/pullrequests/${num}?api-version=${apiVersion}`)) as AdoPr;
-      } else {
-        const list = (await get(
-          `${base}/pullrequests?searchCriteria.sourceRefName=${e(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=10&api-version=${apiVersion}`,
-        )) as { value?: AdoPr[] };
-        const prs = list.value ?? [];
-        // a completed (merged) PR wins, then the active one, then the newest id (abandoned retries)
-        pr = prs.find((p) => p.status === 'completed') ?? prs.find((p) => p.status === 'active')
-          ?? prs.sort((a, b) => b.pullRequestId - a.pullRequestId)[0] ?? null;
-        // A list response cuts descriptions to 400 characters; the body sync of an open PR needs
-        // the whole description, so read the PR itself.
-        if (pr?.status === 'active') pr = (await get(`${base}/pullrequests/${pr.pullRequestId}?api-version=${apiVersion}`)) as AdoPr;
-      }
-      if (!pr) return { pr: null, checks: { state: 'unknown', failing: [] } };
-
-      const obs = toPr(remote, pr);
+      const picked = await resolveDeliveryPr(
+        num ? () => get(`${base}/pullrequests/${num}?api-version=${apiVersion}`) as Promise<AdoPr> : null,
+        async () => [...((await get(`${base}/pullrequests?searchCriteria.sourceRefName=${e(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=10&api-version=${apiVersion}`)) as { value?: AdoPr[] }).value ?? []].sort((a, b) => b.pullRequestId - a.pullRequestId),
+        (p) => toPr(remote, p), checkOpts, (b, h) => containsCommit(base, b, h),
+      );
+      if (!picked) return { pr: null, checks: { state: 'unknown', failing: [] } };
+      const pr = picked.pr.status === 'active' && String(picked.pr.pullRequestId) !== num
+        ? (await get(`${base}/pullrequests/${picked.pr.pullRequestId}?api-version=${apiVersion}`)) as AdoPr : picked.pr;
+      const obs = pr === picked.pr ? picked.obs : toPr(remote, pr);
       if (obs.state === 'open' && obs.mergeConflict) {
         return { pr: obs, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
       }
