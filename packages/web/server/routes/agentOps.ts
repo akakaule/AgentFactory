@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, CI_MODES, COORDINATED_RESTART, ValidationError } from '@agentfactory/core';
+import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, CI_MODES, COORDINATED_RESTART, ValidationError, buildVersion } from '@agentfactory/core';
 import type { Core } from '../types.js';
 import { validated } from '../validate.js';
 import { requireService, requireSupervisor, principalOf } from '../auth.js';
@@ -48,6 +48,7 @@ const deliveryCheckBody = z.object({
   checks: z.array(z.object({ name: z.string(), state: z.enum(['passing', 'pending', 'failing']), url: z.string().nullable() })).optional(),
   ciMode: z.enum(CI_MODES).optional(), // the workspace ciMode the checks were judged under (AF-173)
   headSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(), // the PR head the provider reports
+  mergeCommitSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
   readStartedAt: z.string().datetime().optional(), // when the provider request began, on the watcher's clock (display only)
   readTicket: readTicket.optional(), // the board-issued read ticket taken before the request (orders observations)
 }).passthrough();
@@ -76,6 +77,7 @@ type AgentOpsCore = Core & {
   reserveExecution(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null }): unknown;
   reconcileExecutions(graceMs: number): number;
   getCurrentExecution(key: string): unknown;
+  getExecution(id: string): unknown;
   touchExecution(id: string): boolean;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): unknown;
   reconcileRetry(id: string, input: { actualKey: string; operation: string; maxAttempts: number }): unknown;
@@ -100,7 +102,7 @@ type AgentOpsCore = Core & {
  * Reads (listTasks / getTask / listWorkspaces) are NOT duplicated here — service tokens use the
  * existing /api/tasks and /api/workspaces routes behind the same guard.
  */
-export function agentOpsRoutes(core: Core): Hono {
+export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {}): Hono {
   const r = new Hono();
   const agentCore = core as AgentOpsCore;
   r.use('*', requireService);
@@ -115,7 +117,9 @@ export function agentOpsRoutes(core: Core): Hono {
     const missing = AGENT_CAPABILITIES.filter((cap) => !offered.includes(cap));
     if (missing.length > 0) return c.json({ message: `this supervisor build lacks ${missing.join(', ')}; ${COORDINATED_RESTART}` }, 426);
     const p = principalOf(c); // requireService guarantees kind === 'service'
-    return c.json({ label: p.kind === 'service' ? p.label : '', supervisor: p.kind === 'service' && p.supervisor, capabilities: AGENT_CAPABILITIES });
+    // The capabilities decide whether the two may work together. The build version only says which
+    // build answers, so the supervisor can report a difference.
+    return c.json({ label: p.kind === 'service' ? p.label : '', supervisor: p.kind === 'service' && p.supervisor, capabilities: AGENT_CAPABILITIES, buildVersion: opts.buildVersion ?? buildVersion() });
   });
 
   const body = async <T = Record<string, unknown>>(c: { req: { json(): Promise<unknown> } }): Promise<T> => {
@@ -194,6 +198,8 @@ export function agentOpsRoutes(core: Core): Hono {
   // read the current fence and replay it from a superseded session.
   r.get('/tasks/:key/execution', requireSupervisor, (c) =>
     c.json(agentCore.getCurrentExecution(c.req.param('key'))));
+  r.get('/executions/:id', requireSupervisor, (c) =>
+    c.json(agentCore.getExecution(c.req.param('id'))));
   r.post('/executions/reconcile', validated('json', executionReconcileBody), (c) =>
     c.json({ count: agentCore.reconcileExecutions(c.req.valid('json').graceMs) }));
   r.post('/executions/:id/touch', (c) => {
@@ -228,6 +234,10 @@ export function agentOpsRoutes(core: Core): Hono {
   });
   r.post('/tasks/:key/session/end', (c) => {
     core.endAgentSession(c.req.param('key'));
+    return c.json({ ok: true });
+  });
+  r.post('/tasks/:key/executions/:executionId/session/end', (c) => {
+    core.endAgentSession(c.req.param('key'), c.req.param('executionId'));
     return c.json({ ok: true });
   });
 

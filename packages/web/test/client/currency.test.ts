@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { convertCost, formatAmount, formatMoney } from '../../client/src/currency.js';
 

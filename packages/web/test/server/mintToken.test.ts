@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { openDb, runMigrations, createCore, type DB } from '@agentfactory/core';
 import { runMintToken } from '../../server/mintTokenCli.js';
 
@@ -43,5 +43,20 @@ describe('mint token CLI', () => {
     expect(JSON.parse(out.pop()!)).toMatchObject({ delegate: false, isService: false });
     expect(run('--label', 'dispatcher', '--supervisor')).toBe(0);
     expect(JSON.parse(out.pop()!)).toMatchObject({ delegate: false, isService: true, isSupervisor: true, userId: null });
+  });
+
+  it('closes a core it was handed to own, also when minting fails, and opens none for refused flags', () => {
+    const close = vi.fn();
+    const open = vi.fn(() => ({ ...createCore(db), close }));
+    const io = { out: () => {}, err: () => {} };
+    expect(runMintToken(['--label', 'phone'], open, io)).toBe(0);
+    expect(close).toHaveBeenCalledTimes(1);
+
+    open.mockImplementationOnce(() => ({ ...createCore(db), close, createApiToken: () => { throw new Error('disk full'); } }));
+    expect(() => runMintToken(['--label', 'phone'], open, io)).toThrow('disk full');
+    expect(close).toHaveBeenCalledTimes(2);
+
+    expect(runMintToken(['--delegate'], open, io)).toBe(1);
+    expect(open).toHaveBeenCalledTimes(2);
   });
 });

@@ -353,7 +353,7 @@ UPDATE workspace SET updated_at = created_at;
 // mutations (release-claim, delivery/*) and the workspace PAT read; a plain worker service token
 // must not reach them (any worker could release another worker's claim). Supervisor tokens are
 // minted explicitly (npm run token -- --supervisor). Richer role/scope modelling arrives with
-// the Phase 3 roles migration; this is the minimal capability bit the network boundary needs now.
+// full role-based access control; this is the minimal capability bit the network boundary needs now.
 export const MIGRATION_24_SQL = `
 ALTER TABLE api_token ADD COLUMN is_supervisor INTEGER NOT NULL DEFAULT 0;
 `;
@@ -609,4 +609,10 @@ ALTER TABLE task ADD COLUMN target_host TEXT;
 `;
 export const MIGRATION_43_WORKSPACE_SQL = `
 ALTER TABLE workspace ADD COLUMN target_host TEXT;
+`;
+
+// Migration #44 — bind each live agent_session to the execution that opened it, so exit cleanup
+// ends only its own session. NULL for rows created before this migration. Guarded in migrate.ts.
+export const MIGRATION_44_SQL = `
+ALTER TABLE agent_session ADD COLUMN execution_id TEXT;
 `;

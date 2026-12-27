@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { api, REQUEST_TIMEOUT_MS } from '../../client/src/api.js';
 

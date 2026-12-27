@@ -197,7 +197,28 @@ describe.each(mergedHosts)('ciMode post-merge on $host', (host) => {
     const task = await pollMerged(host, { ciMode: null }, [{ name: 'lint', state: 'failing' }]);
     expect(task.delivery!.checksState).toBe('failing');
     expect(task.dependents).toHaveLength(1);
+    expect(task.evidence?.filter((e) => e.source === 'provider')).toMatchObject([{ label: 'lint', headSha: null }]);
   });
+});
+
+it('records a full mergeCommitSha on post-merge provider evidence instead of the PR head', async () => {
+  const mergeSha = 'a'.repeat(40);
+  const prHead = 'b'.repeat(40);
+  const core = makeCore(GH_ORIGIN);
+  const key = deliverTask(core);
+  const mergedPr = ghPr({ merged: true, merged_at: '2026-01-01T00:00:00Z', state: 'closed', head: { sha: prHead }, merge_commit_sha: mergeSha });
+  const fetch: FetchJson = async (url) => {
+    const body = url.includes('/pulls?') ? [mergedPr] : url.includes('/pulls/42') ? mergedPr
+      : url.includes(`/commits/${mergeSha}/check-runs`) ? { check_runs: [{ name: 'deploy', status: 'completed', conclusion: 'success', html_url: null, details_url: null }] }
+      : url.includes('/status') ? { statuses: [] } : null;
+    if (body === null) throw new Error(`unrouted ${url}`);
+    return { status: 200, headers: {}, body };
+  };
+  const w = new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetch, { resolveOrigin: () => GH_ORIGIN }));
+  await w.tick();
+  await w.tick();
+  expect(core.getTask(key).evidence?.filter((e) => e.source === 'provider'))
+    .toMatchObject([{ label: 'deploy', state: 'passed', headSha: mergeSha }]);
 });
 
 describe.each(hosts)('per-check evidence on $host', (host) => {

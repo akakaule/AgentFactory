@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { queueBlockMessage } from '../../client/src/queueGate.js';
 import type { Task } from '../../client/src/types.js';

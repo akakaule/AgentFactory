@@ -667,6 +667,13 @@ describe('watcher tick', () => {
     expect(sup).toMatchObject({ kind: 'watcher', inFlight: 1, capacity: 0 });
   });
 
+  it('reports the version of its own build with its heartbeat', async () => {
+    const core = makeCore();
+    const w = new Watcher(makeConfig({ name: 'watcher-build' }), { ...makeDeps(core, fakeFetch([])), version: '0.3.0-2-gabc1234' });
+    await w.tick();
+    expect(core.listSupervisors().find((s) => s.name === 'watcher-build')?.version).toBe('0.3.0-2-gabc1234');
+  });
+
   it('reports the host it runs on with its heartbeat', async () => {
     const core = makeCore();
     const w = new Watcher(makeConfig({ name: 'watcher-host' }), { ...makeDeps(core, fakeFetch([])), host: 'agentvm01' });

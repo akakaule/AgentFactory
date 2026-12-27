@@ -37,8 +37,10 @@ usage flow in real time and to confirm a session is actually exporting.
   stamps (see below); columns show `–` when a session doesn't set them.
 - **Unattributed events** (no task key) are **dropped** — the feed shows only usage that maps to a
   task, matching the per-task rollup.
-- The feed is **ephemeral** (last ~500 events, in the web-server process) and **lost on restart** —
-  it's a live monitor, not history. The durable rollup (task **Metrics** + Analytics) is untouched.
+- The feed is **in memory** (last ~500 events, in the web-server process) — it's a live monitor,
+  not history. After a restart it is refilled from the newest OTel rows in `task_metric`, which keep
+  no worker or cached split, so restored events show `–` for both. The durable rollup (task
+  **Metrics** + Analytics) is untouched.
 
 ## Claude Code
 Set these in the environment of the `claude` process (interactive or headless):

@@ -314,6 +314,117 @@ export function activitySince(db: DB, sinceId: number, limit = 200): ActivityFee
   ).all(sinceId, limit) as unknown as ActivityFeedRow[];
 }
 
+export interface ActivityMarkerBatch {
+  latestAiReview: Map<number, { id: number; body: string }>;
+  failurePairs: Map<number, { latest: FailureNoteRow; previous: FailureNoteRow | null }>;
+  latestRestartId: Map<number, number>;
+  intakeMarkers: Map<number, MarkerActivity[]>;
+  latestBlocked: Map<number, { body: string; at: string }>;
+  latestQueued: Map<number, { at: string; body: string }>;
+}
+
+/**
+ * Single-pass activity scan for `listRows()`: replaces up to eight separate `activity` queries with one
+ * indexed scan over `idx_activity_task(task_id, id)` in reverse `id` order. Results are not part of it:
+ * only their ids matter and their text is long, so latestResultIds reads those from the index. The scan
+ * brings back the start of each marker; full texts are read afterwards, for the rows that are kept.
+ * `blocked` and `queued` name the tasks whose latest move into that status is wanted: every task has such
+ * moves in its history, and the others' are not looked at.
+ */
+export function listActivityMarkers(
+  db: DB,
+  taskIds: number[],
+  want: { intake: boolean; blocked: number[]; queued: number[] },
+): ActivityMarkerBatch {
+  const latestAiReview = new Map<number, { id: number; body: string }>();
+  const failurePairs = new Map<number, { latest: FailureNoteRow; previous: FailureNoteRow | null }>();
+  const latestRestartId = new Map<number, number>();
+  const intakeMarkers = new Map<number, MarkerActivity[]>();
+  const latestBlocked = new Map<number, { body: string; at: string }>();
+  const latestQueued = new Map<number, { at: string; body: string }>();
+  const latestQueuedId = new Map<number, number>();
+  if (taskIds.length === 0) {
+    return { latestAiReview, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
+  }
+
+  const intakeClause = want.intake
+    ? `OR lower(ltrim(body)) LIKE 'intake/v1%' OR lower(ltrim(body)) LIKE 'intake-override/v1%' OR lower(ltrim(body)) LIKE 'intake-claim/v1%'`
+    : '';
+
+  const rows = db.prepare(
+    `SELECT id, task_id AS taskId, type, actor, to_status AS toStatus, created_at AS createdAt,
+            lower(substr(ltrim(body), 1, 24)) AS head
+       FROM activity
+      WHERE task_id IN (SELECT value FROM json_each(?))
+        AND (
+          (type = 'comment' AND (
+            lower(ltrim(body)) LIKE 'ai-review/v1%'
+            OR lower(ltrim(body)) LIKE 'ai-review/v2%'
+            OR lower(body) LIKE 'failure/v1%'
+            OR lower(body) LIKE 'restart/v1%'
+            ${intakeClause}
+          ))
+          OR (type = 'status_change' AND to_status = 'blocked' AND task_id IN (SELECT value FROM json_each(?)))
+          OR (type = 'status_change' AND to_status = 'queued' AND task_id IN (SELECT value FROM json_each(?)))
+        )
+      ORDER BY task_id, id DESC`,
+  ).all(JSON.stringify(taskIds), JSON.stringify(want.blocked), JSON.stringify(want.queued)) as Array<{
+    id: number; taskId: number; type: ActivityType; actor: Actor; toStatus: Status | null; head: string; createdAt: string;
+  }>;
+
+  const kept = new Map<number, { body: string }>(); // by activity id; the texts are filled in at the end
+  const keep = <T extends { body: string }>(id: number, row: T): T => { kept.set(id, row); return row; };
+  for (const r of rows) {
+    if (r.type === 'status_change') {
+      if (r.toStatus === 'blocked') {
+        if (!latestBlocked.has(r.taskId)) latestBlocked.set(r.taskId, keep(r.id, { body: '', at: r.createdAt }));
+      } else if (r.toStatus === 'queued') {
+        const cur = latestQueued.get(r.taskId);
+        const curId = latestQueuedId.get(r.taskId) ?? -1;
+        if (!cur || r.createdAt > cur.at || (r.createdAt === cur.at && r.id > curId)) {
+          kept.delete(curId);
+          latestQueued.set(r.taskId, keep(r.id, { at: r.createdAt, body: '' }));
+          latestQueuedId.set(r.taskId, r.id);
+        }
+      }
+      continue;
+    }
+    // comment markers (rows arrive in id DESC order per taskId)
+    if (r.head.startsWith('failure/v1')) {
+      const existing = failurePairs.get(r.taskId);
+      const note = () => keep(r.id, { id: r.id, body: '', createdAt: r.createdAt });
+      if (!existing) failurePairs.set(r.taskId, { latest: note(), previous: null });
+      else if (existing.previous === null) existing.previous = note();
+      continue;
+    }
+    if (r.head.startsWith('restart/v1')) {
+      if (!latestRestartId.has(r.taskId)) latestRestartId.set(r.taskId, r.id);
+      continue;
+    }
+    if (r.head.startsWith('ai-review/v1') || r.head.startsWith('ai-review/v2')) {
+      if (!latestAiReview.has(r.taskId)) latestAiReview.set(r.taskId, keep(r.id, { id: r.id, body: '' }));
+      continue;
+    }
+    if (
+      want.intake && (
+        r.head.startsWith('intake/v1')
+        || r.head.startsWith('intake-override/v1')
+        || r.head.startsWith('intake-claim/v1')
+      )
+    ) {
+      let list = intakeMarkers.get(r.taskId);
+      if (!list) { list = []; intakeMarkers.set(r.taskId, list); }
+      list.push(keep(r.id, { id: r.id, taskId: r.taskId, actor: r.actor, body: '', createdAt: r.createdAt }));
+    }
+  }
+
+  const texts = db.prepare('SELECT id, body FROM activity WHERE id IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify([...kept.keys()])) as Array<{ id: number; body: string }>;
+  for (const t of texts) kept.get(t.id)!.body = t.body;
+
+  return { latestAiReview, failurePairs, latestRestartId, intakeMarkers, latestBlocked, latestQueued };
+}
+
 export function recentActivity(db: DB, taskId: number, limit: number): Activity[] {
   const rows = db.prepare(
     `SELECT a.id, a.task_id, a.type, a.actor, a.from_status, a.to_status, a.body, a.created_at,

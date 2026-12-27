@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { ReviewBrief, ReviewGroup, TaskDetailView } from '../types.js';
+import type { ReviewGroup, TaskDetailView } from '../types.js';
 import { useTaskDiff, type TaskDiffState } from '../useTaskDiff.js';
 import { defaultDecisions, selectedIssues, type ReviewDecisions } from '../composeReviewFeedback.js';
 import { GROUP_LABEL, HEADLINE_TITLE, reviewSentence, shortNames } from '../reviewText.js';
@@ -44,26 +44,30 @@ const DECIDED: Record<ReviewDecisions[string] & string | 'none', string> = { non
 type Filter = { kind: 'group'; group: ReviewGroup } | { kind: 'criterion'; id: string } | null;
 type Overlay = { kind: 'evidence'; issueId: string } | { kind: 'sendback' } | { kind: 'approve' } | { kind: 'markdone' } | null;
 
-/** A review's identity: a new review (or a newer result) resets the human's decisions — also one
- *  that reuses the same issue ids, so a decision never carries over to a different finding. */
-const signatureOf = (brief: ReviewBrief | null) =>
-  brief ? JSON.stringify([brief.headline, brief.headSha, brief.issues.map((i) => [i.id, i.group, i.title, i.source, i.problem])]) : 'none';
+/** A review's identity: task + submission + reviewId (content fallback without headline for older boards). */
+const reviewKeyOf = (task: TaskDetailView) => {
+  const id = [task.id, task.key, task.submission?.id ?? null, task.aiReview?.revision?.submissionId ?? null];
+  if (task.aiReview?.reviewId !== undefined) return JSON.stringify([...id, task.aiReview.reviewId]);
+  const b = task.reviewBrief ?? null;
+  return JSON.stringify([...id, b ? [b.headSha, b.issues] : 'none']);
+};
 
 /**
  * The human review gate for a code task:
  * a verdict card, the criteria next to the worker's claims, each distinct issue with a decision, and
  * the dialogs that send the decided issues back or approve over them with a reason.
  */
-export function ReviewPanel({ task, willDeliver, onApprove, onMarkDone, onRequestChanges, onOpenChanges, sharedDiff }: Props) {
+export function ReviewPanel(props: Props) {
+  return <ReviewPanelBody key={reviewKeyOf(props.task)} {...props} />;
+}
+
+function ReviewPanelBody({ task, willDeliver, onApprove, onMarkDone, onRequestChanges, onOpenChanges, sharedDiff }: Props) {
   const brief = task.reviewBrief ?? null;
-  const signature = signatureOf(brief);
   const [decisions, setDecisions] = useState<ReviewDecisions>(() => defaultDecisions(brief));
   const [filter, setFilter] = useState<Filter>(null);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
-
-  useEffect(() => { setDecisions(defaultDecisions(brief)); setFilter(null); }, [signature]);
 
   // A blocking-issue row jumps to its card (the filter cleared first, so the card is rendered).
   useEffect(() => {
@@ -82,7 +86,8 @@ export function ReviewPanel({ task, willDeliver, onApprove, onMarkDone, onReques
 
   const names = useMemo(() => shortNames(brief?.reviewers ?? []), [brief?.reviewers]);
   const readOnly = brief?.headline === 'pending';
-  const sendCount = selectedIssues(brief, decisions).length;
+  const effectiveDecisions = readOnly ? {} : decisions;
+  const sendCount = selectedIssues(brief, effectiveDecisions).length;
   const blocking = brief?.headline === 'changes_needed' || brief?.headline === 'your_call';
   const label = approveLabel(task.stage, willDeliver);
   const revision = revisionLines(task);
@@ -220,7 +225,7 @@ export function ReviewPanel({ task, willDeliver, onApprove, onMarkDone, onReques
                 </div>
                 {items.map((issue) => (
                   <ReviewIssueCard key={issue.id} issue={issue} criteria={brief.criteria} names={names} flash={issue.id === flashId}
-                    decision={decisions[issue.id]} readOnly={readOnly}
+                    decision={effectiveDecisions[issue.id]} readOnly={readOnly}
                     onDecide={(d) => setDecisions((prev) => ({ ...prev, [issue.id]: d }))}
                     onEvidence={() => setOverlay({ kind: 'evidence', issueId: issue.id })}
                     onCriterion={(id) => setFilter({ kind: 'criterion', id })} />
@@ -239,10 +244,10 @@ export function ReviewPanel({ task, willDeliver, onApprove, onMarkDone, onReques
           onClose={() => setOverlay(null)} onOpenChanges={() => { setOverlay(null); onOpenChanges(); }} />
       )}
       {overlay?.kind === 'sendback' && (
-        <ReviewSendBack brief={brief} decisions={readOnly ? {} : decisions} onSend={onRequestChanges} onClose={() => setOverlay(null)} />
+        <ReviewSendBack brief={brief} decisions={effectiveDecisions} onSend={onRequestChanges} onClose={() => setOverlay(null)} />
       )}
       {overlay?.kind === 'approve' && brief && (
-        <ReviewApprove brief={brief} confirmLabel={label.replace('Approve', 'Approve anyway')} onApprove={(reason) => onApprove(reason)} onClose={() => setOverlay(null)} />
+        <ReviewApprove brief={brief} confirmLabel={label.replace('Approve', 'Approve anyway')} disabled={approveBlocked} onApprove={(reason) => onApprove(reason)} onClose={() => setOverlay(null)} />
       )}
       {overlay?.kind === 'markdone' && onMarkDone && (
         <ReviewMarkDone submission={task.submission ?? null} onMarkDone={onMarkDone} onClose={() => setOverlay(null)} />

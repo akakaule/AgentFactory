@@ -16,7 +16,9 @@ export interface SupervisorRow {
 
 export interface UpsertSupervisor {
   name: string; kind: SupervisorKind; workspaces: string[];
-  inFlight: number; capacity: number; pollSeconds?: number | null; version?: string | null;
+  inFlight: number; capacity: number; pollSeconds?: number | null;
+  /** The version of the build it runs (src/buildVersion.ts). Stored only when it is a version. */
+  version?: string | null;
   /** The machine it runs on (src/host.ts). Stored sanitized; a beat without one clears it. */
   host?: string | null;
 }

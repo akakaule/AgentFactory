@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
+import { buildVersion, versionLabel } from '@agentfactory/core';
 import { runDoctor } from './commands/doctor.js';
 import { runInit } from './commands/init.js';
 import { runLogs, runRestart, runStart, runStatus, runStop, runUp } from './commands/lifecycle.js';
 import { paint } from './format.js';
 import { findRepoRoot, parseAuthMode, parsePort } from './manifest.js';
 import {
-  ALL_MANAGED_NAMES,
+  LOG_TARGETS,
   SERVICE_NAMES,
   isServiceName,
   type AuthMode,
-  type ManagedProcessName,
+  type LogTarget,
   type ServiceName,
 } from './types.js';
 
@@ -25,16 +26,16 @@ ${paint('Commands:', 'bold')}
   init                Guided first-time setup (agentfactory.json, supervisor configs, .env, optional token)
   doctor              Check Node, git, agent CLIs, build output, DB, port, configs, and credentials
   up                  Run board + enabled supervisors in the foreground (colour-tagged, Ctrl+C stops all)
-  start               Start board + enabled supervisors in the background (detached, logs in .agentfactory/logs/)
-  stop [services...]  Stop all (or named) background services
+  start               Start board + enabled supervisors under a detached background af up (logs in .agentfactory/logs/)
+  stop [services...]  Stop all (or named) managed services and any background launcher
   restart [svcs...]   Restart services (use --build to rebuild dist/ first)
-  status              Show running state, PID, uptime, board /health, and supervisor heartbeats
-  logs [service]      Show recent logs (pass -f to follow live)
+  status              Show launcher state, running state, PID, uptime, board /health, and supervisor heartbeats
+  logs [service]      Show recent logs for a service or "launcher" (pass -f to follow live)
 
 ${paint('Common Options:', 'bold')}
   --only <a,b>        Run only the listed services (${SERVICE_NAMES.join(', ')})
   --skip <a,b>        Exclude listed services
-  --dev               Run via tsx + Vite dev server (no build required)
+  --dev               Run the services via tsx + Vite dev server (the CLI itself runs from dist/)
   --build             Rebuild dist/ before starting/restarting
   --no-build          Fail instead of auto-building missing dist/
   --port <num>        Override web board port (default: 8787)
@@ -46,6 +47,7 @@ ${paint('Common Options:', 'bold')}
   -f, --follow        Follow log output live (logs)
   -n, --lines <num>   Number of log lines to display (logs, default: 50)
   -h, --help          Show this help
+  -v, --version       Show the version of this AgentFactory build
 
 ${paint('Quickstart:', 'bold')}
   npm run init                 # scaffold configs interactively
@@ -87,13 +89,20 @@ function parsePositionalServices(positionals: string[]): ServiceName[] | undefin
   return result;
 }
 
-function parseManagedName(raw: string | undefined): ManagedProcessName | undefined {
+function parseLogTarget(raw: string | undefined): LogTarget | undefined {
   if (!raw?.trim()) return undefined;
-  if ((ALL_MANAGED_NAMES as readonly string[]).includes(raw)) {
-    return raw as ManagedProcessName;
+  if ((LOG_TARGETS as readonly string[]).includes(raw)) {
+    return raw as LogTarget;
   }
-  throw new Error(`Unknown service "${raw}". Valid log targets: ${ALL_MANAGED_NAMES.join(', ')}`);
+  throw new Error(`Unknown service "${raw}". Valid log targets: ${LOG_TARGETS.join(', ')}`);
 }
+
+/**
+ * How `scripts/af.mjs` calls this CLI: the exported `runCli(argv)`, whose result is the exit code. The
+ * script refuses a build that names another number. Raise it in both files, and only when that call
+ * changes: a build with the same number is run as it is, however old.
+ */
+export const CLI_CALL = 1;
 
 export async function runCli(argv: string[], rootDir: string = findRepoRoot()): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -102,11 +111,14 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
     strict: false,
     options: {
       help: { type: 'boolean', short: 'h' },
+      version: { type: 'boolean', short: 'v' },
       yes: { type: 'boolean', short: 'y' },
       force: { type: 'boolean' },
       dev: { type: 'boolean' },
+      'no-dev': { type: 'boolean' },
       build: { type: 'boolean' },
       'no-build': { type: 'boolean' },
+      background: { type: 'boolean' },
       json: { type: 'boolean' },
       follow: { type: 'boolean', short: 'f' },
       lines: { type: 'string', short: 'n' },
@@ -120,6 +132,11 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
 
   const command = positionals[0];
   const rest = positionals.slice(1);
+
+  if (values.version) {
+    console.log(`AgentFactory ${versionLabel(buildVersion())}`);
+    return 0;
+  }
 
   if (values.help || !command || command === 'help') {
     console.log(HELP_TEXT);
@@ -143,7 +160,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
   const db = typeof values.db === 'string' ? values.db : undefined;
   const onlyFlag = typeof values.only === 'string' ? parseServiceList(values.only) : undefined;
   const skipFlag = typeof values.skip === 'string' ? parseServiceList(values.skip) : undefined;
-  const dev = typeof values.dev === 'boolean' ? values.dev : undefined;
+  const dev = values.dev ? true : values['no-dev'] ? false : undefined;
   const build = typeof values.build === 'boolean' ? values.build : undefined;
   const noBuild = typeof values['no-build'] === 'boolean' ? values['no-build'] : undefined;
 
@@ -186,6 +203,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
         dev,
         build,
         noBuild,
+        background: Boolean(values.background) || undefined,
       });
     }
 
@@ -233,7 +251,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
     }
 
     case 'logs': {
-      const service = parseManagedName(rest[0]);
+      const service = parseLogTarget(rest[0]);
       const linesRaw = typeof values.lines === 'string' ? Number(values.lines) : 50;
       const lines = Number.isInteger(linesRaw) && linesRaw >= 0 ? linesRaw : 50;
       return runLogs({

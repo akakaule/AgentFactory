@@ -6,6 +6,7 @@ import './styles/board.css';
 import './styles/detail.css';
 import './styles/list.css';
 import './styles/live.css';
+import './styles/assembly.css';
 import './styles/analytics.css';
 import './styles/intake.css';
 import './styles/review.css';

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { chipText, opinionVerdict, reviewerShortName, reviewSentence, shortNames } from '../../client/src/reviewText.js';
 import { af146Brief, v1Brief } from './fixtures/reviewBrief.js';

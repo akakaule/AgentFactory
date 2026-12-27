@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildVersion, versionLabel } from '@agentfactory/core';
 import { runCli } from '../src/index.js';
 
 describe('cli dispatch', () => {
@@ -11,6 +12,19 @@ describe('cli dispatch', () => {
     } finally {
       logSpy.mockRestore();
     }
+  });
+
+  it('prints the version of the build it runs for --version', async () => {
+    const lines: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
+    try {
+      expect(await runCli(['--version'])).toBe(0);
+      expect(await runCli(['-v'])).toBe(0);
+    } finally {
+      logSpy.mockRestore();
+    }
+    const expected = `AgentFactory ${versionLabel(buildVersion())}`;
+    expect(lines).toEqual([expected, expected]);
   });
 
   it('rejects invalid --port, --auth, and unknown commands with exit code 1', async () => {

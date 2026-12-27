@@ -1,5 +1,5 @@
 /**
- * Phase 1 failure-triage evaluation: run corpus cases through the exact read-model
+ * Failure-triage rule evaluation: run corpus cases through the exact read-model
  * path (buildFailureComment → parseFailureComment → classifyFailureNote) and compute the evaluation
  * metrics. Pure — the opt-in CLI (packages/core/scripts/failure-triage-eval.ts) only formats.
  */
@@ -20,7 +20,7 @@ function noteBody(note: CorpusCase['notes'][number]): string {
   });
 }
 
-/** Classify a case's current (last) note with the Phase 1 rules, as the read model does. */
+/** Classify a case's current (last) note with the local rules, as the read model does. */
 export function classifyCase(c: CorpusCase): Prediction {
   const notes: FailureNote[] = c.notes.map((n, i) => ({ id: i + 1, body: noteBody(n), createdAt: `2027-01-01T00:00:0${i}.000Z` }));
   const current = notes.at(-1);

@@ -383,7 +383,10 @@ export function isPortInUse(port: number, host = '127.0.0.1', timeoutMs = 400): 
 export interface HealthProbeResult {
   reachable: boolean;
   ok: boolean;
+  /** The board's change signal (when its data last changed). */
   version?: string | undefined;
+  /** The version of the build the board runs; absent on a board from before it reported one. */
+  buildVersion?: string | undefined;
   error?: string | undefined;
 }
 
@@ -394,12 +397,13 @@ export async function probeBoardHealth(port: number, timeoutMs = 1500): Promise<
     const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: controller.signal });
     const text = await res.text();
     try {
-      const json = JSON.parse(text) as { ok?: unknown; version?: unknown; error?: unknown };
+      const json = JSON.parse(text) as { ok?: unknown; version?: unknown; buildVersion?: unknown; error?: unknown };
       if (typeof json.ok === 'boolean') {
         return {
           reachable: true,
           ok: res.ok && json.ok,
           version: typeof json.version === 'string' ? json.version : undefined,
+          buildVersion: typeof json.buildVersion === 'string' ? json.buildVersion : undefined,
           error: typeof json.error === 'string' ? json.error : undefined,
         };
       }
@@ -433,49 +437,35 @@ export async function waitForBoardHealth(
   return last;
 }
 
-export async function terminatePid(pid: number, graceMs = 4000): Promise<boolean> {
-  if (!isPidAlive(pid)) return true;
+/**
+ * Ends a process and what it started. The caller has just made sure that the id is still the
+ * process it means; `isStillIt` asks again before every later signal, because the id can have been
+ * freed and given out while the one before was waited for. Returns whether the id is free.
+ */
+export async function terminatePid(pid: number, graceMs: number, isStillIt: () => boolean): Promise<boolean> {
+  const signalTree = (signal: NodeJS.Signals): void =>
+    killProcessTree({ pid, kill: (sig) => isStillIt() && process.kill(pid, sig ?? signal) }, signal);
 
-  killProcessTree(
-    {
-      pid,
-      kill: (sig) => {
-        try {
-          process.kill(pid, sig ?? 'SIGTERM');
-          return true;
-        } catch {
-          return false;
-        }
-      },
-    },
-    'SIGTERM',
-  );
-
+  signalTree('SIGTERM');
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
     if (!isPidAlive(pid)) return true;
     await sleep(100);
   }
-
-  if (process.platform !== 'win32' && isPidAlive(pid)) {
-    killProcessTree(
-      {
-        pid,
-        kill: (sig) => {
-          try {
-            process.kill(pid, sig ?? 'SIGKILL');
-            return true;
-          } catch {
-            return false;
-          }
-        },
-      },
-      'SIGKILL',
-    );
+  if (process.platform !== 'win32' && isStillIt()) {
+    signalTree('SIGKILL');
     await sleep(200);
   }
 
   return !isPidAlive(pid);
+}
+
+/**
+ * Close the database a command opened. The CLI runs from source against the compiled core, and after
+ * a pull that core is the previous build until the next one: a core without a `close` is left as it is.
+ */
+export function closeCore(core: { close?: () => void }): void {
+  core.close?.();
 }
 
 export function sleep(ms: number): Promise<void> {

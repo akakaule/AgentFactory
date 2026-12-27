@@ -1,5 +1,6 @@
 import type { EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
+import type { FolderGuardDeps } from './folderGuard.js';
 
 export interface ExecutionLike {
   id: string; taskKey: string; operation: string; generation: number; attempt: number; maxAttempts: number;
@@ -44,6 +45,8 @@ export interface DispatcherCore {
   touchExecution?(id: string): Awaitable<boolean>;
   /** The claim's current execution — how a restarted supervisor fences the release of an orphan it never spawned. */
   getCurrentExecution?(key: string): Awaitable<{ id: string } | null>;
+  /** One execution by id, whatever its state, so a dispatcher sees why its own child's run ended. */
+  getExecution?(id: string): Awaitable<{ id: string; state: ExecutionLike['state']; terminalReason: string | null } | null>;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): Awaitable<RetryReservationLike | null>;
   reconcileRetry?(id: string, input: { actualKey: string; operation: string; maxAttempts: number }): Awaitable<RetryReservationLike | null>;
   reconcileAbandonedRetryReservations?(graceMs: number): Awaitable<number>;
@@ -54,7 +57,7 @@ export interface DispatcherCore {
   addTaskMetrics(key: string, input: AddTaskMetricsInput): Awaitable<TaskDetail>;
   // live agent status: keep a running session warm, and end it when the process exits
   touchAgentSession(key: string): Awaitable<void>;
-  endAgentSession(key: string): Awaitable<void>;
+  endAgentSession(key: string, executionId?: string): Awaitable<void>;
   // stale-claim reaper: read live-session heartbeats to detect orphaned in_progress claims
   listLiveAgents(): Awaitable<AgentSessionView[]>;
   // supervisor health: report a heartbeat each poll so the board knows the loop is alive
@@ -108,6 +111,8 @@ export interface DispatcherDeps {
   core: DispatcherCore;
   /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
   host?: string | null | undefined;
+  /** The version of this supervisor's build, reported on the heartbeat. Default: core's buildVersion(). */
+  version?: string | undefined;
   spawn: SpawnFn;
   /** Resolves the `claude` CLI command (cached after first call). */
   resolveClaude: () => string | ResolvedCommand;
@@ -146,4 +151,6 @@ export interface DispatcherDeps {
   tailFile: (path: string, offset: number) => { chunk: string; offset: number } | null;
   /** Read a transcript file in full; null if absent. */
   readFile: (path: string) => string | null;
+  /** Optional overrides for task-folder worker record checks (tests). */
+  folderGuard?: FolderGuardDeps | undefined;
 }

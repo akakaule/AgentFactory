@@ -74,7 +74,11 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, draggi
           <span className="el">{liveAlive ? elapsed(liveAgent.startedAt, now) : `stale · ${timeAgo(liveAgent.heartbeatAt)}`}</span>
         </div>
       )}
-      {task.spec && <div className="af-card-spec">{task.spec}</div>}
+      {task.spec && (
+        <div className="af-card-spec">
+          {task.spec.length > 240 ? `${task.spec.slice(0, 240)}…` : task.spec}
+        </div>
+      )}
       <div className="af-card-meta">
         <span className="af-chip" style={{ color: STAGE_COLORS[task.stage] }}>{STAGE_LABELS[task.stage]}</span>
         {(task.status === 'backlog' || task.status === 'queued') && task.unmetDependencyCount > 0 && (

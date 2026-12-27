@@ -277,6 +277,107 @@ describe('watcher — Azure DevOps write-back (outbound)', () => {
     expect(ado.store.get(21)!.fields['System.State']).toBe('Closed');
   });
 
+  it('does not overwrite a manual state move between batch and patch, and leaves it alone next poll', async () => {
+    const core = enabledCore();
+    const doneKey = imported(core, 40);
+    toReview(core, doneKey);
+    core.updateStatus(doneKey, 'done', 'human', null, undefined, undefined, { submissionId: core.getTask(doneKey).submission!.id });
+
+    const wi = story(40, { 'System.State': 'Resolved', 'System.Tags': 'agentfactory' });
+    let raced = false;
+    const ado = fakeAdo([wi], {
+      wiqlIds: [],
+      onPatch: () => {
+        if (!raced) {
+          raced = true;
+          wi.rev++;
+          wi.fields['System.State'] = 'Removed';
+        }
+        return undefined;
+      },
+    });
+    const logs: string[] = [];
+    const warnings: string[] = [];
+    const errors: string[] = [];
+    const w = new Watcher(makeConfig(), adoDeps(core, ado.fetchJson, {
+      now: () => 1_000_000,
+      console: { log: (m: string) => logs.push(m), warn: (m: string) => warnings.push(m), error: (m: string) => errors.push(m) },
+    }));
+
+    await w.tick();
+    expect(ado.patches()).toHaveLength(1);
+    expect((ado.patches()[0]!.body as Op[])[0]).toEqual({ op: 'test', path: '/rev', value: 1 });
+    expect(ado.store.get(40)!.fields['System.State']).toBe('Removed');
+    expect(ado.store.get(40)!.fields['System.History']).toBeUndefined();
+    expect(ado.store.get(40)!.rev).toBe(2);
+    expect(warnings).toHaveLength(0);
+    expect(errors).toHaveLength(0);
+    expect(logs.join('\n')).toMatch(/AB#40:.*changed meanwhile/i);
+
+    // Next poll (same clock: workspace was neither paused nor backed off, and task was not settled)
+    await w.tick();
+    expect(ado.calls.filter((c) => c.url.includes('/workitemsbatch'))).toHaveLength(2);
+    expect(ado.patches()).toHaveLength(1);
+    expect(ado.store.get(40)!.fields['System.State']).toBe('Removed');
+    expect(ado.store.get(40)!.fields['System.History']).toBeUndefined();
+
+    // Now settled after observing the manual move
+    await w.tick();
+    expect(ado.calls.filter((c) => c.url.includes('/workitemsbatch'))).toHaveLength(2);
+  });
+
+  it('retries write-back once on the next poll when only another field changed between batch and patch', async () => {
+    const core = enabledCore();
+    const doneKey = imported(core, 41);
+    toReview(core, doneKey);
+    core.updateStatus(doneKey, 'done', 'human', null, undefined, undefined, { submissionId: core.getTask(doneKey).submission!.id });
+
+    const wi = story(41, { 'System.State': 'Resolved', 'System.Tags': 'agentfactory' });
+    let raced = false;
+    const ado = fakeAdo([wi], {
+      wiqlIds: [],
+      onPatch: () => {
+        if (!raced) {
+          raced = true;
+          wi.rev++;
+          wi.fields['System.Title'] = 'Edited by hand';
+        }
+        return undefined;
+      },
+    });
+    const logs: string[] = [];
+    const warnings: string[] = [];
+    const errors: string[] = [];
+    const w = new Watcher(makeConfig(), adoDeps(core, ado.fetchJson, {
+      now: () => 1_000_000,
+      console: { log: (m: string) => logs.push(m), warn: (m: string) => warnings.push(m), error: (m: string) => errors.push(m) },
+    }));
+
+    await w.tick();
+    expect(ado.patches()).toHaveLength(1);
+    expect((ado.patches()[0]!.body as Op[])[0]).toEqual({ op: 'test', path: '/rev', value: 1 });
+    expect(ado.store.get(41)!.fields['System.State']).toBe('Resolved');
+    expect(ado.store.get(41)!.fields['System.Title']).toBe('Edited by hand');
+    expect(ado.store.get(41)!.fields['System.History']).toBeUndefined();
+    expect(warnings).toHaveLength(0);
+    expect(errors).toHaveLength(0);
+    expect(logs.join('\n')).toMatch(/AB#41:.*changed meanwhile/i);
+
+    // Next poll reads rev 2 (state still Resolved) and writes Closed once
+    await w.tick();
+    expect(ado.calls.filter((c) => c.url.includes('/workitemsbatch'))).toHaveLength(2);
+    expect(ado.patches()).toHaveLength(2);
+    expect((ado.patches()[1]!.body as Op[])[0]).toEqual({ op: 'test', path: '/rev', value: 2 });
+    expect(ado.store.get(41)!.fields['System.State']).toBe('Closed');
+    expect(ado.store.get(41)!.fields['System.Title']).toBe('Edited by hand');
+    expect(String(ado.store.get(41)!.fields['System.History'])).toContain(`<b>${doneKey}</b> completed`);
+
+    // Settled after the successful write-back: no further batch or patch
+    await w.tick();
+    expect(ado.calls.filter((c) => c.url.includes('/workitemsbatch'))).toHaveLength(2);
+    expect(ado.patches()).toHaveLength(2);
+  });
+
   describe('acceptanceTest: a tester closes the item', () => {
     const PR = 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7';
     /** Approved, then its PR seen merged with the given merge-commit checks ⇒ done. */

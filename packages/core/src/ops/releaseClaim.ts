@@ -27,7 +27,7 @@ export function releaseClaim(db: DB, key: string, now: () => string = nowIso, ex
     if (row.status !== 'in_progress')
       throw new InvalidTransitionError(`release requires an in_progress claim (got ${row.status}): ${key}`);
     const current = currentExecution(db, row.id);
-    if (current && (executionId === undefined || current.id !== executionId))
+    if (executionId !== undefined ? current?.id !== executionId : current !== undefined)
       throw new InvalidTransitionError(`execution ${executionId} is not the current execution for ${key}`);
     assertTransition('in_progress', 'queued', 'human');
     const ts = now();
@@ -36,7 +36,7 @@ export function releaseClaim(db: DB, key: string, now: () => string = nowIso, ex
     appendActivity(db, {
       taskId: row.id, type: 'status_change', actor: 'human',
       fromStatus: 'in_progress', toStatus: 'queued', createdAt: ts,
-      body: 'system-reap: released a stranded claim',
+      body: `system-reap: released a stranded claim${current ? ` (run ${current.id})` : ''}`,
     });
     // the abandoned worker's live session ends with the claim (same as the manual release path)
     endSession(db, row.id, ts);

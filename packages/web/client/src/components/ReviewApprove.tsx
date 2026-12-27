@@ -7,13 +7,14 @@ interface Props {
   brief: ReviewBrief;
   /** "Approve anyway → deliver" / "→ implementation" — what approving does at this stage. */
   confirmLabel: string;
+  disabled?: boolean; // disables confirm when a refresh marks the revision stale
   onApprove: (reason: string) => Promise<unknown>;
   onClose: () => void;
 }
 
 /** Approving over must-fix issues or open decisions: which criteria stay unmet, what is still open,
  *  and the human's reason — core refuses the approve without one. */
-export function ReviewApprove({ brief, confirmLabel, onApprove, onClose }: Props) {
+export function ReviewApprove({ brief, confirmLabel, disabled = false, onApprove, onClose }: Props) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,7 +38,7 @@ export function ReviewApprove({ brief, confirmLabel, onApprove, onClose }: Props
       onClose={onClose}
       footer={<>
         <button type="button" className="af-mini" onClick={onClose}>Back to review</button>
-        <button type="button" className="af-rv-override" disabled={busy || reason.trim() === ''} onClick={approve}>{confirmLabel}</button>
+        <button type="button" className="af-rv-override" disabled={disabled || busy || reason.trim() === ''} onClick={approve}>{confirmLabel}</button>
       </>}
     >
       {notMet.length > 0 && <p className="af-rv-unmet">{`Criteria not met: ${notMet.map(criterionLabel).join(', ')}`}</p>}

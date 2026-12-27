@@ -1,7 +1,7 @@
 # Permanent checks from faults, and replay of past tasks
 
 **Date:** 2026-12-18
-**Status:** Draft for review. Design only; nothing here is built.
+**Status:** Draft for review. Design only; nothing here is built. The owner confirmed on 2026-12-18 that replay is advice and not a gate; section 17 marks it. Everything else is proposed.
 **Companion:** the design *Feedback after deployment* (same date) defines the fault record this one builds on: a signal, its candidate changes, and the fault task opened for it.
 
 ## 1. Why
@@ -55,7 +55,7 @@ The command files under `.claude/commands` are for interactive use. The supervis
 ## 3. Non-goals
 
 - **No model-graded quality score as the verdict.** Checks that a script can run come first, a review by a fixed reviewer second.
-- **Replay does not block anything in the first cut.** It reports, and a person decides.
+- **Replay does not block anything.** It is advice: it reports, and a person decides. Confirmed 2026-12-18.
 - **Replay cases are not committed to git.** They hold task text from real workspaces and stay in the board's database.
 - **Not a model benchmark.** The set can be run per engine, but its purpose is to judge a change to the instructions.
 - **No replay of the spec stage yet.** A spec has no check a script can run.
@@ -220,7 +220,7 @@ flowchart LR
 
 **No credentials.** The replay workspace has no PAT. The replay dispatcher starts from an allow-listed environment: no host token, no `GH_TOKEN`, no cloud credential, the git credential helper switched off, no terminal prompts, and a git URL rewrite that points the real origin's URL at the scratch path, so even a hard-coded URL stays local. Package registries stay reachable.
 
-*Known limit.* On a workstation the operating system's credential store can still answer a git process that asks. The complete answer is to run replay workers as a user, in a container or on a machine that was never given a credential for the real origin (section 18, question 2). Until then the runner ends every run with a check on the real origin: replay tasks use their own key prefix, so a branch with that prefix on the real origin is proof of a leak, and the run fails loudly.
+*Known limit.* On a workstation the operating system's credential store can still answer a git process that asks. The complete answer is to run replay workers as a user, in a container or on a machine that was never given a credential for the real origin (section 18, question 1). Until then the runner ends every run with a check on the real origin: replay tasks use their own key prefix, so a branch with that prefix on the real origin is proof of a leak, and the run fails loudly.
 
 **Review cases need less.** A scratch checkout at `base` with the diff applied, and the reviewer's own prompt builder and engine runner called directly with the candidate instructions. No board, no dispatcher.
 
@@ -262,7 +262,7 @@ A run compares a candidate with a baseline on the same cases.
 - **The report:** pass counts for both arms, the regressions and gains with links to their transcripts, and the change in cost and time.
 - **For the reader:** any regression needs a look. A cost rise above 20% with no gain is a regression too.
 
-The person decides. The run is advice.
+The person decides. The run is advice, not a gate (confirmed 2026-12-18).
 
 ## 13. Recording what ran
 
@@ -319,30 +319,33 @@ Part B does not wait for the companion design. Review cases from send-backs and 
 
 ## 17. Decisions
 
-| # | Decision | Why |
-|---|---|---|
-| 1 | A regression test first, a standing check second, an external check third, none only with a person's reason | A test runs on every later change at no review cost. A sentence in a prompt is paid for every time and can be misjudged. |
-| 2 | The board proves red-then-green itself with `task_git prove_regression` | A worker's statement that the test failed is a claim. A recorded run is evidence, and it works with every engine. |
-| 3 | Approving a fault task is refused without a check record | The rule belongs in the approval op, not in a prompt. |
-| 4 | Standing checks are structured, cited by id, accepted by a person and capped | Free text in the policy cannot be cited, traced or retired, and grows without limit. |
-| 5 | A replay case is a frozen copy in the board's database, admitted by a person | Tasks change and disappear. Task text from real workspaces must not go into git. A person has to confirm a case is hermetic. |
-| 6 | A case starts from the parent of the merge commit | That commit stays reachable. A branch head does not survive a squash merge. |
-| 7 | Review replay is built first, implementation replay second, spec replay not yet | Review replay is cheap, needs no sandbox and answers the question that matters most while more approvals happen by rule. |
-| 8 | Replay runs on a second board with scratch origins and no credentials, using the real dispatcher, MCP server and reviewer | It must not be able to touch real branches or pull requests, and it must test what production runs. |
-| 9 | Scoring is checks a script can run, then a fixed baseline reviewer. No judge model. | A score that changes with the judge cannot tell whether the instructions changed the result. |
-| 10 | A candidate is compared with a cached baseline, differences are run twice, and the result is advice | One run per case is noisy. A hard gate on a noisy number would block good changes and teach people to ignore it. |
-| 11 | Every real execution records what ran | Without it neither replay nor production can say which instructions produced a result. |
+Decision 10 was confirmed by the owner on 2026-12-18, for its last clause. The others are proposed and open to review.
+
+| # | Decision | Why | State |
+|---|---|---|---|
+| 1 | A regression test first, a standing check second, an external check third, none only with a person's reason | A test runs on every later change at no review cost. A sentence in a prompt is paid for every time and can be misjudged. | Proposed |
+| 2 | The board proves red-then-green itself with `task_git prove_regression` | A worker's statement that the test failed is a claim. A recorded run is evidence, and it works with every engine. | Proposed |
+| 3 | Approving a fault task is refused without a check record | The rule belongs in the approval op, not in a prompt. | Proposed |
+| 4 | Standing checks are structured, cited by id, accepted by a person and capped | Free text in the policy cannot be cited, traced or retired, and grows without limit. | Proposed |
+| 5 | A replay case is a frozen copy in the board's database, admitted by a person | Tasks change and disappear. Task text from real workspaces must not go into git. A person has to confirm a case is hermetic. | Proposed |
+| 6 | A case starts from the parent of the merge commit | That commit stays reachable. A branch head does not survive a squash merge. | Proposed |
+| 7 | Review replay is built first, implementation replay second, spec replay not yet | Review replay is cheap, needs no sandbox and answers the question that matters most while more approvals happen by rule. | Proposed |
+| 8 | Replay runs on a second board with scratch origins and no credentials, using the real dispatcher, MCP server and reviewer | It must not be able to touch real branches or pull requests, and it must test what production runs. | Proposed |
+| 9 | Scoring is checks a script can run, then a fixed baseline reviewer. No judge model. | A score that changes with the judge cannot tell whether the instructions changed the result. | Proposed |
+| 10 | A candidate is compared with a cached baseline, differences are run twice, and the result is advice | One run per case is noisy. A hard gate on a noisy number would block good changes and teach people to ignore it. | **Confirmed 2026-12-18** for the last clause: the result is advice and not a gate. The cached baseline and the second run of differing cases are proposed. |
+| 11 | Every real execution records what ran | Without it neither replay nor production can say which instructions produced a result. | Proposed |
 
 ## 18. Open questions for the owner
 
-1. **Advice or gate?** Should a confirmed regression ever block saving a board prompt or merging an instruction change, once the numbers have earned trust?
-2. **Where do replay workers run?** The workstation with the environment measures of section 11, a separate OS user, a container, or the worker machine that holds no origin credentials. The last three close the credential-store gap.
-3. **Budget and engines.** Is there a monthly ceiling for replay spend? Does a full run cover only the engines in the current settings, or every enabled engine?
-4. **Which workspaces may be replayed at all?** A case re-sends a workspace's code and task text to a model. The design limits a case to the engines its workspace already uses; some workspaces may need to stay out entirely.
-5. **Standing checks: per workspace only, or also global?**
-6. **Is `none` with a reason enough to close a fault whose cause was confirmed,** or should the board insist on one of the other three kinds there?
-7. **The held-out third.** With 20 to 30 cases it is small. Keep it, or hold out only review cases, where there are more?
-8. **Spec-stage replay.** Leave it out, or add it later with a judged score, knowing that score is weaker than a test?
+Settled on 2026-12-18 and no longer a question: replay stays advice and does not gate a saved prompt or a merge.
+
+1. **Where do replay workers run?** The workstation with the environment measures of section 11, a separate OS user, a container, or the worker machine that holds no origin credentials. The last three close the credential-store gap.
+2. **Budget and engines.** Is there a monthly ceiling for replay spend? Does a full run cover only the engines in the current settings, or every enabled engine?
+3. **Which workspaces may be replayed at all?** A case re-sends a workspace's code and task text to a model. The design limits a case to the engines its workspace already uses; some workspaces may need to stay out entirely.
+4. **Standing checks: per workspace only, or also global?**
+5. **Is `none` with a reason enough to close a fault whose cause was confirmed,** or should the board insist on one of the other three kinds there?
+6. **The held-out third.** With 20 to 30 cases it is small. Keep it, or hold out only review cases, where there are more?
+7. **Spec-stage replay.** Leave it out, or add it later with a judged score, knowing that score is weaker than a test?
 
 ## 19. Tasks, in build order
 

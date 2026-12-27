@@ -21,17 +21,27 @@ function parseRecent(raw: string | null): AgentMilestone[] {
 /** Start a live session for a task (on claim). Defensively ends any dangling live row first. */
 export function startSession(
   db: DB,
-  s: { taskId: number; label: string | null; workspace: string; stage: Stage; host?: string | null; now: string },
+  s: { taskId: number; label: string | null; workspace: string; stage: Stage; host?: string | null; executionId?: string | null; now: string },
 ): void {
   db.prepare('UPDATE agent_session SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL').run(s.now, s.taskId);
   db.prepare(
-    'INSERT INTO agent_session(task_id, label, workspace, stage, host, started_at, heartbeat_at) VALUES (?,?,?,?,?,?,?)',
-  ).run(s.taskId, s.label, s.workspace, s.stage, s.host ?? null, s.now, s.now);
+    'INSERT INTO agent_session(task_id, label, workspace, stage, host, execution_id, started_at, heartbeat_at) VALUES (?,?,?,?,?,?,?,?)',
+  ).run(s.taskId, s.label, s.workspace, s.stage, s.host ?? null, s.executionId ?? null, s.now, s.now);
 }
 
-/** End the live session for a task (submit / exit). Idempotent — no-op if none is live. */
-export function endSession(db: DB, taskId: number, now: string): void {
+/** End the live session for a task (submit / exit). Idempotent — no-op if none is live.
+ *  When `executionId` is given, only a live session opened by that exact execution ends. */
+export function endSession(db: DB, taskId: number, now: string, executionId?: string): void {
+  if (executionId !== undefined) {
+    db.prepare('UPDATE agent_session SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL AND execution_id = ?').run(now, taskId, executionId);
+    return;
+  }
   db.prepare('UPDATE agent_session SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL').run(now, taskId);
+}
+
+/** The id of the task's live session, if it has one. */
+export function liveSessionId(db: DB, taskId: number): number | undefined {
+  return (db.prepare('SELECT id FROM agent_session WHERE task_id = ? AND ended_at IS NULL').get(taskId) as { id: number } | undefined)?.id;
 }
 
 /** Liveness heartbeat (dispatcher tick) — bumps last-seen without changing the milestone. */
@@ -59,6 +69,7 @@ export function updateProgress(
 }
 
 interface LiveRow {
+  id: number;
   label: string | null; host: string | null; workspace: string; stage: Stage; phase: string | null; phase_at: string | null;
   recent: string | null; tokens_in: number | null; tokens_out: number | null;
   metric_in: number | null; metric_out: number | null;
@@ -78,7 +89,7 @@ export function sessionWindowsFor(db: DB, taskId: number): AttributionSession[] 
  *  so they grow live) and fall back to the session's own report_progress-reported figures. */
 export function listLiveSessions(db: DB): AgentSessionView[] {
   const rows = db.prepare(
-    `SELECT s.label, s.host, s.workspace, s.stage, s.phase, s.phase_at, s.recent, s.tokens_in, s.tokens_out,
+    `SELECT s.id, s.label, s.host, s.workspace, s.stage, s.phase, s.phase_at, s.recent, s.tokens_in, s.tokens_out,
             m.ti AS metric_in, m.tout AS metric_out,
             s.started_at, s.heartbeat_at, t.key, t.title, t.status
        FROM agent_session s
@@ -89,6 +100,7 @@ export function listLiveSessions(db: DB): AgentSessionView[] {
       ORDER BY s.started_at ASC`,
   ).all() as unknown as LiveRow[];
   return rows.map((r) => ({
+    agentSessionId: r.id,
     key: r.key, title: r.title, status: r.status, workspace: r.workspace, stage: r.stage,
     label: r.label, host: r.host ?? null, phase: r.phase, phaseAt: r.phase_at,
     recent: parseRecent(r.recent),

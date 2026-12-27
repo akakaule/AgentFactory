@@ -1,13 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { McpCore } from '../types.js';
-import type { AddTaskMetricsInput } from '@agentfactory/core';
+import { SELF_REPORTER, type AddTaskMetricsInput } from '@agentfactory/core';
 import { LinkSchema, MetricsSchema, taskKey } from '../schemas.js';
 import { toToolError } from '../errors.js';
 import { forAgent } from '../content.js';
 import { NO_HARD_WRAP, CONCISE_SUMMARY, STAKEHOLDER_SUMMARY } from '../protocol.js';
 import { checkSubmission } from '../git.js';
-import { localizeRepo, type ServerOptions } from '../server.js';
+import { localizeRepo, taskGitEnabled, type ServerOptions } from '../server.js';
 
 export function registerSubmitResult(server: McpServer, core: McpCore, opts: ServerOptions = {}): void {
   server.registerTool(
@@ -25,7 +25,7 @@ export function registerSubmitResult(server: McpServer, core: McpCore, opts: Ser
         'If your claim says the task skipped the spec stage, also pass `acceptanceCriteria` (the numbered criteria you wrote) and claim against their ids; it is rejected on a task that already has criteria. ' +
         'This tool VERIFIES that protocol before accepting: it checks the claim branch exists on origin, that origin is not behind your local commits, and that the task worktree is gone. If a check fails it returns the exact command to run and leaves the task In Progress so you can fix it and resubmit. (Verification is skipped only where it cannot run: a legacy task with no recorded branch, or a workspace whose repo the server cannot reach. Doc stages skip it entirely — they never touch the repo.) ' +
         "Include links to where the work lives: the branch you worked in (kind 'branch', label = the branch name). Do not open a pull request — the board opens it after the implementation review is approved. " +
-        'If you know (or can estimate) your session usage, include best-effort `metrics` ({ model, tokensIn, tokensOut, costUsd }) — they power the board\'s analytics. Omit anything you don\'t know; unreported is shown as n/a, never zero.',
+        'If you know (or can estimate) your session usage, include best-effort `metrics` ({ model, tokensIn, tokensOut, costUsd }) — kept as a fallback when no measured usage (OTel or supervisor) is recorded for the run. Omit anything you don\'t know; unreported is shown as n/a, never zero.',
       inputSchema: {
         key: taskKey,
         summary: z.string().min(1).describe('Short, concise summary (2–4 sentences or brief bullets) of what changed and any caveat for the human; do not restate the full spec or per-criterion claims.'),
@@ -54,6 +54,7 @@ export function registerSubmitResult(server: McpServer, core: McpCore, opts: Ser
                 repoPath: detail.repoPath,
                 branch: detail.branch,
                 key,
+                managedGit: taskGitEnabled(opts),
                 auth: await core.resolveGitAuth(detail.workspace, {
                   taskKey: key,
                   ...(executionId !== undefined ? { executionId } : {}),
@@ -77,7 +78,7 @@ export function registerSubmitResult(server: McpServer, core: McpCore, opts: Ser
         let task = await core.submitResult(key, input);
         let metricsNote = '';
         if (metrics && Object.keys(metrics).length > 0) {
-          const input: AddTaskMetricsInput & { executionId?: string } = { role: 'worker' }; // the submitting agent is the worker
+          const input: AddTaskMetricsInput & { executionId?: string } = { role: 'worker', reportedBy: SELF_REPORTER }; // worker self-report; superseded if measured usage arrives
           if (executionId !== undefined) input.executionId = executionId;
           if (metrics.model !== undefined) input.model = metrics.model;
           if (metrics.tokensIn !== undefined) input.tokensIn = metrics.tokensIn;

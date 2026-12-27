@@ -103,6 +103,8 @@ export const api = {
     return req<SpendMonth>(`/api/analytics/spend?${q.toString()}`);
   },
   whoami: () => req<WhoAmI>('/auth/whoami'),
+  // the version of the build the board runs (not the change signal the event stream carries)
+  getBuild: () => req<{ version: string }>('/api/build'),
   listAgents: () => req<AgentSessionView[]>('/api/agents'),
   listSupervisors: () => req<SupervisorView[]>('/api/supervisors'),
   listTelemetry: (opts: { limit?: number } = {}) => {
@@ -155,6 +157,7 @@ export const api = {
   // `revision` names the reviewed submission when the move closes a review (core refuses a replaced one)
   setStatus: (key: string, status: Status, note?: string, intake?: { expectedRevision?: string; reason?: string }, revision?: ApproveRevision) =>
     req<TaskDetail>(`/api/tasks/${key}/status`, body({ status, note, ...(intake ?? {}), ...(revision ?? {}) })),
+  reassign: (key: string, agentSessionId: number) => req<TaskDetail>(`/api/tasks/${key}/reassign`, body({ agentSessionId })),
   overrideIntake: (key: string, expectedRevision: string, reason?: string) => req<TaskDetail>(`/api/tasks/${key}/intake/override`, body({ expectedRevision, ...(reason ? { reason } : {}) })),
   // Advisory failure triage: exact source note by activity id, cursor-paginated history, human feedback.
   getFailureTriageSource: (key: string, activityId: number) => req<Activity>(`/api/tasks/${key}/failure-triage/source/${activityId}`),

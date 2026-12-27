@@ -55,11 +55,13 @@ protects `.git`, without changing the worker's sandbox permissions.
 
 The server derives the repository, branch and worktree from the active owned
 claim. Callers cannot supply commands, paths or remote names. Reclaims preserve
-existing local or published task commits. Cleanup refuses dirty or unpublished
-work and uses native Git removal without force. Git hooks do not run through
-this interface; required checks must run in the worker's verification command.
-Edits, tests and builds continue in the worker sandbox. Rebuild the MCP package
-before retrying a blocked task; the dispatcher starts a fresh MCP process for it.
+existing local or published task commits. `merge_default` merges without rewriting pushed history and refuses to start a
+merge when Git reports uncommitted changes; it never automatically stashes or
+discards those changes. Cleanup refuses dirty or unpublished work and uses native Git
+removal without force. Git hooks do not run through this interface; required
+checks must run in the worker's verification command. Edits, tests and builds
+continue in the worker sandbox. Rebuild the MCP package before retrying a
+blocked task; the dispatcher starts a fresh MCP process for it.
 
 Every claim records **who** (`claimed_by`) and **when** (`claimed_at`) on the task, shown on the board. The worker's identity comes from the `AGENTFACTORY_WORKER` env var, falling back to the `AGENTFACTORY_WORKSPACE` pin; with neither set, claims are anonymous but still timestamped.
 
@@ -106,7 +108,7 @@ The convention is embedded in the `get_next_task` and `submit_result` tool descr
 
 The board's analytics can track tokens/cost per task. Two capture paths:
 
-1. **Best-effort at submit** — `submit_result` accepts an optional `metrics` object (`{ model, tokensIn, tokensOut, costUsd }`). Interactive agents rarely know exact usage; estimates are fine, omissions are fine.
+1. **Best-effort at submit** — `submit_result` accepts an optional `metrics` object (`{ model, tokensIn, tokensOut, costUsd }`). Interactive agents rarely know exact usage; estimates are fine, omissions are fine. Measured worker usage (OTel or dispatcher) for the same run supersedes the submit-time estimate so tokens are counted once; restart the board, MCP server, and supervisors together after upgrading (mixed versions count both rows as before).
 2. **Exact, post-run** — a loop wrapper that runs `claude -p --output-format json` gets precise usage and cost in the result envelope *after* the session ends, and can `POST /api/tasks/<key>/metrics` on the web API (same fields plus `reportedBy`).
 
 Reports accumulate per task (a re-submission after feedback adds usage); an unreported task shows **n/a** on the board — never zero.

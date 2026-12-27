@@ -5,7 +5,7 @@ export { INTAKE_MARKER, INTAKE_OVERRIDE_MARKER, INTAKE_CLAIM_MARKER, INTAKE_QUES
 export { defaultIntakeSettings, normalizeIntakeSettings, parseIntakeSettingsUpdate, intakeEnabledFor, INTAKE_SETTINGS_KEY } from './intakeSettings.js';
 export { reviewSubmissionFingerprint, candidateOutcome, consensusFindings, consensusSchema, consensusVoteSchema, consensusFindingSchema, criterionIdsSchema, VOTE_REASON_MAX, parseConsensusReview, type ReviewConsensus, type ConsensusCandidate, type ConsensusVote } from './reviewConsensus.js';
 export { NotFoundError, InvalidTransitionError, ValidationError } from './errors.js';
-export { getVersion } from './version.js';
+export { getVersion, getCacheStamp } from './version.js';
 export { createTask } from './ops/createTask.js';
 export { importTask, type ImportTaskInput } from './ops/importTask.js';
 export { updateTask, updateTaskAsAgent } from './ops/updateTask.js';
@@ -16,7 +16,7 @@ export { listTasks } from './ops/listTasks.js';
 export { getTask } from './ops/getTask.js';
 export { addTaskDependency, removeTaskDependency } from './ops/taskDependencies.js';
 export { claimNextTask, type ClaimOptions, type ClaimResult } from './ops/claimNextTask.js';
-export { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, EXECUTION_LEASE_MS, type ReserveExecutionInput } from './ops/execution.js';
+export { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, getExecution, EXECUTION_LEASE_MS, type ReserveExecutionInput } from './ops/execution.js';
 export { featureBranch, kebabTitle } from './branch.js';
 export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, removeCancelledWorktree, listTaskWorktreeKeys, GitError, type BranchDiff, type RemoteHead, type CancelledWorktreeCleanup } from './git.js';
 export { observeRevision, issueRevisionReadTicket, type RevisionObservationInput } from './ops/observeRevision.js';
@@ -31,6 +31,7 @@ export { autoApproveDecision, autoApproveCandidate, type AutoApproveFacts, type 
 export { diagnoseWorkspace, defaultDiagnoseProbes, type DiagnoseProbes, type DiagnosticCheck, type DiagnosticId, type DiagnosticStatus, type WorkspaceDiagnosis } from './diagnoseWorkspace.js';
 export { LOCAL_CI_STATUS_CONTEXT, LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, isDaggerCommand, findProvenVerification } from './dagger.js';
 export { resolveHost, sanitizeHost, MAX_HOST_LENGTH } from './host.js';
+export { buildVersion, versionLabel, buildMismatchNote, normalizeVersion, resolveBuildVersion, UNVERSIONED, BUILD_VERSION_ENV } from './buildVersion.js';
 export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, buildInboundWiql, htmlToText, adoIdFromTitle, ADO_IMPORT_MARKER, type AdoSyncSettings, type AdoSyncSettingsInput } from './adoSync.js';
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
 export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
@@ -46,7 +47,7 @@ export { probeCredential, parseGithubExpiry } from './probeCredential.js';
 export { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
 export { AGENT_PROMPT_KEYS, getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt, getWorkspacePromptOverrides, isAgentPromptKey, type AgentPromptKey, type AgentPrompts } from './agentPrompts.js';
 export { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, awaitingPostMergeChecks, POST_MERGE_CHECK_PUBLICATION_MS, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
-export { type DeliveryObservation, type DeliveryChecksTarget } from './repo/delivery.js';
+export { isSpentPr, type DeliveryObservation, type DeliveryChecksTarget } from './repo/delivery.js';
 export { addComment } from './ops/addComment.js';
 export { submitResult } from './ops/submitResult.js';
 export { updateStatus } from './ops/updateStatus.js';
@@ -93,13 +94,14 @@ export { attachVisualization, getVisualization, getVisualizationHtml, type Attac
 export { type VisualizationMeta } from './repo/visualizations.js';
 export { recordSupervisorHeartbeat, listSupervisors } from './ops/supervisorHeartbeat.js';
 export { killProcessTree, installCrashGuard, type KillableChild, type ExecFileSyncFn, type ProcessKillFn, type ProcessTreeOptions, type CrashProcess } from './supervisorRuntime.js';
+export { readStartTimes, wmiTimeToUtc, linuxStartTicks, readWithPs, isPidAlive, judge, type StartTimes, type Verdict, type Judged, type OsProcessRecord } from './processStart.js';
 export { type UpsertSupervisor } from './repo/supervisors.js';
 export { getIntakeSettings, setIntakeSettings } from './ops/intakeSettings.js';
 export { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideIntake, queueWithIntakeAcknowledgment, intakeRuntimeSettings, type BeginIntakeAssessmentResult } from './ops/intake.js';
 export { activitySince, latestActivityId } from './repo/activity.js';
 export { getKv, setKv } from './repo/kv.js';
 export { captureNotifications, listAttentionOccurrences, listOpenAttention, listNotificationOutbox, listAllNotificationOutbox, settleNotificationOutbox, resolveAttention, snoozeAttention } from './ops/notifications.js';
-export { type RecentTokenMetric } from './repo/metrics.js';
+export { SELF_REPORTER, SELF_REPORTER_PREFIX, isSelfReporter, type RecentTokenMetric } from './repo/metrics.js';
 export {
   FAILURE_TRIAGE_MARKER, FAILURE_TRIAGE_FEEDBACK_MARKER, FAILURE_TRIAGE_MARKER_PREFIXES, FAILURE_TRIAGE_CATEGORIES, FAILURE_TRIAGE_TAXONOMY,
   FAILURE_TRIAGE_DISPLAY_VERSION, FAILURE_TRIAGE_NOTE_MAX, isFailureTriageMarker, classifyFailureNote, summarizeFailureTriage,
@@ -111,7 +113,7 @@ export { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSour
 
 import { openDb, type DB } from './db.js';
 import { runMigrations } from './migrate.js';
-import { getVersion } from './version.js';
+import { getVersion, getCacheStamp } from './version.js';
 import { createTask } from './ops/createTask.js';
 import { importTask, type ImportTaskInput } from './ops/importTask.js';
 import { updateTask, updateTaskAsAgent } from './ops/updateTask.js';
@@ -127,7 +129,7 @@ import { updateStatus } from './ops/updateStatus.js';
 import { releaseClaim } from './ops/releaseClaim.js';
 import { restartTask } from './ops/restartTask.js';
 import { reserveRetry, settleRetry, reconcileRetry, reconcileAbandonedRetryReservations, recordRetryFailure, getRetryBudget, resetRetryBudget } from './ops/retry.js';
-import { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution } from './ops/execution.js';
+import { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, getExecution } from './ops/execution.js';
 import { executionById } from './repo/execution.js';
 import { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 import { applyFeedbackFix } from './ops/applyFeedbackFix.js';
@@ -187,6 +189,8 @@ export interface CoreOptions {
   resolveOrigin?: ((repoPath: string) => string | null) | undefined;
   /** Keep HTTP adapters strict: only the request's executionId may fence a mutation. */
   autoFence?: boolean | undefined;
+  /** Give this process's connection a larger page cache (see openDb). Read by openCore only. */
+  largeCache?: boolean | undefined;
   /** Injectable approve-time head observation (tests pass a fake; production runs `git ls-remote`). */
   resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null) => Promise<RemoteHead>) | undefined;
   /** Injectable credential probe (tests pass a fake; production runs `git ls-remote` — probeCredential.ts). */
@@ -239,6 +243,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     reconcileExecutions: (graceMs: number) => reconcileExecutions(db, graceMs),
     touchExecution: (id: string) => touchExecution(db, id),
     getCurrentExecution: (key: string) => getCurrentExecution(db, key),
+    getExecution: (id: string) => getExecution(db, id),
     createWorkspace: (input: CreateWorkspaceInput) => createWorkspace(db, input),
     updateWorkspace: (name: string, input: UpdateWorkspaceInput) => updateWorkspace(db, name, input),
     listWorkspaces: () => listWorkspaces(db),
@@ -270,7 +275,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     authenticateToken: (rawToken: string) => authenticateToken(db, rawToken),
     reportProgress: (key: string, input: { message: string; tokensIn?: number; tokensOut?: number; executionId?: string }) => reportProgress(db, key, fenced(key, input)),
     touchAgentSession: (key: string) => touchAgentSession(db, key),
-    endAgentSession: (key: string) => endAgentSession(db, key),
+    endAgentSession: (key: string, executionId?: string) => endAgentSession(db, key, nowIso, executionId),
     listLiveAgents: () => listLiveAgents(db),
     appendTranscript: (key: string, input: AppendTranscriptInput) => appendTranscript(db, key, fenced(key, input)),
     saveTranscript: (key: string, input: SaveTranscriptInput) => saveTranscript(db, key, fenced(key, input)),
@@ -312,7 +317,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     snoozeAttention: (id: number, until: string) => snoozeAttention(db, id, until),
     addComment: (key: string, input: AddCommentInput) => addComment(db, key, fenced(key, input)),
     submitResult: (key: string, input: SubmitResultInput) => submitResult(db, key, fenced(key, input)),
-    updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null, actorDelegate: string | null = null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null, actorDelegate),
+    updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null, actorDelegate: string | null = null, agentSessionId: number | null = null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null, actorDelegate, agentSessionId),
     releaseClaim: (key: string, now?: () => string, executionId?: string) => releaseClaim(db, key, now, fenced(key, { executionId }).executionId),
     restartTask: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => restartTask(db, key, actorUserId, nowIso, { actor: 'human' }, actorDelegate),
     // A separate binding, so no caller can turn a human restart into an agent's (or back) by an argument.
@@ -366,6 +371,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     deleteAttachment: (id: number) => deleteAttachment(db, id),
     getAttachment: (id: number) => getAttachment(db, id),
     getVersion: () => getVersion(db),
+    getCacheStamp: () => getCacheStamp(db),
     getIntakeSettings: () => getIntakeSettings(db),
     setIntakeSettings: (input: unknown) => setIntakeSettings(db, input),
     recordIntakeAssessment: (key: string, input: unknown) => recordIntakeAssessment(db, key, input),
@@ -382,9 +388,18 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
 }
 export type Core = ReturnType<typeof createCore>;
 
-/** Open + migrate a DB and return a bound Core — the one-call entry for adapters. */
-export function openCore(path: string, opts: CoreOptions = {}): Core {
-  const db = openDb(path);
-  runMigrations(db);
-  return createCore(db, opts);
+/**
+ * Open + migrate a DB and return a bound Core — the one-call entry for adapters. The caller owns the
+ * connection: a command that goes on or returns to its caller afterwards must `close()` it, or the
+ * file stays open for the life of the process.
+ */
+export function openCore(path: string, opts: CoreOptions = {}): Core & { close(): void } {
+  const db = openDb(path, { largeCache: opts.largeCache });
+  try {
+    runMigrations(db);
+    return { ...createCore(db, opts), close: () => db.close() };
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 }

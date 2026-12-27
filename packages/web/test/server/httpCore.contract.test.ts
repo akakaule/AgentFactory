@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { openCore, createHttpCore, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Hono } from 'hono';
+import { openCore, createHttpCore, buildVersion, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
+import { mountStatic } from '../../server/static.js';
 
 /**
  * #45 acceptance: createHttpCore against an in-process buildApp(core) behaves like the local core —
- * same results, same typed errors. This is the contract the remote MCP server and Phase 2
+ * same results, same typed errors. This is the contract the remote MCP server and board-mode
  * supervisors depend on.
  */
 
@@ -282,14 +287,14 @@ describe('createHttpCore ⇄ buildApp contract', () => {
   });
 
   it('whoami reports the token identity and supervisor capability', async () => {
-    expect(await http.whoami()).toEqual({ label: 'remote-supervisor', supervisor: true, capabilities: ['execution-fence/v1'] });
+    expect(await http.whoami()).toEqual({ label: 'remote-supervisor', supervisor: true, capabilities: ['execution-fence/v1'], buildVersion: buildVersion() });
 
     const plain = core.createApiToken({ label: 'plain-worker', isService: true }).token;
     const app = buildApp(core, { auth: { mode: 'token' } });
     const asPlain = createHttpCore('http://board', plain, {
       fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
     });
-    expect(await asPlain.whoami()).toEqual({ label: 'plain-worker', supervisor: false, capabilities: ['execution-fence/v1'] });
+    expect(await asPlain.whoami()).toEqual({ label: 'plain-worker', supervisor: false, capabilities: ['execution-fence/v1'], buildVersion: buildVersion() });
   });
 
   it('whoami refuses user tokens (service-only surface)', async () => {
@@ -394,5 +399,105 @@ describe('createHttpCore ⇄ buildApp contract', () => {
       body: multiByteHtml,
     });
     expect(res.status).toBe(400);
+  });
+
+  it('endAgentSession with executionId uses the execution-scoped route and never ends another worker session', async () => {
+    const t = core.createTask({ title: 'Scoped session end', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const first = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-1' })!;
+    core.updateStatus(t.key, 'queued', 'human');
+    const second = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-2' })!;
+
+    await http.endAgentSession(t.key, first.executionId);
+    expect(core.listLiveAgents().map((a) => a.label)).toEqual(['worker-2']);
+
+    await http.endAgentSession(t.key, second.executionId);
+    expect(core.listLiveAgents()).toHaveLength(0);
+  });
+
+  it('endAgentSession with executionId fails with NotFoundError against an older board without falling back to ending by key', async () => {
+    const t = core.createTask({ title: 'Older board', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const first = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-1' })!;
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-2' });
+
+    const seenPaths: string[] = [];
+    const olderHttp = createHttpCore('http://board', token, {
+      fetchImpl: (async (url: string | URL | Request) => {
+        const pathname = new URL(typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url).pathname;
+        seenPaths.push(pathname);
+        return Response.json({ message: 'Not Found' }, { status: 404 });
+      }) as typeof fetch,
+    });
+
+    await expect(olderHttp.endAgentSession(t.key, first.executionId)).rejects.toBeInstanceOf(NotFoundError);
+    expect(seenPaths).toEqual([`/api/agent/tasks/${encodeURIComponent(t.key)}/executions/${encodeURIComponent(first.executionId)}/session/end`]);
+    expect(core.listLiveAgents().map((a) => a.label)).toEqual(['worker-2']);
+  });
+
+  it('getExecution returns running and settled executions by id over HTTP and requires a supervisor token', async () => {
+    const t = core.createTask({ title: 'Exec lookup', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const first = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-1' })!;
+    expect(await http.getExecution(first.executionId)).toEqual(core.getExecution(first.executionId));
+    expect((await http.getExecution(first.executionId))?.state).toBe('running');
+
+    core.updateStatus(t.key, 'queued', 'human');
+    expect(await http.getExecution(first.executionId)).toMatchObject({
+      id: first.executionId, taskKey: t.key, state: 'cancelled', terminalReason: 'task re-queued',
+    });
+
+    const second = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-2' })!;
+    core.submitResult(t.key, { summary: 'done', executionId: second.executionId });
+    expect(await http.getExecution(second.executionId)).toMatchObject({
+      id: second.executionId, taskKey: t.key, state: 'succeeded', terminalReason: 'result submitted',
+    });
+
+    expect(await http.getExecution('no-such-execution')).toBeNull();
+
+    const plain = core.createApiToken({ label: 'plain-worker', isService: true }).token;
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const asPlain = createHttpCore('http://board', plain, {
+      fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+    });
+    await expect(asPlain.getExecution(first.executionId)).rejects.toThrow(/403/);
+  });
+
+  it('getExecution returns null when an older board serves index.html via the real SPA static fallback, and still throws on 5xx', async () => {
+    const clientDir = mkdtempSync(join(tmpdir(), 'af-older-spa-'));
+    try {
+      writeFileSync(join(clientDir, 'index.html'), '<!doctype html><div id="root"></div>');
+      const olderApp = new Hono();
+      mountStatic(olderApp, clientDir);
+      const olderHttp = createHttpCore('http://board', token, {
+        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => olderApp.request(url as string, init)) as typeof fetch,
+      });
+
+      const raw = await olderApp.request('/api/agent/executions/some-exec-id', { headers: { authorization: `Bearer ${token}` } });
+      expect(raw.status).toBe(200);
+      expect(raw.headers.get('content-type')).toContain('text/html');
+      expect(await olderHttp.getExecution('some-exec-id')).toBeNull();
+
+      const brokenHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => new Response('down', { status: 503 })) as typeof fetch,
+      });
+      await expect(brokenHttp.getExecution('some-exec-id')).rejects.toThrow(/503/);
+
+      const otherJsonHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => Response.json({ ok: true })) as typeof fetch,
+      });
+      expect(await otherJsonHttp.getExecution('some-exec-id')).toBeNull();
+
+      const truncatedJsonHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => new Response('{"id":"some-exec-id","state":', {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        })) as typeof fetch,
+      });
+      await expect(truncatedJsonHttp.getExecution('some-exec-id')).rejects.toThrow();
+    } finally {
+      rmSync(clientDir, { recursive: true, force: true });
+    }
   });
 });

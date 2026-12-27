@@ -40,7 +40,8 @@ afterEach(() => {
   }
 });
 
-describe('resolveWorktreeBase', () => {
+// Real git processes, up to a dozen in a case.
+describe('resolveWorktreeBase', { timeout: 20_000 }, () => {
   it('repo with origin + pushed main → origin/main, fetch first (latest pushed main)', async () => {
     const repo = initRepo('main');
     addOriginAndPush(repo, 'main');

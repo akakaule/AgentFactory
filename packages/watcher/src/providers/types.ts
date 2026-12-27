@@ -46,7 +46,7 @@ export interface DeliveryProviderApi {
    * and its checks. `postMergeChecks` switches a merged PR's check target from the PR head
    * to the merge commit. Throws ProviderHttpError on HTTP failure — the watcher backs off.
    */
-  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean }): Promise<DeliveryCheckResult>;
+  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[] }): Promise<DeliveryCheckResult>;
   /**
    * Best-effort: pull concise error excerpts for a failing verdict — the build-log issues (ADO
    * timeline) or check-run output (GitHub) behind the red checks — so the requeue note hands the

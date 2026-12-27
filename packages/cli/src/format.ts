@@ -1,4 +1,4 @@
-import type { CheckSeverity, ManagedProcessName } from './types.js';
+import type { CheckSeverity, LogTarget } from './types.js';
 
 const COLORS_ENABLED = (): boolean =>
   !process.env['NO_COLOR'] && (process.stdout.isTTY ?? false);
@@ -23,7 +23,8 @@ export function paint(text: string, color: ColorName, enabled = COLORS_ENABLED()
   return `${ANSI[color]}${text}${ANSI.reset}`;
 }
 
-export const SERVICE_COLOR: Record<ManagedProcessName, ColorName> = {
+export const SERVICE_COLOR: Record<LogTarget, ColorName> = {
+  launcher: 'gray',
   web: 'green',
   'web-client': 'cyan',
   dispatcher: 'blue',
@@ -32,7 +33,7 @@ export const SERVICE_COLOR: Record<ManagedProcessName, ColorName> = {
   intake: 'cyan',
 };
 
-export function servicePrefix(name: ManagedProcessName, enabled = COLORS_ENABLED()): string {
+export function servicePrefix(name: LogTarget, enabled = COLORS_ENABLED()): string {
   const padded = name.padEnd(10, ' ');
   return paint(`[${padded}]`, SERVICE_COLOR[name], enabled);
 }

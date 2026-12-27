@@ -1,10 +1,9 @@
-import { defineConfig } from 'vitest/config';
-import react from '@vitejs/plugin-react';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 // node:sqlite is a prefix-only builtin that Vite misclassifies; re-export the real builtin
-// via a virtual module. Required because server tests import @agentfactory/core (which loads
+// via a virtual module. Required because tests import @agentfactory/core (which loads
 // node:sqlite). See packages/core/vitest.config.ts for the full rationale.
-const nodeSqliteShim = {
+export const nodeSqliteShim = {
   name: 'node-sqlite-virtual',
   enforce: 'pre' as const,
   resolveId(id: string) { return id === 'node:sqlite' ? '\0virtual:node-sqlite' : null; },
@@ -23,11 +22,13 @@ const nodeSqliteShim = {
   },
 };
 
+// Server (and any non-client) tests run in plain Node without React or browser setup.
+// Client tests live in vitest.client.config.ts; both projects are paired in vitest.workspace.ts.
 export default defineConfig({
-  plugins: [react(), nodeSqliteShim],
+  plugins: [nodeSqliteShim],
   test: {
+    name: '@agentfactory/web:server',
     environment: 'node',
-    environmentMatchGlobs: [['**/test/client/**', 'jsdom']],
-    setupFiles: ['./test/setup.client.ts'],
+    exclude: [...configDefaults.exclude, 'test/client/**'],
   },
 });

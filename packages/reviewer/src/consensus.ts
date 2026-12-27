@@ -38,9 +38,19 @@ export function createConsensus(results: DiscoveryResult[]): ConsensusState {
     history: results.map(r => ({ phase: 'discovery', reviewer: r.reviewer, body: r.body })), ballots: [] };
 }
 
+function formatBallotError(err: z.ZodError): string {
+  const issue = err.issues[0];
+  if (!issue) return 'ballot JSON has an invalid shape';
+  const field = issue.path.map((p) => (typeof p === 'number' ? `#${p + 1}` : String(p))).join('.');
+  if (issue.code === 'unrecognized_keys') return field ? `ballot field ${field} contains an unexpected field` : 'ballot JSON contains an unexpected field';
+  return field ? `ballot field ${field} is missing or invalid` : 'ballot JSON must be an object';
+}
+
 export function collectBallot(state: ConsensusState, body: string): void {
   if (state.phase === 'complete') throw new Error('consensus already complete');
-  const ballot = ballotSchema.parse(parseReviewJson(body));
+  const checked = ballotSchema.safeParse(parseReviewJson(body, ['votes', 'newFindings']));
+  if (!checked.success) throw new Error(formatBallotError(checked.error));
+  const ballot = checked.data;
   const expected = state.candidates.map(c => c.id);
   if (ballot.votes.length !== expected.length || new Set(ballot.votes.map(v => v.id)).size !== expected.length
     || ballot.votes.some(v => !expected.includes(v.id))) throw new Error('ballot must evaluate every candidate exactly once');

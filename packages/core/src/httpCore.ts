@@ -24,6 +24,8 @@ export interface BoardIdentity {
   supervisor: boolean;
   /** Wire capabilities the board speaks — absent on a board that predates them. */
   capabilities?: readonly string[] | undefined;
+  /** The version of the build the board runs — absent on a board that predates reporting it. */
+  buildVersion?: string | undefined;
 }
 
 /**
@@ -41,7 +43,7 @@ export function assertBoardCapabilities(id: BoardIdentity): void {
  *  only exists on the wire — hence the intersection rather than a wider Pick. */
 export type HttpCore = Pick<
   Asyncified<SyncCore>,
-  | 'claimNextTask' | 'submitResult' | 'createTask' | 'updateTaskAsAgent' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution'
+  | 'claimNextTask' | 'submitResult' | 'createTask' | 'updateTaskAsAgent' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution' | 'getExecution'
   | 'reportProgress' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'releaseClaim' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
   | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
@@ -124,6 +126,13 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     reserveExecution: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/execution/reserve`, input)) as never,
     reconcileExecutions: async (graceMs) => ((await req('POST', '/api/agent/executions/reconcile', { graceMs })) as { count: number }).count,
     getCurrentExecution: async (key) => (await req('GET', `/api/agent/tasks/${enc(key)}/execution`)) as never,
+    getExecution: async (id) => {
+      const res = await fetchImpl(`${base}/api/agent/executions/${enc(id)}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) await throwHttpError(res);
+      if (!(res.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return null;
+      const b = (await res.json()) as { id?: unknown; state?: unknown } | null;
+      return b && typeof b === 'object' && b.id === id && typeof b.state === 'string' ? (b as never) : null;
+    },
     touchExecution: async (id) => ((await req('POST', `/api/agent/executions/${enc(id)}/touch`, {})) as { touched: boolean }).touched,
     submitResult: async (key, input) => {
       const res = await req('POST', `/api/agent/tasks/${enc(key)}/submit`, fenced(key, input));
@@ -169,7 +178,12 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     latestVerification: async (key, executionId) =>
       (await req('GET', `/api/agent/tasks/${enc(key)}/verifications/latest?executionId=${enc(executionId)}`)) as never,
     touchAgentSession: async (key) => { await req('POST', `/api/agent/tasks/${enc(key)}/session/touch`, {}); },
-    endAgentSession: async (key) => { await req('POST', `/api/agent/tasks/${enc(key)}/session/end`, {}); },
+    endAgentSession: async (key, executionId) => {
+      const path = executionId !== undefined
+        ? `/api/agent/tasks/${enc(key)}/executions/${enc(executionId)}/session/end`
+        : `/api/agent/tasks/${enc(key)}/session/end`;
+      await req('POST', path, {});
+    },
     listLiveAgents: async () => (await req('GET', '/api/agent/live-agents')) as never,
 
     // ── supervisor surface ───────────────────────────────────────────────────

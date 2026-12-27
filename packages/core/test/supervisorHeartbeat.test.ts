@@ -25,6 +25,27 @@ describe('supervisor heartbeat', () => {
     expect(byName['reviewer']!.host).toBeNull();
   });
 
+  it('records the version of the build a supervisor runs, and null when it is not a version', () => {
+    const db = makeTestDb();
+    const beat = (name: string, version?: string | null) =>
+      recordSupervisorHeartbeat(db, { name, kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 1, ...(version === undefined ? {} : { version }) }, at(0));
+    beat('tagged', '0.3.0');
+    beat('past-the-tag', 'v0.3.0-2-gabc1234');
+    beat('unversioned', '0.0.0');
+    beat('silent');
+    // a supervisor's report is never trusted: only a version reaches the board
+    beat('garbage', '<b>latest</b>');
+    const byName = Object.fromEntries(listSupervisors(db, at(1)).map((s) => [s.name, s.version]));
+    expect(byName).toEqual({ tagged: '0.3.0', 'past-the-tag': '0.3.0-2-gabc1234', unversioned: '0.0.0', silent: null, garbage: null });
+  });
+
+  it('a later beat updates the version (a supervisor restarted on a newer build)', () => {
+    const db = makeTestDb();
+    recordSupervisorHeartbeat(db, { name: 'dispatcher', kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 1, version: '0.3.0' }, at(0));
+    recordSupervisorHeartbeat(db, { name: 'dispatcher', kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 1, version: '0.4.0' }, at(15));
+    expect(listSupervisors(db, at(16))[0]!.version).toBe('0.4.0');
+  });
+
   it('a later beat updates the host (a supervisor moved to another machine under the same name)', () => {
     const db = makeTestDb();
     recordSupervisorHeartbeat(db, { name: 'dispatcher', kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 1, host: 'laptop' }, at(0));

@@ -64,6 +64,8 @@ export const statusBody = z.object({
   submissionId: z.number().int().positive().optional(),
   headSha: FullSha.nullable().optional(),
 });
+/** The live session a reassign releases, as GET /api/agents names it. */
+export const reassignBody = z.object({ agentSessionId: z.number().int().positive() });
 export const feedbackBody = z.object({ feedback: z.string().min(1) });
 /** Answer a blocked task: a decision/v1 option id, free text, or both (core requires one). */
 export const answerBody = z.object({ optionId: z.string().min(1).max(20).optional(), answer: z.string().max(4000).optional() });

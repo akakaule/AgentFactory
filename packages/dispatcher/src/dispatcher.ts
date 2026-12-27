@@ -1,5 +1,6 @@
-import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, type ResolvedCommand } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
+import { existsSync } from 'node:fs';
+import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
@@ -8,6 +9,7 @@ import { buildWorkerPrompt, buildMcpConfig, buildSpawnArgs } from './claude.js';
 import { parseCliMetrics, parseCliResultText, hasMetrics, parsePermissionDenials, type ParsedMetrics } from './metrics.js';
 import { buildCodexArgs, parseCodexMetrics, codexFailed } from './codex.js';
 import { buildAgyRunnerConfig } from './antigravity.js';
+import { ensureFolderFree, recordWorkerStart, removeWorkerRecordIfMatches, worktreePath, type ProbeCache } from './folderGuard.js';
 
 /** Live state for one spawned worker session. */
 interface Session {
@@ -47,8 +49,11 @@ interface Session {
   cancelled: boolean;
   /** Set when a human cancels this worker's task: core already settled the attempt and the fence. */
   humanCancelled: boolean;
+  /** Set when this worker's execution is no longer the current one for its task. */
+  superseded: boolean;
   /** Temporary per-session config files (`*.mcp.json`, `*.agy.json`) deleted on reap/stop. */
   tempConfigPaths: string[];
+  workerRecord?: { repo: string; key: string; pid: number; executionId: string | null } | undefined;
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
   marked?: Promise<void>;
 }
@@ -118,6 +123,8 @@ export class Dispatcher {
   /** Held task keys already logged, so the wait is reported once rather than every tick. */
   private readonly warnedIntakeHold = new Set<string>();
   private readonly warnedHost = new Set<string>();
+  private readonly notedFolderWait = new Map<string, string>();
+  private readonly folderProbedAt: ProbeCache = new Map();
   /** In-flight async reaps kicked off by child exit/error events. The next tick awaits them
    *  first, so reap ordering stays deterministic (and tests see settled state after a tick). */
   private readonly settling = new Set<Promise<void>>();
@@ -355,6 +362,7 @@ export class Dispatcher {
         capacity: this.config.maxConcurrent * served.length,
         pollSeconds: this.config.pollSeconds,
         host: this.host,
+        version: this.deps.version ?? buildVersion(),
       });
     } catch {
       /* health is advisory — never let a heartbeat write break the poll loop */
@@ -385,7 +393,7 @@ export class Dispatcher {
     const capMs = this.config.maxSessionMinutes * 60_000;
     const idleMs = this.config.sessionIdleMinutes * 60_000;
     const now = this.deps.now();
-    const overdue = [...this.running.values()].filter((s) => !s.timedOut && !s.settled && !s.cancelled && !s.humanCancelled && now - s.startedAtMs > capMs);
+    const overdue = [...this.running.values()].filter((s) => !s.timedOut && !s.settled && !s.cancelled && !s.humanCancelled && !s.superseded && now - s.startedAtMs > capMs);
     if (overdue.length === 0) return;
     const progressAt = idleMs > 0 ? await this.workerProgress() : new Map<string, string>();
     for (const session of overdue) {
@@ -423,17 +431,20 @@ export class Dispatcher {
    * abandoned interactive `/work-task` claim. Staleness = now − (live agent_session heartbeat,
    * else claimed_at) > staleClaimMinutes. A claim this dispatcher is actively running is skipped
    * (governed by enforceTimeouts, kept warm by touchLiveSessions). Runs each tick before
-   * pollWorkspace so a freed task is re-served in the same cycle.
+   * pollWorkspace so a freed task is re-served in the same cycle. The execution fence cannot stop
+   * an orphaned worker from writing to Git; this reaper currently releases stale claims without
+   * confirming process-tree termination, so a replacement worker may reuse a worktree the orphan
+   * is still editing.
    */
   private async reapStaleClaims(served: string[]): Promise<void> {
     if (this.config.staleClaimMinutes <= 0) return;
     const thresholdMs = this.config.staleClaimMinutes * 60_000;
     const now = this.deps.now();
 
-    // task key -> last live heartbeat. Best-effort: an observability read must never break the tick.
-    const heartbeats = new Map<string, string>();
+    // task key -> last live session snapshot. Best-effort: an observability read must never break the tick.
+    const heartbeats = new Map<string, { heartbeatAt: string; agentSessionId: number }>();
     try {
-      for (const a of await this.deps.core.listLiveAgents()) heartbeats.set(a.key, a.heartbeatAt);
+      for (const a of await this.deps.core.listLiveAgents()) heartbeats.set(a.key, { heartbeatAt: a.heartbeatAt, agentSessionId: a.agentSessionId });
     } catch (err) {
       this.console.error(`[dispatcher] stale-claim scan skipped: listLiveAgents failed: ${(err as Error).message}`);
       return;
@@ -441,29 +452,47 @@ export class Dispatcher {
 
     for (const workspace of served) {
       for (const task of await this.deps.core.listTasks({ status: 'in_progress', workspace })) {
+        if (task.claimedAt === null) continue; // not claimed yet (no worker claim to reap)
         if (task.claimedBy !== null && this.running.has(task.claimedBy)) continue; // our own live child
         if (this.hasRunningFor(task.key)) continue; // a session we just spawned, not yet claimed
 
-        const lastSeen = heartbeats.get(task.key) ?? task.claimedAt;
+        const initial = heartbeats.get(task.key);
+        const lastSeen = initial?.heartbeatAt ?? task.claimedAt;
         if (!lastSeen) continue; // no signal at all — leave it for a human
         const seenMs = Date.parse(lastSeen);
         if (!Number.isFinite(seenMs) || now - seenMs <= thresholdMs) continue;
 
-        // Re-read immediately before releasing: in_review→queued and blocked→queued are BOTH legal
-        // human edges, so a raced release against a just-advanced task would SILENTLY succeed and
-        // yank it back. Abort unless it is still the same in_progress claim we scanned; the release
-        // itself also catches InvalidTransitionError for the residual cross-process window.
+        // Read the execution first, then re-verify claim and live heartbeat above recordRetryFailure:
+        // a replacement claim landing anywhere in between either aborts here or makes releaseClaim
+        // fail closed on the stale executionId.
+        const orphanExecution = await this.deps.core.getCurrentExecution?.(task.key);
         const fresh = await this.tryGetTask(task.key);
-        if (!fresh || fresh.status !== 'in_progress' || fresh.claimedBy !== task.claimedBy) continue;
+        if (!fresh || fresh.status !== 'in_progress' || fresh.claimedAt === null
+            || fresh.claimedBy !== task.claimedBy || fresh.claimedAt !== task.claimedAt) continue;
+        let freshLive: AgentSessionView | undefined;
+        try {
+          freshLive = (await this.deps.core.listLiveAgents()).find((a) => a.key === task.key);
+        } catch {
+          continue;
+        }
+        if (freshLive?.agentSessionId !== initial?.agentSessionId) continue;
+        const freshSeen = freshLive?.heartbeatAt ?? fresh.claimedAt;
+        const freshSeenMs = Date.parse(freshSeen);
+        if (!Number.isFinite(freshSeenMs) || now - freshSeenMs <= thresholdMs) continue;
+        if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, async () => fresh, orphanExecution?.id ?? null))) continue;
 
-        const ageMinutes = Math.round((now - seenMs) / 60_000);
+        const ageMinutes = Math.round((now - freshSeenMs) / 60_000);
         const label = task.claimedBy ?? 'unknown';
-        const orphanAttempt = this.parseAttempt(task.claimedBy);
         const retryOperation = `dispatcher:${task.stage}`;
+        const labelAttempt = this.parseAttempt(task.claimedBy);
+        let orphanAttempt = this.parseAttempt(task.claimedBy, task.key);
         let orphanMaxAttempts = task.failure?.maxAttempts ?? this.config.maxAttempts;
-        if (orphanAttempt !== undefined && this.deps.core.recordRetryFailure) {
+        if (labelAttempt !== undefined && this.deps.core.recordRetryFailure) {
           const budget = await this.deps.core.getRetryBudget?.(task.key, retryOperation);
           orphanMaxAttempts = budget?.maxAttempts ?? orphanMaxAttempts;
+          // If the label names another task (worker claimed a different task than predicted),
+          // trust this task's recorded retry budget instead of the other task's attempt number.
+          orphanAttempt ??= budget && budget.attemptsUsed > 0 ? budget.attemptsUsed : 1;
           await this.deps.core.recordRetryFailure(task.key, {
             operation: retryOperation,
             maxAttempts: orphanMaxAttempts,
@@ -471,10 +500,6 @@ export class Dispatcher {
             reason: 'stale claim reclaimed',
           });
         }
-        // This process never held the orphan's fence (it died with the previous supervisor), so
-        // release against the execution observed now: a replacement claim landing in between has a
-        // different id and makes the release fail closed instead of yanking the new worker.
-        const orphanExecution = await this.deps.core.getCurrentExecution?.(task.key);
         this.console.log(`[dispatcher] reaping stale claim ${task.key} (claimed by ${label}, no heartbeat for ${ageMinutes}m)`);
         await this.releaseClaim(task.key, {
           ...(orphanExecution ? { executionId: orphanExecution.id } : {}),
@@ -501,11 +526,13 @@ export class Dispatcher {
 
   /**
    * Attempt number embedded in a dispatcher worker label (`ws#KEY-aN`), or undefined for a plain
-   * (interactive `/work-task`) label. Gates whether a reaped claim carries a retry/skip-list budget.
+   * (interactive `/work-task`) label. When `taskKey` is given, only matches labels for that task.
    */
-  private parseAttempt(label: string | null): number | undefined {
-    const m = label?.match(/^.+#.+-a(\d+)$/);
-    return m ? Number(m[1]) : undefined;
+  private parseAttempt(label: string | null, taskKey?: string): number | undefined {
+    const m = label?.match(/^.+#(.+)-a(\d+)$/);
+    if (!m) return undefined;
+    if (taskKey !== undefined && m[1] !== taskKey) return undefined;
+    return Number(m[2]);
   }
 
   // -- liveness --------------------------------------------------------------
@@ -576,40 +603,54 @@ export class Dispatcher {
     }
   }
 
-  /** Stop a worker whose approved delivery was completed by another supervisor while it ran, or
-   *  whose task a human cancelled. */
+  /** Stop a worker whose approved delivery was completed by another supervisor while it ran,
+   *  whose task a human cancelled, or whose execution was cancelled (e.g. human release/reassign). */
   private async cancelCompletedSessions(tickClaims?: TickClaimCache): Promise<void> {
     for (const session of this.running.values()) {
-      if (session.settled || session.cancelled || session.humanCancelled) continue;
+      if (session.settled || session.cancelled || session.humanCancelled || session.superseded) continue;
       const claimed = await this.findClaimed(session, tickClaims);
       const key = claimed?.key ?? session.claimedKey ?? session.predictedKey;
+      if (session.executionId !== null && key === session.predictedKey && this.deps.core.getExecution) {
+        let own: { id: string; state: ExecutionLike['state']; terminalReason: string | null } | null;
+        try { own = await this.deps.core.getExecution(session.executionId); } catch (err) {
+          if (err instanceof NotFoundError) own = null; // older board without GET /executions/:id
+          else {
+            this.console.warn(`[dispatcher] could not read execution ${session.executionId} for ${key}: ${(err as Error).message}`);
+            continue;
+          }
+        }
+        if (own !== null) {
+          if (own.state === 'cancelled') {
+            if (own.terminalReason === 'task cancelled') {
+              this.terminateSession(session, 'humanCancelled', `\n[dispatcher] ${key} was cancelled by a human; terminating worker\n`, `cancelled ${key}`);
+            } else if (own.terminalReason === 'delivery already merged') {
+              this.terminateSession(session, 'cancelled', '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n', `completed repair ${key}`);
+            } else {
+              this.terminateSession(session, 'superseded', `\n[dispatcher] ${key} execution ${session.executionId} was cancelled (${own.terminalReason ?? 'superseded'}); terminating worker\n`, `superseded ${key}`);
+            }
+          }
+          continue;
+        }
+      }
       const cachedRow = tickClaims?.workspaceTasks.get(session.workspace)?.find((t) => t.key === key);
       const task = cachedRow
         ?? (tickClaims?.details.has(key) ? tickClaims.details.get(key) : await this.tryGetTask(key));
       if (task?.status === 'cancelled' || claimed?.cancelled) {
-        session.humanCancelled = true;
-        this.appendLog(session, `
-[dispatcher] ${key} was cancelled by a human; terminating worker
-`);
-        try {
-          this.deps.terminateProcessTree(session.child, 'SIGKILL');
-        } catch (err) {
-          session.humanCancelled = false;
-          this.console.warn(`[dispatcher] could not stop cancelled ${key}: ${(err as Error).message}`);
-        }
+        this.terminateSession(session, 'humanCancelled', `\n[dispatcher] ${key} was cancelled by a human; terminating worker\n`, `cancelled ${key}`);
         continue;
       }
       const merged = task?.status === 'done' && task.delivery?.prState === 'merged';
       if (!merged && !claimed?.mergedCompletion) continue;
+      this.terminateSession(session, 'cancelled', '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n', `completed repair ${key}`);
+    }
+  }
 
-      session.cancelled = true;
-      this.appendLog(session, '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n');
-      try {
-        this.deps.terminateProcessTree(session.child, 'SIGKILL');
-      } catch (err) {
-        session.cancelled = false;
-        this.console.warn(`[dispatcher] could not stop completed repair ${key}: ${(err as Error).message}`);
-      }
+  private terminateSession(session: Session, flag: 'cancelled' | 'humanCancelled' | 'superseded', note: string, desc: string): void {
+    session[flag] = true;
+    this.appendLog(session, note);
+    try { this.deps.terminateProcessTree(session.child, 'SIGKILL'); } catch (err) {
+      session[flag] = false;
+      this.console.warn(`[dispatcher] could not stop ${desc}: ${(err as Error).message}`);
     }
   }
 
@@ -724,6 +765,7 @@ export class Dispatcher {
         continue;
       }
       this.warnedNoEngine = false;
+      if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, () => this.tryGetTask(task.key)))) continue;
       let reservation: LaunchReservation | null;
       if (this.deps.core.reserveExecution) {
         let execution: ExecutionLike | null;
@@ -787,6 +829,18 @@ export class Dispatcher {
 
   private hasRunningFor(key: string): boolean {
     for (const s of this.running.values()) if (s.predictedKey === key) return true;
+    return false;
+  }
+
+  private async guardTaskFolder(workspace: string, key: string, getDetail: () => Promise<TaskDetail | null>, expectedExecutionId?: string | null): Promise<boolean> {
+    const repo = await this.repoPath(workspace);
+    if (!repo) return true;
+    const res = await ensureFolderFree({ repo, key, host: this.host, now: this.deps.now(), probedAt: this.folderProbedAt, lastNoted: this.notedFolderWait.get(key), expectedExecutionId, getDetail, deps: this.deps.folderGuard });
+    if (res.ok) { this.notedFolderWait.delete(key); return true; }
+    if (!res.silent && !res.alreadyNoted) {
+      this.console.warn(`[dispatcher] ${key}: ${res.note}`);
+      try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(expectedExecutionId ? { executionId: expectedExecutionId } : {}) }); this.notedFolderWait.set(key, res.noteKey); } catch { /* retry next tick */ }
+    }
     return false;
   }
 
@@ -912,7 +966,7 @@ export class Dispatcher {
       };
       // Export token usage over OTLP (captured even for streamed/interactive turns), tagged with the
       // task/workspace/worker so the receiver attributes it — same wiring as the reviewer's spawns.
-      const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const };
+      const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const, ...(reservation.executionId ? { executionId: reservation.executionId } : {}) };
       if (this.config.otel && engine === 'claude') Object.assign(env, claudeOtelEnv(this.config.otel, otelSession));
       // Git auth for the worker's push/fetch: the board resolves this workspace's PAT (stored, else
       // env) and hands git an http.extraheader (+ a url.insteadOf rewrite that strips any stale
@@ -1000,9 +1054,13 @@ export class Dispatcher {
       claimedKey: null,
       cancelled: false,
       humanCancelled: false,
+      superseded: false,
       tempConfigPaths,
     };
     this.running.set(label, session);
+    if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)
+        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard))
+      session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId };
     // Listen before awaiting the board: a worker that exits during that call must still be reaped.
     session.marked = Promise.resolve(this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
       this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
@@ -1068,14 +1126,24 @@ export class Dispatcher {
         }
       }
     } finally {
+      if (session.workerRecord && !existsSync(worktreePath(session.workerRecord.repo, session.workerRecord.key)))
+        removeWorkerRecordIfMatches(session.workerRecord.repo, session.workerRecord.key, session.workerRecord);
       this.removeTempFiles(session.tempConfigPaths);
       this.running.delete(session.label);
     }
   }
 
   private async reapSettled(session: Session, code: number | null): Promise<void> {
-
-    const claimed = await this.findClaimed(session);
+    let own: { id: string; state: ExecutionLike['state']; terminalReason: string | null } | null = null;
+    if (session.executionId && this.deps.core.getExecution) {
+      try { own = await this.deps.core.getExecution(session.executionId); } catch (err) {
+        if (!(err instanceof NotFoundError)) throw err;
+      }
+    }
+    let claimed = await this.findClaimed(session);
+    if (own !== null && own.state !== 'cancelled' && claimed?.key === session.predictedKey && (claimed.cancelled || claimed.mergedCompletion)) {
+      claimed = undefined;
+    }
     const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout)
       : session.engine === 'antigravity' ? parseAgyMetrics(session.stdout)
       : parseCliMetrics(session.stdout);
@@ -1083,6 +1151,32 @@ export class Dispatcher {
     // Persist the whole transcript before anything else — covers success, crash, timeout, and the
     // unclaimed-denial path equally, so a stranded/failed task stays reviewable post-mortem.
     await this.persistTranscript(session, claimed?.key ?? session.predictedKey);
+
+    // End only this exiting execution's live session (never another worker's). Skip when
+    // executionId is null or the worker claimed a different task than predicted (no fence for it).
+    // An older board without the scoped route returns 404 (NotFoundError): catch it and never fall
+    // back to ending by key.
+    if (session.executionId && (!claimed || claimed.key === session.predictedKey)) {
+      try {
+        await this.deps.core.endAgentSession(claimed?.key ?? session.claimedKey ?? session.predictedKey, session.executionId);
+      } catch (err) {
+        if (err instanceof NotFoundError) {
+          this.console.warn(`[dispatcher] board lacks scoped session-end route for ${session.label}; leaving live session untouched`);
+        }
+      }
+    }
+
+    if (own !== null && (own.state === 'succeeded' || own.state === 'cancelled') && (!claimed || claimed.key === session.predictedKey)) {
+      const key = session.claimedKey ?? session.predictedKey;
+      if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(key, session, metrics);
+      const state = own.state === 'succeeded' || own.terminalReason === 'delivery already merged' ? 'succeeded'
+        : own.terminalReason === 'task cancelled' ? 'cancelled' : 'failed';
+      if (session.reservationId) {
+        try { await this.deps.core.settleRetry(session.reservationId, { state, reason: own.terminalReason ?? `execution ${own.state}` }); } catch { /* settled */ }
+      }
+      this.console.log(`[dispatcher] ${session.label} ${own.state === 'succeeded' ? 'finished' : 'stopped'} ${key} (${own.terminalReason ?? own.state})`);
+      return;
+    }
 
     // A human cancelled the task — whether this dispatcher killed the worker or it exited on its
     // own first: core already refunded the attempt, fenced the execution and ended the live
@@ -1169,16 +1263,15 @@ export class Dispatcher {
     // OTel (when configured) owns token capture — skip the stdout parse to avoid double-counting.
     if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(claimed.key, session, metrics);
 
-    // the process exited: end its live session. submit_result already ended it on success;
-    // this also clears a crashed in_progress session the agent never got to end before dying.
-    try {
-      await this.deps.core.endAgentSession(claimed.key);
-    } catch {
-      /* best-effort */
-    }
-
     if (claimed.status === 'in_progress') {
-      await this.releaseAndRetry(session, claimed.key, code);
+      if (session.executionId) {
+        await this.releaseAndRetry(session, claimed.key, code);
+      } else {
+        if (session.reservationId) {
+          await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: `exited code ${code ?? 'null'} without an execution fence` });
+        }
+        this.console.warn(`[dispatcher] ${session.label} exited on ${claimed.key} without an execution fence; leaving release to the stale-claim scan`);
+      }
     } else {
       if (session.reservationId) {
         await this.deps.core.settleRetry(session.reservationId, { state: 'succeeded', reason: `task advanced to ${claimed.status}` });

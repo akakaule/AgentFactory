@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { hunksAt, findDiffFile } from '../../client/src/components/ReviewEvidence.js';
 import { parseUnifiedDiff } from '../../client/src/diff.js';

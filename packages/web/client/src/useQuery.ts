@@ -76,12 +76,18 @@ export function usePolledQuery<T>(
   const [data, setData] = useState<T>(initial);
   const aliveRef = useRef(true);
   const fetcherRef = useRef(fetcher);
+  const sent = useRef(0);
+  const shown = useRef(0);
   fetcherRef.current = fetcher;
 
   const refresh = useCallback(async () => {
+    const mine = ++sent.current;
     try {
       const next = await fetcherRef.current();
-      if (aliveRef.current) setData(next);
+      // Polls can overlap: an older answer never replaces a newer one.
+      if (!aliveRef.current || mine < shown.current) return;
+      shown.current = mine;
+      setData(next);
     } catch {
       // Transient polling errors keep last known data
     }

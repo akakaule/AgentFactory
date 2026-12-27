@@ -1,6 +1,6 @@
 {
   "name": "@agentfactory/reviewer",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "type": "module",
   "bin": { "agentfactory-reviewer": "./dist/index.js" },
   "scripts": { "build": "tsc -b", "test": "vitest run" },

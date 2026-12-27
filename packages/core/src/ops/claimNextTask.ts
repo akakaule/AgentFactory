@@ -55,6 +55,8 @@ export function claimNextTask(db: DB, opts: ClaimOptions = {}, now: () => string
           taskId: held.id, taskKey: held.key, stage: held.stage, operation: `worker:${held.stage}`,
           generation: 1, attempt: 1, maxAttempts: 1, owner: opts.claimedBy, now: now(),
         });
+        // A new execution is a new session: a reassign meant for the one before must not hit it.
+        if (!current) startSession(db, { taskId: held.id, label: opts.claimedBy, workspace: held.workspace_name, stage: held.stage, host: sanitizeHost(opts.host), executionId: execution.id, now: now() });
         return { ...toDetail(db, held), branchCreated: false, executionId: execution.id };
       }
     }
@@ -167,7 +169,7 @@ export function claimNextTask(db: DB, opts: ClaimOptions = {}, now: () => string
     }
     // a claim starts a live agent session (any path: dispatcher-spawned or worker-loop);
     // heartbeats/milestones update it, submit/exit ends it
-    startSession(db, { taskId: row.id, label: claimedBy, workspace: row.workspace_name, stage: row.stage, host: sanitizeHost(opts.host), now: ts });
+    startSession(db, { taskId: row.id, label: claimedBy, workspace: row.workspace_name, stage: row.stage, host: sanitizeHost(opts.host), executionId: execution.id, now: ts });
     const detail = toDetail(db, { ...row, status: 'in_progress', claimed_by: claimedBy, claimed_at: ts, branch, updated_at: ts });
     return { ...detail, branchCreated, executionId: execution.id };
   });

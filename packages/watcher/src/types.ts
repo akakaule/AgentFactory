@@ -39,6 +39,8 @@ export interface WatcherDeps {
   core: WatcherCore;
   /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
   host?: string | null | undefined;
+  /** The version of this supervisor's build, reported on the heartbeat. Default: core's buildVersion(). */
+  version?: string | undefined;
   fetchJson: FetchJson;
   /** Origin-URL resolver (core's resolveOriginUrl in production; a fake in tests). */
   resolveOrigin: (repoPath: string) => string | null;

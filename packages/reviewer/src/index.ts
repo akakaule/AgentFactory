@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
+import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
 import { loadConfig } from './config.js';
 import { Reviewer } from './reviewer.js';
 import { resolveEngineCommand, pickFromWhich } from './engine.js';
@@ -12,6 +12,7 @@ import type { ReviewerDeps, LogWriter, SpawnFn } from './types.js';
 // All diagnostics go to stderr/stdout via console; this is a long-running supervisor.
 const configPath = resolve(process.argv[2] ?? 'reviewer.config.json');
 const config = loadConfig(configPath, (p) => readFileSync(p, 'utf8'));
+console.log(`[reviewer] AgentFactory ${versionLabel(buildVersion())}`);
 
 // Backend branch (#46): a board URL + plain service token over HTTP — or the local SQLite
 // file as always. The config schema guarantees exactly one of the two is set.
@@ -30,6 +31,8 @@ if (config.board) {
       process.exit(1);
     }
     console.log(`[reviewer] board ${config.board.url} as '${id.label}'`);
+    const drift = buildMismatchNote(id.buildVersion);
+    if (drift) console.warn(`[reviewer] ${drift}`);
   } catch (err) {
     if (err instanceof NotFoundError) {
       console.error(`[reviewer] board ${config.board.url} does not expose /api/agent/whoami — deploy a board build with #46`);

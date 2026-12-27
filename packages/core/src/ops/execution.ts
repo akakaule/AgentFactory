@@ -3,7 +3,7 @@ import type { Execution, RetryOperation, Status } from '../types.js';
 import { transaction } from '../transaction.js';
 import { findRowByKey, claimableQueuedRow, touch, workerHostOf, sameHost } from '../repo/tasks.js';
 import {
-  createExecution, abandonedExecutionIds, currentExecution, executionById, executionForTask, settleExecution, supersedeExecution,
+  createExecution, abandonedExecutionIds, currentExecution, executionById, executionForId, executionForTask, settleExecution, supersedeExecution,
   operationPhase, EXECUTION_LEASE_MS, touchExecution as touchExecutionRow,
 } from '../repo/execution.js';
 import { markRetryRunning, reserveRetry as reserveRetryRow, settleRetry as settleRetryRow } from '../repo/retry.js';
@@ -112,6 +112,13 @@ export function getCurrentExecution(db: DB, key: string): Execution | null {
   const row = findRowByKey(db, key);
   if (!row) throw new NotFoundError(`task not found: ${key}`);
   return executionForTask(db, row.id, key);
+}
+
+/** Look up one execution by id, whatever its state (reserved, running, or settled), or null. */
+export function getExecution(db: DB, id: string): Execution | null {
+  const row = executionById(db, id);
+  const task = row && (db.prepare('SELECT key FROM task WHERE id = ?').get(row.task_id) as { key: string } | undefined);
+  return task ? executionForId(db, id, task.key) : null;
 }
 
 /** Refresh a supervisor-owned execution heartbeat without changing task state. */
