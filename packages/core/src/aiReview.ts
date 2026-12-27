@@ -124,12 +124,12 @@ export function advancesDocStage(parsed: ParsedAiReview): boolean {
  * `superseded` = a result activity newer than this review exists ⇒ the verdict reads
  * `pending` (a fresh re-review is due). Otherwise `clean` (0) or `findings` (N>0).
  */
-export function summarizeAiReview(parsed: ParsedAiReview | null, superseded: boolean, binding: ReviewBinding = parsed?.revision ? 'current' : 'legacy'): AiReviewSummary | null {
+export function summarizeAiReview(parsed: ParsedAiReview | null, superseded: boolean, binding: ReviewBinding = parsed?.revision ? 'current' : 'legacy', reviewId?: number): AiReviewSummary | null {
   if (!parsed) return null;
   const findings = parsed.findings.length;
   // a review bound to a superseded submission, a moved head or an unresolved head is not proof for what is there now
   const verdict: AiReviewVerdict = superseded || binding === 'stale' || binding === 'superseded' || binding === 'unverified' ? 'pending' : parsed.consensus?.status === 'disputed' ? 'disputed' : findings > 0 ? 'findings' : 'clean';
-  return { verdict, findings, reviewer: parsed.reviewer, items: parsed.findings, ...(parsed.consensus ? { consensus: parsed.consensus } : {}), binding, revision: parsed.revision ?? null };
+  return { ...(reviewId !== undefined ? { reviewId } : {}), verdict, findings, reviewer: parsed.reviewer, items: parsed.findings, ...(parsed.consensus ? { consensus: parsed.consensus } : {}), binding, revision: parsed.revision ?? null };
 }
 
 /**

@@ -87,8 +87,33 @@ describe('derived aiReview field', () => {
     const db = makeTestDb();
     const task = driveToReview(db);
     addComment(db, task.key, { actor: 'agent', body: bound(db, task.key, reviewBody(3)), executionId: task.executionId }, at(95));
+    const firstId = getTask(db, task.key).aiReview!.reviewId;
     addComment(db, task.key, { actor: 'agent', body: bound(db, task.key, reviewBody(0)), executionId: task.executionId }, at(100));
-    expect(getTask(db, task.key).aiReview).toMatchObject({ verdict: 'clean', findings: 0 });
+    const second = getTask(db, task.key).aiReview!;
+    expect(second).toMatchObject({ verdict: 'clean', findings: 0 });
+    expect(second.reviewId).toBeGreaterThan(firstId!);
+  });
+
+  it('keeps reviewId on aiReview even after 50 newer comments push the review out of recent activity', () => {
+    const db = makeTestDb();
+    const task = driveToReview(db);
+    const body = bound(db, task.key, reviewBody(2));
+    addComment(db, task.key, { actor: 'agent', body, executionId: task.executionId }, at(95));
+    const initial = getTask(db, task.key);
+    const reviewActivity = initial.activity.find((a) => a.type === 'comment' && a.body === body)!;
+    expect(initial.aiReview?.reviewId).toBe(reviewActivity.id);
+    expect(listTasks(db, { status: 'in_review' })[0]!.aiReview?.reviewId).toBe(reviewActivity.id);
+
+    for (let i = 0; i < 50; i++) {
+      addComment(db, task.key, { actor: 'human', body: `Note ${i + 1}` }, at(100 + i));
+    }
+    const displaced = getTask(db, task.key);
+    expect(displaced.activity.some((a) => a.id === reviewActivity.id)).toBe(false);
+    expect(displaced.aiReview?.reviewId).toBe(reviewActivity.id);
+
+    // A second identical review gets a new reviewId
+    addComment(db, task.key, { actor: 'agent', body, executionId: task.executionId }, at(200));
+    expect(getTask(db, task.key).aiReview?.reviewId).toBeGreaterThan(reviewActivity.id);
   });
 
   it('reads pending when a resubmission is newer than the latest review', () => {

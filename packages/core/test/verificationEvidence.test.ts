@@ -7,6 +7,7 @@ import { updateStatus } from '../src/ops/updateStatus.js';
 import { claimNextTask } from '../src/ops/claimNextTask.js';
 import { getTask } from '../src/ops/getTask.js';
 import { addComment } from '../src/ops/addComment.js';
+import { recordDeliveryCheck } from '../src/ops/delivery.js';
 import { verificationsFor } from '../src/repo/verifications.js';
 import { upsertDelivery, deliveryRowFor, updateDeliveryObservation } from '../src/repo/delivery.js';
 
@@ -88,6 +89,30 @@ describe('verificationEvidence', () => {
     expect(verificationEvidence(source({ delivery: failing })).map((i) => [i.label, i.state])).toEqual([['build', 'failed']]);
     expect(verificationEvidence(source({ delivery: { ...legacy, checksState: 'unknown' } }))).toEqual([]);
   });
+
+  it('merge-commit checks name the merge commit when stored, or no commit rather than the PR head', () => {
+    const mergeSha = 'deadbeef'.repeat(5);
+    const merged = { ...delivery, prState: 'merged' as const, checksTarget: 'merge_commit' as const, checks: [{ name: 'deploy', state: 'passing' as const, url: null }] };
+    expect(verificationEvidence(source({ delivery: { ...merged, mergeCommitSha: mergeSha } })))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: mergeSha, label: 'deploy' }]);
+    expect(verificationEvidence(source({ delivery: merged })))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: null, label: 'deploy' }]);
+  });
+
+  it('a merged delivery with no stored checksTarget gives no commit, while an explicit head target names the PR head', () => {
+    const legacyMerged = { ...delivery, prState: 'merged' as const, checks: [{ name: 'deploy', state: 'passing' as const, url: null }] };
+    expect(verificationEvidence(source({ delivery: legacyMerged })))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: null, label: 'deploy' }]);
+    expect(verificationEvidence(source({ delivery: { ...legacyMerged, checksTarget: 'head' } })))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: HEAD, label: 'deploy' }]);
+
+    const { db, key, taskId } = threeSourceFixture();
+    const obs = { prState: 'merged' as const, checksState: 'passing' as const, checksTarget: 'head' as const, headSha: HEAD, checks: [{ name: 'build', state: 'passing' as const, url: null }] };
+    expect(updateDeliveryObservation(db, deliveryRowFor(db, taskId)!, obs, '2026-10-30T10:04:00.000Z')).toEqual({ changed: true, accepted: true });
+    expect(updateDeliveryObservation(db, deliveryRowFor(db, taskId)!, obs, '2026-10-30T10:05:00.000Z')).toEqual({ changed: false, accepted: true });
+    expect(getTask(db, key).evidence?.filter((e) => e.source === 'provider'))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: HEAD, label: 'build' }]);
+  });
 });
 
 describe('TaskDetail.evidence', () => {
@@ -103,6 +128,26 @@ describe('TaskDetail.evidence', () => {
       submission: detail.submission ?? null, verifications: verificationsFor(db, taskId, key),
       activity: detail.activity, delivery: detail.delivery,
     }));
+  });
+
+  it('recordDeliveryCheck persists merge_commit target and mergeCommitSha without a migration', () => {
+    const { db, key } = threeSourceFixture();
+    const mergeSha = '12345678'.repeat(5);
+    recordDeliveryCheck(db, key, {
+      prUrl: 'https://github.com/o/r/pull/1', prId: '#1', prState: 'merged',
+      checksState: 'passing', checksTarget: 'merge_commit', headSha: HEAD, mergeCommitSha: mergeSha,
+      checks: [{ name: 'deploy', state: 'passing', url: null }],
+    });
+    expect(getTask(db, key).evidence?.filter((e) => e.source === 'provider'))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: mergeSha, label: 'deploy' }]);
+
+    recordDeliveryCheck(db, key, {
+      prUrl: 'https://github.com/o/r/pull/1', prId: '#1', prState: 'merged',
+      checksState: 'failing', checksTarget: 'merge_commit', headSha: HEAD,
+      checks: [{ name: 'deploy', state: 'failing', url: null }], failing: [{ name: 'deploy', url: null }],
+    });
+    expect(getTask(db, key).evidence?.filter((e) => e.source === 'provider'))
+      .toMatchObject([{ source: 'provider', state: 'failed', headSha: null, label: 'deploy' }]);
   });
 });
 

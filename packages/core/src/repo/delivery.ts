@@ -34,6 +34,7 @@ export interface DeliveryObservation {
   ciMode?: CiMode | undefined;
   /** The PR's head commit as the provider reports it; undefined = not reported (keeps the stored one). */
   headSha?: string | null | undefined;
+  mergeCommitSha?: string | null | undefined;
   /** When the watcher started the provider request, on its own clock: display only ("as of"). */
   readStartedAt?: string | undefined;
   /** The read ticket the watcher took from the board before its provider request: when a read that
@@ -49,10 +50,10 @@ const CI_MODES_RECORDED = new Set<string>(['required', 'none']);
 const CHECK_STATES = new Set<string>(['passing', 'pending', 'failing']);
 
 /** The `detail` JSON: the checks holding the delivery up, every check read, plus a non-legacy ciMode (no column: #30 is the head). */
-const parseDetail = (detail: string | null): { failing: DeliveryFailingCheck[]; checks?: DeliveryCheck[]; ciMode?: CiMode } => {
+const parseDetail = (detail: string | null): { failing: DeliveryFailingCheck[]; checks?: DeliveryCheck[]; ciMode?: CiMode; checksTarget?: DeliveryChecksTarget; mergeCommitSha?: string | null } => {
   if (!detail) return { failing: [] };
   try {
-    const o = JSON.parse(detail) as { failing?: unknown; checks?: unknown; ciMode?: unknown };
+    const o = JSON.parse(detail) as Record<string, unknown>;
     const failing = !Array.isArray(o.failing) ? [] : o.failing
       .filter((f): f is { name: string; url?: unknown; missing?: unknown } => typeof f === 'object' && f !== null && typeof (f as { name?: unknown }).name === 'string')
       .map((f) => ({ name: f.name, url: typeof f.url === 'string' ? f.url : null, ...(f.missing === true ? { missing: true } : {}) }));
@@ -63,18 +64,21 @@ const parseDetail = (detail: string | null): { failing: DeliveryFailingCheck[]; 
     return {
       failing, ...(checks ? { checks } : {}),
       ...(typeof o.ciMode === 'string' && CI_MODES_RECORDED.has(o.ciMode) ? { ciMode: o.ciMode as CiMode } : {}),
+      ...(o.checksTarget === 'merge_commit' || o.checksTarget === 'head' ? { checksTarget: o.checksTarget } : {}),
+      ...(typeof o.mergeCommitSha === 'string' && o.mergeCommitSha ? { mergeCommitSha: o.mergeCommitSha } : {}),
     };
   } catch {
     return { failing: [] };
   }
 };
 
-const serializeDetail = (obs: Pick<DeliveryObservation, 'failing' | 'checks' | 'ciMode'>): string | null => {
+const serializeDetail = (obs: Pick<DeliveryObservation, 'prState' | 'failing' | 'checks' | 'ciMode' | 'checksTarget' | 'mergeCommitSha'>): string | null => {
   const failing = obs.failing && obs.failing.length > 0 ? obs.failing : null;
   const checks = obs.checks && obs.checks.length > 0 ? obs.checks.map((c) => ({ name: c.name, state: c.state, url: c.url })) : null;
   const ciMode = obs.ciMode && CI_MODES_RECORDED.has(obs.ciMode) ? obs.ciMode : null;
-  if (!failing && !checks && !ciMode) return null;
-  return JSON.stringify({ ...(failing ? { failing } : {}), ...(checks ? { checks } : {}), ...(ciMode ? { ciMode } : {}) });
+  const target = obs.checksTarget === 'merge_commit' ? 'merge_commit' : obs.prState === 'merged' && obs.checksTarget === 'head' ? 'head' : null;
+  if (!failing && !checks && !ciMode && !target) return null;
+  return JSON.stringify({ ...(failing ? { failing } : {}), ...(checks ? { checks } : {}), ...(ciMode ? { ciMode } : {}), ...(target ? { checksTarget: target, ...(target === 'merge_commit' && obs.mergeCommitSha ? { mergeCommitSha: obs.mergeCommitSha } : {}) } : {}) });
 };
 
 export function toDeliverySummary(r: DeliveryRow): DeliverySummary {
