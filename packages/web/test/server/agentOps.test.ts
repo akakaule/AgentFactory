@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { openCore, AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, buildFailureComment } from '@agentfactory/core';
+import { openCore, AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, buildFailureComment, intakeRevision, type IntakeAssessmentV1 } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { expectedRevisionOf } from '@agentfactory/core';
 
@@ -466,5 +466,149 @@ describe('agent ops — the worked loop over HTTP', () => {
     });
     expect(res.status).toBe(400);
     expect(await res.text()).toMatch(/malformed/i); // hono's JSON-parse rejection
+  });
+
+  describe('PATCH /api/agent/tasks/:key — agent backlog edits', () => {
+    let user: string;
+    beforeEach(() => {
+      const u = core.createUser({ email: 'editor@example.com', displayName: 'Editor' });
+      user = core.createApiToken({ label: 'editor-cli', userId: u.id }).token;
+    });
+    const patch = (path: string, body: unknown, token?: string) =>
+      app.request(path, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      });
+
+    it('lets a plain service token edit a backlog task brief and logs the token label', async () => {
+      const nimbus = core.createApiToken({ label: 'nimbus-intake', isService: true }).token;
+      const t = core.createTask({ title: 'Keep Title', spec: 'Old Spec', acceptanceCriteria: 'Old AC' });
+
+      const res = await patch(`/api/agent/tasks/${t.key}`, {
+        title: 'Keep Title',
+        spec: 'Clearer Spec',
+        acceptanceCriteria: 'Clearer AC',
+      }, nimbus);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        key: t.key,
+        title: 'Keep Title',
+        spec: 'Clearer Spec',
+        acceptanceCriteria: 'Clearer AC',
+        status: 'backlog',
+      });
+
+      // GET /api/tasks/:key returns the activity entry naming the agent and only changed fields
+      const detailRes = await get(app, `/api/tasks/${t.key}`, user);
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as { activity: Array<{ type: string; actor: string; body: string }> };
+      const comments = detail.activity.filter((a) => a.type === 'comment');
+      expect(comments).toEqual([
+        expect.objectContaining({ type: 'comment', actor: 'agent', body: 'nimbus-intake edited spec, acceptance criteria' }),
+      ]);
+
+      // No-op edit returns 200 and writes no additional activity entry
+      const noopRes = await patch(`/api/agent/tasks/${t.key}`, { spec: 'Clearer Spec' }, nimbus);
+      expect(noopRes.status).toBe(200);
+      expect(core.getTask(t.key).activity.filter((a) => a.type === 'comment')).toHaveLength(1);
+
+      // Unknown key returns 404
+      expect((await patch('/api/agent/tasks/AF-999', { title: 'Nope' }, nimbus)).status).toBe(404);
+    });
+
+    it('logs "unnamed agent" when the service token has a blank label', async () => {
+      const blank = core.createApiToken({ label: '   ', isService: true }).token;
+      const t = core.createTask({ title: 'Original', spec: 'S', acceptanceCriteria: 'A' });
+
+      const res = await patch(`/api/agent/tasks/${t.key}`, { title: 'Edited' }, blank);
+      expect(res.status).toBe(200);
+      const comments = core.getTask(t.key).activity.filter((a) => a.type === 'comment');
+      expect(comments).toEqual([
+        expect.objectContaining({ type: 'comment', actor: 'agent', body: 'unnamed agent edited title' }),
+      ]);
+    });
+
+    it('refuses edits outside backlog (queued, in_progress) with 409 and changes nothing', async () => {
+      const q = queuedTask(core, 'Queued Task');
+      const qBefore = core.getTask(q.key);
+      expect((await patch(`/api/agent/tasks/${q.key}`, { title: 'Tampered' }, service)).status).toBe(409);
+      const qAfter = core.getTask(q.key);
+      expect({ title: qAfter.title, spec: qAfter.spec, ac: qAfter.acceptanceCriteria, updatedAt: qAfter.updatedAt })
+        .toEqual({ title: qBefore.title, spec: qBefore.spec, ac: qBefore.acceptanceCriteria, updatedAt: qBefore.updatedAt });
+      expect(qAfter.activity).toHaveLength(qBefore.activity.length);
+
+      core.claimNextTask({ claimedBy: 'w1' });
+      const ipBefore = core.getTask(q.key);
+      expect((await patch(`/api/agent/tasks/${q.key}`, { spec: 'Tampered' }, service)).status).toBe(409);
+      const ipAfter = core.getTask(q.key);
+      expect({ title: ipAfter.title, spec: ipAfter.spec, ac: ipAfter.acceptanceCriteria, updatedAt: ipAfter.updatedAt })
+        .toEqual({ title: ipBefore.title, spec: ipBefore.spec, ac: ipBefore.acceptanceCriteria, updatedAt: ipBefore.updatedAt });
+      expect(ipAfter.activity).toHaveLength(ipBefore.activity.length);
+    });
+
+    it('refuses workspace, targetHost, stakeholderSummary (alone or with valid brief) and empty body with 400', async () => {
+      core.createWorkspace({ name: 'other-ws', repoPath: '/tmp/other' });
+      const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+      const before = core.getTask(t.key);
+
+      for (const bad of [
+        {},
+        { workspace: 'other-ws' },
+        { title: 'New', workspace: 'other-ws' },
+        { targetHost: 'host-1' },
+        { title: 'New', targetHost: 'host-1' },
+        { stakeholderSummary: 'Plain' },
+        { title: 'New', stakeholderSummary: 'Plain' },
+      ]) {
+        const res = await patch(`/api/agent/tasks/${t.key}`, bad, service);
+        expect(res.status).toBe(400);
+      }
+
+      const after = core.getTask(t.key);
+      expect(after.title).toBe(before.title);
+      expect(after.workspace).toBe(before.workspace);
+      expect(after.targetHost).toBe(before.targetHost);
+      expect(after.stakeholderSummary).toBe(before.stakeholderSummary);
+      expect(after.activity).toHaveLength(before.activity.length);
+    });
+
+    it('human PATCH /api/tasks/:key still edits backlog and queued tasks with no activity entry', async () => {
+      const t = core.createTask({ title: 'Human T', spec: 'S', acceptanceCriteria: 'A' });
+      const beforeBacklogCount = core.getTask(t.key).activity.length;
+      expect((await patch(`/api/tasks/${t.key}`, { title: 'Human T2' }, user)).status).toBe(200);
+      expect(core.getTask(t.key).activity).toHaveLength(beforeBacklogCount);
+
+      core.updateStatus(t.key, 'queued', 'human');
+      const beforeQueuedCount = core.getTask(t.key).activity.length;
+      expect((await patch(`/api/tasks/${t.key}`, { spec: 'Human S2' }, user)).status).toBe(200);
+      expect(core.getTask(t.key).spec).toBe('Human S2');
+      expect(core.getTask(t.key).activity).toHaveLength(beforeQueuedCount);
+    });
+
+    it('turns intake stale after an agent edit and refuses queueing with the pre-edit revision in acknowledge mode', async () => {
+      core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], queueGate: 'acknowledge' });
+      const t = core.createTask({ title: 'Vague', spec: 'Old vague spec', acceptanceCriteria: 'A' });
+      const preRev = intakeRevision({ ...core.getTask(t.key), plan: null });
+      const assessment: IntakeAssessmentV1 = {
+        schema: 'intake/v1', status: 'assessed', taskKey: t.key, sourceRevision: preRev, attemptId: null, stage: 'implementation',
+        questionSet: 'intake-questions/v1', provider: { name: 'fixture', model: 'fixture-v1' },
+        usage: { inputTokens: null, outputTokens: null }, assessedAt: '2026-10-28T00:00:00.000Z', latencyMs: 1,
+        decisions: {
+          readiness: { probability: 0.3, parts: { outcomeClear: 0.3, scopeBounded: 0.9, verifiable: 0.9 } },
+          complexity: { value: 'medium', probabilities: { trivial: 0.02, small: 0.08, medium: 0.7, large: 0.15, architectural: 0.05 }, confidence: null },
+          risk: { value: 'low', probabilities: { low: 0.75, medium: 0.18, high: 0.06, critical: 0.01 }, confidence: null },
+        },
+      };
+      core.recordIntakeAssessment(t.key, assessment);
+      expect(core.getTask(t.key).intake?.state).toBe('current');
+
+      expect((await patch(`/api/agent/tasks/${t.key}`, { spec: 'Much clearer spec' }, service)).status).toBe(200);
+      expect(core.getTask(t.key).intake?.state).toBe('stale');
+
+      const queueRes = await post(app, `/api/tasks/${t.key}/status`, { status: 'queued', expectedRevision: preRev }, user);
+      expect(queueRes.status).toBe(409);
+      expect(((await queueRes.json()) as { message: string }).message).toContain('task changed; refresh the intake notice');
+    });
   });
 });

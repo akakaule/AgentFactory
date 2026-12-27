@@ -1153,3 +1153,83 @@ describe('ADO stakeholderSummary flow over MCP', () => {
     expect(claimPayload.protocol.finish.join('\n')).not.toContain('stakeholderSummary');
   });
 });
+
+// ---------------------------------------------------------------------------
+// update_task
+// ---------------------------------------------------------------------------
+describe('update_task', () => {
+  it('edits a backlog task brief and logs the MCP workerLabel with only changed fields', async () => {
+    const { client, core } = await makeClient({ workerLabel: 'nimbus-intake' });
+    const t = core.createTask({ title: 'Keep Title', spec: 'Old Spec', acceptanceCriteria: 'Old AC' });
+
+    const res = await client.callTool({
+      name: 'update_task',
+      arguments: { key: t.key, title: 'Keep Title', spec: 'New Spec', acceptanceCriteria: 'New AC' },
+    });
+    expect(res.isError).toBeFalsy();
+    const updated = JSON.parse(textOf(res));
+    expect(updated).toMatchObject({ key: t.key, title: 'Keep Title', spec: 'New Spec', acceptanceCriteria: 'New AC' });
+
+    const comments = core.getTask(t.key).activity.filter((a) => a.type === 'comment');
+    expect(comments).toEqual([
+      expect.objectContaining({ type: 'comment', actor: 'agent', body: 'nimbus-intake edited spec, acceptance criteria' }),
+    ]);
+
+    // No-op edit writes no entry
+    const noop = await client.callTool({ name: 'update_task', arguments: { key: t.key, spec: 'New Spec' } });
+    expect(noop.isError).toBeFalsy();
+    expect(core.getTask(t.key).activity.filter((a) => a.type === 'comment')).toHaveLength(1);
+  });
+
+  it('logs "unnamed agent" when workerLabel is not configured', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+
+    const res = await client.callTool({ name: 'update_task', arguments: { key: t.key, title: 'T2' } });
+    expect(res.isError).toBeFalsy();
+    const comments = core.getTask(t.key).activity.filter((a) => a.type === 'comment');
+    expect(comments).toEqual([
+      expect.objectContaining({ actor: 'agent', body: 'unnamed agent edited title' }),
+    ]);
+  });
+
+  it('refuses edits outside backlog and writes nothing', async () => {
+    const { client, core } = await makeClient({ workerLabel: 'w1' });
+    const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const before = core.getTask(t.key);
+
+    const res = await client.callTool({ name: 'update_task', arguments: { key: t.key, title: 'Tampered' } });
+    expect(res.isError).toBe(true);
+    expect(core.getTask(t.key).title).toBe('T');
+    expect(core.getTask(t.key).activity).toHaveLength(before.activity.length);
+  });
+
+  it('refuses non-brief fields (workspace, targetHost, stakeholderSummary) and empty updates', async () => {
+    const { client, core } = await makeClient({ workerLabel: 'w1' });
+    core.createWorkspace({ name: 'other-ws', repoPath: '/tmp/other' });
+    const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+
+    for (const bad of [
+      { key: t.key },
+      { key: t.key, workspace: 'other-ws' },
+      { key: t.key, title: 'New', workspace: 'other-ws' },
+      { key: t.key, targetHost: 'host-a' },
+      { key: t.key, title: 'New', targetHost: 'host-a' },
+      { key: t.key, stakeholderSummary: 'Plain' },
+      { key: t.key, title: 'New', stakeholderSummary: 'Plain' },
+    ]) {
+      let caught: unknown;
+      let res: any;
+      try {
+        res = await client.callTool({ name: 'update_task', arguments: bad });
+      } catch (err) {
+        caught = err;
+      }
+      if (caught !== undefined) expect(caught).toBeTruthy();
+      else expect(res.isError).toBe(true);
+    }
+    expect(core.getTask(t.key).title).toBe('T');
+    expect(core.getTask(t.key).workspace).toBe('default');
+  });
+});
