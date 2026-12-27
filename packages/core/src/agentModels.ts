@@ -51,11 +51,17 @@ export interface ModelCatalogEntry { engine: AgentEngine; id: string; label: str
 
 /** Display-only catalogue (dropdown labels + order). Supervisors never check an id against it. */
 export const MODEL_CATALOG: ReadonlyArray<ModelCatalogEntry> = [
+  { engine: 'claude', id: 'claude-opus-5-6', label: 'Opus 5.6' },
+  { engine: 'claude', id: 'claude-sonnet-5-6', label: 'Sonnet 5.6' },
   { engine: 'claude', id: 'claude-opus-5-5', label: 'Opus 5.5' },
   { engine: 'claude', id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
   { engine: 'claude', id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
   { engine: 'claude', id: 'claude-fable-5-2', label: 'Fable 5.2' },
   { engine: 'claude', id: 'claude-fable-5-1', label: 'Fable 5.1' },
+  { engine: 'codex', id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
+  { engine: 'codex', id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' },
+  { engine: 'codex', id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+  { engine: 'codex', id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
   { engine: 'codex', id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
   { engine: 'codex', id: 'gpt-6-sol', label: 'GPT-6 Sol' },
   { engine: 'codex', id: 'gpt-6-astra', label: 'GPT-6 Astra' },
