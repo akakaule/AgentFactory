@@ -4,6 +4,7 @@ import { buildVersion, versionLabel } from '@agentfactory/core';
 import { runDoctor } from './commands/doctor.js';
 import { runInit } from './commands/init.js';
 import { runLogs, runRestart, runStart, runStatus, runStop, runUp } from './commands/lifecycle.js';
+import { runInstall, runUninstall } from './windowsLogon.js';
 import { paint } from './format.js';
 import { findRepoRoot, parseAuthMode, parsePort } from './manifest.js';
 import {
@@ -31,6 +32,8 @@ ${paint('Commands:', 'bold')}
   restart [svcs...]   Restart services (use --build to rebuild dist/ first)
   status              Show launcher state, running state, PID, uptime, board /health, and supervisor heartbeats
   logs [service]      Show recent logs for a service or "launcher" (pass -f to follow live)
+  install             Register AgentFactory to start at Windows logon (HKCU Run key)
+  uninstall           Remove AgentFactory from Windows logon startup
 
 ${paint('Common Options:', 'bold')}
   --only <a,b>        Run only the listed services (${SERVICE_NAMES.join(', ')})
@@ -119,6 +122,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
       build: { type: 'boolean' },
       'no-build': { type: 'boolean' },
       background: { type: 'boolean' },
+      logon: { type: 'boolean' },
       json: { type: 'boolean' },
       follow: { type: 'boolean', short: 'f' },
       lines: { type: 'string', short: 'n' },
@@ -218,6 +222,7 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
         dev,
         build,
         noBuild,
+        logon: Boolean(values.logon) || undefined,
       });
     }
 
@@ -261,6 +266,12 @@ export async function runCli(argv: string[], rootDir: string = findRepoRoot()): 
         follow: Boolean(values.follow),
       });
     }
+
+    case 'install':
+      return runInstall({ rootDir });
+
+    case 'uninstall':
+      return runUninstall({ rootDir });
 
     default:
       console.error(`Unknown command "${command}". Run "npm run af -- --help" to see available commands.`);

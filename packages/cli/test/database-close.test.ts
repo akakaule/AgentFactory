@@ -71,7 +71,7 @@ describe('a command closes the database it opens', () => {
     env: {},
     log: () => {},
   });
-  const doctor = () => runDoctor({ rootDir: dir, env, tools, probePort: false, log: () => {} });
+  const doctor = () => runDoctor({ rootDir: dir, env, tools, probePort: false, platform: 'linux', log: () => {} });
   const status = () => runStatus({ rootDir: dir, env, log: () => {} });
 
   it('init, after it minted a login token', async () => {

@@ -142,6 +142,7 @@ describe('init and doctor', () => {
       rootDir: dir,
       nodeVersion: 'v22.0.0',
       probePort: false,
+      platform: 'linux',
       env: {},
       tools: { git: '/usr/bin/git', claude: '/usr/bin/claude', codex: null, agy: null },
       log: () => {},
@@ -182,6 +183,7 @@ describe('init and doctor', () => {
       rootDir: dir,
       nodeVersion: 'v26.13.1',
       probePort: false,
+      platform: 'linux',
       json: true,
       env: {},
       tools: { git: '/usr/bin/git', claude: '/usr/bin/claude', codex: null, agy: null },
@@ -510,6 +512,7 @@ describe('init and doctor', () => {
       rootDir: dir,
       nodeVersion: 'v26.13.1',
       probePort: false,
+      platform: 'linux',
       env: {},
       tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
       log: () => {},
@@ -610,6 +613,7 @@ describe('init and doctor', () => {
         rootDir: dir,
         nodeVersion: 'v26.13.1',
         probePort: false,
+        platform: 'linux',
         env: {},
         tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
         log: (l) => lines.push(l),
@@ -648,6 +652,7 @@ describe('init and doctor', () => {
         rootDir: dir,
         nodeVersion: 'v26.13.1',
         probePort: false,
+        platform: 'linux',
         env: {},
         tools: { git: '/usr/bin/git', claude: null, codex: null, agy: null },
         ...(only ? { only: [...only] } : {}),
@@ -668,7 +673,7 @@ describe('init and doctor', () => {
     writeFileSync(join(dir, 'agentfactory.json'), '{ "version": 1, ', 'utf8');
     const tools = { git: '/usr/bin/git', claude: null, codex: null, agy: null };
 
-    const report = await runDoctor({ rootDir: dir, nodeVersion: 'v26.13.1', probePort: false, env: {}, tools, log: () => {} });
+    const report = await runDoctor({ rootDir: dir, nodeVersion: 'v26.13.1', probePort: false, platform: 'linux', env: {}, tools, log: () => {} });
 
     const check = report.checks.find((c) => c.id === 'manifest');
     expect(check?.status).toBe('fail');

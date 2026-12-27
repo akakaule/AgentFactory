@@ -77,6 +77,16 @@ Starts the board at http://localhost:8787 with `AUTH_MODE=token`, even in an old
 
 The launcher builds missing output automatically. Use `.\start-board.ps1 -Build` to rebuild after code changes. It defaults to the repository's `agentfactory.db`, ignoring inherited `AGENTFACTORY_DB` values; use `-Database C:\data\agentfactory.db` for a different database. It respects `PORT`, or you can pass `-Port 8788`. If the port is occupied, it reports the owning process instead of starting another board.
 
+### Start at logon (Windows)
+
+```powershell
+npm run build
+npm run af -- install     # register HKCU\...\Run value "AgentFactory" for this checkout
+npm run af -- uninstall   # remove the Run value (leaves running services alone)
+```
+
+Registers a per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` entry (`AgentFactory`) that runs `af start --no-build --logon` in your interactive session at Windows logon, writing one timestamped outcome line per logon to `.agentfactory/logs/logon.log`. `af install` requires a compiled `dist/`, refuses entries that belong to another checkout or another program, updates the Node path when repeated after Node moves, and notes when `authMode` is not `token`. `npm run doctor` reports the logon entry state and any failed last logon.
+
 ### Run MCP server (dev mode)
 
 ```bash

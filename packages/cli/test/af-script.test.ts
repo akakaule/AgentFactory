@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -161,6 +161,28 @@ describe('launch', () => {
     expect(await launch(['up', 'x'], deps)).toBe(1);
     expect(said.join('\n')).toContain('Error: Unknown service "x"');
     expect(said.join('\n')).not.toContain('could not be used');
+  });
+
+  it('passes its own ROOT on --logon and writes one line to logon.log when the build cannot run', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'af-script-logon-'));
+    try {
+      const { deps, runCli } = setup([FINISHED]);
+      expect(await launch(['start', '--no-build', '--logon'], { ...deps, root })).toBe(0);
+      expect(runCli).toHaveBeenCalledWith(['start', '--no-build', '--logon'], root);
+
+      const missing = setup([NEVER_BUILT]);
+      expect(await launch(['start', '--no-build', '--logon'], { ...missing.deps, root })).toBe(1);
+      const broken = setup([NO_STAMP]);
+      broken.deps.load.mockRejectedValue(new Error('bad module'));
+      expect(await launch(['start', '--no-build', '--logon'], { ...broken.deps, root })).toBe(1);
+      const logPath = join(root, '.agentfactory', 'logs', 'logon.log');
+      const lines = readFileSync(logPath, 'utf8').trim().split(/\r?\n/);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ Nothing is compiled in this checkout/);
+      expect(lines[1]).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ Nothing says that the compile finished/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
