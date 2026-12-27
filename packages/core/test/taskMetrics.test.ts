@@ -179,6 +179,19 @@ describe('self-report fallback vs measured worker usage', () => {
     expect(getTask(db2, task2.key).metrics).toMatchObject({ tokensIn: 1350, tokensOut: 235 });
   });
 
+  it('a self report without role=worker is stored as any other row (never blocked or deleted by measured worker rows)', () => {
+    const db = makeTestDb();
+    const task = claimed(db);
+    submitResult(db, task.key, { summary: 'done', links: [], executionId: task.executionId });
+    addTaskMetrics(db, task.key, { tokensIn: 300, tokensOut: 30, reportedBy: SELF_REPORTER, executionId: task.executionId });
+    addTaskMetrics(db, task.key, { tokensIn: 1000, tokensOut: 100, role: 'worker', reportedBy: 'worker-1', executionId: task.executionId });
+    addTaskMetrics(db, task.key, { tokensIn: 200, tokensOut: 20, reportedBy: SELF_REPORTER, executionId: task.executionId });
+    expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 1500, tokensOut: 150 });
+    expect(db.prepare('SELECT reported_by FROM task_metric WHERE role IS NULL ORDER BY id').all()).toEqual([
+      { reported_by: SELF_REPORTER }, { reported_by: SELF_REPORTER },
+    ]);
+  });
+
   it('a measured row without a model takes over the model of the estimate it replaces; cost stays measured', () => {
     const db = makeTestDb();
     const task = claimed(db);

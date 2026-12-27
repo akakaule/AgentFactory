@@ -21,7 +21,7 @@ export function addTaskMetrics(db: DB, key: string, input: AddTaskMetricsInput, 
     const workerExec = own && operationPhase(own.operation) === 'queued' ? own : latestWorkerExecution(db, row.id, ts);
     let reportedBy = m.reportedBy ?? null;
     let model = m.model ?? null;
-    if (isSelfReporter(m.reportedBy) && workerExec) {
+    if (m.role === 'worker' && isSelfReporter(m.reportedBy) && workerExec) {
       if (hasMeasuredWorkerMetrics(db, row.id, workerExec.reserved_at)) return toDetail(db, row);
       deleteSelfMetrics(db, row.id, workerExec.id);
       reportedBy = `${SELF_REPORTER_PREFIX}${workerExec.id}`;

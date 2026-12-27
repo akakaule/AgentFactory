@@ -250,7 +250,7 @@ export function hasMeasuredWorkerMetrics(db: DB, taskId: number, sinceIso: strin
   return db.prepare(`SELECT 1 FROM task_metric WHERE task_id = ? AND created_at >= ? AND role = 'worker' AND (tokens_in IS NOT NULL OR tokens_out IS NOT NULL) AND reported_by IS NOT NULL AND reported_by != ? AND reported_by NOT LIKE ? LIMIT 1`).get(taskId, sinceIso, SELF_REPORTER, `${SELF_REPORTER_PREFIX}%`) !== undefined;
 }
 export function deleteSelfMetrics(db: DB, taskId: number, executionId: string): string | null {
-  return (db.prepare('DELETE FROM task_metric WHERE task_id = ? AND reported_by = ? RETURNING model').get(taskId, `${SELF_REPORTER_PREFIX}${executionId}`) as { model: string | null } | undefined)?.model ?? null;
+  return (db.prepare("DELETE FROM task_metric WHERE task_id = ? AND role = 'worker' AND reported_by = ? RETURNING model").get(taskId, `${SELF_REPORTER_PREFIX}${executionId}`) as { model: string | null } | undefined)?.model ?? null;
 }
 
 export interface MetricInsert {
