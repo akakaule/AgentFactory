@@ -9,7 +9,7 @@ import { buildWorkerPrompt, buildMcpConfig, buildSpawnArgs } from './claude.js';
 import { parseCliMetrics, parseCliResultText, hasMetrics, parsePermissionDenials, type ParsedMetrics } from './metrics.js';
 import { buildCodexArgs, parseCodexMetrics, codexFailed } from './codex.js';
 import { buildAgyRunnerConfig } from './antigravity.js';
-import { ensureFolderFree, hasFolderWaitNote, recordWorkerStart, removeWorkerRecordIfMatches, worktreePath } from './folderGuard.js';
+import { ensureFolderFree, recordWorkerStart, removeWorkerRecordIfMatches, worktreePath } from './folderGuard.js';
 
 /** Live state for one spawned worker session. */
 interface Session {
@@ -53,7 +53,7 @@ interface Session {
   superseded: boolean;
   /** Temporary per-session config files (`*.mcp.json`, `*.agy.json`) deleted on reap/stop. */
   tempConfigPaths: string[];
-  workerRecord?: { repo: string; key: string; pid: number; executionId: string | null; timer?: NodeJS.Immediate } | undefined;
+  workerRecord?: { repo: string; key: string; pid: number; executionId: string | null } | undefined;
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
   marked?: Promise<void>;
 }
@@ -123,6 +123,8 @@ export class Dispatcher {
   /** Held task keys already logged, so the wait is reported once rather than every tick. */
   private readonly warnedIntakeHold = new Set<string>();
   private readonly warnedHost = new Set<string>();
+  private readonly notedFolderWait = new Set<string>();
+  private readonly folderProbedAt = new Map<string, number>();
   /** In-flight async reaps kicked off by child exit/error events. The next tick awaits them
    *  first, so reap ordering stays deterministic (and tests see settled state after a tick). */
   private readonly settling = new Set<Promise<void>>();
@@ -178,7 +180,6 @@ export class Dispatcher {
       this.timer = null;
     }
     for (const session of this.running.values()) {
-      if (session.workerRecord?.timer) clearImmediate(session.workerRecord.timer);
       try {
         this.deps.terminateProcessTree(session.child, 'SIGTERM');
       } catch {
@@ -478,7 +479,7 @@ export class Dispatcher {
         const freshSeen = freshLive?.heartbeatAt ?? fresh.claimedAt;
         const freshSeenMs = Date.parse(freshSeen);
         if (!Number.isFinite(freshSeenMs) || now - freshSeenMs <= thresholdMs) continue;
-        if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, async () => fresh, orphanExecution?.id))) continue;
+        if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, async () => fresh, orphanExecution?.id ?? null))) continue;
 
         const ageMinutes = Math.round((now - freshSeenMs) / 60_000);
         const label = task.claimedBy ?? 'unknown';
@@ -831,15 +832,15 @@ export class Dispatcher {
     return false;
   }
 
-  private async guardTaskFolder(workspace: string, key: string, getDetail: () => Promise<TaskDetail | null>, executionId?: string): Promise<boolean> {
+  private async guardTaskFolder(workspace: string, key: string, getDetail: () => Promise<TaskDetail | null>, expectedExecutionId?: string | null): Promise<boolean> {
     const repo = await this.repoPath(workspace);
     if (!repo) return true;
-    let cached: TaskDetail | null | undefined;
-    const res = await ensureFolderFree({ repo, key, host: this.host, getDetail: async () => (cached !== undefined ? cached : (cached = await getDetail())), deps: this.deps.folderGuard });
+    const res = await ensureFolderFree({ repo, key, host: this.host, now: this.deps.now(), probedAt: this.folderProbedAt, alreadyNoted: this.notedFolderWait.has(key), expectedExecutionId, getDetail, deps: this.deps.folderGuard });
     if (res.ok) return true;
-    if (!hasFolderWaitNote(res.detail)) {
+    if (!res.alreadyNoted) {
+      this.notedFolderWait.add(key);
       this.console.warn(`[dispatcher] ${key}: ${res.note}`);
-      try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(executionId ? { executionId } : {}) }); } catch { /* best-effort */ }
+      try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(expectedExecutionId ? { executionId: expectedExecutionId } : {}) }); } catch { /* best-effort */ }
     }
     return false;
   }
@@ -1058,10 +1059,9 @@ export class Dispatcher {
       tempConfigPaths,
     };
     this.running.set(label, session);
-    if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)) {
-      const timer = recordWorkerStart(cwd, key, { host: this.host, pid: child.pid, executionId: session.executionId }, () => session.settled, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard);
-      if (timer) session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId, timer };
-    }
+    if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)
+        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard))
+      session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId };
     // Listen before awaiting the board: a worker that exits during that call must still be reaped.
     session.marked = Promise.resolve(this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
       this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
@@ -1110,7 +1110,6 @@ export class Dispatcher {
   private async reap(session: Session, code: number | null): Promise<void> {
     if (session.settled) return;
     session.settled = true;
-    if (session.workerRecord?.timer) clearImmediate(session.workerRecord.timer);
     try {
       await session.marked;
       session.logWriter.end();
