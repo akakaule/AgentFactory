@@ -3,7 +3,7 @@
 // is there this script never builds: a board may be running from it, or a build may be at work on
 // it. A plain script, because nothing is compiled yet when it first runs.
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -109,6 +109,11 @@ const load = () => import(pathToFileURL(join(ROOT, CLI_ENTRY)).href);
 
 /** Carry out one `af` command and return its exit code. */
 export async function launch(argv, deps = { look, build, load, say: console.error }) {
+  const logon = argv.includes('--logon'), root = deps.root ?? ROOT;
+  const log = (msg) => {
+    if (!logon) return;
+    try { mkdirSync(join(root, '.agentfactory', 'logs'), { recursive: true }); appendFileSync(join(root, '.agentfactory', 'logs', 'logon.log'), `${new Date().toISOString()} ${String(msg).split(/\r?\n/)[0].trim()}\n`, 'utf8'); } catch { /* best-effort */ }
+  };
   let state = deps.look();
   let next = decide(argv, state);
   if (next === 'build') {
@@ -119,12 +124,14 @@ export async function launch(argv, deps = { look, build, load, say: console.erro
     if (!built || absent) {
       deps.say(`"npm run build" ${built ? 'reported success' : 'did not succeed'}. Nothing was started.`);
       if (absent) deps.say(`${NOT_FOUND} ${absent}\n${DIST_DELETED}`);
+      log(`"npm run build" ${built ? 'reported success' : 'did not succeed'}.`);
       return 1;
     }
     next = decide(argv, state);
   }
   if (next !== 'run') {
-    deps.say(refusal(next, state));
+    const msg = refusal(next, state);
+    deps.say(msg); log(msg);
     return 1;
   }
   let cli;
@@ -133,12 +140,13 @@ export async function launch(argv, deps = { look, build, load, say: console.erro
     if (typeof cli.runCli !== 'function') throw new Error(`${CLI_ENTRY} has no runCli`);
   } catch (err) {
     deps.say(`The compiled CLI could not be used: ${err.message}\n${BUILD_AGAIN}\n${DIST_DELETED}\n${NOTHING_DONE}`);
+    log(`The compiled CLI could not be used: ${err.message}`);
     return 1;
   }
   try {
-    return await cli.runCli(argv);
+    return await (logon ? cli.runCli(argv, root) : cli.runCli(argv));
   } catch (err) {
-    deps.say(`Error: ${err.message}`);
+    deps.say(`Error: ${err.message}`); log(err.message);
     return 1;
   }
 }

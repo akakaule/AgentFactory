@@ -59,6 +59,7 @@ import {
   type Verdict,
 } from '../state.js';
 import { MAX_POLL_ERRORS, PartRestartTracker, REAL_CLOCK, sameRunningEntry, sameWaitingEntry, WAIT_POLL_MS, type RestartClock } from '../supervisor.js';
+import { appendLogonOutcome } from '../windowsLogon.js';
 import {
   LOG_TARGETS,
   SERVICE_NAMES,
@@ -85,6 +86,7 @@ export interface LifecycleOptions extends ServiceSelectionOptions {
   clock?: RestartClock | undefined;
   signal?: AbortSignal | undefined;
   background?: boolean | undefined;
+  logon?: boolean | undefined;
   readyTimeoutMs?: number | undefined;
   log?: (line: string) => void;
   errorLog?: (line: string) => void;
@@ -997,8 +999,17 @@ function backgroundUpArgs(opts: LifecycleOptions, plan: ResolvedRunPlan): string
 
 /** Start selected services under one detached background `af up` launcher. */
 export async function runStart(opts: LifecycleOptions): Promise<number> {
-  const errLog = opts.errorLog ?? console.error;
-  return locked(opts.rootDir, errLog, (state, hold) => (nothingRuns(opts.rootDir, state, errLog) ? startBackground(opts, hold, state) : Promise.resolve(1)));
+  const errs: string[] = [], baseErr = opts.errorLog ?? console.error;
+  const errLog = opts.logon ? (line: string) => { errs.push(line); baseErr(line); } : baseErr;
+  let code = 1;
+  try { code = await locked(opts.rootDir, errLog, (state, hold) => (nothingRuns(opts.rootDir, state, errLog) ? startBackground({ ...opts, errorLog: errLog }, hold, state) : Promise.resolve(1))); }
+  catch (err) { if (!opts.logon) throw err; errLog((err as Error).message); }
+  if (opts.logon) {
+    const already = code !== 0 && errs.some((l) => l.startsWith('Already running in ')) && !errs.some((l) => l.includes('not verified'));
+    const tail = errs[1]?.startsWith('    ') ? errs[1].split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) : undefined;
+    appendLogonOutcome(opts.rootDir, code === 0 ? 'started' : already ? 'already running' : (tail ? `${errs[0]} (${tail})` : (errs[0] ?? `exited with code ${code}`)));
+  }
+  return code;
 }
 
 /** Truthful summary line for one part at the end of `af start`. */

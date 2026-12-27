@@ -27,6 +27,7 @@ import {
   type ServiceSelectionOptions,
   type SupervisorName,
 } from '../types.js';
+import { inspectLogon, type RegExec } from '../windowsLogon.js';
 
 export interface DoctorOptions extends ServiceSelectionOptions {
   rootDir: string;
@@ -35,6 +36,8 @@ export interface DoctorOptions extends ServiceSelectionOptions {
   tools?: DetectedTools | undefined;
   nodeVersion?: string | undefined;
   probePort?: boolean | undefined;
+  platform?: NodeJS.Platform | undefined;
+  execReg?: RegExec | undefined;
   log?: (line: string) => void;
 }
 
@@ -487,6 +490,8 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
     const cfgPath = plan.configPaths[sup] ?? resolve(opts.rootDir, DEFAULT_CONFIG_FILES[sup]);
     checks.push(...validateSupervisorConfigFile(sup, cfgPath, plan.dbPath, env, setupHint));
   }
+
+  if ((opts.platform ?? process.platform) === 'win32') checks.push(inspectLogon({ rootDir: opts.rootDir, execReg: opts.execReg }));
 
   return emitReport(checks, opts);
 }
