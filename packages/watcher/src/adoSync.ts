@@ -197,16 +197,19 @@ export async function syncOutbound(ctx: AdoSyncContext): Promise<void> {
         continue; // moved by hand — not ours to touch
       }
       const ops: JsonPatchOp[] = [
+        { op: 'test', path: '/rev', value: wi.rev },
         { op: 'add', path: '/fields/System.State', value: rule.target },
         { op: 'add', path: '/fields/System.History', value: rule.comment(task) },
       ];
       try {
-        await api.patch(project, id, ops); // no rev test: last-writer-wins on the write-back
+        await api.patch(project, id, ops);
         if (rule.status === 'done') ctx.syncedDone?.set(task.key, doneSig(task, rule.target));
         log(`AB#${id}: → '${rule.target}' (${task.key} is ${rule.status})`);
       } catch (err) {
         if (isFatal(err)) throw err;
-        log(`AB#${id}: write-back failed (${message(err)}) — will retry next poll`);
+        log(err instanceof ProviderHttpError && err.status === 412
+          ? `AB#${id}: changed meanwhile — will look again next poll`
+          : `AB#${id}: write-back failed (${message(err)}) — will retry next poll`);
       }
     }
     // Work items omitted by a successful batch (deleted/inaccessible in ADO) need not be re-queried every tick.
