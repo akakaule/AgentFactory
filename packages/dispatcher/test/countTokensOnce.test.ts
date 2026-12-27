@@ -415,6 +415,25 @@ describe('supervised run counts tokens once', () => {
     expect((await postClaudeOtel(app, key, { input: 600, output: 60, costUsd: 0.006, executionId: run1ExecId })).status).toBe(200);
     expect(core.getTask(key).metrics).toMatchObject({ tokensIn: 1300, tokensOut: 130 });
 
+    // Approve description → advances to implementation; spawn next stage and submit estimate 330, then Run 2's delayed Claude OTel (715) arrives and must stay in description.
+    core.reviewApprove(key, null, 'ok', { submissionId: core.getTask(key).submission!.id });
+    await new Promise((r) => setTimeout(r, 5));
+    await d.tick();
+    const keyNextCall = calls.at(-1)!;
+    client = await connectWorkerMcp(core, keyNextCall.req.env);
+    try {
+      expect((await client.callTool({ name: 'get_next_task', arguments: {} })).isError).toBeFalsy();
+      expect((await client.callTool({
+        name: 'submit_result',
+        arguments: { key, summary: 'impl', links: [], metrics: { model: 'claude-opus-4-8', tokensIn: 300, tokensOut: 30 } },
+      })).isError).toBeFalsy();
+      await keyNextCall.child.exit(0);
+    } finally {
+      await client.close();
+    }
+    expect((await postClaudeOtel(app, key, { input: 650, output: 65, costUsd: 0.0065, executionId: run2ExecId })).status).toBe(200);
+    expect(core.analyticsRows().tasks.find((t) => t.key === key)?.stageTokens).toEqual({ description: 1375, implementation: 330 });
+
     // Retire key so the next tick spawns key2 (plan stage, Codex) and tests delayed Codex OTel across stage change.
     core.updateStatus(key, 'cancelled', 'human');
     const key2 = seedQueuedStage(core, 'ws', 'Stage change Codex', 'plan');
@@ -456,9 +475,10 @@ describe('supervised run counts tokens once', () => {
     expect((await postCodexOtel(app, key2, { input: 9999, output: 999, executionId: run2ExecId })).status).toBe(200);
     expect(core.getTask(key2).metrics).toMatchObject({ tokensIn: 1200, tokensOut: 120 });
 
-    // Delayed Codex OTel from key2's plan stage arrives after implementation submitted → replaces plan's 400 with 550, keeps impl's 800 (total 1350).
+    // Delayed Codex OTel from key2's plan stage arrives after implementation submitted → replaces plan's 400 with 550, keeps impl's 800 (total 1350, split 605 / 880).
     expect((await postCodexOtel(app, key2, { input: 550, output: 55, executionId: codexExecId })).status).toBe(200);
     expect(core.getTask(key2).metrics).toMatchObject({ tokensIn: 1350, tokensOut: 135 });
+    expect(core.analyticsRows().tasks.find((t) => t.key === key2)?.stageTokens).toEqual({ plan: 605, implementation: 880 });
   });
 
   it('Codex stdout without model/cost replaces self-report tokens while keeping its model and null cost', async () => {

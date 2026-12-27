@@ -5,7 +5,7 @@ import { insertMetric, SELF_REPORTER_PREFIX, isSelfReporter, hasMeasuredWorkerMe
 import { taskMetricsSchema, parse } from '../validate.js';
 import { NotFoundError, InvalidTransitionError } from '../errors.js';
 import { nowIso } from '../time.js';
-import { assertExecutionOwnership, executionById, latestWorkerExecution, operationPhase } from '../repo/execution.js';
+import { assertExecutionOwnership, executionById, isLatestOfPhase, latestWorkerExecution, operationPhase } from '../repo/execution.js';
 import { transaction } from '../transaction.js';
 import { getModelPrices, priceUsage } from '../modelPrices.js';
 
@@ -34,6 +34,9 @@ export function addTaskMetrics(db: DB, key: string, input: AddTaskMetricsInput, 
     const priced = m.costUsd === undefined && m.tokensCached !== undefined && m.model
       ? priceUsage(getModelPrices(db), m.model, { tokensIn: m.tokensIn ?? 0, tokensCached: m.tokensCached, tokensOut: m.tokensOut ?? 0 })
       : undefined;
+    const ownTime = () => (db.prepare('SELECT started_at FROM agent_session WHERE task_id = ? AND execution_id = ? ORDER BY id DESC LIMIT 1').get(row.id, workerExec!.id) as { started_at: string } | undefined)?.started_at
+      ?? workerExec!.heartbeat_at ?? workerExec!.started_at ?? workerExec!.reserved_at;
+    const createdAt = m.role === 'worker' && m.reportedBy !== undefined && !isSelfReporter(m.reportedBy) && own !== undefined && own === workerExec && !isLatestOfPhase(db, workerExec) ? ownTime() : ts;
     insertMetric(db, {
       taskId: row.id,
       model,
@@ -42,7 +45,7 @@ export function addTaskMetrics(db: DB, key: string, input: AddTaskMetricsInput, 
       costUsd: m.costUsd ?? priced ?? null,
       reportedBy,
       role: m.role ?? null,
-      createdAt: ts,
+      createdAt,
     });
     return toDetail(db, findRowByKey(db, key)!);
   });

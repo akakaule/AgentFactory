@@ -13,6 +13,7 @@ import { getTask } from '../src/ops/getTask.js';
 import { analyticsRows } from '../src/ops/analyticsRows.js';
 import { listLiveAgents } from '../src/ops/agentSession.js';
 import { submitResult } from '../src/ops/submitResult.js';
+import { reviewApprove } from '../src/ops/reviewApprove.js';
 import { reviewRequestChanges } from '../src/ops/reviewRequestChanges.js';
 import { engineFromReporter } from '../src/activityAttribution.js';
 import { getVersion } from '../src/version.js';
@@ -235,6 +236,47 @@ describe('self-report fallback vs measured worker usage', () => {
 
     // Replaces Run 1's self-report (500/50 -> 600/60) and leaves Run 2's self-report (700/70) intact.
     expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 1300, tokensOut: 130 });
+  });
+
+  it('a late named Run 1 measurement arriving during Run 2 does not suppress an unmeasured Run 2 self-report', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, task.key, 'queued', 'human', () => iso(0));
+    const run1 = claimNextTask(db, { claimedBy: 'w1' }, () => iso(10))!;
+    submitResult(db, task.key, { summary: 'r1', links: [], executionId: run1.executionId }, () => iso(20));
+
+    reviewRequestChanges(db, task.key, { feedback: 'again' }, () => iso(30));
+    const run2 = claimNextTask(db, { claimedBy: 'w2' }, () => iso(40))!;
+    // Run 1 left no estimate; its named measurement of 600 arrives while Run 2 is running.
+    addTaskMetrics(db, task.key, { tokensIn: 600, role: 'worker', reportedBy: 'otel:claude-code', executionId: run1.executionId }, () => iso(45));
+    // Run 2 ends with an estimate of 700 and is never measured.
+    submitResult(db, task.key, { summary: 'r2', links: [], executionId: run2.executionId }, () => iso(50));
+    addTaskMetrics(db, task.key, { tokensIn: 700, role: 'worker', reportedBy: SELF_REPORTER, executionId: run2.executionId }, () => iso(50));
+
+    expect(getTask(db, task.key).metrics.tokensIn).toBe(1300);
+  });
+
+  it('a late named measurement from an earlier stage keeps its own stage in stageTokensFor', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'T', spec: 'S', acceptanceCriteria: 'A', stage: 'plan' });
+    const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(task.key) as { id: number }).id;
+    updateStatus(db, task.key, 'queued', 'human', () => iso(0));
+
+    // Plan estimates 440 (400 in + 40 out).
+    const planRun = claimNextTask(db, { claimedBy: 'w1' }, () => iso(10))!;
+    submitResult(db, task.key, { summary: 'plan', plan: '1. do it', links: [], executionId: planRun.executionId }, () => iso(20));
+    addTaskMetrics(db, task.key, { tokensIn: 400, tokensOut: 40, role: 'worker', reportedBy: SELF_REPORTER, executionId: planRun.executionId }, () => iso(20));
+
+    // Approve plan → implementation estimates 880 (800 in + 80 out).
+    reviewApprove(db, task.key, () => iso(30), null, undefined, null, { submissionId: getTask(db, task.key).submission!.id });
+    const implRun = claimNextTask(db, { claimedBy: 'w2' }, () => iso(40))!;
+    submitResult(db, task.key, { summary: 'impl', links: [], executionId: implRun.executionId }, () => iso(50));
+    addTaskMetrics(db, task.key, { tokensIn: 800, tokensOut: 80, role: 'worker', reportedBy: SELF_REPORTER, executionId: implRun.executionId }, () => iso(50));
+
+    // Plan's named measurement of 605 (550 in + 55 out) arrives after implementation.
+    addTaskMetrics(db, task.key, { tokensIn: 550, tokensOut: 55, role: 'worker', reportedBy: 'otel:codex', executionId: planRun.executionId }, () => iso(60));
+
+    expect(stageTokensFor(db, id)).toEqual({ plan: 605, implementation: 880 });
   });
 
   it('delete and insert happen in one transaction (failed insert rolls back the delete)', () => {
