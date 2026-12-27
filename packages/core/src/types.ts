@@ -362,6 +362,8 @@ export interface DeliverySummary {
   failing: DeliveryFailingCheck[];     // failing check names + run URLs (empty unless checksState is 'failing'), or missing required checks while pending
   ciMode?: CiMode;                     // the workspace ciMode the checks were judged under; absent = legacy
   checks?: DeliveryCheck[];            // every check the last poll read, by name; absent when it read none (or an older watcher)
+  checksTarget?: 'head' | 'merge_commit';
+  mergeCommitSha?: string | null;
   checkedAt: string | null;            // last watcher poll; null until the first one
   stateChangedAt: string;              // last time the observed state actually changed
   approvedHeadSha?: string | null;     // the submitted head the human approved (migration #30)

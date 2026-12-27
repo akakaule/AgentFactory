@@ -401,6 +401,7 @@ export class Watcher {
       // the PR head as the host reports it: persisted next to the approved head, so a push after
       // approval marks the approved submission stale (only full SHAs — the board validates them)
       ...(pr?.headSha && FULL_SHA.test(pr.headSha) ? { headSha: pr.headSha } : {}),
+      ...(result.checksTarget === 'merge_commit' && pr?.mergeCommitSha && FULL_SHA.test(pr.mergeCommitSha) ? { mergeCommitSha: pr.mergeCommitSha } : {}),
       ...fence,
     });
     if (recorded.skipped) return;
