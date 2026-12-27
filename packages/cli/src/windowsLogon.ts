@@ -23,7 +23,7 @@ export interface LogonOptions {
   errorLog?: ((line: string) => void) | undefined;
 }
 
-const READ_PS = "$ErrorActionPreference='Stop';$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run',$false);if($null -eq $k){'absent';exit};$v=$k.GetValue('AgentFactory',$null,'DoNotExpandEnvironmentNames');if($null -eq $v){'absent';exit};[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{kind=$k.GetValueKind('AgentFactory').ToString();value=[string]$v}|ConvertTo-Json -Compress)))";
+export const READ_PS = "$ErrorActionPreference='Stop';$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run',$false);if($null -eq $k){'absent';exit};if($k.GetValueNames() -notcontains 'AgentFactory'){'absent';exit};$v=$k.GetValue('AgentFactory',$null,'DoNotExpandEnvironmentNames');if($null -eq $v){throw 'unreadable value'};[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{kind=$k.GetValueKind('AgentFactory').ToString();value=[string]$v}|ConvertTo-Json -Compress)))";
 export function defaultRegExec(args: readonly string[]): string {
   if (process.env['VITEST']) throw new Error('real reg.exe must never be called in tests');
   const [cmd, argv] = args[0] === 'read' ? [join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', READ_PS]] : ['reg.exe', args];

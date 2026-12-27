@@ -7,6 +7,7 @@ import { runDoctor } from '../src/commands/doctor.js';
 import { runStart, runStop } from '../src/commands/lifecycle.js';
 import {
   MAX_RUN_COMMAND_LENGTH,
+  READ_PS,
   RUN_KEY,
   RUN_VALUE,
   defaultRegExec,
@@ -90,9 +91,12 @@ afterEach(async () => {
 }, 30_000);
 
 describe('Windows logon safety guard', () => {
-  it('refuses to call the real reg.exe or PowerShell registry reader inside tests', () => {
+  it('refuses to call the real reg.exe or PowerShell registry reader inside tests and checks GetValueNames before GetValue', () => {
     expect(() => defaultRegExec(['add', RUN_KEY, '/v', RUN_VALUE])).toThrow(/reg\.exe|registry/i);
     expect(() => defaultRegExec(['read'])).toThrow(/reg\.exe|registry/i);
+    expect(READ_PS.indexOf('GetValueNames()')).toBeGreaterThan(-1);
+    expect(READ_PS.indexOf('GetValueNames()')).toBeLessThan(READ_PS.indexOf('GetValue('));
+    expect(READ_PS).toMatch(/\$null -eq \$v\)\s*\{\s*throw\b/);
   });
 });
 
@@ -217,6 +221,7 @@ describe('af install and af uninstall', () => {
     const failingReaders: RegExec[] = [
       (args) => { if (args[0] === 'read') throw new Error('Access is denied'); throw new Error('must not mutate'); },
       (args) => { if (args[0] === 'read') return ''; throw new Error('must not mutate'); },
+      (args) => { if (args[0] === 'read') return 'ERROR: unreadable value'; throw new Error('must not mutate'); },
       (args) => { if (args[0] === 'read') return 'not-valid-base64-json'; throw new Error('must not mutate'); },
     ];
     for (const badExec of failingReaders) {
