@@ -143,6 +143,20 @@ describe('queueing through the intake gate', () => {
     expect(core.getTask(task.key).intake?.state).toBe('stale');
     expect(core.queueWithIntakeAcknowledgment(task.key, { expectedRevision: preEditRevision }).status).toBe('queued');
   });
+
+  it('refuses a stale expectedRevision with the refresh message in acknowledge mode even when queueRequiresAssessment is enabled', () => {
+    const core = createCore(makeTestDb());
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'], queueGate: 'acknowledge', queueRequiresAssessment: true });
+    const task = core.createTask({ title: 'flagged', spec: 'vague', acceptanceCriteria: 'a' });
+    const preEditRevision = intakeRevision({ ...core.getTask(task.key), plan: null });
+    core.recordIntakeAssessment(task.key, assessed(task.key, preEditRevision, 0.3));
+    core.updateTaskAsAgent(task.key, { spec: 'clearer spec' }, 'nimbus-intake');
+
+    expect(core.getTask(task.key).intake?.state).toBe('stale');
+    expect(() => core.queueWithIntakeAcknowledgment(task.key, { expectedRevision: preEditRevision }))
+      .toThrow('task changed; refresh the intake notice');
+    expect(core.getTask(task.key).status).toBe('backlog');
+  });
 });
 
 describe('an agent queueing a backlog task', () => {
