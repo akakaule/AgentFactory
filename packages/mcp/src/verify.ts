@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { lstatSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { VerificationStatus } from '@agentfactory/core';
@@ -143,12 +143,14 @@ function leadingExecutable(command: string): string | null {
 }
 
 /** Whether the shell could start `word`: a builtin, an existing path, or a file on PATH. */
-function resolvable(word: string, cwd: string, env: NodeJS.ProcessEnv): boolean {
+export function resolvable(word: string, cwd: string, env: NodeJS.ProcessEnv, ops: { stat: (p: string) => { isFile(): boolean }; lstat: (p: string) => { isDirectory(): boolean }; platform: NodeJS.Platform } = { stat: statSync, lstat: lstatSync, platform: process.platform }): boolean {
   if (SHELL_BUILTINS.has(word.toLowerCase())) return true;
-  const win = process.platform === 'win32';
+  const win = ops.platform === 'win32';
   const pathKey = Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH';
   const exts = win ? ['', ...(env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
-  const isFile = (p: string) => { try { return existsSync(p) && statSync(p).isFile(); } catch { return false; } };
+  // Windows app execution aliases fail statSync with EACCES; lstatSync succeeds and is not a directory.
+  const isAlias = (p: string) => { try { return !ops.lstat(p).isDirectory(); } catch { return false; } };
+  const isFile = (p: string) => { try { return ops.stat(p).isFile(); } catch (e) { return win && (e as NodeJS.ErrnoException).code === 'EACCES' && isAlias(p); } };
   const tryBase = (base: string) => exts.some(ext => isFile(base + ext) || isFile(base + ext.toLowerCase()));
   if (isAbsolute(word) || /[\/]/.test(word)) return tryBase(resolve(cwd, word));
   const dirs = (env[pathKey] ?? '').split(delimiter).filter(Boolean);
