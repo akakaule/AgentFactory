@@ -84,4 +84,9 @@ describe('consensus discussion', () => {
     collectBallot(s, ballot('reject', 'error', { newFindings: [finding] })); collectBallot(s, ballot('reject'));
     expect(consensusReview(s)).toContain('"verdict":"disputed"');
   });
+  it('accepts a ballot whose prose mentions a template {"votes":[]} inline before the real fence', () => {
+    const s = createConsensus(results);
+    collectBallot(s, `Using the template {"votes":[]} from the prompt:\n\`\`\`json\n${ballot()}\n\`\`\``);
+    expect(s.ballots).toHaveLength(1);
+  });
 });
