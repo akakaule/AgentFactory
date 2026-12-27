@@ -284,7 +284,7 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
             // Native Git verifies its own registration; no recursive path deletion or
             // force removal. Ignored build artifacts may be removed by Git itself.
             await git(repo, ['worktree', 'remove', worktree]);
-            clearLinkResidue(worktree);
+            if (clearLinkResidue(worktree) > 0) result = { note: 'An unused folder stayed behind after cleanup; nothing needs to be done.' };
           }
         }
       }

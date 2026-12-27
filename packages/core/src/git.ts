@@ -216,8 +216,7 @@ export function clearLinkResidue(dir: string): number {
   try {
     const root = lstatSync(dir);
     if (root.isSymbolicLink() || !root.isDirectory()) return 1;
-    const files = scan(dir);
-    if (files > 0) return files;
+    try { const files = scan(dir); if (files > 0) return files; } catch { return 1; }
   } catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1; }
   let left = 0;
   const drop = (fn: () => void) => { try { fn(); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') left++; } };

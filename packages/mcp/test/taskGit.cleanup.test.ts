@@ -1,8 +1,21 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+
+const coreHooks = vi.hoisted(() => ({ beforeClear: null as ((dir: string) => void) | null }));
+vi.mock('@agentfactory/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agentfactory/core')>();
+  return {
+    ...actual,
+    clearLinkResidue: (dir: string) => {
+      coreHooks.beforeClear?.(dir);
+      return actual.clearLinkResidue(dir);
+    },
+  };
+});
+
 import { makeClient, textOf } from './harness.js';
 
 const linkType = process.platform === 'win32' ? 'junction' : 'dir';
@@ -27,6 +40,7 @@ async function holdCwd(dir: string): Promise<ChildProcess> {
 }
 
 afterEach(async () => {
+  coreHooks.beforeClear = null;
   for (const child of children.splice(0)) {
     if (child.exitCode === null && !child.killed) {
       child.kill();
@@ -83,6 +97,7 @@ describe('task_git cleanup link residue', { timeout: 180_000 }, () => {
 
     const cleaned = await call('cleanup');
     expect(cleaned.isError).not.toBe(true);
+    expect(JSON.parse(textOf(cleaned)).note).toBeUndefined();
     expect(existsSync(worktree)).toBe(false);
 
     const reprepared = await call('prepare');
@@ -101,9 +116,28 @@ describe('task_git cleanup link residue', { timeout: 180_000 }, () => {
 
     const cleaned = await call('cleanup');
     expect(cleaned.isError).not.toBe(true);
+    expect(JSON.parse(textOf(cleaned)).note).toBeUndefined();
     expect(existsSync(worktree)).toBe(false);
     expect(existsSync(outside)).toBe(true);
     expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('do not touch');
+  });
+
+  it('keeps ok true and reports a note when a leftover file prevents removing the folder', async () => {
+    const { worktree, call } = await fixture();
+    const scope = join(worktree, 'node_modules', '@agentfactory');
+    mkdirSync(scope, { recursive: true });
+    symlinkSync(join(worktree, 'packages', 'core'), join(scope, 'core'), linkType);
+    coreHooks.beforeClear = (dir) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'late-cache.txt'), 'keep me');
+    };
+
+    const cleaned = await call('cleanup');
+    expect(cleaned.isError).not.toBe(true);
+    const body = JSON.parse(textOf(cleaned));
+    expect(body.ok).toBe(true);
+    expect(body.note).toMatch(/unused folder stayed behind.*nothing needs to be done/i);
+    expect(readFileSync(join(worktree, 'late-cache.txt'), 'utf8')).toBe('keep me');
   });
 
   it.skipIf(process.platform !== 'win32')('refuses cleanly and keeps the folder when it is in use on Windows', async () => {

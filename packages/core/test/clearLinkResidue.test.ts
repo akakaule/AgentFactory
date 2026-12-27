@@ -1,8 +1,21 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+const fsHooks = vi.hoisted(() => ({ onLstat: null as ((p: string) => void) | null }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+      fsHooks.onLstat?.(String(args[0]));
+      return actual.lstatSync(...args);
+    }) as typeof actual.lstatSync,
+  };
+});
+
 import { clearLinkResidue } from '../src/git.js';
 
 const linkType = process.platform === 'win32' ? 'junction' : 'dir';
@@ -28,6 +41,7 @@ async function holdCwd(dir: string): Promise<ChildProcess> {
 }
 
 afterEach(async () => {
+  fsHooks.onLstat = null;
   for (const child of children.splice(0)) {
     if (child.exitCode === null && !child.killed) {
       child.kill();
@@ -102,6 +116,30 @@ describe('clearLinkResidue', () => {
     expect(clearLinkResidue(rootLink)).toBe(1);
     expect(lstatSync(rootLink).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('safe');
+  });
+
+  it('returns 0 when the root does not exist, and returns 1 removing nothing if an entry vanishes during scan', () => {
+    const base = makeTemp();
+    expect(clearLinkResidue(join(base, 'already-gone'))).toBe(0);
+
+    const outside = join(base, 'outside');
+    const root = join(base, 'wt');
+    const scope = join(root, 'node_modules', '@agentfactory');
+    mkdirSync(outside);
+    mkdirSync(scope, { recursive: true });
+    const link = join(scope, 'core');
+    symlinkSync(outside, link, linkType);
+    const vanishing = join(scope, 'vanishing.tmp');
+    writeFileSync(vanishing, 'gone mid-scan');
+
+    fsHooks.onLstat = (p) => {
+      if (p === vanishing && existsSync(vanishing)) unlinkSync(vanishing);
+    };
+
+    expect(clearLinkResidue(root)).toBe(1);
+    fsHooks.onLstat = null;
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(existsSync(root)).toBe(true);
   });
 
   it.skipIf(process.platform !== 'win32')('does not throw when a folder is in use on Windows', async () => {
