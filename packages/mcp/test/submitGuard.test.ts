@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,8 @@ const KEY = 'AF-1';
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
+const showRefHelp = spawnSync('git', ['show-ref', '-h'], { encoding: 'utf8' });
+const HAS_SHOW_REF_EXISTS = `${showRefHelp.stdout ?? ''}${showRefHelp.stderr ?? ''}`.includes('--exists');
 
 const temps: string[] = [];
 function mkTemp(prefix: string): string {
@@ -357,7 +359,7 @@ describe('checkSubmission — failed git probes refuse (fail closed)', GIT_SUITE
     expect(res).toEqual({ ok: true, revision: { headSha: pushedSha, baseSha: null, source: 'origin' } });
   });
 
-  it('accepts a branch deleted locally even when git prints a harmless warning on stderr', async () => {
+  it('accepts a branch deleted locally despite a harmless stderr warning when git has show-ref --exists, else refuses', async () => {
     const repo = initRepo();
     addOrigin(repo);
     git(repo, 'push', '-u', 'origin', BRANCH);
@@ -366,7 +368,13 @@ describe('checkSubmission — failed git probes refuse (fail closed)', GIT_SUITE
     git(repo, 'branch', '-D', BRANCH);
     git(repo, 'config', 'core.fsync', 'bogus'); // emits `warning: ignoring unknown core.fsync component 'bogus'` on stderr
     const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
-    expect(res).toEqual({ ok: true, revision: { headSha: pushedSha, baseSha: null, source: 'origin' } });
+    if (HAS_SHOW_REF_EXISTS) {
+      expect(res).toEqual({ ok: true, revision: { headSha: pushedSha, baseSha: null, source: 'origin' } });
+    } else {
+      expect(res.ok).toBe(false);
+      expect(res.message).toContain('git rev-parse');
+      expect(res.message).toContain("ignoring unknown core.fsync component 'bogus'");
+    }
   });
 
   it('refuses a repository with a corrupt config instead of skipping it as not a git repository', async () => {
