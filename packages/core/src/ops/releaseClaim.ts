@@ -36,7 +36,7 @@ export function releaseClaim(db: DB, key: string, now: () => string = nowIso, ex
     appendActivity(db, {
       taskId: row.id, type: 'status_change', actor: 'human',
       fromStatus: 'in_progress', toStatus: 'queued', createdAt: ts,
-      body: 'system-reap: released a stranded claim',
+      body: `system-reap: released a stranded claim${current ? ` (run ${current.id})` : ''}`,
     });
     // the abandoned worker's live session ends with the claim (same as the manual release path)
     endSession(db, row.id, ts);

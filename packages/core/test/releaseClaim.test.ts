@@ -46,7 +46,7 @@ describe('releaseClaim (system recovery action)', () => {
 
     const release = detail.activity.filter((a) => a.type === 'status_change').at(-1)!;
     expect(release).toMatchObject({ fromStatus: 'in_progress', toStatus: 'queued', actor: 'human' });
-    expect(release.body).toContain('system-reap');
+    expect(release.body).toBe(`system-reap: released a stranded claim (run ${t.executionId})`);
   });
 
   it('throws InvalidTransitionError when the task is not in_progress (race lost — leave as-is)', () => {

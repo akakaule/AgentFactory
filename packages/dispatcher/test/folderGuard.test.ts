@@ -615,6 +615,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     await d2.tick();
     expect(s2.calls).toHaveLength(0);
     expect(waitNotes(core2, created2.key)).toHaveLength(1);
+    expect(waitNotes(core2, created2.key)[0]!.body).toContain('the task history does not show whether a worker is still active there');
     expect(waitNotes(core2, created2.key)[0]!.body).toContain('cancel the task and reopen it on the board');
 
     // 3. Never started + folder + record of a living process on disk -> record still wins and waits.
@@ -633,6 +634,43 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(isPidAlive(pid)).toBe(true);
     expect(waitNotes(core3, key3)).toHaveLength(1);
     expect(waitNotes(core3, key3)[0]!.body).toContain(String(pid));
+  });
+
+  it('cross-host system-reap: host B releasing a stale claim does not let host A accept an older dead record, while same-host release with the matching record starts cleanly', async () => {
+    // 1. Host A has a folder with an older dead record; an interactive session reuses it; host B (no local folder) reaps the stale claim -> host A MUST WAIT.
+    const repoA = makeRepoDir();
+    const core = makeCore('ws', repoA);
+    const key = seedQueued(core, 'ws', 'Cross-host stale reap');
+    mkdirSync(worktreePath(repoA, key), { recursive: true });
+    writeWorkerRecord(repoA, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old-a' });
+    const interactive = core.claimNextTask({ workspace: 'ws', claimedBy: 'person-on-a' })!;
+
+    // Host B sees no local folder on its machine and releases the stale claim.
+    core.releaseClaim(key, undefined, interactive.executionId);
+
+    const sA = makeFakeSpawn();
+    const { d: dA } = makeDispatcher(core, sA.spawn, { host: 'box-a' });
+    await dA.tick();
+    expect(sA.calls).toHaveLength(0);
+    const notesA = waitNotes(core, key);
+    expect(notesA).toHaveLength(1);
+    expect(notesA[0]!.body).toContain('the task history does not show whether a worker is still active there');
+    expect(notesA[0]!.body).toContain('cancel the task and reopen it on the board');
+
+    // 2. Ordinary same-host release with the matching dead record -> host A starts cleanly.
+    const repo2 = makeRepoDir();
+    const core2 = makeCore('ws', repo2);
+    const key2 = seedQueued(core2, 'ws', 'Same-host stale reap');
+    const c2 = core2.claimNextTask({ workspace: 'ws', claimedBy: `ws#${key2}-a1` })!;
+    mkdirSync(worktreePath(repo2, key2), { recursive: true });
+    writeWorkerRecord(repo2, key2, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: c2.executionId });
+    core2.releaseClaim(key2, undefined, c2.executionId);
+
+    const s2 = makeFakeSpawn();
+    const { d: d2 } = makeDispatcher(core2, s2.spawn, { host: 'box-a' });
+    await d2.tick();
+    expect(s2.calls).toHaveLength(1);
+    expect(waitNotes(core2, key2)).toHaveLength(0);
   });
 
   it('does not affect document stages (description / plan) even when a folder or broken record exists', async () => {

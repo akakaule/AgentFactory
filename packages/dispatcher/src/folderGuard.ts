@@ -8,7 +8,7 @@ export type ProbeCache = Map<string, { at: number; pid: number; executionId: str
 export const FOLDER_WAIT_PREFIX = 'Waiting before using task folder';
 export const worktreePath = (repo: string, key: string): string => join(repo, '.worktrees', key);
 export const workerRecordPath = (repo: string, key: string): string => join(repo, '.worktrees', `${key}.worker.json`);
-const REASSIGN_RE = /^reassigned from Live view(?:\s+\(run ([^)]+)\))?/;
+const BOUND_RELEASE_RE = /^(?:reassigned from Live view|system-reap:.*?)(?:\s+\(run ([^)]+)\))?$/;
 const sameHost = (a: string | null | undefined, b: string | null | undefined): boolean => Boolean(a && b && a.toLowerCase() === b.toLowerCase());
 
 /** Atomic local record (temp file + rename) beside `<repo>/.worktrees/<key>`. */
@@ -42,7 +42,7 @@ const latestStatus = (detail: TaskDetail) => [...detail.activity].reverse().find
 function allowUnrecorded(detail: TaskDetail): boolean {
   if (detail.status === 'in_progress') return false;
   const latest = latestStatus(detail), body = latest?.body.trim() ?? '';
-  if (latest?.actor === 'human' && latest.fromStatus !== 'backlog' && !body.startsWith('system-reap:') && !REASSIGN_RE.test(body)) return true;
+  if (latest?.actor === 'human' && latest.fromStatus !== 'backlog' && !BOUND_RELEASE_RE.test(body)) return true;
   const last = [...detail.activity].reverse().find((a) => a.type === 'status_change' && (a.fromStatus === 'in_progress' || a.toStatus === 'in_progress'));
   if (!last) return detail.activity.some((a) => a.type === 'status_change' && a.fromStatus === null);
   return Boolean(latest && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
@@ -63,8 +63,8 @@ export async function ensureFolderFree(opts: {
   if (rec.kind === 'broken') return wait(`on ${host}, worker record \`${recPath}\` is broken (${rec.error}). Confirm no worker runs, then remove \`${recPath}\`.`);
   const detail = hasFolder ? await opts.getDetail() : undefined;
   if (detail === null) return { ok: false, silent: true };
-  const reassign = opts.expectedExecutionId === undefined && detail ? REASSIGN_RE.exec(latestStatus(detail)?.body.trim() ?? '') : null;
-  const reqExec = opts.expectedExecutionId !== undefined ? opts.expectedExecutionId : reassign ? (reassign[1] ?? null) : undefined;
+  const bound = opts.expectedExecutionId === undefined && detail ? BOUND_RELEASE_RE.exec(latestStatus(detail)?.body.trim() ?? '') : null;
+  const reqExec = opts.expectedExecutionId !== undefined ? opts.expectedExecutionId : bound ? (bound[1] ?? null) : undefined;
   if (rec.kind === 'ok' && (reqExec === undefined || (reqExec !== null && rec.record.executionId === reqExec))) {
     const r = rec.record;
     if (!sameHost(r.host, opts.host)) return wait(`on ${host}, worker record \`${recPath}\` belongs to \`${r.host ?? 'unknown'}\` (PID ${r.pid}). Confirm that session is over, then remove \`${recPath}\`.`, detail);
@@ -82,5 +82,5 @@ export async function ensureFolderFree(opts: {
   }
   if (!hasFolder) return { ok: true };
   return allowUnrecorded(detail!) ? { ok: true }
-    : wait(`on ${host}, the folder exists with no matching worker record and the last run did not end by itself. If that session is over, ${detail!.status === 'in_progress' ? 'release the claim on the board' : 'save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board'}.`, detail);
+    : wait(`on ${host}, the folder exists with no matching worker record and the task history does not show whether a worker is still active there. If that session is over, ${detail!.status === 'in_progress' ? 'release the claim on the board' : 'save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board'}.`, detail);
 }
