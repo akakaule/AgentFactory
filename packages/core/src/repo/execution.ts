@@ -99,9 +99,7 @@ export function latestExecution(db: DB, taskId: number): ExecutionRow | undefine
 }
 
 export function latestWorkerExecution(db: DB, taskId: number, atOrBefore?: string): ExecutionRow | undefined {
-  return db.prepare(
-    `SELECT * FROM task_execution WHERE task_id = ? AND (operation LIKE 'dispatcher:%' OR operation LIKE 'worker:%') AND (? IS NULL OR reserved_at <= ?) ORDER BY reserved_at DESC, rowid DESC LIMIT 1`,
-  ).get(taskId, atOrBefore ?? null, atOrBefore ?? null) as ExecutionRow | undefined;
+  return db.prepare(`SELECT * FROM task_execution WHERE task_id = ? AND (operation LIKE 'dispatcher:%' OR operation LIKE 'worker:%') AND (? IS NULL OR reserved_at <= ?) ORDER BY reserved_at DESC, rowid DESC LIMIT 1`).get(taskId, atOrBefore ?? null, atOrBefore ?? null) as ExecutionRow | undefined;
 }
 
 /** No newer execution of the task serves the same phase (a reviewer's run is not newer worker work). */

@@ -26,20 +26,18 @@ async function connectWorkerMcp(core: ReturnType<typeof openCore>, env: NodeJS.P
 function postClaudeOtel(
   app: ReturnType<typeof buildApp>,
   key: string,
-  { input, cacheRead = 0, output, costUsd, model = 'claude-opus-4-8', role = 'worker' }:
-    { input: number; cacheRead?: number; output: number; costUsd: number; model?: string; role?: string },
+  { input, cacheRead = 0, output, costUsd, model = 'claude-opus-4-8', role = 'worker', executionId }:
+    { input: number; cacheRead?: number; output: number; costUsd: number; model?: string; role?: string | null; executionId?: string | undefined },
 ) {
+  const attrs = [{ key: 'task.key', value: { stringValue: key } }];
+  if (role) attrs.push({ key: 'af.role', value: { stringValue: role } });
+  if (executionId) attrs.push({ key: 'af.execution_id', value: { stringValue: executionId } });
   return app.request('/v1/logs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       resourceLogs: [{
-        resource: {
-          attributes: [
-            { key: 'task.key', value: { stringValue: key } },
-            { key: 'af.role', value: { stringValue: role } },
-          ],
-        },
+        resource: { attributes: attrs },
         scopeLogs: [{
           logRecords: [{
             body: { stringValue: 'claude_code.api_request' },
@@ -50,6 +48,36 @@ function postClaudeOtel(
               { key: 'cache_read_tokens', value: { intValue: String(cacheRead) } },
               { key: 'cache_creation_tokens', value: { intValue: '0' } },
               { key: 'cost_usd', value: { doubleValue: costUsd } },
+              { key: 'model', value: { stringValue: model } },
+            ],
+          }],
+        }],
+      }],
+    }),
+  });
+}
+
+function postCodexOtel(
+  app: ReturnType<typeof buildApp>,
+  key: string,
+  { input, output, model = 'gpt-6-codex', role = 'worker', executionId }:
+    { input: number; output: number; model?: string; role?: string | null; executionId?: string | undefined },
+) {
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-task-key': key };
+  if (role) headers['x-af-role'] = role;
+  if (executionId) headers['x-af-execution-id'] = executionId;
+  return app.request('/v1/logs', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      resourceLogs: [{
+        scopeLogs: [{
+          logRecords: [{
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.sse_event' } },
+              { key: 'input_token_count', value: { intValue: String(input) } },
+              { key: 'output_token_count', value: { intValue: String(output) } },
+              { key: 'cached_token_count', value: { intValue: '0' } },
               { key: 'model', value: { stringValue: model } },
             ],
           }],
@@ -334,5 +362,158 @@ describe('supervised run counts tokens once', () => {
       d.stop();
     }
     expect(core.getTask(key).metrics).toMatchObject({ tokensIn: 2500, tokensOut: 500, costUsd: 1.0 });
+  });
+
+  it('delayed OTel from Run 1 arriving after Run 2 replaces Run 1 estimate only (retry and stage change, Claude + Codex)', async () => {
+    const core = openCore(':memory:', { autoFence: false });
+    core.createWorkspace({ name: 'ws', repoPath: '/repo/ws' });
+    const app = buildApp(core);
+    const key = seedQueuedStage(core, 'ws', 'Delayed OTel', 'description');
+    const { spawn, calls } = makeFakeSpawn();
+    const d = new Dispatcher(
+      makeConfig({
+        stageEngines: { description: 'claude', plan: 'codex' },
+        otel: { endpoint: 'http://localhost:8787' },
+      }),
+      makeDeps(core, spawn, { console: makeFakeConsole() }),
+    );
+
+    // Run 1 (description stage, Claude): estimates 500, exits before its OTel arrives.
+    await d.tick();
+    const run1ExecId = calls[0]!.req.env['AGENTFACTORY_EXECUTION_ID']!;
+    expect(calls[0]!.req.env['OTEL_RESOURCE_ATTRIBUTES']).toContain(`af.execution_id=${run1ExecId}`);
+    let client = await connectWorkerMcp(core, calls[0]!.req.env);
+    try {
+      expect((await client.callTool({ name: 'get_next_task', arguments: {} })).isError).toBeFalsy();
+      expect((await client.callTool({
+        name: 'submit_result',
+        arguments: { key, summary: 'spec', spec: 'detailed spec', acceptanceCriteria: '1. AC1 — works', metrics: { model: 'claude-opus-4-8', tokensIn: 500, tokensOut: 50 } },
+      })).isError).toBeFalsy();
+      await calls[0]!.child.exit(0);
+    } finally {
+      await client.close();
+    }
+
+    // Human requests changes (retry in same stage): Run 2 estimates 700.
+    core.reviewRequestChanges(key, { feedback: 'clarify' });
+    await new Promise((r) => setTimeout(r, 5));
+    await d.tick();
+    const run2ExecId = calls[1]!.req.env['AGENTFACTORY_EXECUTION_ID']!;
+    client = await connectWorkerMcp(core, calls[1]!.req.env);
+    try {
+      expect((await client.callTool({ name: 'get_next_task', arguments: {} })).isError).toBeFalsy();
+      expect((await client.callTool({
+        name: 'submit_result',
+        arguments: { key, summary: 'spec v2', spec: 'clearer spec', acceptanceCriteria: '1. AC1 — works', metrics: { model: 'claude-opus-4-8', tokensIn: 700, tokensOut: 70 } },
+      })).isError).toBeFalsy();
+      await calls[1]!.child.exit(0);
+    } finally {
+      await client.close();
+    }
+
+    // Run 1's delayed Claude OTel (600) arrives at receipt time with af.execution_id=run1ExecId → replaces Run 1's 500, keeps Run 2's 700 (total 1300).
+    expect((await postClaudeOtel(app, key, { input: 600, output: 60, costUsd: 0.006, executionId: run1ExecId })).status).toBe(200);
+    expect(core.getTask(key).metrics).toMatchObject({ tokensIn: 1300, tokensOut: 130 });
+
+    // Retire key so the next tick spawns key2 (plan stage, Codex) and tests delayed Codex OTel across stage change.
+    core.updateStatus(key, 'cancelled', 'human');
+    const key2 = seedQueuedStage(core, 'ws', 'Stage change Codex', 'plan');
+    await d.tick();
+    const codexCall = calls.at(-1)!;
+    const codexExecId = codexCall.req.env['AGENTFACTORY_EXECUTION_ID']!;
+    const override = codexCall.req.args.find((a) => a.startsWith('otel.exporter='));
+    expect(override).toContain(`X-AF-Execution-Id="${codexExecId}"`);
+    client = await connectWorkerMcp(core, codexCall.req.env);
+    try {
+      expect((await client.callTool({ name: 'get_next_task', arguments: {} })).isError).toBeFalsy();
+      expect((await client.callTool({
+        name: 'submit_result',
+        arguments: { key: key2, summary: 'plan', plan: '1. do it', metrics: { model: 'gpt-6-codex', tokensIn: 400, tokensOut: 40 } },
+      })).isError).toBeFalsy();
+      await codexCall.child.exit(0);
+    } finally {
+      await client.close();
+    }
+    // Approve plan → advances to implementation; spawn next stage and submit estimate 800.
+    core.reviewApprove(key2, null, 'ok', { submissionId: core.getTask(key2).submission!.id });
+    await new Promise((r) => setTimeout(r, 5));
+    await d.tick();
+    const implCall = calls.at(-1)!;
+    client = await connectWorkerMcp(core, implCall.req.env);
+    try {
+      expect((await client.callTool({ name: 'get_next_task', arguments: {} })).isError).toBeFalsy();
+      expect((await client.callTool({
+        name: 'submit_result',
+        arguments: { key: key2, summary: 'impl', links: [], metrics: { model: 'claude-opus-4-8', tokensIn: 800, tokensOut: 80 } },
+      })).isError).toBeFalsy();
+      await implCall.child.exit(0);
+    } finally {
+      await client.close();
+      d.stop();
+    }
+
+    // Foreign execution id (from key's Run 2) posted against key2 is rejected and leaves key2 unchanged.
+    expect((await postCodexOtel(app, key2, { input: 9999, output: 999, executionId: run2ExecId })).status).toBe(200);
+    expect(core.getTask(key2).metrics).toMatchObject({ tokensIn: 1200, tokensOut: 120 });
+
+    // Delayed Codex OTel from key2's plan stage arrives after implementation submitted → replaces plan's 400 with 550, keeps impl's 800 (total 1350).
+    expect((await postCodexOtel(app, key2, { input: 550, output: 55, executionId: codexExecId })).status).toBe(200);
+    expect(core.getTask(key2).metrics).toMatchObject({ tokensIn: 1350, tokensOut: 135 });
+  });
+
+  it('Codex stdout without model/cost replaces self-report tokens while keeping its model and null cost', async () => {
+    const core = openCore(':memory:', { autoFence: false });
+    core.createWorkspace({ name: 'ws', repoPath: '/repo/ws' });
+    const key = seedQueuedStage(core, 'ws', 'Codex stdout', 'plan');
+    const { spawn, calls } = makeFakeSpawn();
+    const d = new Dispatcher(
+      makeConfig({ stageEngines: { plan: 'codex' } }),
+      makeDeps(core, spawn, { console: makeFakeConsole() }),
+    );
+
+    await d.tick();
+    const { req, child } = calls[0]!;
+    const client = await connectWorkerMcp(core, req.env);
+    try {
+      expect((await client.callTool({ name: 'get_next_task', arguments: {} })).isError).toBeFalsy();
+      expect((await client.callTool({
+        name: 'submit_result',
+        arguments: {
+          key, summary: 'Planned', plan: '1. Do it',
+          metrics: { model: 'gpt-6-codex', tokensIn: 900, tokensOut: 90, costUsd: 0.15 },
+        },
+      })).isError).toBeFalsy();
+
+      child.emitStdout(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1200, output_tokens: 150 } }) + '\n');
+      await child.exit(0);
+
+      expect(core.getTask(key).metrics).toMatchObject({ model: 'gpt-6-codex', tokensIn: 1200, tokensOut: 150, costUsd: null });
+    } finally {
+      await client.close();
+      d.stop();
+    }
+  });
+
+  it('role-less OTel (manual session with task.key only) never touches a worker estimate', async () => {
+    const core = openCore(':memory:', { autoFence: false });
+    core.createWorkspace({ name: 'ws', repoPath: '/repo/ws' });
+    const app = buildApp(core);
+    const key = seedQueuedStage(core, 'ws', 'Roleless OTel', 'plan');
+    const client = await connectWorkerMcp(core, { AGENTFACTORY_WORKSPACE: 'ws' });
+    try {
+      expect((await client.callTool({ name: 'get_next_task', arguments: {} })).isError).toBeFalsy();
+      expect((await client.callTool({
+        name: 'submit_result',
+        arguments: {
+          key, summary: 'Planned', plan: '1. Do it',
+          metrics: { model: 'claude-fable-5', tokensIn: 1000, tokensOut: 100 },
+        },
+      })).isError).toBeFalsy();
+
+      expect((await postClaudeOtel(app, key, { input: 300, output: 30, costUsd: 0.003, role: null })).status).toBe(200);
+      expect(core.getTask(key).metrics).toMatchObject({ tokensIn: 1300, tokensOut: 130 });
+    } finally {
+      await client.close();
+    }
   });
 });

@@ -928,7 +928,7 @@ export class Dispatcher {
       };
       // Export token usage over OTLP (captured even for streamed/interactive turns), tagged with the
       // task/workspace/worker so the receiver attributes it — same wiring as the reviewer's spawns.
-      const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const };
+      const otelSession = { taskKey: key, workspace, worker: label, role: 'worker' as const, ...(reservation.executionId ? { executionId: reservation.executionId } : {}) };
       if (this.config.otel && engine === 'claude') Object.assign(env, claudeOtelEnv(this.config.otel, otelSession));
       // Git auth for the worker's push/fetch: the board resolves this workspace's PAT (stored, else
       // env) and hands git an http.extraheader (+ a url.insteadOf rewrite that strips any stale

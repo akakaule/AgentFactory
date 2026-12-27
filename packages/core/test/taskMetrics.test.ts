@@ -16,7 +16,7 @@ import { submitResult } from '../src/ops/submitResult.js';
 import { reviewRequestChanges } from '../src/ops/reviewRequestChanges.js';
 import { engineFromReporter } from '../src/activityAttribution.js';
 import { getVersion } from '../src/version.js';
-import { NotFoundError, ValidationError } from '../src/errors.js';
+import { InvalidTransitionError, NotFoundError, ValidationError } from '../src/errors.js';
 
 const claimed = (db: ReturnType<typeof makeTestDb>) => {
   const task = createTask(db, { title: 'T', spec: 'S', acceptanceCriteria: 'A' });
@@ -139,6 +139,7 @@ describe('self-report fallback vs measured worker usage', () => {
   it('a measured row without tokens (model/cost only) neither replaces nor blocks a self-report', () => {
     const db = makeTestDb();
     const task = claimed(db);
+    submitResult(db, task.key, { summary: 'done', links: [], executionId: task.executionId });
 
     // Self-report first, then token-less measured row → self-report stays.
     addTaskMetrics(db, task.key, { model: 'claude-fable-5', tokensIn: 1000, tokensOut: 200, role: 'worker', reportedBy: SELF_REPORTER, executionId: task.executionId });
@@ -149,11 +150,12 @@ describe('self-report fallback vs measured worker usage', () => {
     const db2 = makeTestDb();
     const task2 = claimed(db2);
     addTaskMetrics(db2, task2.key, { model: 'claude-fable-5', costUsd: 0.25, role: 'worker', reportedBy: 'worker-1', executionId: task2.executionId });
+    submitResult(db2, task2.key, { summary: 'done', links: [], executionId: task2.executionId });
     addTaskMetrics(db2, task2.key, { model: 'claude-fable-5', tokensIn: 900, tokensOut: 100, role: 'worker', reportedBy: SELF_REPORTER, executionId: task2.executionId });
     expect(getTask(db2, task2.key).metrics).toMatchObject({ tokensIn: 900, tokensOut: 100, costUsd: 0.25 });
   });
 
-  it('non-worker roles (review, visualization, feedback) never delete or block a worker self-report', () => {
+  it('only role=worker measured rows replace or block a self-report (review, viz, feedback, and role-less rows never touch it)', () => {
     const db = makeTestDb();
     const task = claimed(db);
     submitResult(db, task.key, { summary: 'done', links: [], executionId: task.executionId });
@@ -162,14 +164,44 @@ describe('self-report fallback vs measured worker usage', () => {
     for (const role of ['review', 'visualization', 'feedback'] as const) {
       addTaskMetrics(db, task.key, { model: 'gpt-6-sol', tokensIn: 100, tokensOut: 10, role, reportedBy: 'otel:codex' });
     }
-    expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 1300, tokensOut: 230 });
+    // Role-less rows (manual OTel with task.key only, or post-run wrapper without role) are added as on main.
+    addTaskMetrics(db, task.key, { model: 'claude-opus-4-8', tokensIn: 250, tokensOut: 25, reportedBy: 'otel:claude-code' });
+    addTaskMetrics(db, task.key, { model: 'claude-opus-4-8', tokensIn: 150, tokensOut: 15, reportedBy: 'wrapper' });
+    expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 1700, tokensOut: 270 });
 
-    // Reviewer metrics before a worker self-report also never block it.
+    // Non-worker and role-less rows landing BEFORE submit_result also never block the worker self-report.
     const db2 = makeTestDb();
     const task2 = claimed(db2);
     addTaskMetrics(db2, task2.key, { model: 'gpt-6-sol', tokensIn: 100, tokensOut: 10, role: 'review', reportedBy: 'otel:codex', executionId: task2.executionId });
+    addTaskMetrics(db2, task2.key, { model: 'claude-opus-4-8', tokensIn: 250, tokensOut: 25, reportedBy: 'otel:claude-code', executionId: task2.executionId });
+    submitResult(db2, task2.key, { summary: 'done', links: [], executionId: task2.executionId });
     addTaskMetrics(db2, task2.key, { model: 'claude-fable-5', tokensIn: 1000, tokensOut: 200, role: 'worker', reportedBy: SELF_REPORTER, executionId: task2.executionId });
-    expect(getTask(db2, task2.key).metrics).toMatchObject({ tokensIn: 1100, tokensOut: 210 });
+    expect(getTask(db2, task2.key).metrics).toMatchObject({ tokensIn: 1350, tokensOut: 235 });
+  });
+
+  it('a measured row without a model takes over the model of the estimate it replaces; cost stays measured', () => {
+    const db = makeTestDb();
+    const task = claimed(db);
+    submitResult(db, task.key, { summary: 'done', links: [], executionId: task.executionId });
+    addTaskMetrics(db, task.key, { model: 'gpt-6-codex', tokensIn: 900, tokensOut: 90, costUsd: 0.25, role: 'worker', reportedBy: SELF_REPORTER, executionId: task.executionId });
+    addTaskMetrics(db, task.key, { tokensIn: 1200, tokensOut: 150, role: 'worker', reportedBy: 'worker-1', executionId: task.executionId });
+    expect(getTask(db, task.key).metrics).toMatchObject({ model: 'gpt-6-codex', tokensIn: 1200, tokensOut: 150, costUsd: null });
+
+    // When measured carries its own model, the measured model wins.
+    const db2 = makeTestDb();
+    const task2 = claimed(db2);
+    submitResult(db2, task2.key, { summary: 'done', links: [], executionId: task2.executionId });
+    addTaskMetrics(db2, task2.key, { model: 'wrong-guess', tokensIn: 900, tokensOut: 90, role: 'worker', reportedBy: SELF_REPORTER, executionId: task2.executionId });
+    addTaskMetrics(db2, task2.key, { model: 'claude-opus-4-8', tokensIn: 1200, tokensOut: 150, costUsd: 0.5, role: 'worker', reportedBy: 'worker-1', executionId: task2.executionId });
+    expect(getTask(db2, task2.key).metrics).toMatchObject({ model: 'claude-opus-4-8', tokensIn: 1200, tokensOut: 150, costUsd: 0.5 });
+  });
+
+  it('rejects an executionId belonging to another task', () => {
+    const db = makeTestDb();
+    const t1 = claimed(db);
+    const t2 = createTask(db, { title: 'Other', spec: 'S', acceptanceCriteria: 'A' });
+    expect(() => addTaskMetrics(db, t2.key, { tokensIn: 100, role: 'worker', reportedBy: 'otel:claude-code', executionId: t1.executionId }))
+      .toThrow(InvalidTransitionError);
   });
 
   it('a late previous-run row without executionId whose timestamp precedes Run 2 does not delete Run 2 self-report', () => {
@@ -195,6 +227,7 @@ describe('self-report fallback vs measured worker usage', () => {
   it('delete and insert happen in one transaction (failed insert rolls back the delete)', () => {
     const db = makeTestDb();
     const task = claimed(db);
+    submitResult(db, task.key, { summary: 'done', links: [], executionId: task.executionId });
     addTaskMetrics(db, task.key, { tokensIn: 500, tokensOut: 50, role: 'worker', reportedBy: SELF_REPORTER, executionId: task.executionId });
     db.exec(`CREATE TRIGGER fail_measured_insert BEFORE INSERT ON task_metric WHEN NEW.reported_by = 'worker-1' BEGIN SELECT RAISE(ABORT, 'boom'); END;`);
     expect(() => addTaskMetrics(db, task.key, { tokensIn: 1200, tokensOut: 300, role: 'worker', reportedBy: 'worker-1', executionId: task.executionId })).toThrow(/boom/);
