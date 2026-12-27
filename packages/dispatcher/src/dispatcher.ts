@@ -9,7 +9,7 @@ import { buildWorkerPrompt, buildMcpConfig, buildSpawnArgs } from './claude.js';
 import { parseCliMetrics, parseCliResultText, hasMetrics, parsePermissionDenials, type ParsedMetrics } from './metrics.js';
 import { buildCodexArgs, parseCodexMetrics, codexFailed } from './codex.js';
 import { buildAgyRunnerConfig } from './antigravity.js';
-import { ensureFolderFree, recordWorkerStart, removeWorkerRecordIfMatches, worktreePath } from './folderGuard.js';
+import { ensureFolderFree, recordWorkerStart, removeWorkerRecordIfMatches, worktreePath, type ProbeCache } from './folderGuard.js';
 
 /** Live state for one spawned worker session. */
 interface Session {
@@ -123,8 +123,8 @@ export class Dispatcher {
   /** Held task keys already logged, so the wait is reported once rather than every tick. */
   private readonly warnedIntakeHold = new Set<string>();
   private readonly warnedHost = new Set<string>();
-  private readonly notedFolderWait = new Set<string>();
-  private readonly folderProbedAt = new Map<string, number>();
+  private readonly notedFolderWait = new Map<string, string>();
+  private readonly folderProbedAt: ProbeCache = new Map();
   /** In-flight async reaps kicked off by child exit/error events. The next tick awaits them
    *  first, so reap ordering stays deterministic (and tests see settled state after a tick). */
   private readonly settling = new Set<Promise<void>>();
@@ -835,12 +835,11 @@ export class Dispatcher {
   private async guardTaskFolder(workspace: string, key: string, getDetail: () => Promise<TaskDetail | null>, expectedExecutionId?: string | null): Promise<boolean> {
     const repo = await this.repoPath(workspace);
     if (!repo) return true;
-    const res = await ensureFolderFree({ repo, key, host: this.host, now: this.deps.now(), probedAt: this.folderProbedAt, alreadyNoted: this.notedFolderWait.has(key), expectedExecutionId, getDetail, deps: this.deps.folderGuard });
+    const res = await ensureFolderFree({ repo, key, host: this.host, now: this.deps.now(), probedAt: this.folderProbedAt, lastNoted: this.notedFolderWait.get(key), expectedExecutionId, getDetail, deps: this.deps.folderGuard });
     if (res.ok) return true;
     if (!res.alreadyNoted) {
-      this.notedFolderWait.add(key);
       this.console.warn(`[dispatcher] ${key}: ${res.note}`);
-      try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(expectedExecutionId ? { executionId: expectedExecutionId } : {}) }); } catch { /* best-effort */ }
+      try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(expectedExecutionId ? { executionId: expectedExecutionId } : {}) }); this.notedFolderWait.set(key, res.note); } catch { /* retry next tick */ }
     }
     return false;
   }

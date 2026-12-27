@@ -191,7 +191,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     await d.tick();
     expect(calls).toHaveLength(0);
     expect(waitNotes(core, key)).toHaveLength(1);
-    expect(waitNotes(core, key)[0]!.body).toContain('cancel the task and reopen it on the board');
+    expect(waitNotes(core, key)[0]!.body).toContain('save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board');
 
     // Even after 55 more comments push the wait note out of the 50-activity window, in-memory dedup prevents a repeat.
     for (let i = 0; i < 55; i++) core.addComment(key, { actor: 'human', body: `more chatter ${i}` });
@@ -210,14 +210,14 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(calls).toHaveLength(1);
   });
 
-  it('clock-time check: alive PID started after record startedAt counts as another program (gone); started before/at waits; probes at most once a minute', async () => {
+  it('clock-time check (2s margin) and probe cache: caches verdict by (pid, executionId), waits within 2s, proceeds after >2s, and re-probes on a new record', async () => {
     const repo = makeRepoDir();
     const core = makeCore('ws', repo);
     const key = seedQueued(core, 'ws', 'Clock time and throttle');
     const { spawn: fakeSpawn, calls } = makeFakeSpawn();
     let clock = 100_000;
     let startReads = 0;
-    let reportedStart = '2026-12-27T09:59:59.000000Z'; // BEFORE startedAt -> still our worker
+    let reportedStart = '2026-12-27T10:00:01.000000Z'; // +1s after startedAt (within 2s margin) -> possibly worker -> wait
 
     writeWorkerRecord(repo, key, { host: 'box-a', pid: process.pid, startedAt: '2026-12-27T10:00:00.000Z', executionId: 'exec-1' });
     const { d } = makeDispatcher(core, fakeSpawn, {
@@ -228,20 +228,93 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     await d.tick();
     expect(calls).toHaveLength(0);
     expect(startReads).toBe(1);
-    expect(waitNotes(core, key)).toHaveLength(1);
+    const notes = waitNotes(core, key);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.body).toContain(`PID ${process.pid} on box-a is alive and may be the previous worker. Wait for it, or, if you are sure it is that worker and hung, end it.`);
 
-    // Within 60s: throttled — does NOT probe readStartTimes again.
+    // Within 60s, same (pid, executionId): cached wait verdict — does NOT probe readStartTimes again.
     clock += 30_000;
     await d.tick();
     expect(calls).toHaveLength(0);
     expect(startReads).toBe(1);
 
-    // After 60s: probes again; now PID belongs to a newer program begun after startedAt -> gone -> starts!
-    clock += 31_000;
-    reportedStart = '2026-12-27T10:00:05.000000Z';
+    // Different executionId within 60s -> cache misses and re-probes immediately.
+    writeWorkerRecord(repo, key, { host: 'box-a', pid: process.pid, startedAt: '2026-12-27T10:00:00.000Z', executionId: 'exec-2' });
+    reportedStart = '2026-12-27T10:00:03.000000Z'; // +3s (> 2s margin) -> another program -> gone!
     await d.tick();
     expect(startReads).toBe(process.platform === 'linux' ? 3 : 2);
     expect(calls).toHaveLength(1);
+  });
+
+  it('decision 2: reused PID proven gone in reapStaleClaims stays gone during pollWorkspace in the same tick', async () => {
+    const repo = makeRepoDir();
+    const core = makeCore('ws', repo);
+    const key = seedQueued(core, 'ws', 'Reused pid same tick');
+    const claimed = core.claimNextTask({ workspace: 'ws', claimedBy: `ws#${key}-a1` })!;
+    mkdirSync(worktreePath(repo, key), { recursive: true });
+    writeWorkerRecord(repo, key, {
+      host: 'box-a', pid: process.pid, startedAt: '2026-12-27T10:00:00.000Z', osStart: 'old-worker-start', executionId: claimed.executionId,
+    });
+
+    const { spawn: fakeSpawn, calls } = makeFakeSpawn();
+    let startReads = 0;
+    const { d } = makeDispatcher(core, fakeSpawn, {
+      host: 'box-a', now: () => Date.now() + 90 * 60_000, staleClaimMinutes: 60,
+      folderGuard: {
+        readStartTimes: (pids) => { startReads += 1; return new Map(pids.map((p) => [p, 'new-unrelated-process-start'])); },
+      },
+    });
+
+    await d.tick();
+    // Stale scan proved `another` (gone), released claim, and pollWorkspace in the same tick hit cached `gone` and spawned!
+    expect(calls).toHaveLength(1);
+    expect(startReads).toBe(process.platform === 'linux' ? 2 : 1);
+    expect(waitNotes(core, key)).toHaveLength(0);
+  });
+
+  it('decision 3: removing a broken record posts the next-step note, and a failed comment write is retried next tick', async () => {
+    const repo = makeRepoDir();
+    const core = makeCore('ws', repo);
+    const key = seedQueued(core, 'ws', 'Broken then unrecorded');
+    core.claimNextTask({ workspace: 'ws', claimedBy: 'person-1' });
+    mkdirSync(worktreePath(repo, key), { recursive: true });
+    const recPath = workerRecordPath(repo, key);
+    writeFileSync(recPath, '{broken', 'utf8');
+
+    let failNextComment = true;
+    const origAddComment = core.addComment.bind(core);
+    const wrappedCore = Object.assign(Object.create(Object.getPrototypeOf(core)), core, {
+      addComment: (...args: Parameters<typeof core.addComment>) => {
+        if (failNextComment) { failNextComment = false; throw new Error('board 503'); }
+        return origAddComment(...args);
+      },
+    });
+
+    const { spawn: fakeSpawn, calls } = makeFakeSpawn();
+    const { d } = makeDispatcher(wrappedCore, fakeSpawn, {
+      host: 'box-a', now: () => Date.now() + 90 * 60_000, staleClaimMinutes: 60,
+    });
+
+    // Tick 1: addComment fails -> NOT remembered.
+    await d.tick();
+    expect(calls).toHaveLength(0);
+    expect(waitNotes(core, key)).toHaveLength(0);
+
+    // Tick 2: retried and succeeds -> posts broken-record note.
+    await d.tick();
+    expect(waitNotes(core, key)).toHaveLength(1);
+    expect(waitNotes(core, key)[0]!.body).toContain(recPath);
+
+    // Tick 3: same note is NOT repeated.
+    await d.tick();
+    expect(waitNotes(core, key)).toHaveLength(1);
+
+    // Person removes the broken record: next tick posts a SECOND note with the next step (`release the claim on the board`).
+    rmSync(recPath, { force: true });
+    await d.tick();
+    const notes = waitNotes(core, key);
+    expect(notes).toHaveLength(2);
+    expect(notes[1]!.body).toContain('release the claim on the board');
   });
 
   it('waits with ONE note (naming file to remove) for broken record, foreign host, or unreadable start time', async () => {
@@ -294,7 +367,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(calls).toHaveLength(1);
     const notes = waitNotes(core, key);
     expect(notes).toHaveLength(1);
-    expect(notes[0]!.body).toContain('cancel the task and reopen it on the board');
+    expect(notes[0]!.body).toContain('save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board');
   });
 
   it('waits without killing a real living process on this host, and proceeds immediately once that process exits', { timeout: 60_000 }, async () => {

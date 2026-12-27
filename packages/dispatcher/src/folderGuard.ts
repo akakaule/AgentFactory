@@ -4,6 +4,7 @@ import { isPidAlive, judge, readStartTimes, type TaskDetail } from '@agentfactor
 
 export interface WorkerRecord { host: string | null; pid: number; startedAt: string; osStart?: string | undefined; executionId: string | null; }
 export interface FolderGuardDeps { readStartTimes?: typeof readStartTimes; writeRecord?: typeof writeWorkerRecord; wallNow?: () => number; }
+export type ProbeCache = Map<string, { at: number; pid: number; executionId: string | null; gone: boolean; why?: string | undefined }>;
 export const FOLDER_WAIT_PREFIX = 'Waiting before using task folder';
 export const worktreePath = (repo: string, key: string): string => join(repo, '.worktrees', key);
 export const workerRecordPath = (repo: string, key: string): string => join(repo, '.worktrees', `${key}.worker.json`);
@@ -29,7 +30,7 @@ export function removeWorkerRecordIfMatches(repo: string, key: string, match: { 
   const path = workerRecordPath(repo, key), rec = readWorkerRecord(path);
   if (rec.kind === 'ok' && rec.record.pid === match.pid && rec.record.executionId === match.executionId) try { rmSync(path, { force: true }); } catch { /* ignore */ }
 }
-/** Write once right after spawn (known limits: spawn-to-record gap; a tool child of a dead worker may outlive it). */
+/** Write once right after spawn (known limits: spawn-to-record gap; a dead worker's tool child may outlive it; two different boards sharing one clone and task key are not coordinated). */
 export function recordWorkerStart(repo: string, key: string, host: string | null, pid: number, executionId: string | null, warn: (msg: string) => void, deps?: FolderGuardDeps): boolean {
   const rec: WorkerRecord = { host, pid, startedAt: new Date((deps?.wallNow ?? Date.now)()).toISOString(), executionId };
   if (process.platform === 'linux') try { const s = (deps?.readStartTimes ?? readStartTimes)([pid]).get(pid); if (s) rec.osStart = s; } catch { /* clock fallback */ }
@@ -44,34 +45,40 @@ function allowUnrecorded(detail: TaskDetail | null): boolean {
   const last = rev.find((a) => a.type === 'status_change' && (a.fromStatus === 'in_progress' || a.toStatus === 'in_progress'));
   return Boolean(last && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
 }
-const hasNote = (detail: TaskDetail | null): boolean => {
+const hasNote = (detail: TaskDetail | null, note: string): boolean => {
   const rev = [...(detail?.activity ?? [])].reverse(), cut = rev.findIndex((a) => a.type === 'status_change');
-  return (cut < 0 ? rev : rev.slice(0, cut)).some((a) => a.type === 'comment' && a.body.startsWith(FOLDER_WAIT_PREFIX));
+  return (cut < 0 ? rev : rev.slice(0, cut)).some((a) => a.type === 'comment' && a.body === note);
 };
 /** Never ends any process: returns ok only when the last worker for `<repo>/.worktrees/<key>` is provably gone. */
 export async function ensureFolderFree(opts: {
-  repo: string; key: string; host: string | null; now: number; probedAt?: Map<string, number>; alreadyNoted?: boolean;
+  repo: string; key: string; host: string | null; now: number; probedAt?: ProbeCache; lastNoted?: string | undefined;
   expectedExecutionId?: string | null | undefined; getDetail: () => Promise<TaskDetail | null>; deps?: FolderGuardDeps | undefined;
 }): Promise<{ ok: true } | { ok: false; note: string; alreadyNoted: boolean }> {
   const folder = worktreePath(opts.repo, opts.key), recPath = workerRecordPath(opts.repo, opts.key), host = opts.host ?? 'unknown host', rec = readWorkerRecord(recPath);
-  const wait = async (why: string, detail?: TaskDetail | null) => ({ ok: false as const, note: `${FOLDER_WAIT_PREFIX} \`${folder}\` on ${host}: ${why}`, alreadyNoted: Boolean(opts.alreadyNoted) || hasNote(detail !== undefined ? detail : await opts.getDetail()) });
-  if (rec.kind === 'broken') return wait(`worker record \`${recPath}\` is broken (${rec.error}). Confirm no worker runs, then remove \`${recPath}\`.`);
+  const wait = async (why: string, detail?: TaskDetail | null) => {
+    const note = `${FOLDER_WAIT_PREFIX} \`${folder}\`: ${why}`;
+    return { ok: false as const, note, alreadyNoted: opts.lastNoted === note || hasNote(detail !== undefined ? detail : await opts.getDetail(), note) };
+  };
+  if (rec.kind === 'broken') return wait(`on ${host}, worker record \`${recPath}\` is broken (${rec.error}). Confirm no worker runs, then remove \`${recPath}\`.`);
   const matchesReap = opts.expectedExecutionId === undefined || (opts.expectedExecutionId !== null && rec.kind === 'ok' && rec.record.executionId === opts.expectedExecutionId);
   if (rec.kind === 'ok' && matchesReap) {
-    const r = rec.record, running = `previous worker PID ${r.pid} is still running. Wait for it to finish, or end it if hung.`;
-    if (!sameHost(r.host, opts.host)) return wait(`worker record \`${recPath}\` belongs to \`${r.host ?? 'unknown'}\` (PID ${r.pid}). Confirm that session is over, then remove \`${recPath}\`.`);
+    const r = rec.record;
+    if (!sameHost(r.host, opts.host)) return wait(`on ${host}, worker record \`${recPath}\` belongs to \`${r.host ?? 'unknown'}\` (PID ${r.pid}). Confirm that session is over, then remove \`${recPath}\`.`);
     if (!isPidAlive(r.pid)) return { ok: true };
-    const prev = opts.probedAt?.get(opts.key);
-    if (prev !== undefined && opts.now >= prev && opts.now - prev < 60_000) return wait(running);
-    opts.probedAt?.set(opts.key, opts.now);
+    const hit = opts.probedAt?.get(opts.key);
+    if (hit && hit.pid === r.pid && hit.executionId === r.executionId && opts.now >= hit.at && opts.now - hit.at < 60_000) return hit.gone ? { ok: true } : wait(hit.why!);
     const j = judge([r], opts.deps?.readStartTimes ?? readStartTimes)[0]!;
-    if (j.verdict === 'gone' || j.verdict === 'another') return { ok: true };
     const sysMs = j.systemStart ? Date.parse(j.systemStart) : NaN, recMs = Date.parse(r.startedAt);
-    if (j.verdict === 'unverified' && r.osStart === undefined && Number.isFinite(sysMs) && Number.isFinite(recMs)) return sysMs > recMs ? { ok: true } : wait(running);
-    return j.verdict === 'ours' ? wait(running) : wait(`PID ${r.pid} could not be verified (${j.readError ?? 'start time unavailable'}). Confirm it is over, then remove \`${recPath}\`.`);
+    const clockNewer = j.verdict === 'unverified' && r.osStart === undefined && Number.isFinite(sysMs) && Number.isFinite(recMs);
+    const gone = j.verdict === 'gone' || j.verdict === 'another' || (clockNewer && sysMs > recMs + 2_000);
+    const why = gone ? undefined : (j.verdict === 'ours' || clockNewer)
+      ? `PID ${r.pid} on ${host} is alive and may be the previous worker. Wait for it, or, if you are sure it is that worker and hung, end it.`
+      : `PID ${r.pid} on ${host} could not be verified (${j.readError ?? 'start time unavailable'}). Confirm it is over, then remove \`${recPath}\`.`;
+    opts.probedAt?.set(opts.key, { at: opts.now, pid: r.pid, executionId: r.executionId, gone, why });
+    return gone ? { ok: true } : wait(why!);
   }
   if (!existsSync(folder)) return { ok: true };
   const detail = await opts.getDetail();
   return allowUnrecorded(detail) ? { ok: true }
-    : wait(`the folder exists with no matching worker record and the last run did not end by itself. If that session is over, ${detail?.status === 'in_progress' ? 'release the claim on the board' : 'cancel the task and reopen it on the board'}.`, detail);
+    : wait(`on ${host}, the folder exists with no matching worker record and the last run did not end by itself. If that session is over, ${detail?.status === 'in_progress' ? 'release the claim on the board' : 'save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board'}.`, detail);
 }
