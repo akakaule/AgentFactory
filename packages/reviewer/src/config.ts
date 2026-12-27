@@ -20,7 +20,7 @@ const reviewerProfileSchema = z.object({
 export type ReviewerProfile = z.infer<typeof reviewerProfileSchema>;
 
 /**
- * `reviewer.config.json` schema. Defaults match the design: Codex engine, a 60 s poll,
+ * `reviewer.config.json` schema. Defaults: Codex engine, a 60 s poll,
  * one review at a time, a 20 min per-review cap, 120k diff chars, two attempts.
  */
 export const baseConfigSchema = z.object({

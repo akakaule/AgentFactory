@@ -48,6 +48,7 @@ const deliveryCheckBody = z.object({
   checks: z.array(z.object({ name: z.string(), state: z.enum(['passing', 'pending', 'failing']), url: z.string().nullable() })).optional(),
   ciMode: z.enum(CI_MODES).optional(), // the workspace ciMode the checks were judged under (AF-173)
   headSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(), // the PR head the provider reports
+  mergeCommitSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
   readStartedAt: z.string().datetime().optional(), // when the provider request began, on the watcher's clock (display only)
   readTicket: readTicket.optional(), // the board-issued read ticket taken before the request (orders observations)
 }).passthrough();
@@ -76,6 +77,7 @@ type AgentOpsCore = Core & {
   reserveExecution(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null }): unknown;
   reconcileExecutions(graceMs: number): number;
   getCurrentExecution(key: string): unknown;
+  getExecution(id: string): unknown;
   touchExecution(id: string): boolean;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): unknown;
   reconcileRetry(id: string, input: { actualKey: string; operation: string; maxAttempts: number }): unknown;
@@ -189,6 +191,8 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
   // read the current fence and replay it from a superseded session.
   r.get('/tasks/:key/execution', requireSupervisor, (c) =>
     c.json(agentCore.getCurrentExecution(c.req.param('key'))));
+  r.get('/executions/:id', requireSupervisor, (c) =>
+    c.json(agentCore.getExecution(c.req.param('id'))));
   r.post('/executions/reconcile', validated('json', executionReconcileBody), (c) =>
     c.json({ count: agentCore.reconcileExecutions(c.req.valid('json').graceMs) }));
   r.post('/executions/:id/touch', (c) => {

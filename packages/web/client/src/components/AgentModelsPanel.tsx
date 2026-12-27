@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentModelLayer, AgentModelsView, EngineSettings, ModelProfile, ReportedProfile } from '../types.js';
 import { api } from '../api.js';
 import {
-  MAX_REVIEWERS, ROLE_LABEL, engineOffNote, fileDefault, getRole, nextEngine, reviewerListError,
+  MAX_REVIEWERS, ROLE_LABEL, engineOffNote, fileDefault, getRole, nextEngine, planStageNote, reviewerListError,
   reviewerOffNote, sourceText, toProfile, withRole, modelIdError, type ProfileRole,
 } from '../agentModelMeta.js';
 import { ModelProfileEditor } from './ModelProfileEditor.js';
@@ -90,7 +90,8 @@ export function AgentModelsPanel({ engines, onClose }: { engines: EngineSettings
             )}
           </header>
           {reviewers.map((p, i) => {
-            const note = reviewerOffNote(reviewers, i, engines, catalog);
+            const note = draft.reviewers || reviewDefault.kind === 'one'
+              ? reviewerOffNote(reviewers, i, engines, catalog, !draft.reviewers) : null;
             return (
               <div key={i} className="af-mcard-reviewer">
                 <div className="af-mcard-reviewer-h">
@@ -117,7 +118,7 @@ export function AgentModelsPanel({ engines, onClose }: { engines: EngineSettings
           <summary>Other agents</summary>
           {profileCard('visualization')}
           {profileCard('feedbackEval')}
-          <p className="af-mcard-hint">Plan stage (legacy): same as Spec.</p>
+          <p className="af-mcard-hint">{planStageNote(draft, view.defaults, catalog)}</p>
         </details>
       </div>
       {err && <div className="af-err" style={{ marginTop: '8px' }}>{err}</div>}

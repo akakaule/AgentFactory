@@ -38,7 +38,7 @@ flowchart TB
 
 ## L2: Containers
 
-Board mode is shown: the web server is the only process that opens the SQLite file, and the MCP server and all four supervisors reach the data through its authenticated agent API, so they can run on any machine. In db mode (each supervisor config sets `db` instead of `board`, see `core/src/boardConfig.ts`) they open the same SQLite file directly instead. The `af` CLI (`packages/cli`) supervises the board and supervisors through one `af up` launcher (foreground via `af up`, detached in the background via `af start`) — not MCP sessions and not parts restarted by name (`af restart <part>`) — and is not drawn, and neither is the webhook pinging the operator (see L1).
+Board mode is shown: the web server is the only process that opens the SQLite file, and the MCP server and all four supervisors reach the data through its authenticated agent API, so they can run on any machine. In db mode (each supervisor config sets `db` instead of `board`, see `core/src/boardConfig.ts`) they open the same SQLite file directly instead. The `af` CLI (`packages/cli`) supervises the board and supervisors through one `af up` launcher (foreground via `af up`, detached in the background via `af start`, including parts restarted or started by name via `af restart <part>`) — not MCP sessions — and is not drawn, and neither is the webhook pinging the operator (see L1).
 
 ```mermaid
 flowchart LR
