@@ -7,7 +7,7 @@ import { toToolError } from '../errors.js';
 import { forAgent } from '../content.js';
 import { NO_HARD_WRAP, CONCISE_SUMMARY, STAKEHOLDER_SUMMARY } from '../protocol.js';
 import { checkSubmission } from '../git.js';
-import { localizeRepo, type ServerOptions } from '../server.js';
+import { localizeRepo, taskGitEnabled, type ServerOptions } from '../server.js';
 
 export function registerSubmitResult(server: McpServer, core: McpCore, opts: ServerOptions = {}): void {
   server.registerTool(
@@ -54,6 +54,7 @@ export function registerSubmitResult(server: McpServer, core: McpCore, opts: Ser
                 repoPath: detail.repoPath,
                 branch: detail.branch,
                 key,
+                managedGit: taskGitEnabled(opts),
                 auth: await core.resolveGitAuth(detail.workspace, {
                   taskKey: key,
                   ...(executionId !== undefined ? { executionId } : {}),

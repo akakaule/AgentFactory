@@ -26,10 +26,12 @@ export function registerGetNextTask(server: McpServer, core: McpCore, opts: Serv
       try {
         // A claim starts (or resumes) the worker's current task; never reuse the
         // previous task's execution fence when polling after release/reclaim.
-        // Pending supervisor reservations are adopted by claimNextTask itself.
+        // Supervisor-pinned workers always pass their injected executionId so a
+        // released or cancelled child cannot acquire a fresh execution on retry.
         opts.executionContext?.set(undefined);
         const claimed = await core.claimNextTask({ workspace: workspace ?? opts.defaultWorkspace, claimedBy: opts.workerLabel,
-          taskKey: opts.taskKey, stage: opts.stage, host: opts.host });
+          taskKey: opts.taskKey, stage: opts.stage, host: opts.host,
+          ...(opts.executionId ? { executionId: opts.executionId } : {}) });
         if (claimed === null) {
           return {
             content: [

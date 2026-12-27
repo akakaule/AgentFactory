@@ -40,7 +40,8 @@ GPT-6 Astra at medium reasoning. Consensus is disabled when the setting is omitt
 Each model first reviews independently. Both then evaluate every candidate using the same
 pinned commit snapshot and completed peer evidence. Split votes get one final ballot after
 cross-examination; every phase has a barrier so one model's current ballot cannot influence
-the other's. Confirmed findings require unanimous agreement on the defect and severity.
+the other's. Confirmed findings require every participating reviewer to agree on the defect and severity.
+There is no majority vote or tie-breaker, so disagreements remain visible to the human.
 Duplicates merge only when every reviewer identifies the same earlier confirmed candidate.
 Disagreements, uncertainty, and late unevaluated findings remain explicit disputes.
 
