@@ -205,6 +205,15 @@ Moving a repo off ado-bridge: stop its `Run-AdoBridgeLoop`, then copy its `ado-b
 
 Every claim records who took it and when (workers identify via `AGENTFACTORY_WORKER`, defaulting to the workspace pin), shown on In Progress cards. If a worker dies mid-task, open the task and hit **Release claim** — it re-queues with full history preserved, so the next claimant picks up exactly where the dead one left off.
 
+The dispatcher never starts a second worker in a task's folder while the last one may still be alive. If it cannot prove the previous worker is gone, it waits and writes a note on the task instead of releasing a stale claim or starting a replacement. When that happens, end a hung worker, release the claim once it is gone, or save any unfinished work, cancel the task, and reopen it.
+
+**Known limits:**
+
+- A session reassigned in the Live view and followed by more than 50 comments before the next start is no longer seen.
+- A session reassigned before its task folder exists is not seen.
+
+In both cases, a second worker can still start.
+
 ### Reviewing changes (diff view)
 
 When a worker submits a result with a `branch` link (the convention: `feature/<key>-<kebab-title>`), the task's detail panel shows a **Changes** section — files changed and +/− counts — and a **View diff** button that opens the full per-file, line-level diff right on the board. The diff is computed live from the workspace repo (merge-base against the default branch), so commits that landed on main after the branch point never pollute the review. Each submission also records the head commit the worker pushed: if the branch moved after that, the view says so and offers **Show submitted revision**, the exact snapshot that was handed over. Approve or request changes without leaving the board. An approval names the submission and its head commit, and the board refuses it when the branch has moved since.
