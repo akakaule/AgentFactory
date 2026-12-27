@@ -1,5 +1,6 @@
 import type { EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
+import type { FolderGuardDeps } from './folderGuard.js';
 
 export interface ExecutionLike {
   id: string; taskKey: string; operation: string; generation: number; attempt: number; maxAttempts: number;
@@ -150,4 +151,6 @@ export interface DispatcherDeps {
   tailFile: (path: string, offset: number) => { chunk: string; offset: number } | null;
   /** Read a transcript file in full; null if absent. */
   readFile: (path: string) => string | null;
+  /** Optional overrides for task-folder worker record checks (tests). */
+  folderGuard?: FolderGuardDeps | undefined;
 }
