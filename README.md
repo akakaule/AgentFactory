@@ -187,7 +187,7 @@ Where a human tester accepts the work in the deployed environment, tick **A test
 
 With `postMergeChecks: true` in `watcher.config.json`, a merged task waits until a pipeline shows on its merge commit, or for an hour if none ever does. Without it, the item is written as soon as the watcher sees the merge.
 
-The workspace PAT (or `AZDO_PAT_<WORKSPACE>` / `AZDO_PAT`) needs **Work Items (Read & write)** in addition to Code (Read & write). `syncWorkItems: false` in `watcher.config.json` turns the import off everywhere.
+The workspace PAT (or `AZDO_PAT_<WORKSPACE>` / `AZDO_PAT`) needs **Work Items (Read & write)** in addition to Code (Read & write). `syncWorkItems: false` in `watcher.config.json` turns the import off everywhere. The sync is intentionally a narrow backlog bridge — not a second issue tracker or bidirectional field editor — and reuses the watcher's existing ADO client and backoff loop. To validate WIQL filters safely against a live ADO project without mutating work items, run a scratch DB with a dry-mode `fetchJson` wrapper that logs PATCH requests instead of sending them.
 
 Moving a repo off ado-bridge: stop its `Run-AdoBridgeLoop`, then copy its `ado-bridge.config.json` into the workspace settings. Tasks the bridge already imported carry the same `AB#` prefix and tags, so nothing is imported twice.
 

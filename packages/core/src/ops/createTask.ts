@@ -21,6 +21,7 @@ export function createTaskWithinTransaction(db: DB, input: CreateTaskInput, now:
   {
     const ws = requireWorkspaceByName(db, workspace ?? DEFAULT_WORKSPACE);
     const ts = now();
+    // Core defaults to implementation to preserve direct callers and existing fixtures; REST and MCP default new code tasks to description.
     const info = db.prepare(
       `INSERT INTO task(key,title,spec,acceptance_criteria,status,stage,kind,result_summary,seq,workspace_id,created_at,updated_at,target_host)
        VALUES ('',?,?,?,'backlog',?,?,NULL,0,?,?,?,?)`
