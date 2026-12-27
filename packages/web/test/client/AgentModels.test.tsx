@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MODEL_CATALOG } from '@agentfactory/core';
 import { AgentModelsPanel } from '../../client/src/components/AgentModelsPanel.js';
 import { WorkspaceSettings } from '../../client/src/components/WorkspaceSettings.js';
 import type { AgentModelsView, Workspace } from '../../client/src/types.js';
@@ -121,6 +122,44 @@ describe('Agents › Models tab', () => {
       workspaces: { 'kl-dis': { feedbackEval: { engine: 'codex' } } },
     });
     expect(await screen.findByText('Saved')).toBeTruthy();
+  });
+
+  it('shows a previously custom model id as its catalog entry and saves it unaltered', async () => {
+    const savedDoc = {
+      global: {
+        stages: { description: { engine: 'claude' as const, model: 'claude-opus-5-6', effort: 'high' as const } },
+        reviewers: [{ engine: 'codex' as const, model: 'gpt-6.3-astra', effort: 'high' as const }],
+      },
+      workspaces: { 'kl-dis': { feedbackEval: { engine: 'codex' as const } } },
+    };
+    const panelView = view({ settings: savedDoc, catalog: [...MODEL_CATALOG] });
+    mocked.getAgentModels.mockResolvedValue(panelView);
+    mocked.setAgentModels.mockImplementation(async (doc) => view({ settings: doc, catalog: [...MODEL_CATALOG] }));
+
+    const user = userEvent.setup();
+    render(<AgentModelsPanel engines={ENGINES_ON} onClose={() => {}} />);
+    await screen.findByRole('region', { name: 'Spec' });
+
+    const specSelect = screen.getByLabelText('Spec model') as HTMLSelectElement;
+    expect(specSelect.value).toBe('claude-opus-5-6');
+    expect(specSelect.selectedOptions[0]?.textContent).toBe('Opus 5.6 (claude-opus-5-6)');
+    expect(screen.queryByLabelText('Spec custom model id')).toBeNull();
+
+    const reviewerSelect = screen.getByLabelText('Reviewer 1 model') as HTMLSelectElement;
+    expect(reviewerSelect.value).toBe('gpt-6.3-astra');
+    expect(reviewerSelect.selectedOptions[0]?.textContent).toBe('GPT-6.3 Astra (gpt-6.3-astra)');
+    expect(screen.queryByLabelText('Reviewer 1 custom model id')).toBeNull();
+
+    expect(screen.getByText('No unsaved changes')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Saving an unrelated change keeps the previously custom profiles intact
+    const impl = screen.getByRole('region', { name: 'Implementation' });
+    await user.click(within(impl).getByRole('button', { name: 'medium' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocked.setAgentModels).toHaveBeenCalledTimes(1));
+    expect(sentDoc().global.stages.description).toEqual({ engine: 'claude', model: 'claude-opus-5-6', effort: 'high' });
+    expect(sentDoc().global.reviewers).toEqual([{ engine: 'codex', model: 'gpt-6.3-astra', effort: 'high' }]);
   });
 
   it('blocks Save on an unsafe custom model id', async () => {

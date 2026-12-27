@@ -80,10 +80,26 @@ describe('agent model settings: storage + validation', () => {
     expect(core.setAgentModels({ global: { stages: {} }, workspaces: { 'repo-a': {} } })).toEqual(empty());
   });
 
-  it('the catalogue lists both engines for the dropdowns', () => {
-    expect(MODEL_CATALOG.filter((m) => m.engine === 'claude').map((m) => m.id)).toContain('claude-opus-5-5');
-    expect(MODEL_CATALOG.filter((m) => m.engine === 'claude').map((m) => m.id)).toContain('claude-fable-5-2');
-    expect(MODEL_CATALOG.filter((m) => m.engine === 'codex').map((m) => m.id)).toContain('gpt-6.1-sol');
+  it('the catalogue lists all engines newest-first and keeps existing entries', () => {
+    expect(MODEL_CATALOG.filter((m) => m.engine === 'claude').map(({ id, label }) => [id, label])).toEqual([
+      ['claude-opus-5-6', 'Opus 5.6'],
+      ['claude-sonnet-5-6', 'Sonnet 5.6'],
+      ['claude-opus-5-5', 'Opus 5.5'],
+      ['claude-sonnet-5-5', 'Sonnet 5.5'],
+      ['claude-haiku-5-5', 'Haiku 5.5'],
+      ['claude-fable-5-2', 'Fable 5.2'],
+      ['claude-fable-5-1', 'Fable 5.1'],
+    ]);
+    expect(MODEL_CATALOG.filter((m) => m.engine === 'codex').map(({ id, label }) => [id, label])).toEqual([
+      ['gpt-6.3-astra', 'GPT-6.3 Astra'],
+      ['gpt-6.2-astra', 'GPT-6.2 Astra'],
+      ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+      ['gpt-6.1-terra', 'GPT-6.1 Terra'],
+      ['gpt-6.1-sol', 'GPT-6.1 Sol'],
+      ['gpt-6-sol', 'GPT-6 Sol'],
+      ['gpt-6-astra', 'GPT-6 Astra'],
+      ['gpt-6-luna', 'GPT-6 Luna'],
+    ]);
     expect(MODEL_CATALOG.filter((m) => m.engine === 'antigravity').map((m) => m.id)).toEqual(['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen']);
   });
 });

@@ -21,10 +21,11 @@ describe('agent-models REST API', () => {
     core.reportAgentModelDefaults({ supervisor: 'dispatcher', kind: 'dispatcher', roles: { stages: { implementation: { engine: 'claude' } } } });
     const res = await app.request('/api/agent-models');
     expect(res.status).toBe(200);
-    const body = await res.json() as { settings: unknown; defaults: Record<string, unknown>; catalog: Array<{ id: string }> };
+    const body = await res.json() as { settings: unknown; defaults: Record<string, unknown>; catalog: Array<{ engine: string; id: string; label: string }> };
     expect(body.settings).toEqual({ global: {}, workspaces: {} });
     expect(Object.keys(body.defaults)).toEqual(['dispatcher']);
-    expect(body.catalog.map((m) => m.id)).toContain('gpt-6.1-sol');
+    expect(body.catalog.filter((m) => m.engine === 'claude').map((m) => m.id).slice(0, 3)).toEqual(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5']);
+    expect(body.catalog.filter((m) => m.engine === 'codex').map((m) => m.id).slice(0, 5)).toEqual(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol']);
   });
 
   it('PUT replaces the whole document', async () => {
