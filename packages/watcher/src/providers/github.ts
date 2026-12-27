@@ -1,4 +1,4 @@
-import { LOCAL_CI_STATUS_CONTEXT, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
 import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
@@ -141,21 +141,23 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
 
   return {
     key: 'github',
-    async check(remote, branch, prUrl, { postMergeChecks }): Promise<DeliveryCheckResult> {
+    async check(remote, branch, prUrl, { postMergeChecks, spentPrs }): Promise<DeliveryCheckResult> {
       if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
       const repo = `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 
-      // The finish protocol's pr link is authoritative when present; head-branch search is the
-      // fallback (pre-protocol tasks, manually opened PRs). state=all → a merged/closed PR is
-      // still found after its branch is deleted.
+      // The finish protocol's pr link is authoritative when present (unless spent by an earlier
+      // completion); head-branch search is the fallback. state=all → a merged/closed PR is still
+      // found after its branch is deleted, with spent PRs excluded.
       let pr: GitHubPr | null = null;
-      const num = prUrl ? /\/pull\/(\d+)(?:$|[/?#])/.exec(prUrl)?.[1] : undefined;
+      const num = prUrl && !isSpentPr(spentPrs, { url: prUrl }) ? /\/pull\/(\d+)(?:$|[/?#])/.exec(prUrl)?.[1] : undefined;
       if (num) {
-        pr = (await get(`${repo}/pulls/${num}`)) as GitHubPr;
-      } else {
-        const list = (await get(
+        const direct = (await get(`${repo}/pulls/${num}`)) as GitHubPr;
+        if (!isSpentPr(spentPrs, { id: `#${direct.number}`, url: direct.html_url })) pr = direct;
+      }
+      if (!pr) {
+        const list = ((await get(
           `${repo}/pulls?head=${encodeURIComponent(`${remote.owner}:${branch}`)}&state=all&sort=updated&direction=desc&per_page=10`,
-        )) as GitHubPr[];
+        )) as GitHubPr[]).filter((p) => !isSpentPr(spentPrs, { id: `#${p.number}`, url: p.html_url }));
         // a merged PR wins, then the open one, then the most recently updated (a closed retry
         // can be updated more recently than the PR that is still open)
         pr = list.find((p) => p.merged_at !== null) ?? list.find((p) => p.state === 'open') ?? list[0] ?? null;
