@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Hono } from 'hono';
 import { openCore, createHttpCore, buildVersion, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
+import { mountStatic } from '../../server/static.js';
 
 /**
  * #45 acceptance: createHttpCore against an in-process buildApp(core) behaves like the local core —
- * same results, same typed errors. This is the contract the remote MCP server and Phase 2
+ * same results, same typed errors. This is the contract the remote MCP server and board-mode
  * supervisors depend on.
  */
 
@@ -429,5 +434,70 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     await expect(olderHttp.endAgentSession(t.key, first.executionId)).rejects.toBeInstanceOf(NotFoundError);
     expect(seenPaths).toEqual([`/api/agent/tasks/${encodeURIComponent(t.key)}/executions/${encodeURIComponent(first.executionId)}/session/end`]);
     expect(core.listLiveAgents().map((a) => a.label)).toEqual(['worker-2']);
+  });
+
+  it('getExecution returns running and settled executions by id over HTTP and requires a supervisor token', async () => {
+    const t = core.createTask({ title: 'Exec lookup', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const first = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-1' })!;
+    expect(await http.getExecution(first.executionId)).toEqual(core.getExecution(first.executionId));
+    expect((await http.getExecution(first.executionId))?.state).toBe('running');
+
+    core.updateStatus(t.key, 'queued', 'human');
+    expect(await http.getExecution(first.executionId)).toMatchObject({
+      id: first.executionId, taskKey: t.key, state: 'cancelled', terminalReason: 'task re-queued',
+    });
+
+    const second = core.claimNextTask({ taskKey: t.key, claimedBy: 'worker-2' })!;
+    core.submitResult(t.key, { summary: 'done', executionId: second.executionId });
+    expect(await http.getExecution(second.executionId)).toMatchObject({
+      id: second.executionId, taskKey: t.key, state: 'succeeded', terminalReason: 'result submitted',
+    });
+
+    expect(await http.getExecution('no-such-execution')).toBeNull();
+
+    const plain = core.createApiToken({ label: 'plain-worker', isService: true }).token;
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const asPlain = createHttpCore('http://board', plain, {
+      fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+    });
+    await expect(asPlain.getExecution(first.executionId)).rejects.toThrow(/403/);
+  });
+
+  it('getExecution returns null when an older board serves index.html via the real SPA static fallback, and still throws on 5xx', async () => {
+    const clientDir = mkdtempSync(join(tmpdir(), 'af-older-spa-'));
+    try {
+      writeFileSync(join(clientDir, 'index.html'), '<!doctype html><div id="root"></div>');
+      const olderApp = new Hono();
+      mountStatic(olderApp, clientDir);
+      const olderHttp = createHttpCore('http://board', token, {
+        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => olderApp.request(url as string, init)) as typeof fetch,
+      });
+
+      const raw = await olderApp.request('/api/agent/executions/some-exec-id', { headers: { authorization: `Bearer ${token}` } });
+      expect(raw.status).toBe(200);
+      expect(raw.headers.get('content-type')).toContain('text/html');
+      expect(await olderHttp.getExecution('some-exec-id')).toBeNull();
+
+      const brokenHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => new Response('down', { status: 503 })) as typeof fetch,
+      });
+      await expect(brokenHttp.getExecution('some-exec-id')).rejects.toThrow(/503/);
+
+      const otherJsonHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => Response.json({ ok: true })) as typeof fetch,
+      });
+      expect(await otherJsonHttp.getExecution('some-exec-id')).toBeNull();
+
+      const truncatedJsonHttp = createHttpCore('http://board', token, {
+        fetchImpl: (async () => new Response('{"id":"some-exec-id","state":', {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        })) as typeof fetch,
+      });
+      await expect(truncatedJsonHttp.getExecution('some-exec-id')).rejects.toThrow();
+    } finally {
+      rmSync(clientDir, { recursive: true, force: true });
+    }
   });
 });

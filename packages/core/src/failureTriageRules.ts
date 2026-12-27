@@ -1,9 +1,10 @@
 /**
- * `failure-triage-rules/v1` — the Phase 1 local classifier. Deterministic regex rules over the
- * evidence text of a failure note; no network, no persistence. Every rule has an id and positive +
- * negative fixtures in test/failureTriageRules.test.ts. v1's signals were starting points; v2 adds
- * the recurring signals v1 missed in the Phase 1 evaluation (docs/2026-10-04-failure-triage-phase1-
- * evaluation.md), each backed by a tuning case or a live note. Unknown is a valid, honest outcome.
+ * `failure-triage-rules/v2` — deterministic local failure-triage classifier (matches
+ * `FAILURE_TRIAGE_RULES_VERSION` below). Regex rules over the evidence text of a failure note; no
+ * network, no persistence. Every rule has an id and positive + negative fixtures in
+ * test/failureTriageRules.test.ts. v1's signals were starting points; v2 adds the recurring signals
+ * v1 missed in the local-rules evaluation (docs/2026-10-04-failure-triage-phase1-evaluation.md),
+ * each backed by a tuning case or a live note. Unknown is a valid, honest outcome.
  */
 import type { FailureTriageCategory, FailureTriageRuleResult } from './types.js';
 

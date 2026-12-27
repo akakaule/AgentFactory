@@ -27,6 +27,7 @@ export interface OtelSession {
   worker: string;
   /** Which kind of session this is; saved on the task_metric row. */
   role: AgentRole;
+  executionId?: string | undefined;
 }
 
 /** `claude` reads OTLP from its environment: the exporter env plus per-session resource attributes. */
@@ -37,7 +38,7 @@ export function claudeOtelEnv(otel: OtelConfig, s: OtelSession): Record<string, 
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
     OTEL_EXPORTER_OTLP_ENDPOINT: otel.endpoint,
     ...(otel.token ? { OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${otel.token}` } : {}),
-    OTEL_RESOURCE_ATTRIBUTES: `task.key=${s.taskKey},af.workspace=${s.workspace},af.worker=${s.worker},af.role=${s.role}`,
+    OTEL_RESOURCE_ATTRIBUTES: `task.key=${s.taskKey},af.workspace=${s.workspace},af.worker=${s.worker},af.role=${s.role}${s.executionId ? `,af.execution_id=${s.executionId}` : ''}`,
   };
 }
 
@@ -57,6 +58,7 @@ export function codexOtelOverride(otel: OtelConfig, s: OtelSession): string {
     `X-AF-Worker=${tomlStr(s.worker)}`,
     `X-AF-Workspace=${tomlStr(s.workspace)}`,
     `X-AF-Role=${tomlStr(s.role)}`,
+    ...(s.executionId ? [`X-AF-Execution-Id=${tomlStr(s.executionId)}`] : []),
     ...(otel.token ? [`Authorization=${tomlStr(`Bearer ${otel.token}`)}`] : []),
   ].join(',');
   return `otel.exporter={otlp-http={endpoint=${tomlStr(url)},protocol="json",headers={${headers}}}}`;

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -57,6 +57,21 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
 
   it('af restart intake is refused while an af up still waits for its board, which then starts the only intake', async () => {
     const root = checkout(await freePort());
+    const readyGate = join(root, 'web.ready');
+    writeFileSync(
+      join(root, 'packages/web/server/dist/index.js'),
+      `import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+createServer((_req, res) => {
+  const ok = existsSync(${JSON.stringify(readyGate)});
+  res.statusCode = ok ? 200 : 503;
+  res.end(JSON.stringify({ ok }));
+}).listen(Number(process.env.PORT), '127.0.0.1');
+setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) process.exit(); }, 100);
+`,
+      'utf8',
+    );
     void run(runUp, root);
     while (!readRuntimeState(root).processes['web']) await new Promise((r) => setTimeout(r, 20));
 
@@ -66,8 +81,14 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
     expect(said).toContain('Another af command is at work in this checkout');
     expect(said).toContain('Nothing was done. Try again when it has finished, or press Ctrl+C there.');
     expect(copiesOf(root, 'intake')).toEqual([]);
+    writeFileSync(readyGate, 'ready\n', 'utf8');
     await waitForCopy(root, 'intake');
-    await new Promise((r) => setTimeout(r, 1000));
+    const deadline = Date.now() + 10_000;
+    while (!isFree(root)) {
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for checkout lock release');
+      await sleep(20);
+    }
+    await sleep(450);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
   });
 
@@ -189,17 +210,22 @@ describe('beside a running af up', { timeout: 60_000 }, () => {
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
   });
 
-  it('af restart of the part af up started replaces it, and the entry of the new one stays when af up ends', async () => {
+  it('af restart of the part af up started replaces it under the same af up, which stays alive until af stop', async () => {
     const root = checkout();
-    const up = run(runUp, root, 'intake');
+    const up = inOwnProcess('runUp', root);
     const first = await waitForCopy(root, 'intake');
+    while (!isFree(root)) await sleep(50);
+    const launcher = readRuntimeState(root).launcher!.pid;
 
     expect((await run(runRestart, root, 'intake')).code).toBe(0);
 
     const second = await waitForCopy(root, 'intake', 2);
-    expect((await up).code).toBe(0);
-    expect([first, second].map(isPidAlive)).toEqual([false, true]);
+    expect([first, second, launcher].map(isPidAlive)).toEqual([false, true, true]);
     expect(readRuntimeState(root).processes['intake']?.pid).toBe(second);
+
+    expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect((await up).code).toBe(0);
+    expect([launcher, second].map(isPidAlive)).toEqual([false, false]);
   });
 
   it('the lock is free again when af up could not write that a part has ended', async () => {

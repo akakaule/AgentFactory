@@ -353,7 +353,7 @@ UPDATE workspace SET updated_at = created_at;
 // mutations (release-claim, delivery/*) and the workspace PAT read; a plain worker service token
 // must not reach them (any worker could release another worker's claim). Supervisor tokens are
 // minted explicitly (npm run token -- --supervisor). Richer role/scope modelling arrives with
-// the Phase 3 roles migration; this is the minimal capability bit the network boundary needs now.
+// full role-based access control; this is the minimal capability bit the network boundary needs now.
 export const MIGRATION_24_SQL = `
 ALTER TABLE api_token ADD COLUMN is_supervisor INTEGER NOT NULL DEFAULT 0;
 `;
