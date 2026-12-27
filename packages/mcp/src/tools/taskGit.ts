@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { gitAuthConfigPairs, isDaggerCommand } from '@agentfactory/core';
+import { clearLinkResidue, gitAuthConfigPairs, isDaggerCommand } from '@agentfactory/core';
 import type { McpCore } from '../types.js';
 import { localizeRepo, taskGitEnabled, type ServerOptions } from '../server.js';
 import { resolveDefaultBranchName } from '../git.js';
@@ -284,6 +284,7 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
             // Native Git verifies its own registration; no recursive path deletion or
             // force removal. Ignored build artifacts may be removed by Git itself.
             await git(repo, ['worktree', 'remove', worktree]);
+            clearLinkResidue(worktree);
           }
         }
       }
