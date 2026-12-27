@@ -108,7 +108,7 @@ The convention is embedded in the `get_next_task` and `submit_result` tool descr
 
 The board's analytics can track tokens/cost per task. Two capture paths:
 
-1. **Best-effort at submit** — `submit_result` accepts an optional `metrics` object (`{ model, tokensIn, tokensOut, costUsd }`). Interactive agents rarely know exact usage; estimates are fine, omissions are fine.
+1. **Best-effort at submit** — `submit_result` accepts an optional `metrics` object (`{ model, tokensIn, tokensOut, costUsd }`). Interactive agents rarely know exact usage; estimates are fine, omissions are fine. Measured worker usage (OTel or dispatcher) for the same run supersedes the submit-time estimate so tokens are counted once; restart the board, MCP server, and supervisors together after upgrading (mixed versions count both rows as before).
 2. **Exact, post-run** — a loop wrapper that runs `claude -p --output-format json` gets precise usage and cost in the result envelope *after* the session ends, and can `POST /api/tasks/<key>/metrics` on the web API (same fields plus `reportedBy`).
 
 Reports accumulate per task (a re-submission after feedback adds usage); an unreported task shows **n/a** on the board — never zero.

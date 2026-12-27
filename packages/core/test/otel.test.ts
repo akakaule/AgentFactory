@@ -27,6 +27,11 @@ describe('claudeOtelEnv', () => {
   it('omits the auth header without a token', () => {
     expect(claudeOtelEnv({ endpoint: 'http://b' }, session)).not.toHaveProperty('OTEL_EXPORTER_OTLP_HEADERS');
   });
+
+  it('appends af.execution_id when executionId is set', () => {
+    expect(claudeOtelEnv({ endpoint: 'http://b' }, { ...session, executionId: 'exec-1' }).OTEL_RESOURCE_ATTRIBUTES)
+      .toBe('task.key=AF-7,af.workspace=ws,af.worker=ws#AF-7-a1,af.role=worker,af.execution_id=exec-1');
+  });
 });
 
 describe('codexOtelOverride', () => {
@@ -41,5 +46,11 @@ describe('codexOtelOverride', () => {
     expect(v).toContain('X-AF-Workspace="a\\"b"');
     expect(v).toContain('X-AF-Worker="w\\\\x"');
     expect(v).not.toContain('Authorization');
+    expect(v).not.toContain('X-AF-Execution-Id');
+  });
+
+  it('includes X-AF-Execution-Id when executionId is set', () => {
+    expect(codexOtelOverride({ endpoint: 'http://b' }, { ...session, executionId: 'exec-1' }))
+      .toContain('X-AF-Execution-Id="exec-1"');
   });
 });
