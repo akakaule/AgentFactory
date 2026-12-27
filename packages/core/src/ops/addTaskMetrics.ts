@@ -1,11 +1,11 @@
 import type { DB } from '../db.js';
 import type { TaskDetail, AddTaskMetricsInput } from '../types.js';
 import { findRowByKey, toDetail } from '../repo/tasks.js';
-import { insertMetric } from '../repo/metrics.js';
+import { insertMetric, SELF_REPORTER_PREFIX, isSelfReporter, hasMeasuredWorkerMetrics, deleteSelfMetrics } from '../repo/metrics.js';
 import { taskMetricsSchema, parse } from '../validate.js';
 import { NotFoundError } from '../errors.js';
 import { nowIso } from '../time.js';
-import { assertExecutionOwnership } from '../repo/execution.js';
+import { assertExecutionOwnership, latestWorkerExecution, operationPhase } from '../repo/execution.js';
 import { transaction } from '../transaction.js';
 import { getModelPrices, priceUsage } from '../modelPrices.js';
 
@@ -15,7 +15,17 @@ export function addTaskMetrics(db: DB, key: string, input: AddTaskMetricsInput, 
   return transaction(db, () => {
     const row = findRowByKey(db, key);
     if (!row) throw new NotFoundError(`task not found: ${key}`);
-    assertExecutionOwnership(db, row.id, key, m.executionId, { observability: true });
+    const own = assertExecutionOwnership(db, row.id, key, m.executionId, { observability: true });
+    const ts = now();
+    const workerExec = own && operationPhase(own.operation) === 'queued' ? own : latestWorkerExecution(db, row.id, ts);
+    let reportedBy = m.reportedBy ?? null;
+    if (isSelfReporter(m.reportedBy) && workerExec) {
+      if (hasMeasuredWorkerMetrics(db, row.id, workerExec.reserved_at)) return toDetail(db, row);
+      deleteSelfMetrics(db, row.id, workerExec.id);
+      reportedBy = `${SELF_REPORTER_PREFIX}${workerExec.id}`;
+    } else if ((m.role === 'worker' || m.role === undefined) && (m.tokensIn !== undefined || m.tokensOut !== undefined) && m.reportedBy !== undefined && workerExec) {
+      deleteSelfMetrics(db, row.id, workerExec.id);
+    }
     // A report that names its cached tokens (Antigravity) is priced from the board table; a reported
     // cost always wins, and callers that send no cached count keep their unpriced behaviour.
     const priced = m.costUsd === undefined && m.tokensCached !== undefined && m.model
@@ -27,9 +37,9 @@ export function addTaskMetrics(db: DB, key: string, input: AddTaskMetricsInput, 
       tokensIn: m.tokensIn ?? null,
       tokensOut: m.tokensOut ?? null,
       costUsd: m.costUsd ?? priced ?? null,
-      reportedBy: m.reportedBy ?? null,
+      reportedBy,
       role: m.role ?? null,
-      createdAt: now(),
+      createdAt: ts,
     });
     return toDetail(db, findRowByKey(db, key)!);
   });

@@ -7,10 +7,14 @@ import { createTask } from '../src/ops/createTask.js';
 import { updateStatus } from '../src/ops/updateStatus.js';
 import { claimNextTask } from '../src/ops/claimNextTask.js';
 import { addTaskMetrics } from '../src/ops/addTaskMetrics.js';
-import { stageTokensFor } from '../src/repo/metrics.js';
+import { SELF_REPORTER, recentTokenMetrics, stageTokensFor, tokenBreakdownFor } from '../src/repo/metrics.js';
 import { deleteTask } from '../src/ops/deleteTask.js';
 import { getTask } from '../src/ops/getTask.js';
 import { analyticsRows } from '../src/ops/analyticsRows.js';
+import { listLiveAgents } from '../src/ops/agentSession.js';
+import { submitResult } from '../src/ops/submitResult.js';
+import { reviewRequestChanges } from '../src/ops/reviewRequestChanges.js';
+import { engineFromReporter } from '../src/activityAttribution.js';
 import { getVersion } from '../src/version.js';
 import { NotFoundError, ValidationError } from '../src/errors.js';
 
@@ -126,5 +130,115 @@ describe('stageTokensFor', () => {
     const db = makeTestDb();
     const task = createTask(db, { title: 'T', spec: 'S', acceptanceCriteria: 'A' });
     expect(stageTokensFor(db, idOf(db, task.key))).toEqual({});
+  });
+});
+
+describe('self-report fallback vs measured worker usage', () => {
+  const iso = (s: number) => new Date(Date.parse('2026-06-01T00:00:00.000Z') + s * 1000).toISOString();
+
+  it('a measured row without tokens (model/cost only) neither replaces nor blocks a self-report', () => {
+    const db = makeTestDb();
+    const task = claimed(db);
+
+    // Self-report first, then token-less measured row → self-report stays.
+    addTaskMetrics(db, task.key, { model: 'claude-fable-5', tokensIn: 1000, tokensOut: 200, role: 'worker', reportedBy: SELF_REPORTER, executionId: task.executionId });
+    addTaskMetrics(db, task.key, { model: 'claude-fable-5', costUsd: 0.25, role: 'worker', reportedBy: 'worker-1', executionId: task.executionId });
+    expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 1000, tokensOut: 200, costUsd: 0.25 });
+
+    // Token-less measured row first, then self-report → self-report is not blocked.
+    const db2 = makeTestDb();
+    const task2 = claimed(db2);
+    addTaskMetrics(db2, task2.key, { model: 'claude-fable-5', costUsd: 0.25, role: 'worker', reportedBy: 'worker-1', executionId: task2.executionId });
+    addTaskMetrics(db2, task2.key, { model: 'claude-fable-5', tokensIn: 900, tokensOut: 100, role: 'worker', reportedBy: SELF_REPORTER, executionId: task2.executionId });
+    expect(getTask(db2, task2.key).metrics).toMatchObject({ tokensIn: 900, tokensOut: 100, costUsd: 0.25 });
+  });
+
+  it('non-worker roles (review, visualization, feedback) never delete or block a worker self-report', () => {
+    const db = makeTestDb();
+    const task = claimed(db);
+    submitResult(db, task.key, { summary: 'done', links: [], executionId: task.executionId });
+    addTaskMetrics(db, task.key, { model: 'claude-fable-5', tokensIn: 1000, tokensOut: 200, role: 'worker', reportedBy: SELF_REPORTER, executionId: task.executionId });
+
+    for (const role of ['review', 'visualization', 'feedback'] as const) {
+      addTaskMetrics(db, task.key, { model: 'gpt-6-sol', tokensIn: 100, tokensOut: 10, role, reportedBy: 'otel:codex' });
+    }
+    expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 1300, tokensOut: 230 });
+
+    // Reviewer metrics before a worker self-report also never block it.
+    const db2 = makeTestDb();
+    const task2 = claimed(db2);
+    addTaskMetrics(db2, task2.key, { model: 'gpt-6-sol', tokensIn: 100, tokensOut: 10, role: 'review', reportedBy: 'otel:codex', executionId: task2.executionId });
+    addTaskMetrics(db2, task2.key, { model: 'claude-fable-5', tokensIn: 1000, tokensOut: 200, role: 'worker', reportedBy: SELF_REPORTER, executionId: task2.executionId });
+    expect(getTask(db2, task2.key).metrics).toMatchObject({ tokensIn: 1100, tokensOut: 210 });
+  });
+
+  it('a late previous-run row without executionId whose timestamp precedes Run 2 does not delete Run 2 self-report', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'T', spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, task.key, 'queued', 'human', () => iso(0));
+    const run1 = claimNextTask(db, { claimedBy: 'w1' }, () => iso(10))!;
+    submitResult(db, task.key, { summary: 'r1', links: [], executionId: run1.executionId }, () => iso(20));
+    addTaskMetrics(db, task.key, { tokensIn: 500, tokensOut: 50, role: 'worker', reportedBy: SELF_REPORTER, executionId: run1.executionId }, () => iso(20));
+
+    reviewRequestChanges(db, task.key, { feedback: 'again' }, () => iso(30));
+    const run2 = claimNextTask(db, { claimedBy: 'w2' }, () => iso(40))!;
+    submitResult(db, task.key, { summary: 'r2', links: [], executionId: run2.executionId }, () => iso(50));
+    addTaskMetrics(db, task.key, { tokensIn: 700, tokensOut: 70, role: 'worker', reportedBy: SELF_REPORTER, executionId: run2.executionId }, () => iso(50));
+
+    // Late OTel row from Run 1 (timestamp iso(25) < Run 2's reserved_at iso(40)), no executionId.
+    addTaskMetrics(db, task.key, { tokensIn: 600, tokensOut: 60, role: 'worker', reportedBy: 'otel:claude-code' }, () => iso(25));
+
+    // Replaces Run 1's self-report (500/50 -> 600/60) and leaves Run 2's self-report (700/70) intact.
+    expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 1300, tokensOut: 130 });
+  });
+
+  it('delete and insert happen in one transaction (failed insert rolls back the delete)', () => {
+    const db = makeTestDb();
+    const task = claimed(db);
+    addTaskMetrics(db, task.key, { tokensIn: 500, tokensOut: 50, role: 'worker', reportedBy: SELF_REPORTER, executionId: task.executionId });
+    db.exec(`CREATE TRIGGER fail_measured_insert BEFORE INSERT ON task_metric WHEN NEW.reported_by = 'worker-1' BEGIN SELECT RAISE(ABORT, 'boom'); END;`);
+    expect(() => addTaskMetrics(db, task.key, { tokensIn: 1200, tokensOut: 300, role: 'worker', reportedBy: 'worker-1', executionId: task.executionId })).toThrow(/boom/);
+    expect(getTask(db, task.key).metrics).toMatchObject({ tokensIn: 500, tokensOut: 50 });
+  });
+
+  it('activityAttribution, recentTokenMetrics, analytics, tokenBreakdown and Live view treat self:<id> identically to NULL', () => {
+    const dbSelf = makeTestDb();
+    const dbNull = makeTestDb();
+    const tSelf = claimed(dbSelf);
+    const tNull = claimed(dbNull);
+
+    addTaskMetrics(dbSelf, tSelf.key, { model: 'claude-fable-5', tokensIn: 4000, tokensOut: 500, costUsd: 0.4, role: 'worker', reportedBy: SELF_REPORTER, executionId: tSelf.executionId });
+    addTaskMetrics(dbNull, tNull.key, { model: 'claude-fable-5', tokensIn: 4000, tokensOut: 500, costUsd: 0.4, role: 'worker', executionId: tNull.executionId });
+
+    const stored = dbSelf.prepare('SELECT reported_by FROM task_metric').get() as { reported_by: string };
+    expect(stored.reported_by).toBe(`self:${tSelf.executionId}`);
+
+    // 1. activityAttribution
+    expect(engineFromReporter(stored.reported_by)).toBeNull();
+    const selfAct = getTask(dbSelf, tSelf.key).activity.at(-1)!;
+    const nullAct = getTask(dbNull, tNull.key).activity.at(-1)!;
+    expect({ agent: selfAct.agent, model: selfAct.model }).toEqual({ agent: nullAct.agent, model: nullAct.model });
+    expect(selfAct.agent).toBeNull();
+    expect(selfAct.model).toBe('claude-fable-5');
+
+    // 2. recentTokenMetrics (used by telemetry.ts seedFromMetrics)
+    expect(recentTokenMetrics(dbSelf, 10)).toEqual([]);
+    expect(recentTokenMetrics(dbNull, 10)).toEqual([]);
+
+    // 3. analytics & tokenBreakdown
+    const idSelf = (dbSelf.prepare('SELECT id FROM task WHERE key = ?').get(tSelf.key) as { id: number }).id;
+    const idNull = (dbNull.prepare('SELECT id FROM task WHERE key = ?').get(tNull.key) as { id: number }).id;
+    expect(tokenBreakdownFor(dbSelf, idSelf)).toEqual(tokenBreakdownFor(dbNull, idNull));
+    expect(tokenBreakdownFor(dbSelf, idSelf)[0]?.agent).toBeNull();
+    expect(analyticsRows(dbSelf).tasks[0]).toMatchObject({
+      model: 'claude-fable-5', tokensIn: 4000, tokensOut: 500, costUsd: 0.4,
+    });
+    expect(analyticsRows(dbSelf).tasks[0]?.stageTokens).toEqual(analyticsRows(dbNull).tasks[0]?.stageTokens);
+
+    // 4. Live view (listLiveAgents / listLiveSessions)
+    const liveSelf = listLiveAgents(dbSelf).find((a) => a.key === tSelf.key)!;
+    const liveNull = listLiveAgents(dbNull).find((a) => a.key === tNull.key)!;
+    expect({ tokensIn: liveSelf.tokensIn, tokensOut: liveSelf.tokensOut }).toEqual({ tokensIn: liveNull.tokensIn, tokensOut: liveNull.tokensOut });
+    expect(liveSelf.tokensIn).toBe(4000);
   });
 });

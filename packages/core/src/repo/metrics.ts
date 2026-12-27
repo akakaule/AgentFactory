@@ -243,6 +243,18 @@ export function metricAttributionRowsFor(db: DB, taskId: number): AttributionMet
   }));
 }
 
+export const SELF_REPORTER = 'self';
+export const SELF_REPORTER_PREFIX = 'self:';
+export const isSelfReporter = (r: string | null | undefined): boolean => r === SELF_REPORTER || Boolean(r?.startsWith(SELF_REPORTER_PREFIX));
+export function hasMeasuredWorkerMetrics(db: DB, taskId: number, sinceIso: string): boolean {
+  return db.prepare(
+    `SELECT 1 FROM task_metric WHERE task_id = ? AND created_at >= ? AND (role = 'worker' OR role IS NULL) AND (tokens_in IS NOT NULL OR tokens_out IS NOT NULL) AND reported_by IS NOT NULL AND reported_by != ? AND reported_by NOT LIKE ? LIMIT 1`,
+  ).get(taskId, sinceIso, SELF_REPORTER, `${SELF_REPORTER_PREFIX}%`) !== undefined;
+}
+export function deleteSelfMetrics(db: DB, taskId: number, executionId: string): void {
+  db.prepare('DELETE FROM task_metric WHERE task_id = ? AND reported_by = ?').run(taskId, `${SELF_REPORTER_PREFIX}${executionId}`);
+}
+
 export interface MetricInsert {
   taskId: number; model: string | null; tokensIn: number | null; tokensOut: number | null;
   costUsd: number | null; reportedBy: string | null; role: AgentRole | null; createdAt: string;
