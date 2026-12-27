@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -57,6 +57,21 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
 
   it('af restart intake is refused while an af up still waits for its board, which then starts the only intake', async () => {
     const root = checkout(await freePort());
+    const readyGate = join(root, 'web.ready');
+    writeFileSync(
+      join(root, 'packages/web/server/dist/index.js'),
+      `import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+createServer((_req, res) => {
+  const ok = existsSync(${JSON.stringify(readyGate)});
+  res.statusCode = ok ? 200 : 503;
+  res.end(JSON.stringify({ ok }));
+}).listen(Number(process.env.PORT), '127.0.0.1');
+setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) process.exit(); }, 100);
+`,
+      'utf8',
+    );
     void run(runUp, root);
     while (!readRuntimeState(root).processes['web']) await new Promise((r) => setTimeout(r, 20));
 
@@ -66,8 +81,14 @@ describe('two commands at the same moment', { timeout: 60_000 }, () => {
     expect(said).toContain('Another af command is at work in this checkout');
     expect(said).toContain('Nothing was done. Try again when it has finished, or press Ctrl+C there.');
     expect(copiesOf(root, 'intake')).toEqual([]);
+    writeFileSync(readyGate, 'ready\n', 'utf8');
     await waitForCopy(root, 'intake');
-    await new Promise((r) => setTimeout(r, 1000));
+    const deadline = Date.now() + 10_000;
+    while (!isFree(root)) {
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for checkout lock release');
+      await sleep(20);
+    }
+    await sleep(450);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
   });
 

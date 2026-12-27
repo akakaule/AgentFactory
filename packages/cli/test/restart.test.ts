@@ -62,7 +62,7 @@ interface FakeClock extends RestartClock {
   advance(ms: number): void;
 }
 
-function createFakeClock(startMs = Date.parse('2026-12-23T12:00:00.000Z'), pollMs?: number): FakeClock {
+function createFakeClock(startMs = Date.parse('2026-12-23T12:00:00.000Z'), pollMs = 10): FakeClock {
   let current = startMs;
   return {
     now: () => current,
@@ -78,7 +78,7 @@ function spawnUp(root: string, only: string[], frozenClock = false, background =
   const lifecycle = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/commands/lifecycle.ts')).href;
   const stateMod = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/state.ts')).href;
   const procStart = pathToFileURL(resolve(REPO_ROOT, 'packages/cli/src/processStart.ts')).href;
-  const clockExpr = frozenClock ? '{ now: () => 1_700_000_000_000 }' : 'undefined';
+  const clockExpr = frozenClock ? '{ now: () => 1_700_000_000_000, pollMs: 10 }' : 'undefined';
   const prepBg = background
     ? `const { readRuntimeState, setLauncher } = await import(${JSON.stringify(stateMod)});
 const { readStartTimes } = await import(${JSON.stringify(procStart)});
@@ -257,7 +257,8 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
       lockCalls++;
       return real(r);
     };
-    await sleep(700); // ~2-3 poll intervals while nothing is due
+    const nowSpy = vi.spyOn(clock, 'now');
+    await waitUntil(() => nowSpy.mock.calls.length >= 2, 5_000, 'idle backoff polls');
     expect(lockCalls).toBe(0);
 
     mocks.lock = undefined;
@@ -559,8 +560,9 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
     const clock = createFakeClock();
     const abort = new AbortController();
+    const errors: string[] = [];
 
-    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: (l) => errors.push(l) });
 
     await waitForCopy(root, 'intake', 1);
     await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
@@ -575,7 +577,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
 
     clock.advance(1_000);
     await waitUntil(() => leakedPid > 0);
-    await sleep(300);
+    await waitUntil(() => errors.some((l) => l.includes('could not restart')), 5_000, 'failed restart logged');
     expect(isPidAlive(leakedPid)).toBe(true);
 
     // Lift cannotEnd and abort (Ctrl-C) -> af up still holds the child and ends it
@@ -589,7 +591,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
   it('keeps waiting restarts across a transient state read failure and restarts once readable again', async () => {
     const root = checkout();
     writePart(root, 'intake', { failTimes: 1, exitCode: 1 });
-    const clock = createFakeClock();
+    const clock = createFakeClock(undefined, 50); // 450 ms must stay below 20 read errors in a row, where the launcher gives up
     const abort = new AbortController();
 
     const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
@@ -709,7 +711,7 @@ describe('af up restarts a part that dies', { timeout: 60_000 }, () => {
     await waitUntil(() => readRuntimeState(root).processes['intake']?.status === 'restarting');
 
     expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
-    await sleep(350);
+    await sleep(80);
 
     clock.advance(120_000);
     await sleep(350);
