@@ -543,7 +543,9 @@ export class Watcher {
    * Open the delivery's PR (title `<KEY>: <title>`, body = the worker's result summary). Returns
    * null when the host already has an open PR for the branch (picked up by the next poll's search)
    * or when creation failed — a failure is logged with the credential hint and backs the task off;
-   * the board's "Open PR" link stays the manual fallback.
+   * the board's "Open PR" link stays the manual fallback. Accepted race: a cancel landing between
+   * `getTask` and `openPr` in the same tick can still open a PR; the follow-up `recordDeliveryCheck`
+   * then skips on the status mismatch.
    */
   private async openPr(
     key: string,

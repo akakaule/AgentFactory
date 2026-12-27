@@ -424,7 +424,10 @@ export class Dispatcher {
    * abandoned interactive `/work-task` claim. Staleness = now − (live agent_session heartbeat,
    * else claimed_at) > staleClaimMinutes. A claim this dispatcher is actively running is skipped
    * (governed by enforceTimeouts, kept warm by touchLiveSessions). Runs each tick before
-   * pollWorkspace so a freed task is re-served in the same cycle.
+   * pollWorkspace so a freed task is re-served in the same cycle. The execution fence cannot stop
+   * an orphaned worker from writing to Git; this reaper currently releases stale claims without
+   * confirming process-tree termination, so a replacement worker may reuse a worktree the orphan
+   * is still editing.
    */
   private async reapStaleClaims(served: string[]): Promise<void> {
     if (this.config.staleClaimMinutes <= 0) return;

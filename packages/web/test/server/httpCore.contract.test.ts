@@ -4,7 +4,7 @@ import { buildApp } from '../../server/app.js';
 
 /**
  * #45 acceptance: createHttpCore against an in-process buildApp(core) behaves like the local core —
- * same results, same typed errors. This is the contract the remote MCP server and Phase 2
+ * same results, same typed errors. This is the contract the remote MCP server and board-mode
  * supervisors depend on.
  */
 

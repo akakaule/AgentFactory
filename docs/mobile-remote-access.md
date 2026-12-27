@@ -45,7 +45,7 @@ DNS or TLS to manage.
 When you want a real HTTPS hostname — for `Secure` cookies, broader device support, or sharing
 with someone you won't enrol on the tailnet — front the local board with a Cloudflare Tunnel
 (`cloudflared`). Token mode is still required. A public HTTPS origin is also the natural bridge
-to the cloud/team phase of the roadmap.
+to future multi-user or cloud hosting.
 
 ## Notes
 

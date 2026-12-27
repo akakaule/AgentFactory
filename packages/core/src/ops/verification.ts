@@ -12,6 +12,8 @@ import { nowIso } from '../time.js';
  * Store a verify-command run the runner captured for the task's live execution. Only the running
  * execution may record one: a superseded or settled execution is refused, so a late run can never
  * stand in for the current attempt. The record is unbound (submission_id / valid_for_revision NULL).
+ * Runner-captured verification is a provenance layer rather than a security sandbox against a
+ * malicious worker; build execution always stays off the web server.
  */
 export function recordVerification(db: DB, key: string, input: RecordVerificationInput, now: () => string = nowIso): Verification {
   const v = parse(recordVerificationSchema, input);

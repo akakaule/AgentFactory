@@ -55,6 +55,18 @@ open a new terminal or load them explicitly into the launching process.
 Use the board's Task Intelligence settings to select Advisory mode and explicitly
 opt in workspaces. Workspace policy text is sent only when the live setting permits it.
 
+**Pending hold** delays claims of queued implementation tasks and, when `skipSpec` is enabled,
+queued spec tasks in opted-in workspaces. A current or unavailable assessment releases the hold,
+which otherwise expires after `maxHoldMinutes`. Held IDs are computed in JS and excluded from
+claim selection. The hold ignores the verdict; assessments also inform queueing, spec skipping,
+and opt-in automatic approval.
+
+**Queue gate** (`queueGate`) applies to human backlog and cancelled-task queueing, `importTask`,
+and agent backlog queueing. Agents must give a reason and receive `allow` outright; only humans
+can acknowledge a flag or reopen a cancelled task. Claims, delivery bounces, claim releases, and
+`done → queued` bypass this gate. Older settings without `queueGate` default to `block`; select
+`acknowledge` to retain advisory queueing.
+
 **Skip spec for simple tasks** (Task Intelligence settings, off by default) is the one routing
 decision intake makes. With it on, a queued spec-stage task in an opted-in workspace waits (at most
 `maxHoldMinutes`) for its assessment; when it comes back at or under the configured thresholds
