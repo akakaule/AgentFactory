@@ -254,7 +254,8 @@ export function ensureMarker(body: string, engine: ReviewEngine): string {
   const trimmed = body.trim();
   if (isAiReviewMarker(trimmed)) return trimmed;
   const parsed = parseAiReviewComment(`ai-review/v1\n${trimmed}`);
-  const n = parsed ? parsed.findings.length : 0;
+  if (!parsed) throw new Error('Reviewer produced unreadable review output');
+  const n = parsed.findings.length;
   const head = n === 0 ? `ai-review/v1 - clean (${engine})` : `ai-review/v1 - ${n} findings (${engine})`;
   return `${head}\n${trimmed}`;
 }

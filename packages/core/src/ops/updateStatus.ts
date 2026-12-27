@@ -11,7 +11,7 @@ import { NotFoundError, InvalidTransitionError, ValidationError } from '../error
 import { nowIso } from '../time.js';
 import { assertExecutionOwnership, currentExecution, liveExecutions, operationPhase, settleExecution } from '../repo/execution.js';
 import { reconcileMergedDelivery } from './delivery.js';
-import { deliveryRowFor, upsertDelivery } from '../repo/delivery.js';
+import { deliveryRowFor, spentPrsFor, upsertDelivery } from '../repo/delivery.js';
 import { latestPrLinkUrl } from '../repo/links.js';
 import { advanceRetryBudget, settleRetry } from '../repo/retry.js';
 import { approvalNeedsReason, assertApprovableRevision, auditUnknownFreshness } from './approval.js';
@@ -92,7 +92,7 @@ export function updateStatusWithinTransaction(db: DB, key: string, status: Statu
     // freshness is audited, and the note names what was approved.
     const surviving = approved && status === 'delivering' ? deliveryRowFor(db, row.id) : undefined;
     if (approved && surviving)
-      upsertDelivery(db, row.id, { provider: surviving.provider, branch: row.branch ?? surviving.branch, prUrl: latestPrLinkUrl(db, row.id),
+      upsertDelivery(db, row.id, { provider: surviving.provider, branch: row.branch ?? surviving.branch, prUrl: latestPrLinkUrl(db, row.id, spentPrsFor(db, row.id, row.status)),
         submissionId: approved.id, approvedHeadSha: approved.headSha }, ts);
     auditUnknownFreshness(db, row, approved, ts, actorUserId, actorDelegate);
     const approvedNote = approved ? `approved submission #${approved.id} at ${approved.headSha ? approved.headSha.slice(0, 7) : 'an unknown revision'}` : '';
