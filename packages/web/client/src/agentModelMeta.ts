@@ -74,16 +74,16 @@ export type FileDefault =
   | { kind: 'varies' }
   | { kind: 'one'; file: string; supervisors: string[]; value: ReportedProfile | ReportedProfile[] | boolean };
 
-type DefaultKey = ProfileRole | 'reviewers' | 'consensus';
+type DefaultKey = ProfileRole | 'plan' | 'reviewers' | 'consensus';
 
 /** What the supervisors' config files set for a role: one value, "varies", or no report yet. */
 export function fileDefault(defaults: AgentModelDefaults, key: DefaultKey): FileDefault {
-  const kind = key === 'description' || key === 'implementation' ? 'dispatcher' : 'reviewer';
+  const kind = key === 'description' || key === 'plan' || key === 'implementation' ? 'dispatcher' : 'reviewer';
   const hits: Array<{ name: string; value: ReportedProfile | ReportedProfile[] | boolean }> = [];
   for (const [name, report] of Object.entries(defaults)) {
     if (report.kind !== kind) continue;
     const r = report.roles;
-    const value = key === 'description' || key === 'implementation' ? r.stages?.[key] : r[key];
+    const value = key === 'description' || key === 'plan' || key === 'implementation' ? r.stages?.[key] : r[key];
     if (value !== undefined) hits.push({ name, value });
   }
   if (hits.length === 0) return { kind: 'none' };
@@ -106,11 +106,27 @@ export function engineOffNote(engine: AgentEngine, engines: EngineSettings | nul
   return `${ENGINE_LABEL[engine]} is switched off: this step runs on ${ENGINE_LABEL[other]} at its default model and effort.`;
 }
 
-export function reviewerOffNote(list: ModelProfile[], index: number, engines: EngineSettings | null, catalog: ReadonlyArray<{ id: string; label: string }> = []): string | null {
+export function reviewerOffNote(list: ModelProfile[], index: number, engines: EngineSettings | null, catalog: ReadonlyArray<{ id: string; label: string }> = [], fromFile = false): string | null {
   const p = list[index];
   if (!p || !engines || isOn(engines, p.engine)) return null;
   const remaining = list.filter((r) => isOn(engines, r.engine));
+  if (remaining.length === 0 && fromFile && list.length === 1 && AGENT_ENGINES.some((e) => e !== p.engine && isOn(engines, e)))
+    return `${ENGINE_LABEL[p.engine]} is switched off: the config file decides whether another engine takes over or reviews wait.`;
   if (remaining.length === 0) return `${ENGINE_LABEL[p.engine]} is switched off: no reviewer can run, so reviews wait.`;
   if (remaining.length === 1) return `${ENGINE_LABEL[p.engine]} is switched off: this reviewer is skipped and ${describeProfile(remaining[0]!, catalog)} reviews alone.`;
   return `${ENGINE_LABEL[p.engine]} is switched off: this reviewer is skipped.`;
+}
+
+export function planStageNote(layer: AgentModelLayer, defaults: AgentModelDefaults, catalog: ReadonlyArray<{ id: string; label: string }> = []): string {
+  const plan = layer.stages?.plan, spec = layer.stages?.description;
+  const specFile = fileDefault(defaults, 'description'), planFile = fileDefault(defaults, 'plan');
+  const key = (p: ModelProfile | ReportedProfile) => JSON.stringify([p.engine, p.model ?? '', p.effort ?? '', ('extraArgs' in p ? p.extraArgs : undefined) ?? []]);
+  const show = (p: ModelProfile | ReportedProfile, src: string) =>
+    `Plan stage (legacy): ${describeProfile(p, catalog)}${'extraArgs' in p && p.extraArgs?.length ? ` · ${p.extraArgs.join(' ')}` : ''} (${src}).`;
+  const ref = spec ?? (specFile.kind === 'one' ? specFile.value as ReportedProfile : null);
+  if (plan) return ref && key(plan) === key(ref) ? 'Plan stage (legacy): same as Spec.' : show(plan, 'set on board');
+  if (spec) return 'Plan stage (legacy): same as Spec.';
+  if (planFile.kind !== 'one') return `Plan stage (legacy): ${sourceText(planFile)}.`;
+  const p = planFile.value as ReportedProfile;
+  return ref && key(p) === key(ref) ? 'Plan stage (legacy): same as Spec.' : show(p, sourceText(planFile));
 }

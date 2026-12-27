@@ -161,6 +161,64 @@ describe('Agents › Models tab', () => {
     await waitFor(() => expect(mocked.setAgentModels).toHaveBeenCalled());
     expect(sentDoc().global.reviewers).toEqual([{ engine: 'claude', model: 'claude-opus-5-5', effort: 'high' }, { engine: 'codex' }]);
   });
+
+  it('shows the actual Plan stage profile instead of "same as Spec" when Plan differs', async () => {
+    const planText = async (v: AgentModelsView) => {
+      mocked.getAgentModels.mockResolvedValueOnce(v);
+      const { unmount } = render(<AgentModelsPanel engines={ENGINES_ON} onClose={() => {}} />);
+      await screen.findByRole('region', { name: 'Spec' });
+      const text = screen.getByText(/^Plan stage \(legacy\):/).textContent;
+      unmount();
+      return text;
+    };
+
+    // stored board plan differs from Spec
+    expect(await planText(view({
+      settings: {
+        global: { stages: { description: { engine: 'claude', model: 'claude-opus-5-5' }, plan: { engine: 'codex', model: 'gpt-6.1-sol', effort: 'medium' } } },
+        workspaces: {},
+      },
+    }))).toBe('Plan stage (legacy): Codex · GPT-6.1 Sol · medium (set on board).');
+
+    // neither set on board; config file sets a different Plan stage
+    expect(await planText(view({
+      settings: { global: {}, workspaces: {} },
+      defaults: {
+        dispatcher: {
+          kind: 'dispatcher', at: '2026-10-23T08:00:00.000Z',
+          roles: {
+            stages: {
+              description: { engine: 'claude', model: 'claude-opus-5-5' },
+              plan: { engine: 'codex', model: 'gpt-6.1-sol' },
+            },
+          },
+        },
+      },
+    }))).toBe('Plan stage (legacy): Codex · GPT-6.1 Sol (from dispatcher.config.json · dispatcher).');
+
+    // board Spec set, Plan unset -> inherits Spec
+    expect(await planText(view())).toBe('Plan stage (legacy): same as Spec.');
+
+    // neither set on board; config file uses identical Spec and Plan
+    expect(await planText(view({
+      settings: { global: {}, workspaces: {} },
+      defaults: {
+        dispatcher: {
+          kind: 'dispatcher', at: '2026-10-23T08:00:00.000Z',
+          roles: {
+            stages: {
+              description: { engine: 'claude', model: 'claude-sonnet-5-5' },
+              plan: { engine: 'claude', model: 'claude-sonnet-5-5' },
+            },
+          },
+        },
+      },
+    }))).toBe('Plan stage (legacy): same as Spec.');
+
+    // neither set on board and no dispatcher reported -> does not claim same as Spec
+    expect(await planText(view({ settings: { global: {}, workspaces: {} }, defaults: {} })))
+      .toBe('Plan stage (legacy): Uses the config file (no supervisor has reported yet).');
+  });
 });
 
 describe('Workspaces › Agent models', () => {

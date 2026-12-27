@@ -41,7 +41,7 @@ export function verificationEvidence(task: EvidenceSource): EvidenceItem[] {
 
 function providerEvidence(d: DeliverySummary | null, current: EvidenceSource['submission']): EvidenceItem[] {
   if (!d) return [];
-  const headSha = d.headSha ?? d.approvedHeadSha ?? null;
+  const headSha = d.checksTarget === 'merge_commit' ? (d.mergeCommitSha ?? null) : (d.headSha ?? d.approvedHeadSha ?? null);
   const stale = (typeof d.submissionId === 'number' && current !== null && d.submissionId !== current.id)
     || (!!d.headSha && !!d.approvedHeadSha && d.headSha !== d.approvedHeadSha);
   const at = d.checkedAt ?? d.stateChangedAt;
