@@ -51,6 +51,7 @@ describe('IntakeSettingsPanel', () => {
 
   it('shows the opt-in count, saved opt-ins first, and a disabled Save until something changes', async () => {
     await open();
+    expect(screen.getByText(/on GitHub the PR merges on its own once it is ready \(not a draft\) and CI passes on the approved commit\./)).toBeInTheDocument();
     expect(screen.getByText(/of 3 opted in/)).toHaveTextContent('1 of 3 opted in');
     expect(screen.getAllByRole('checkbox').map((c) => c.getAttribute('aria-label'))).toEqual(['beta', 'alpha', 'gamma']);
     expect(screen.getByRole('checkbox', { name: 'beta' })).toBeChecked();

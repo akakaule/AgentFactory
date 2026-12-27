@@ -91,6 +91,7 @@ describe('NeedsYouView', () => {
       task('AF-4', { status: 'in_review', aiReview: { ...clean, verdict: 'findings', findings: 2 } }),
     ]} />);
     expect(within(card('AF-3')).getByText('1 of 1 criteria met')).toBeInTheDocument();
+    expect(within(card('AF-3')).getByText('Approving sends it to delivery: the PR is opened, and merged once it is ready (not a draft) and checks pass on a41c9e2.')).toBeInTheDocument();
     await userEvent.click(within(card('AF-3')).getByRole('button', { name: 'Approve a41c9e2' }));
     expect((await api()).approve).toHaveBeenCalledWith('AF-3', undefined, { submissionId: 4, headSha: 'a41c9e2abcdef' });
     expect(within(card('AF-4')).queryByRole('button', { name: /Approve/ })).toBeNull();

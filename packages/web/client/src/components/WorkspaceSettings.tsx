@@ -374,7 +374,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
 
       <Section id="delivery" title="Delivery" help="What happens after you approve an implementation.">
         <PrCreationField workspace={workspace} draft={profile} onChange={setProfile} />
-        <div className="af-wsf-hint">Merging is set in the watcher config: on GitHub it merges once checks pass on the approved head.</div>
+        <div className="af-wsf-hint">Merging is set in the watcher config: on GitHub it merges once the PR is ready (not a draft) and checks pass on the approved head.</div>
       </Section>
 
       <Section id="agents" title="Agents" help="Models and prompts for this workspace. Anything not overridden comes from the board's global settings.">

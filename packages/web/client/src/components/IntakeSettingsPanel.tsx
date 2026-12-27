@@ -183,7 +183,7 @@ export function IntakeSettingsPanel({ workspaces, onSaved, onClose }: { workspac
                 <p className="af-intake-help">
                   In the workspaces you pick, an implementation review approves itself when the AI review found nothing,
                   every acceptance criterion is met, and the task is rated at or under the limits below. Approved work
-                  opens a PR, and on GitHub the PR merges on its own once CI passes on the approved commit. High risk and
+                  opens a PR, and on GitHub the PR merges on its own once it is ready (not a draft) and CI passes on the approved commit. High risk and
                   large or architectural work always waits for you.
                 </p>
               </div>
