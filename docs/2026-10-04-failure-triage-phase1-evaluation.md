@@ -1,7 +1,7 @@
 # Failure triage Phase 1 evaluation and Phase 2 decision
 
 **Date:** 2026-10-04
-**Plan step:** 5 of [the failure triage implementation plan](plan/2026-09-25-failure-triage-implementation.md) ([spec](spec/2026-09-25-failure-triage-design.md) section 10)
+**Evaluation:** held-out and live evaluation of local failure-triage rules (`failure-triage-rules/v1`) to decide whether to add an LLM provider fallback.
 **Rules evaluated:** `failure-triage-rules/v1` with `failure-triage-evidence/v1`, frozen as merged on `main` at `cd202c9`. No rule changed during this evaluation.
 **Corpus and tooling:** committed in `9964e74` before the held-out run.
 **Decision:** **Phase 2 no-go.** Merging this report accepts the decision; section 6 lists the revisit criteria.
@@ -16,9 +16,9 @@
 
 ## 2. Method
 
-**Corpus** (`packages/core/test/fixtures/failure-triage/corpus/`). There are 116 synthetic cases: 53 for tuning (26 families) and 63 held out (43 families). Each case is one or more `failure/v1` notes built by helpers that mirror the real writers: dispatcher `releaseAndRetry`, the stale reaper, the unclaimed-Codex path, `recordDenial`, and the `max_attempts` follow-up; reviewer `burnAttempt`; watcher `failDelivery` with `ciFailureBody`, `mergeConflictBody`, and the `pr_closed` body. Cases are classified through the read-model path itself: `buildFailureComment` → `parseFailureComment` → `classifyFailureNote`. That path includes the `max_attempts` episode rule. Every case carries a label and a one-line reason grounded in the spec section 6 boundaries. The corpus contains no credentials, proprietary logs, or production task IDs.
+**Corpus** (`packages/core/test/fixtures/failure-triage/corpus/`). There are 116 synthetic cases: 53 for tuning (26 families) and 63 held out (43 families). Each case is one or more `failure/v1` notes built by helpers that mirror the real writers: dispatcher `releaseAndRetry`, the stale reaper, the unclaimed-Codex path, `recordDenial`, and the `max_attempts` follow-up; reviewer `burnAttempt`; watcher `failDelivery` with `ciFailureBody`, `mergeConflictBody`, and the `pr_closed` body. Cases are classified through the read-model path itself: `buildFailureComment` → `parseFailureComment` → `classifyFailureNote`. That path includes the `max_attempts` episode rule. Every case carries a label and a one-line reason grounded in the seven category boundaries in `packages/core/src/failureTriage.ts`. The corpus contains no credentials, proprietary logs, or production task IDs.
 
-| Requirement (spec section 10) | Corpus |
+| Corpus requirement | Corpus |
 | --- | --- |
 | ≥ 100 cases | 116 |
 | ≥ 10 per category | access 20, configuration 16, infrastructure 17, build_test 17, agent_execution 11, delivery 11, unknown 24 |
@@ -97,9 +97,9 @@ Regex rules cannot tell quoted text from emitted text. The mitigation is the exi
 
 The live board was read from a read-only snapshot. This section reports aggregates only; no task, workspace, or log content leaves the machine.
 
-**Current episodes and feedback (step 5.3).** The board has two current failures, both explicit `merge_conflict` reasons labeled `delivery`, so the current unknown share is 0/2. There are zero `failure-triage-feedback/v1` events and no failure note after 2026-09-22, three days before Phase 1 merged. The confirm/correct rate is therefore **not measurable yet**. Recording it remains open, and it needs the Phase 1 build deployed (rebuild, then restart :8787 and MCP sessions).
+**Current episodes and feedback.** The board has two current failures, both explicit `merge_conflict` reasons labeled `delivery`, so the current unknown share is 0/2. There are zero `failure-triage-feedback/v1` events and no failure note after 2026-09-22, three days before local triage merged. The confirm/correct rate is therefore **not measurable yet**. Recording it remains open, and it needs the triage build deployed (rebuild, then restart :8787 and MCP sessions).
 
-**History characterization.** To size what the plan's "after Phase 1 has run for a while" measurement will find, rules v1 were run over all 108 historical `failure/v1` notes (2026-06-25 to 2026-09-22). Each note was also hand-labeled with the spec section 6 boundaries. These are Claude's labels, not human feedback.
+**History characterization.** To size what live-board feedback will find after running for a while, rules v1 were run over all 108 historical `failure/v1` notes (2026-06-25 to 2026-09-22). Each note was also hand-labeled against the category boundaries in `packages/core/src/failureTriage.ts`. These are Claude's labels, not human feedback.
 
 | Reason (source) | Notes | Rules labeled (all correct) | Hand: cause established | Hand: no cause in evidence |
 | --- | --- | --- | --- | --- |
@@ -140,10 +140,10 @@ The 28 causal notes rules v1 miss collapse onto a few recurring signals:
 
 ## 6. Phase 2 decision: no-go
 
-The spec section 10 gate compares rules plus provider against rules alone. Phase 2 would add a supervisor process, a heartbeat migration, opt-in settings, and egress of captured error text to a provider. The evidence says that cost does not buy enough:
+The provider evaluation gate compares rules plus provider against rules alone: at least 90% displayed precision on at least 20 provider-labeled held-out cases, and at least 10 percentage points higher combined coverage than rules alone without lower combined precision. Adding a provider would add a supervisor process, a heartbeat migration, opt-in settings, and egress of captured error text to a provider (requiring `failure/v1` prefix reservation on MCP `add_comment`, supervisor-token auth on triage routes, plus a 30s→10m supervisor outage cooldown and `min(6h, 5m * 4^(attempt-1))` durable per-event backoff so outages do not exhaust pending events). The evidence says that cost does not buy enough:
 
 1. **Rules already meet the display bar** (92.3% held-out, 6/6 live), and their errors are quoted text, which a provider would also have to guard against.
-2. **Most failures have no evidence to classify** (68.5% of live notes). The spec forbids labeling them, and a provider cannot change that.
+2. **Most failures have no evidence to classify** (68.5% of live notes). Notes without causal evidence are left `unknown` by policy, and a provider cannot change that.
 3. **The remaining gap is deterministic.** Nearly all of the 28 live misses and the held-out misses are fixed strings or structural signals. Rules can match them locally with fixtures and zero egress.
 4. **No live feedback exists yet** to show that labels change outcomes or that rules are wrong where a provider would be right.
 
@@ -152,20 +152,20 @@ The spec section 10 gate compares rules plus provider against rules alone. Phase
 - At least 30 feedback events exist.
 - Human corrections or the live share of causal-but-unlabeled current episodes stays above 15% for a month.
 
-At that point, re-run this plan's step 5 with a fresh held-out set and the provider gate in spec section 10.
+At that point, re-run the held-out evaluation with a fresh held-out set against the provider gate above.
 
-## 7. Recommended follow-ups (outside this plan)
+## 7. Recommended follow-ups
 
 1. **Rules v2.** Add patterns for the signals in sections 3 and 4, and pin them with fixtures. Fold the v1 held-out set into tuning, author a new held-out set before writing rules, and report with this script. Bump `FAILURE_TRIAGE_RULES_VERSION`; existing current failures relabel on deploy.
-2. **Evidence capture.** This is a bigger lever than classification. The plan forbids changing failure writers within triage work, so these are separate items:
+2. **Evidence capture.** This is a bigger lever than classification. Failure writers are kept separate from triage classification, so these are separate items:
    - The reviewer has a session log tail but posts none.
    - Timeout tails contain only startup boilerplate. Investigate why the worker's output does not reach the tail.
    - CI bounces often capture no errors (`captureBuildErrors`; ADO PATs need Build (Read)).
-3. **Deploy Phase 1** if it is not already live. Then collect the confirm/correct rate that step 5.3 asks for.
+3. **Deploy local triage** if it is not already live, then collect live confirm/correct feedback rates.
 
 ## 8. Addendum: rules v2 (2026-10-04)
 
-Follow-up 1 was carried out on `feat/failure-triage-rules-v2`. The method changed in one important way: to remove the single-author threat in section 5, **each held-out set was written by a separate agent**. That agent read only the corpus types, the note builders, the spec's category table and corpus requirements, and the list of used family names. It never saw the rules, the tuning set, this report, or classifier output. Each held-out file was committed unmodified, after its rules were frozen and before its single run.
+Follow-up 1 was carried out on `feat/failure-triage-rules-v2`. The method changed in one important way: to remove the single-author threat in section 5, **each held-out set was written by a separate agent**. That agent read only the corpus types, the note builders, the seven category boundaries (`packages/core/src/failureTriage.ts`) and corpus requirements above, and the list of used family names. It never saw the rules, the tuning set, this report, or classifier output. Each held-out file was committed unmodified, after its rules were frozen and before its single run.
 
 **Sequence.**
 1. Retired the v1 held-out set into tuning.
@@ -200,4 +200,4 @@ Per-line rules can't resolve the last three: they need log semantics such as ord
 
 **Status.** No rules version reaches the 90% bar on either independent held-out set. v1, which is live, scores lowest of all on v3. v2 improves on v1 there in both precision and coverage, and matches the live history. The remaining errors are structural rather than missing vocabulary. Read the held-out sets as adversarial: both authors were asked for many decoys and contradictions.
 
-**Decision (2026-10-05): ship v2 as is.** It is better than the live v1 on independent data in both precision and coverage, and the banner already shows the matched line next to every rule label. Hiding labels (the spec's literal remedy below 90%) was considered and declined. The bar stays the target for any later rules or semantic layer.
+**Decision (2026-10-05): ship v2 as is.** It is better than the live v1 on independent data in both precision and coverage, and the banner already shows the matched line next to every rule label. Hiding labels below 90% held-out precision was considered and declined. The bar stays the target for any later rules or semantic layer.

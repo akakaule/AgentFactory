@@ -135,6 +135,7 @@ export function otelRoutes(core: Core, telemetry?: TelemetryStore): Hono {
       // The session's role (worker / review / visualization / feedback); anything else is left unattributed.
       const rawRole = c.req.header('x-af-role')?.trim() || asStr(attrOf(resourceAttrs, 'af.role'));
       const role = (AGENT_ROLES as readonly string[]).includes(rawRole ?? '') ? rawRole as AgentRole : null;
+      const attrExecId = c.req.header('x-af-execution-id')?.trim() || asStr(attrOf(resourceAttrs, 'af.execution_id'));
       const scopeLogs = Array.isArray(rl.scopeLogs) ? rl.scopeLogs : [];
       for (const sl of scopeLogs) {
         if (!isRecord(sl)) continue;
@@ -176,8 +177,8 @@ export function otelRoutes(core: Core, telemetry?: TelemetryStore): Hono {
           try {
             // This authenticated ingest is the board's own token source, not an agent claimant:
             // it rides the task's current execution so a live worker's usage still lands.
-            const execution = core.getCurrentExecution(key);
-            core.addTaskMetrics(key, execution ? { ...input, executionId: execution.id } : input);
+            const executionId = attrExecId ?? core.getCurrentExecution(key)?.id;
+            core.addTaskMetrics(key, executionId ? { ...input, executionId } : input);
           } catch { /* unknown task / invalid — skip this event */ }
         }
       }

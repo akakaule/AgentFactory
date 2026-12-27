@@ -70,7 +70,7 @@ export function buildWorkerPrompt(): string {
     'the queue is empty or you lost the race, so exit immediately without doing anything else.',
     'Step 2: read the full claim payload - spec, acceptance criteria, activity log (a reclaim carries',
     'prior review feedback, so read it before working), spec images, and the `protocol` block; if the',
-    'spec references a design doc under docs/superpowers/specs/, read it first. `protocol.stage` names',
+    'spec references a design doc in this repository, it is the authoritative design - read it first. `protocol.stage` names',
     'the deliverable this claim wants: a feature description, an implementation plan, or code. If the',
     'payload carries a workspace `policy`, treat it as binding engineering standards for this task and',
     'follow it alongside the protocol.',

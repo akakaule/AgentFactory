@@ -31,6 +31,8 @@ const SOURCE_IGNORE = [
  *
  * Run locally by agents (via `task_git verify`) and as the CI fallback / main-branch
  * validation on GitHub Actions using `dagger --progress=plain call ci`.
+ * `.dagger/` stays excluded from root `tsconfig.json`/`vitest.workspace.ts`, and `.dagger/.gitignore`
+ * must keep `git status --porcelain` empty during runs so `cleanBefore && cleanAfter` holds.
  */
 @object()
 export class Agentfactory {

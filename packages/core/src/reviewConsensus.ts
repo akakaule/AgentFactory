@@ -14,6 +14,7 @@ export const VOTE_REASON_MAX = 300;
 
 // criteria/fix/reason are optional: stored reviews from before criterion links lack them and
 // must keep parsing — the schemas are strict, so every new key is declared here explicitly.
+// Deploy order: restart the board and MCP before a reviewer that emits new keys, or strict parsing degrades reviews to plain comments.
 export const consensusFindingSchema = z.object({
   title: z.string().trim().min(1), severity: z.enum(['error', 'warning', 'info']).nullable(),
   file: z.string().nullable(), line: z.number().int().nullable(), detail: z.string().nullable(),

@@ -44,6 +44,8 @@ export interface DispatcherCore {
   touchExecution?(id: string): Awaitable<boolean>;
   /** The claim's current execution — how a restarted supervisor fences the release of an orphan it never spawned. */
   getCurrentExecution?(key: string): Awaitable<{ id: string } | null>;
+  /** One execution by id, whatever its state, so a dispatcher sees why its own child's run ended. */
+  getExecution?(id: string): Awaitable<{ id: string; state: ExecutionLike['state']; terminalReason: string | null } | null>;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): Awaitable<RetryReservationLike | null>;
   reconcileRetry?(id: string, input: { actualKey: string; operation: string; maxAttempts: number }): Awaitable<RetryReservationLike | null>;
   reconcileAbandonedRetryReservations?(graceMs: number): Awaitable<number>;

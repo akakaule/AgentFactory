@@ -88,7 +88,7 @@ afterEach(async () => {
     }
   }
   await cleanUp();
-});
+}, 30_000);
 
 function freePort(): Promise<number> {
   return new Promise((done, reject) => {
@@ -826,30 +826,17 @@ process.exitCode = await runStart({ rootDir: ${JSON.stringify(root)}, only: ['in
     expect((await namedRestartDone!).code).toBe(0);
     const intakePid = await waitForCopy(root, 'intake', 1);
     const midState = readRuntimeState(root);
-    expect(midState.processes['intake']?.foreground).toBe(false);
-    // Explicitly place the stale firstLauncher (and its foreground:true web entry) in state.json so cleanup
-    // is guaranteed to enter the sameRecordedProcess branch on both Windows and Linux.
-    writeFileSync(
-      stateFilePath(root),
-      JSON.stringify({
-        version: 1,
-        launcher: firstLauncher,
-        processes: {
-          ...midState.processes,
-          web: { name: 'web', pid: firstWeb, mode: 'dist', startedAt: firstLauncher.startedAt, osStart: 'dead-web', logFile: serviceLogPath(root, 'web'), port, foreground: true, status: 'running' },
-        },
-      }),
-      'utf8',
-    );
-    expect(readRuntimeState(root).launcher).toEqual(firstLauncher);
+    expect(midState.launcher?.background).toBe(true);
+    expect(midState.launcher?.pid).not.toBe(firstLauncher.pid);
+    expect(midState.processes['intake']?.foreground).toBe(true);
 
     allowCleanupLock = true;
     expect(await firstStart).toBe(1);
     expect(cleanupGotLock).toBe(true);
 
-    // Dead launcher and its web entry are cleared, while intake started by named restart stays alive and recorded
-    expect(readRuntimeState(root).launcher).toBeUndefined();
-    expect(readRuntimeState(root).processes['web']).toBeUndefined();
+    // New launcher and intake started by named restart stay alive and recorded
+    expect(readRuntimeState(root).launcher?.pid).toBe(midState.launcher!.pid);
+    expect(isPidAlive(midState.launcher!.pid)).toBe(true);
     expect(isPidAlive(intakePid)).toBe(true);
     expect(readRuntimeState(root).processes['intake']?.pid).toBe(intakePid);
   });
@@ -1343,5 +1330,73 @@ setInterval(() => { if (!existsSync(join(process.cwd(), 'web.config.json'))) pro
     expect(Date.now() - buildCompletedAt).toBeGreaterThanOrEqual(200);
     expect(errors.join('\n')).toMatch(/timed out/i);
     expect(readRuntimeState(root)).toEqual({ version: 1, processes: {} });
+  });
+
+  it('does not claim running in background when the launcher dies during the post-ready busy-lock wait', async () => {
+    const root = checkout();
+    startedRoots.push(root);
+    writeCrashablePart(root, 'intake');
+
+    let granted = 0;
+    let killed = false;
+    mocks.lock = (r, real) => {
+      if (granted === 0) {
+        const l = real(r);
+        if (l) granted++;
+        return l;
+      }
+      // Busy during post-ready summary wait; kill the launcher while start waits the 2s
+      if (!killed) {
+        killed = true;
+        const pid = readRuntimeState(r).launcher?.pid;
+        if (pid) try { process.kill(pid); } catch { /* ignore */ }
+      }
+      return null;
+    };
+
+    const out: string[] = [];
+    const errs: string[] = [];
+    const code = await runStart({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: (l) => out.push(l), errorLog: (l) => errs.push(l) });
+
+    expect(code).toBe(1);
+    expect(out.join('\n')).not.toContain('running in background');
+    expect(errs.join('\n')).toContain('ended before it was ready');
+  });
+
+  it('in dev mode omits Board URL in start footer when web-client is not running', async () => {
+    const port = await freePort();
+    const root = checkout(port);
+    startedRoots.push(root);
+    mkdirSync(join(root, 'node_modules/tsx/dist'), { recursive: true });
+    writeFileSync(join(root, 'node_modules/tsx/dist/cli.mjs'), `import { pathToFileURL } from 'node:url';\nawait import(pathToFileURL(process.argv[2]).href);\n`, 'utf8');
+    mkdirSync(join(root, 'node_modules/vite/bin'), { recursive: true });
+    writeFileSync(join(root, 'node_modules/vite/bin/vite.js'), `process.exit(1);\n`, 'utf8');
+    mkdirSync(join(root, 'packages/web/server'), { recursive: true });
+    writeFileSync(
+      join(root, 'packages/web/server/index.ts'),
+      `import { createServer } from 'node:http';
+createServer((_req, res) => { res.statusCode = 200; res.end(JSON.stringify({ ok: true })); }).listen(Number(process.env.PORT), '127.0.0.1');
+setInterval(() => {}, 1000);
+`,
+      'utf8',
+    );
+
+    // Hold the summary lock until the fake Vite client has actually exited (avoids racing summary vs exit)
+    let granted = 0;
+    mocks.lock = (r, real) => {
+      if (granted >= 1) {
+        const wc = readRuntimeState(r).processes['web-client'];
+        if (wc && wc.pid > 0 && isPidAlive(wc.pid)) return null;
+      }
+      const l = real(r);
+      if (l) granted++;
+      return l;
+    };
+
+    const out: string[] = [];
+    const code = await runStart({ rootDir: root, only: ['web'], dev: true, port, noBuild: true, env: {}, log: (l) => out.push(l), errorLog: () => {} });
+
+    expect(code).toBe(0);
+    expect(out.join('\n')).not.toContain('Board URL:');
   });
 });

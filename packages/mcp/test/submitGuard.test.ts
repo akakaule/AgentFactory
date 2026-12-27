@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkSubmission, authConfigEnv } from '../src/git.js';
@@ -12,6 +12,8 @@ const KEY = 'AF-1';
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
+const showRefHelp = spawnSync('git', ['show-ref', '-h'], { encoding: 'utf8' });
+const HAS_SHOW_REF_EXISTS = `${showRefHelp.stdout ?? ''}${showRefHelp.stderr ?? ''}`.includes('--exists');
 
 const temps: string[] = [];
 function mkTemp(prefix: string): string {
@@ -70,13 +72,20 @@ describe('checkSubmission — rejecting states', GIT_SUITE, () => {
     expect(res.message).toContain(`git push -u origin ${BRANCH}`);
   });
 
-  it('rejects when origin is behind local (not fully pushed)', async () => {
+  it('rejects when local and origin heads differ, naming both short SHAs and advising fetch before push', async () => {
     const repo = initRepo();
     addOrigin(repo);
     git(repo, 'push', '-u', 'origin', BRANCH);
+    const remoteSha = git(repo, 'rev-parse', BRANCH).trim();
     git(repo, 'commit', '--allow-empty', '-m', 'newer, unpushed'); // local ahead of origin
+    const localSha = git(repo, 'rev-parse', BRANCH).trim();
     const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
     expect(res.ok).toBe(false);
+    expect(res.message).toContain('differ');
+    expect(res.message).toContain(localSha.slice(0, 7));
+    expect(res.message).toContain(remoteSha.slice(0, 7));
+    expect(res.message).toContain('git fetch origin');
+    expect(res.message).toContain('never force');
     expect(res.message).toContain(`git push origin ${BRANCH}`);
   });
 
@@ -281,5 +290,182 @@ describe('checkSubmission — resolves the handed-over revision (AF-148)', GIT_S
     const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.message).toContain(`branch ${BRANCH} is not on origin`);
+  });
+});
+
+describe('checkSubmission — failed git probes refuse (fail closed)', GIT_SUITE, () => {
+  it('refuses when git worktree list fails (a leftover worktree must not slip through)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    git(repo, 'worktree', 'add', join(repo, '.worktrees', KEY), '-b', 'feature/AF-1-leftover');
+    // Invalid worktree-only config breaks `git worktree list` while git-dir, remote, ls-remote, and rev-parse still succeed.
+    git(repo, 'config', 'worktree.guessRemote', 'notabool');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git worktree list');
+    expect(res.message).toContain('worktree.guessremote');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses when git remote fails (push checks must not be skipped) and advises plain git remote', async () => {
+    const repo = initRepo();
+    addOrigin(repo); // branch is never pushed
+    // Invalid remote-only config breaks `git remote` while git-dir and worktree list still succeed.
+    git(repo, 'config', 'remote.origin.mirror', 'notabool');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git remote');
+    expect(res.message).not.toContain('git remote -v');
+    expect(res.message).toContain('remote.origin.mirror');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses when git rev-parse fails on the local branch (an older head on origin must not pass)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    git(repo, 'commit', '--allow-empty', '-m', 'newer, unpushed');
+    git(repo, 'checkout', 'main');
+    // Corrupt packed-refs breaks `git rev-parse` (exit 128) while git-dir, worktree list, remote, and ls-remote still succeed.
+    writeFileSync(join(repo, '.git', 'packed-refs'), 'corrupt-line\n');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse');
+    expect(res.message).toContain('packed-refs');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses when the local branch ref is broken (exit 1 with warning on stderr)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    git(repo, 'checkout', 'main');
+    writeFileSync(join(repo, '.git', 'refs', 'heads', ...BRANCH.split('/')), 'not-a-sha\n');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse');
+    expect(res.message).toContain('broken ref');
+  });
+
+  it('still accepts a branch deleted locally after push and cleanup (clean exit 1, empty stderr)', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    const pushedSha = git(repo, 'rev-parse', BRANCH).trim();
+    git(repo, 'checkout', 'main');
+    git(repo, 'branch', '-D', BRANCH);
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res).toEqual({ ok: true, revision: { headSha: pushedSha, baseSha: null, source: 'origin' } });
+  });
+
+  it('accepts a branch deleted locally despite a harmless stderr warning when git has show-ref --exists, else refuses', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'push', '-u', 'origin', BRANCH);
+    const pushedSha = git(repo, 'rev-parse', BRANCH).trim();
+    git(repo, 'checkout', 'main');
+    git(repo, 'branch', '-D', BRANCH);
+    git(repo, 'config', 'core.fsync', 'bogus'); // emits `warning: ignoring unknown core.fsync component 'bogus'` on stderr
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    if (HAS_SHOW_REF_EXISTS) {
+      expect(res).toEqual({ ok: true, revision: { headSha: pushedSha, baseSha: null, source: 'origin' } });
+    } else {
+      expect(res.ok).toBe(false);
+      expect(res.message).toContain('git rev-parse');
+      expect(res.message).toContain("ignoring unknown core.fsync component 'bogus'");
+    }
+  });
+
+  it('refuses a repository with a corrupt config instead of skipping it as not a git repository', async () => {
+    const repo = initRepo();
+    addOrigin(repo); // branch never pushed
+    writeFileSync(join(repo, '.git', 'config'), '[broken\n');
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse --git-dir');
+    expect(res.message).toContain('bad config line');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses a repository whose .git/HEAD is missing instead of skipping it as not a git repository', async () => {
+    const repo = initRepo();
+    addOrigin(repo); // branch never pushed
+    unlinkSync(join(repo, '.git', 'HEAD'));
+    const res = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse --git-dir');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('refuses a subfolder workspace when an ancestor repository has a broken .git/HEAD', async () => {
+    const repo = initRepo();
+    addOrigin(repo); // branch never pushed
+    const sub = join(repo, 'packages', 'sub');
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(repo, '.git', 'HEAD'), 'broken\n');
+    const res = await checkSubmission({ repoPath: sub, branch: BRANCH, key: KEY });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('git rev-parse --git-dir');
+    expect(res.message).toContain('submit_result');
+  });
+
+  it('redacts case-insensitive URL credentials and Bearer tokens from git stderr in refusal messages', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'config', 'remote.origin.mirror', 'HTTPS://user:top-secret-token@example.com/org/repo.git');
+    const urlRes = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(urlRes.ok).toBe(false);
+    expect(urlRes.message).toContain('HTTPS://[redacted]@example.com/org/repo.git');
+    expect(urlRes.message).not.toContain('top-secret-token');
+
+    git(repo, 'config', 'remote.origin.mirror', 'Bearer secret-bearer-tok');
+    const bearerRes = await checkSubmission({ repoPath: repo, branch: BRANCH, key: KEY });
+    expect(bearerRes.ok).toBe(false);
+    expect(bearerRes.message).toContain('Bearer [redacted]');
+    expect(bearerRes.message).not.toContain('secret-bearer-tok');
+  });
+
+  it('managed task_git worker: unequal SHAs advise task_git (not shell git fetch), then pass after push + cleanup', async () => {
+    const repo = initRepo();
+    addOrigin(repo);
+    git(repo, 'checkout', 'main');
+    git(repo, 'push', 'origin', 'main');
+    const { client, core } = await makeClient({ defaultWorkspace: 'wt', workerLabel: 'w1', taskKey: 'AF-1', stage: 'implementation' });
+    core.createWorkspace({ name: 'wt', repoPath: repo });
+    const t = core.createTask({ title: 'Managed flow', spec: 's', acceptanceCriteria: 'a', workspace: 'wt' });
+    core.updateStatus(t.key, 'queued', 'human');
+
+    const claimed = JSON.parse(textOf(await client.callTool({ name: 'get_next_task', arguments: { workspace: 'wt' } })));
+    const branch: string = claimed.protocol.branch;
+    const worktree: string = claimed.protocol.worktree;
+
+    expect((await client.callTool({ name: 'task_git', arguments: { action: 'prepare' } })).isError).toBeFalsy();
+    writeFileSync(join(worktree, 'work.txt'), 'one\n');
+    expect((await client.callTool({ name: 'task_git', arguments: { action: 'commit', message: 'feat: one' } })).isError).toBeFalsy();
+    expect((await client.callTool({ name: 'task_git', arguments: { action: 'push' } })).isError).toBeFalsy();
+    const remoteSha = git(worktree, 'rev-parse', 'HEAD').trim();
+
+    // Advance local branch ahead of origin so heads differ.
+    writeFileSync(join(worktree, 'work.txt'), 'two\n');
+    expect((await client.callTool({ name: 'task_git', arguments: { action: 'commit', message: 'feat: two' } })).isError).toBeFalsy();
+    const localSha = git(worktree, 'rev-parse', 'HEAD').trim();
+
+    const blocked = await client.callTool({ name: 'submit_result', arguments: { key: t.key, summary: 'done', links: [] } });
+    expect(blocked.isError).toBe(true);
+    const msg = textOf(blocked);
+    expect(msg).toContain(branch);
+    expect(msg).toContain('differ');
+    expect(msg).toContain(localSha.slice(0, 7));
+    expect(msg).toContain(remoteSha.slice(0, 7));
+    expect(msg).toContain('task_git');
+    expect(msg).toContain('never force');
+    expect(msg).not.toContain('git fetch origin');
+
+    expect((await client.callTool({ name: 'task_git', arguments: { action: 'push' } })).isError).toBeFalsy();
+    expect((await client.callTool({ name: 'task_git', arguments: { action: 'cleanup' } })).isError).toBeFalsy();
+    const ok = await client.callTool({ name: 'submit_result', arguments: { key: t.key, summary: 'done', links: [] } });
+    expect(ok.isError).toBeFalsy();
+    expect(core.getTask(t.key).status).toBe('in_review');
   });
 });

@@ -188,6 +188,35 @@ jobs:
         with:
           shard: '4'
 
+  test-old-git:
+    runs-on: ubuntu-latest
+    container: node:26-bookworm-slim
+    needs: attest
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      (needs.attest.result == 'skipped' || (needs.attest.result == 'success' && needs.attest.outputs.verified != 'true'))
+    permissions:
+      contents: read
+    env:
+      CI: 'true'
+    steps:
+      - name: Install git
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run git-dependent tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git --version && git config --global --add safe.directory "$PWD"
+          npm ci --no-audit --no-fund && npx tsc -b
+          list=$(mktemp); git grep -zlE "(exec(File)?(Sync|Async)?|spawn(Sync)?)\([^)]*['\"]git['\" ]|gitFixtures" -- 'packages/*/test/*.test.*' 'packages/*/test/*.spec.*' > "$list"; mapfile -d '' -t files < "$list"
+          [ "${#files[@]}" -gt 0 ]
+          npx vitest run "${files[@]}"
+
   dagger-ci:
     runs-on: ubuntu-latest
     if: github.event_name == 'push'
@@ -291,7 +320,7 @@ jobs:
   ci:
     runs-on: ubuntu-slim
     if: always()
-    needs: [attest, test-1, test-2, test-3, test-4, dagger-ci, security]
+    needs: [attest, test-1, test-2, test-3, test-4, test-old-git, dagger-ci, security]
     permissions:
       contents: read
     steps:
@@ -306,19 +335,21 @@ jobs:
           TEST_2_RESULT: ${{ needs.test-2.result }}
           TEST_3_RESULT: ${{ needs.test-3.result }}
           TEST_4_RESULT: ${{ needs.test-4.result }}
+          TEST_OLD_GIT_RESULT: ${{ needs.test-old-git.result }}
           DAGGER_RESULT: ${{ needs.dagger-ci.result }}
           SECURITY_RESULT: ${{ needs.security.result }}
         run: |
           set -euo pipefail
           echo "event=${EVENT_NAME} same_repo_pr=${SAME_REPO_PR} verified=${ATTEST_VERIFIED:-<empty>}"
-          echo "attest=${ATTEST_RESULT} test-1=${TEST_1_RESULT} test-2=${TEST_2_RESULT} test-3=${TEST_3_RESULT} test-4=${TEST_4_RESULT} dagger-ci=${DAGGER_RESULT} security=${SECURITY_RESULT}"
+          echo "attest=${ATTEST_RESULT} test-1=${TEST_1_RESULT} test-2=${TEST_2_RESULT} test-3=${TEST_3_RESULT} test-4=${TEST_4_RESULT} test-old-git=${TEST_OLD_GIT_RESULT} dagger-ci=${DAGGER_RESULT} security=${SECURITY_RESULT}"
 
           all_tests_eq() {
             local expected="$1"
             [ "$TEST_1_RESULT" = "$expected" ] &&
             [ "$TEST_2_RESULT" = "$expected" ] &&
             [ "$TEST_3_RESULT" = "$expected" ] &&
-            [ "$TEST_4_RESULT" = "$expected" ]
+            [ "$TEST_4_RESULT" = "$expected" ] &&
+            [ "$TEST_OLD_GIT_RESULT" = "$expected" ]
           }
 
           if [ "$SECURITY_RESULT" != "success" ]; then

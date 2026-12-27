@@ -5,7 +5,7 @@ import { buildReviewBrief } from '../reviewBrief.js';
 import type { TaskRow } from '../repo/tasks.js';
 import { setStatus, setStage, aiReviewFor, submissionFor } from '../repo/tasks.js';
 import { appendActivity } from '../repo/activity.js';
-import { upsertDelivery, deliveryRowFor } from '../repo/delivery.js';
+import { upsertDelivery, deliveryRowFor, spentPrsFor } from '../repo/delivery.js';
 import { latestPrLinkUrl } from '../repo/links.js';
 import { assertTransition } from '../transitions.js';
 import { InvalidTransitionError, ValidationError } from '../errors.js';
@@ -146,7 +146,7 @@ export function applyApproval(db: DB, row: TaskRow, actor: Actor, ts: string, no
     // not reset it or CI can bounce forever.
     if (delivery) {
       const newDeliveryEpisode = deliveryRowFor(db, row.id) === undefined;
-      upsertDelivery(db, row.id, { provider: delivery.provider, branch: row.branch!, prUrl: latestPrLinkUrl(db, row.id), submissionId: revision?.submissionId ?? null, approvedHeadSha: revision?.headSha ?? null }, ts);
+      upsertDelivery(db, row.id, { provider: delivery.provider, branch: row.branch!, prUrl: latestPrLinkUrl(db, row.id, spentPrsFor(db, row.id, row.status)), submissionId: revision?.submissionId ?? null, approvedHeadSha: revision?.headSha ?? null }, ts);
       if (newDeliveryEpisode)
         resetRetryBudgetRow(db, row.id, 'delivery', DEFAULT_DELIVERY_REPAIR_ATTEMPTS, ts, 'new delivery episode');
     }
