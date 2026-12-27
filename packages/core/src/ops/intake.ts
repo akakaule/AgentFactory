@@ -171,9 +171,10 @@ export function queueWithIntakeAcknowledgment(db: DB, key: string, input: { expe
     const settings = getIntakeSettings(db);
     const gate = row.kind === 'code' ? intakeQueueGate(summary, settings, row.workspace_name) : null;
     if (gate?.action === 'block') throw new InvalidTransitionError(`Task Intelligence blocks queueing: ${gate.reasons.map((r) => r.message).join('; ')}`);
-    // An acknowledgment names the revision the caller reviewed: if the task changed since then
-    // (making the assessment stale and the gate 'allow'), still refuse rather than queueing unreviewed text.
-    if (input.expectedRevision !== undefined && currentRevision(row) !== input.expectedRevision) {
+    // In acknowledge mode, an acknowledgment names the revision the caller reviewed: if the task
+    // changed since then (making the assessment stale and the gate 'allow'), still refuse rather
+    // than queueing unreviewed text. Outside acknowledge mode, acknowledgments are ignored.
+    if (settings.queueGate === 'acknowledge' && input.expectedRevision !== undefined && currentRevision(row) !== input.expectedRevision) {
       throw new InvalidTransitionError('task changed; refresh the intake notice');
     }
     if (gate?.action === 'acknowledge') {
