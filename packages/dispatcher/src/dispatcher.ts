@@ -47,6 +47,8 @@ interface Session {
   cancelled: boolean;
   /** Set when a human cancels this worker's task: core already settled the attempt and the fence. */
   humanCancelled: boolean;
+  /** Set when this worker's execution is no longer the current one for its task. */
+  superseded: boolean;
   /** Temporary per-session config files (`*.mcp.json`, `*.agy.json`) deleted on reap/stop. */
   tempConfigPaths: string[];
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
@@ -386,7 +388,7 @@ export class Dispatcher {
     const capMs = this.config.maxSessionMinutes * 60_000;
     const idleMs = this.config.sessionIdleMinutes * 60_000;
     const now = this.deps.now();
-    const overdue = [...this.running.values()].filter((s) => !s.timedOut && !s.settled && !s.cancelled && !s.humanCancelled && now - s.startedAtMs > capMs);
+    const overdue = [...this.running.values()].filter((s) => !s.timedOut && !s.settled && !s.cancelled && !s.humanCancelled && !s.superseded && now - s.startedAtMs > capMs);
     if (overdue.length === 0) return;
     const progressAt = idleMs > 0 ? await this.workerProgress() : new Map<string, string>();
     for (const session of overdue) {
@@ -595,40 +597,54 @@ export class Dispatcher {
     }
   }
 
-  /** Stop a worker whose approved delivery was completed by another supervisor while it ran, or
-   *  whose task a human cancelled. */
+  /** Stop a worker whose approved delivery was completed by another supervisor while it ran,
+   *  whose task a human cancelled, or whose execution was cancelled (e.g. human release/reassign). */
   private async cancelCompletedSessions(tickClaims?: TickClaimCache): Promise<void> {
     for (const session of this.running.values()) {
-      if (session.settled || session.cancelled || session.humanCancelled) continue;
+      if (session.settled || session.cancelled || session.humanCancelled || session.superseded) continue;
       const claimed = await this.findClaimed(session, tickClaims);
       const key = claimed?.key ?? session.claimedKey ?? session.predictedKey;
+      if (session.executionId !== null && key === session.predictedKey && this.deps.core.getExecution) {
+        let own: { id: string; state: ExecutionLike['state']; terminalReason: string | null } | null;
+        try { own = await this.deps.core.getExecution(session.executionId); } catch (err) {
+          if (err instanceof NotFoundError) own = null; // older board without GET /executions/:id
+          else {
+            this.console.warn(`[dispatcher] could not read execution ${session.executionId} for ${key}: ${(err as Error).message}`);
+            continue;
+          }
+        }
+        if (own !== null) {
+          if (own.state === 'cancelled') {
+            if (own.terminalReason === 'task cancelled') {
+              this.terminateSession(session, 'humanCancelled', `\n[dispatcher] ${key} was cancelled by a human; terminating worker\n`, `cancelled ${key}`);
+            } else if (own.terminalReason === 'delivery already merged') {
+              this.terminateSession(session, 'cancelled', '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n', `completed repair ${key}`);
+            } else {
+              this.terminateSession(session, 'superseded', `\n[dispatcher] ${key} execution ${session.executionId} was cancelled (${own.terminalReason ?? 'superseded'}); terminating worker\n`, `superseded ${key}`);
+            }
+          }
+          continue;
+        }
+      }
       const cachedRow = tickClaims?.workspaceTasks.get(session.workspace)?.find((t) => t.key === key);
       const task = cachedRow
         ?? (tickClaims?.details.has(key) ? tickClaims.details.get(key) : await this.tryGetTask(key));
       if (task?.status === 'cancelled' || claimed?.cancelled) {
-        session.humanCancelled = true;
-        this.appendLog(session, `
-[dispatcher] ${key} was cancelled by a human; terminating worker
-`);
-        try {
-          this.deps.terminateProcessTree(session.child, 'SIGKILL');
-        } catch (err) {
-          session.humanCancelled = false;
-          this.console.warn(`[dispatcher] could not stop cancelled ${key}: ${(err as Error).message}`);
-        }
+        this.terminateSession(session, 'humanCancelled', `\n[dispatcher] ${key} was cancelled by a human; terminating worker\n`, `cancelled ${key}`);
         continue;
       }
       const merged = task?.status === 'done' && task.delivery?.prState === 'merged';
       if (!merged && !claimed?.mergedCompletion) continue;
+      this.terminateSession(session, 'cancelled', '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n', `completed repair ${key}`);
+    }
+  }
 
-      session.cancelled = true;
-      this.appendLog(session, '\n[dispatcher] merged delivery completed elsewhere; terminating repair worker\n');
-      try {
-        this.deps.terminateProcessTree(session.child, 'SIGKILL');
-      } catch (err) {
-        session.cancelled = false;
-        this.console.warn(`[dispatcher] could not stop completed repair ${key}: ${(err as Error).message}`);
-      }
+  private terminateSession(session: Session, flag: 'cancelled' | 'humanCancelled' | 'superseded', note: string, desc: string): void {
+    session[flag] = true;
+    this.appendLog(session, note);
+    try { this.deps.terminateProcessTree(session.child, 'SIGKILL'); } catch (err) {
+      session[flag] = false;
+      this.console.warn(`[dispatcher] could not stop ${desc}: ${(err as Error).message}`);
     }
   }
 
@@ -1019,6 +1035,7 @@ export class Dispatcher {
       claimedKey: null,
       cancelled: false,
       humanCancelled: false,
+      superseded: false,
       tempConfigPaths,
     };
     this.running.set(label, session);
@@ -1093,8 +1110,16 @@ export class Dispatcher {
   }
 
   private async reapSettled(session: Session, code: number | null): Promise<void> {
-
-    const claimed = await this.findClaimed(session);
+    let own: { id: string; state: ExecutionLike['state']; terminalReason: string | null } | null = null;
+    if (session.executionId && this.deps.core.getExecution) {
+      try { own = await this.deps.core.getExecution(session.executionId); } catch (err) {
+        if (!(err instanceof NotFoundError)) throw err;
+      }
+    }
+    let claimed = await this.findClaimed(session);
+    if (own !== null && own.state !== 'cancelled' && claimed?.key === session.predictedKey && (claimed.cancelled || claimed.mergedCompletion)) {
+      claimed = undefined;
+    }
     const metrics = session.engine === 'codex' ? parseCodexMetrics(session.stdout)
       : session.engine === 'antigravity' ? parseAgyMetrics(session.stdout)
       : parseCliMetrics(session.stdout);
@@ -1115,6 +1140,18 @@ export class Dispatcher {
           this.console.warn(`[dispatcher] board lacks scoped session-end route for ${session.label}; leaving live session untouched`);
         }
       }
+    }
+
+    if (own !== null && (own.state === 'succeeded' || own.state === 'cancelled') && (!claimed || claimed.key === session.predictedKey)) {
+      const key = session.claimedKey ?? session.predictedKey;
+      if (this.recordsOwnMetrics(session) && hasMetrics(metrics)) await this.recordMetrics(key, session, metrics);
+      const state = own.state === 'succeeded' || own.terminalReason === 'delivery already merged' ? 'succeeded'
+        : own.terminalReason === 'task cancelled' ? 'cancelled' : 'failed';
+      if (session.reservationId) {
+        try { await this.deps.core.settleRetry(session.reservationId, { state, reason: own.terminalReason ?? `execution ${own.state}` }); } catch { /* settled */ }
+      }
+      this.console.log(`[dispatcher] ${session.label} ${own.state === 'succeeded' ? 'finished' : 'stopped'} ${key} (${own.terminalReason ?? own.state})`);
+      return;
     }
 
     // A human cancelled the task — whether this dispatcher killed the worker or it exited on its
