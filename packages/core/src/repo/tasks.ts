@@ -347,13 +347,13 @@ function aiReviewByTaskIds(
     const binding = parsed.revision
       ? reviewBindingFromRows(task, parsed.revision, subsById.get(parsed.revision.submissionId), latestForStage)
       : 'legacy';
-    let summary = summarizeAiReview(parsed, superseded, binding);
+    let summary = summarizeAiReview(parsed, superseded, binding, reviewId);
     // An unbound green review cannot prove a tracked submission (it may predate a push the board
     // observes only later), so it reads pending until the reviewer posts a bound one. Unbound
     // findings keep their verdict — they still gate approval. A done task keeps its recorded
     // verdict, and tasks with no tracked submission keep the historical legacy reading.
     if (summary?.verdict === 'clean' && binding === 'legacy' && task.status !== 'done' && latestForStage !== undefined)
-      summary = summarizeAiReview(parsed, true, binding);
+      summary = summarizeAiReview(parsed, true, binding, reviewId);
     if (summary) out.set(taskId, summary);
   }
   return out;
