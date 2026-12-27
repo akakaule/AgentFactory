@@ -50,6 +50,7 @@ describe('WorkspaceSettings — repository profile', () => {
     expect(screen.getByTestId('effective-baseBranch').textContent).toMatch(/develop.*Set here/);
     expect(screen.getByTestId('effective-requiredChecks').textContent).toMatch(/build.*Set here/);
     expect(screen.getByTestId('effective-ciMode').textContent).toMatch(/required.*Set here/);
+    expect(screen.getByText(/only they send the task back, and on GitHub the watcher by default merges once the PR is ready \(not a draft\) and they pass/)).toBeInTheDocument();
     unmount();
     renderSettings(ws({ profile: { ...ws().profile!, baseBranch: { value: null, source: 'unresolved' } } }));
     expect(screen.getByTestId('effective-baseBranch').textContent).toMatch(/could not detect/);

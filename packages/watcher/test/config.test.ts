@@ -10,10 +10,13 @@ describe('watcher config', () => {
       name: 'watcher',
       pollSeconds: 60,
       postMergeChecks: false,
+      createPullRequests: true,
+      draftPullRequests: false,
       maxBackoffSeconds: 900,
       github: { tokenEnv: 'GITHUB_TOKEN', apiBase: 'https://api.github.com' },
       azdo: { patEnv: 'AZDO_PAT', apiVersion: '7.1' },
     });
+    expect(parseConfig({ db: './x.db', draftPullRequests: true }).draftPullRequests).toBe(true);
   });
   it('github token commands: none by default, a 50-minute cache, argv must not be empty', () => {
     const c = parseConfig({ db: './x.db' });
@@ -101,6 +104,8 @@ describe('the example watcher config in the repo', () => {
   });
 
   it('spells out defaults only, so a copy of it runs like a config with nothing but the database', () => {
+    const raw = JSON.parse(readFileSync(examplePath, 'utf8')) as Record<string, unknown>;
+    expect(raw.draftPullRequests).toBe(false);
     const c = loadConfig(examplePath, (p) => readFileSync(p, 'utf8'));
     expect(c).toEqual(parseConfig({ db: './agentfactory.db' }));
   });

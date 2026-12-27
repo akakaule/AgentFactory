@@ -52,6 +52,12 @@ export const baseConfigSchema = z.object({
    */
   createPullRequests: z.boolean().default(true),
   /**
+   * Open new PRs as drafts (`draft: true` on GitHub, `isDraft: true` on Azure DevOps) so a human
+   * can check them and mark them ready. Draft PRs are never merged by the watcher even when
+   * `mergePullRequests` is on; once marked ready on the host, the merge runs as usual.
+   */
+  draftPullRequests: z.boolean().default(false),
+  /**
    * Merge a delivering task's GitHub PR once its checks pass on exactly the head the human approved
    * on the board — the review already happened there. The merge names that head, so GitHub refuses
    * it if the branch moved. A refusal (branch protection, required reviews) is logged once and the

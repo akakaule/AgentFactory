@@ -240,7 +240,7 @@ An implementation worker starts by creating a worktree on the task's feature bra
 You review on the board and approve. When the workspace `origin` is on GitHub or Azure DevOps, the **watcher** takes it from there:
 
 1. **The approval is bound to a commit.** It records the submission and its pushed head commit (`approvedHeadSha`) and moves the task to `delivering`.
-2. **The watcher opens the PR** when the approved branch has none (`createPullRequests`, default on; a workspace can override it with **Watcher opens PRs**).
+2. **The watcher opens the PR** when the approved branch has none (`createPullRequests`, default on; a workspace can override it with **Watcher opens PRs**). Set `draftPullRequests` (default off) to open PRs as drafts; the watcher never merges a draft until it is marked ready on the host.
 3. **The checks gate the delivery.** By default any red check on the PR counts. A workspace can instead list its **Required checks** so that only those count, or set **CI mode** to ignore CI.
 4. **On GitHub the watcher merges the PR** once the checks pass on exactly the approved commit (`mergePullRequests`, default on; `mergeMethod` picks merge, squash or rebase). The merge names that commit, so GitHub refuses it if the branch moved. A PR with no checks at all, a workspace that ignores CI, or a host refusal such as branch protection leaves the merge to you. An Azure DevOps PR is never merged by the watcher: complete it on the host.
 5. **A merged PR completes the task** (`done`), whoever merged it.

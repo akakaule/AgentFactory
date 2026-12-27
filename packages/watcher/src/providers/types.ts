@@ -5,6 +5,7 @@ export interface PrObservation {
   id: string;
   url: string;
   state: 'open' | 'merged' | 'closed'; // closed = closed/abandoned WITHOUT merging
+  draft?: boolean;
   headSha: string | null;
   mergeCommitSha: string | null;
   mergeConflict?: { detail: string | null };
@@ -94,6 +95,7 @@ export interface OpenPullRequest {
   base?: string | null | undefined;
   title: string;
   body: string;
+  draft?: boolean | undefined;
   /** Azure DevOps work item IDs to attach via `workItemRefs` when creating the PR. */
   workItemIds?: number[] | undefined;
 }

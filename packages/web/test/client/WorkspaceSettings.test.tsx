@@ -149,6 +149,7 @@ describe('WorkspaceSettings — where values come from', () => {
     expect(screen.getByTestId('source-verifyCommand').textContent).toBe('Set here');
     expect(screen.getByTestId('source-createPullRequests').textContent).toBe('Inherited');
     expect(screen.getByTestId('source-publishVerificationStatus').textContent).toBe('Default');
+    expect(screen.getByText(/on GitHub it merges once the PR is ready \(not a draft\) and checks pass on the approved head\./)).toBeInTheDocument();
   });
 
   it('the Access card warns about a rejected PAT', () => {
