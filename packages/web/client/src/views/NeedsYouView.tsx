@@ -131,7 +131,7 @@ function ReviewBody({ task: t, onOpen, onChanged }: { task: Task; onOpen: (key: 
         {criteria.length > 0 && <span className={'af-ny-fact' + (met === criteria.length ? ' good' : '')}>{met} of {criteria.length} criteria met</span>}
         {t.submission && <span className="af-ny-fact mono">submission #{t.submission.id}{sha ? ` · ${sha}` : ''}</span>}
       </div>
-      {quick && <p className="af-ny-text-p">Approving sends it to delivery: the PR is opened, and merged once it is ready (not a draft) and checks pass on {sha}.</p>}
+      {quick && <p className="af-ny-text-p">Approving sends it to delivery: by default the watcher opens the PR and, on GitHub, merges it once it is ready (not a draft) and checks pass on {sha}.</p>}
       {error && <div role="alert" className="af-ny-error">{error}</div>}
       <div className="af-ny-actions">
         <button className="af-btn-primary" onClick={() => onOpen(t.key)}>Open the review</button>

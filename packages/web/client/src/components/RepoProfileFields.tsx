@@ -107,7 +107,7 @@ const CI_OPTIONS: ReadonlyArray<{ value: CiMode | ''; label: string }> = [
 const CI_HELP: Record<CiMode | '', string> = {
   '': 'Default: any red check on the PR sends the task back.',
   legacy: 'Any red check on the PR sends the task back.',
-  required: 'Only the required checks below count: the watcher merges once the PR is ready (not a draft) and they pass, and only they send the task back. With none listed, nothing merges by itself.',
+  required: 'Only the required checks below count: only they send the task back, and on GitHub the watcher by default merges once the PR is ready (not a draft) and they pass. With none listed, nothing merges by itself.',
   none: 'CI never sends the task back, and the watcher does not merge: the PR waits for you.',
 };
 
