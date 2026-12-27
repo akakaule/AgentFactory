@@ -433,6 +433,54 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(waitNotes(core2, key2)).toHaveLength(0);
   });
 
+  it('point 1b: dead old dispatcher record + reassigned interactive session waits (cancel+reopen) and starts after cancel+reopen; reassigned live orphan of dead dispatcher waits', async () => {
+    // Dead old dispatcher record on disk, then a person claims interactively and is reassigned via Live view.
+    const repo = makeRepoDir();
+    const core = makeCore('ws', repo);
+    const key = seedQueued(core, 'ws', 'Dead record plus reassigned person');
+    mkdirSync(worktreePath(repo, key), { recursive: true });
+    writeWorkerRecord(repo, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old-disp' });
+
+    core.claimNextTask({ workspace: 'ws', claimedBy: 'person-live' });
+    const live = core.listLiveAgents().find((a) => a.key === key)!;
+    core.updateStatus(key, 'queued', 'human', null, undefined, undefined, null, null, live.agentSessionId);
+
+    const s1 = makeFakeSpawn();
+    const { d } = makeDispatcher(core, s1.spawn, { host: 'box-a' });
+    await d.tick();
+    expect(s1.calls).toHaveLength(0);
+    expect(waitNotes(core, key)).toHaveLength(1);
+    expect(waitNotes(core, key)[0]!.body).toContain('cancel the task and reopen it on the board');
+
+    // After cancel + reopen on the board, the dead old record no longer blocks and the next worker starts.
+    core.updateStatus(key, 'cancelled', 'human');
+    core.updateStatus(key, 'queued', 'human');
+    await d.tick();
+    expect(s1.calls).toHaveLength(1);
+
+    // Orphan of a dead dispatcher reassigned via Live view while still alive -> must WAIT naming PID.
+    const repo2 = makeRepoDir();
+    const core2 = makeCore('ws', repo2);
+    const key2 = seedQueued(core2, 'ws', 'Reassigned live orphan');
+    const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore', windowsHide: true });
+    liveChildren.push(sleeper);
+    const pid = sleeper.pid!;
+    const exec = core2.reserveExecution(key2, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `ws#${key2}`, startImmediately: true, host: 'box-a' })!;
+    core2.claimNextTask({ workspace: 'ws', taskKey: key2, claimedBy: `ws#${key2}-a1`, executionId: exec.id });
+    mkdirSync(worktreePath(repo2, key2), { recursive: true });
+    writeWorkerRecord(repo2, key2, { host: 'box-a', pid, startedAt: new Date(Date.now() + 5_000).toISOString(), executionId: exec.id });
+    const live2 = core2.listLiveAgents().find((a) => a.key === key2)!;
+    core2.updateStatus(key2, 'queued', 'human', null, undefined, undefined, null, null, live2.agentSessionId);
+
+    const s2 = makeFakeSpawn();
+    const { d: d2 } = makeDispatcher(core2, s2.spawn, { host: 'box-a' });
+    await d2.tick();
+    expect(s2.calls).toHaveLength(0);
+    expect(isPidAlive(pid)).toBe(true);
+    expect(waitNotes(core2, key2)).toHaveLength(1);
+    expect(waitNotes(core2, key2)[0]!.body).toContain(String(pid));
+  });
+
   it('point 2: when task details cannot be read (transient error -> null), waits silently with no note and retries next tick', async () => {
     const repo = makeRepoDir();
     const core = makeCore('ws', repo);

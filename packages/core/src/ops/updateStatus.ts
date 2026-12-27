@@ -96,7 +96,7 @@ export function updateStatusWithinTransaction(db: DB, key: string, status: Statu
         submissionId: approved.id, approvedHeadSha: approved.headSha }, ts);
     auditUnknownFreshness(db, row, approved, ts, actorUserId, actorDelegate);
     const approvedNote = approved ? `approved submission #${approved.id} at ${approved.headSha ? approved.headSha.slice(0, 7) : 'an unknown revision'}` : '';
-    const reassignNote = agentSessionId !== null ? 'reassigned from Live view' : '';
+    const reassignNote = agentSessionId !== null && !currentExecution(db, row.id)?.operation.startsWith('dispatcher:') ? 'reassigned from Live view' : '';
     // `note` rides in the status_change body — e.g. an agent's reason when moving to `blocked`.
     // The drawer surfaces it as the focused block reason; empty when omitted (legacy behavior).
     appendActivity(db, { taskId: row.id, type: 'status_change', actor, fromStatus: row.status, toStatus: status, body: [note?.trim() || '', approvedNote, reassignNote].filter(Boolean).join('; '), createdAt: ts, actorUserId, actorDelegate });

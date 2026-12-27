@@ -30,28 +30,27 @@ export function removeWorkerRecordIfMatches(repo: string, key: string, match: { 
   const path = workerRecordPath(repo, key), rec = readWorkerRecord(path);
   if (rec.kind === 'ok' && rec.record.pid === match.pid && rec.record.executionId === match.executionId) try { rmSync(path, { force: true }); } catch { /* ignore */ }
 }
-/** Write once right after spawn (known limits: spawn-to-record gap; a dead worker's tool child may outlive it; two different boards sharing one clone and task key are not coordinated). */
+/** Write once right after spawn (known limits: spawn-to-record gap; a dead worker's tool child may outlive it; two different boards sharing one clone and task key are not coordinated; older boards without the reassign marker). */
 export function recordWorkerStart(repo: string, key: string, host: string | null, pid: number, executionId: string | null, warn: (msg: string) => void, deps?: FolderGuardDeps): boolean {
   const rec: WorkerRecord = { host, pid, startedAt: new Date((deps?.wallNow ?? Date.now)()).toISOString(), executionId };
   if (process.platform === 'linux') try { const s = (deps?.readStartTimes ?? readStartTimes)([pid]).get(pid); if (s) rec.osStart = s; } catch { /* clock fallback */ }
   try { (deps?.writeRecord ?? writeWorkerRecord)(repo, key, rec); return true; }
   catch (err) { warn(`could not write worker record for ${key}: ${(err as Error).message}`); return false; }
 }
+const latestStatus = (detail: TaskDetail) => [...detail.activity].reverse().find((a) => a.type === 'status_change');
 function allowUnrecorded(detail: TaskDetail): boolean {
   if (detail.status === 'in_progress') return false;
-  const rev = [...detail.activity].reverse(), latest = rev.find((a) => a.type === 'status_change');
-  if (!latest) return false;
-  const body = latest.body.trim();
-  if (latest.actor === 'human' && latest.fromStatus !== 'backlog' && !body.startsWith('system-reap:') && !body.startsWith('reassigned from Live view')) return true;
-  const last = rev.find((a) => a.type === 'status_change' && (a.fromStatus === 'in_progress' || a.toStatus === 'in_progress'));
-  return Boolean(last && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
+  const latest = latestStatus(detail);
+  if (latest?.actor === 'human' && latest.fromStatus !== 'backlog' && !latest.body.trim().startsWith('system-reap:')) return true;
+  const last = [...detail.activity].reverse().find((a) => a.type === 'status_change' && (a.fromStatus === 'in_progress' || a.toStatus === 'in_progress'));
+  return Boolean(latest && last && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
 }
 /** Never ends any process: returns ok only when the last worker for `<repo>/.worktrees/<key>` is provably gone. */
 export async function ensureFolderFree(opts: {
   repo: string; key: string; host: string | null; now: number; probedAt?: ProbeCache; lastNoted?: string | undefined;
   expectedExecutionId?: string | null | undefined; getDetail: () => Promise<TaskDetail | null>; deps?: FolderGuardDeps | undefined;
 }): Promise<{ ok: true } | { ok: false; silent: true } | { ok: false; silent?: false; note: string; noteKey: string; alreadyNoted: boolean }> {
-  const folder = worktreePath(opts.repo, opts.key), recPath = workerRecordPath(opts.repo, opts.key), host = opts.host ?? 'unknown host', rec = readWorkerRecord(recPath);
+  const folder = worktreePath(opts.repo, opts.key), recPath = workerRecordPath(opts.repo, opts.key), host = opts.host ?? 'unknown host', rec = readWorkerRecord(recPath), hasFolder = existsSync(folder);
   const wait = async (why: string, detail?: TaskDetail | null) => {
     const d = detail !== undefined ? detail : await opts.getDetail();
     if (!d) return { ok: false as const, silent: true as const };
@@ -60,13 +59,17 @@ export async function ensureFolderFree(opts: {
     return { ok: false as const, note, noteKey, alreadyNoted: opts.lastNoted === noteKey || (cut < 0 ? rev : rev.slice(0, cut)).some((a) => a.type === 'comment' && a.body === note) };
   };
   if (rec.kind === 'broken') return wait(`on ${host}, worker record \`${recPath}\` is broken (${rec.error}). Confirm no worker runs, then remove \`${recPath}\`.`);
+  const queuedDetail = opts.expectedExecutionId === undefined && hasFolder ? await opts.getDetail() : undefined;
+  if (queuedDetail === null) return { ok: false, silent: true };
+  if (queuedDetail && latestStatus(queuedDetail)?.body.trim().startsWith('reassigned from Live view'))
+    return wait(`on ${host}, the previous non-dispatcher session was reassigned and may still use the folder. If that session is over, save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board.`, queuedDetail);
   const matchesReap = opts.expectedExecutionId === undefined || (opts.expectedExecutionId !== null && rec.kind === 'ok' && rec.record.executionId === opts.expectedExecutionId);
   if (rec.kind === 'ok' && matchesReap) {
     const r = rec.record;
-    if (!sameHost(r.host, opts.host)) return wait(`on ${host}, worker record \`${recPath}\` belongs to \`${r.host ?? 'unknown'}\` (PID ${r.pid}). Confirm that session is over, then remove \`${recPath}\`.`);
+    if (!sameHost(r.host, opts.host)) return wait(`on ${host}, worker record \`${recPath}\` belongs to \`${r.host ?? 'unknown'}\` (PID ${r.pid}). Confirm that session is over, then remove \`${recPath}\`.`, queuedDetail);
     if (!isPidAlive(r.pid)) return { ok: true };
     const hit = opts.probedAt?.get(opts.key);
-    if (hit && hit.pid === r.pid && hit.executionId === r.executionId && opts.now >= hit.at && opts.now - hit.at < 60_000) return hit.gone ? { ok: true } : wait(hit.why!);
+    if (hit && hit.pid === r.pid && hit.executionId === r.executionId && opts.now >= hit.at && opts.now - hit.at < 60_000) return hit.gone ? { ok: true } : wait(hit.why!, queuedDetail);
     const j = judge([r], opts.deps?.readStartTimes ?? readStartTimes)[0]!, sysMs = j.systemStart ? Date.parse(j.systemStart) : NaN, recMs = Date.parse(r.startedAt);
     const clockNewer = j.verdict === 'unverified' && r.osStart === undefined && Number.isFinite(sysMs) && Number.isFinite(recMs);
     const gone = j.verdict === 'gone' || j.verdict === 'another' || (clockNewer && sysMs > recMs + 2_000);
@@ -74,10 +77,10 @@ export async function ensureFolderFree(opts: {
       ? `PID ${r.pid} on ${host} is alive and may be the previous worker. Wait for it, or, if you are sure it is that worker and hung, end it.`
       : `PID ${r.pid} on ${host} could not be verified (${j.readError ?? 'start time unavailable'}). Confirm it is over, then remove \`${recPath}\`.`;
     opts.probedAt?.set(opts.key, { at: opts.now, pid: r.pid, executionId: r.executionId, gone, why });
-    return gone ? { ok: true } : wait(why!);
+    return gone ? { ok: true } : wait(why!, queuedDetail);
   }
-  if (!existsSync(folder)) return { ok: true };
-  const detail = await opts.getDetail();
+  if (!hasFolder) return { ok: true };
+  const detail = queuedDetail ?? await opts.getDetail();
   if (!detail) return { ok: false, silent: true };
   return allowUnrecorded(detail) ? { ok: true }
     : wait(`on ${host}, the folder exists with no matching worker record and the last run did not end by itself. If that session is over, ${detail.status === 'in_progress' ? 'release the claim on the board' : 'save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board'}.`, detail);
