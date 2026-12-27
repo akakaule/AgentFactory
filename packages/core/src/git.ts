@@ -196,18 +196,32 @@ const gitReason = (r: { stderr?: string }, fallback: string): string =>
  * Finish what `git worktree remove` leaves on Windows: it will not delete through a junction (npm's
  * workspace links are junctions), so it drops the registration, exits 0 and leaves the directory
  * with the links in it. Remove those links — the link, never its target — and the directories that
- * are then empty. A regular file is never deleted here; the count of what remains is returned.
+ * are then empty, only when no regular file is present. Returns the count of entries remaining.
  */
-function clearLinkResidue(dir: string): number {
+export function clearLinkResidue(dir: string): number {
+  const links: string[] = [];
+  const dirs: string[] = [];
+  const scan = (cur: string): number => {
+    let files = 0;
+    for (const name of readdirSync(cur)) {
+      const path = join(cur, name);
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) links.push(path);
+      else if (stat.isDirectory()) files += scan(path);
+      else files++;
+    }
+    dirs.push(cur);
+    return files;
+  };
+  try {
+    const root = lstatSync(dir);
+    if (root.isSymbolicLink() || !root.isDirectory()) return 1;
+    try { const files = scan(dir); if (files > 0) return files; } catch { return 1; }
+  } catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1; }
   let left = 0;
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) unlinkSync(path);
-    else if (stat.isDirectory()) left += clearLinkResidue(path);
-    else left++;
-  }
-  if (left === 0) rmdirSync(dir);
+  const drop = (fn: () => void) => { try { fn(); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') left++; } };
+  for (const link of links) drop(() => { if (lstatSync(link).isSymbolicLink()) unlinkSync(link); else left++; });
+  for (const cur of dirs) drop(() => rmdirSync(cur));
   return left;
 }
 
