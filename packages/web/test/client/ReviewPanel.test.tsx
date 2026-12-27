@@ -1,6 +1,8 @@
+import { useLayoutEffect } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { buildReviewBrief, formatReviewRevision, parseAiReviewComment, summarizeAiReview, type ReviewBinding } from '@agentfactory/core';
 import { ReviewPanel } from '../../client/src/components/ReviewPanel.js';
 import type { TaskDetailView } from '../../client/src/types.js';
 import { af146Brief, af146Review, AF146_CRITERIA, v1Brief } from './fixtures/reviewBrief.js';
@@ -196,134 +198,218 @@ describe('ReviewPanel — evidence', () => {
 
 describe('ReviewPanel — a new review resets the decisions', () => {
   const props = { willDeliver: true, onApprove: vi.fn(), onRequestChanges: vi.fn(), onOpenChanges: vi.fn() };
-  const reviewActivity = (id: number, body = 'ai-review/v1 - findings\n\n```json\n{}\n```') => ({
-    id, taskId: 146, type: 'comment' as const, actor: 'agent' as const,
-    fromStatus: null, toStatus: null, body, createdAt: `2026-01-01T00:00:${String(id).padStart(2, '0')}Z`,
-    actorUserId: null, actorName: null, actorDelegate: null,
-  });
-  const sub = (id: number): NonNullable<TaskDetailView['submission']> => ({
-    id, stage: 'implementation', executionId: null, branch: 'feature/AF-146-x', headSha: 'a'.repeat(40), baseSha: null, contentHash: null,
-    source: 'origin', observedAt: 't', createdAt: 't', lastObservation: null, freshness: 'current',
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+
+  const sub = (id: number, over: Partial<NonNullable<TaskDetailView['submission']>> = {}): NonNullable<TaskDetailView['submission']> => ({
+    id, stage: 'implementation', executionId: null, branch: 'feature/AF-146-x', headSha: A, baseSha: null, contentHash: null,
+    source: 'origin', observedAt: 't', createdAt: 't', lastObservation: null, freshness: 'current', ...over,
   });
 
-  it('even when it reuses the same issue ids and groups', async () => {
+  /** Builds a real core-parseable v1 review comment + its derived aiReview/reviewBrief/activity row. */
+  const parsedV1Review = (opts: {
+    reviewId: number;
+    submissionId?: number;
+    headSha?: string;
+    binding?: ReviewBinding;
+    superseded?: boolean;
+    title?: string;
+    detail?: string | null;
+    extraFindings?: Array<{ severity: 'error' | 'warning' | 'info'; file: string; line: number; title: string; detail: string }>;
+  }) => {
+    const payload = {
+      reviewer: 'codex',
+      verdict: 'findings',
+      findings: [
+        { severity: 'error', file: 'src/a.ts', line: 10, title: opts.title ?? 'Broken', detail: opts.detail ?? 'Same problem.' },
+        ...(opts.extraFindings ?? []),
+      ],
+    };
+    const revLine = opts.submissionId !== undefined ? `\n\n${formatReviewRevision({ submissionId: opts.submissionId, headSha: opts.headSha ?? A })}` : '';
+    const body = `ai-review/v1 - findings\n\n\`\`\`json\n${JSON.stringify(payload)}\n\`\`\`${revLine}`;
+    const parsed = parseAiReviewComment(body);
+    if (!parsed) throw new Error('test marker must parse through core');
+    const aiReview = summarizeAiReview(parsed, opts.superseded ?? false, opts.binding ?? (opts.submissionId !== undefined ? 'current' : 'legacy'), opts.reviewId)!;
+    const reviewBrief = buildReviewBrief(aiReview, '1. Race — one claim wins', 'implementation')!;
+    const activity = {
+      id: opts.reviewId, taskId: 146, type: 'comment' as const, actor: 'agent' as const,
+      fromStatus: null, toStatus: null, body, createdAt: `2026-01-01T00:00:${String(opts.reviewId % 60).padStart(2, '0')}Z`,
+      actorUserId: null, actorName: null, actorDelegate: null,
+    };
+    return { aiReview, reviewBrief, activity };
+  };
+
+  const humanComment = (id: number, body: string) => ({
+    id, taskId: 146, type: 'comment' as const, actor: 'human' as const,
+    fromStatus: null, toStatus: null, body, createdAt: '2026-01-01T00:01:00Z',
+    actorUserId: 1, actorName: 'Reviewer', actorDelegate: null,
+  });
+
+  it('even when it reuses the same issue ids and groups (older board without reviewId)', async () => {
     const first = v1Brief([{ severity: 'error', file: null, line: null, title: 'Broken', detail: null }]);
     const user = userEvent.setup();
     const { rerender } = render(<ReviewPanel task={task({ reviewBrief: first, aiReview: null })} {...props} />);
     await user.click(within(decision('F1')).getByRole('radio', { name: 'Dismiss' }));
     expect(checked('F1')).toBe('dismiss');
+    // Turning pending on an older board without reviewId keeps an open dialog's draft
+    await user.click(screen.getByRole('button', { name: 'Request changes (0)' }));
+    await user.type(screen.getByLabelText(/Your note to the agent/), 'Older board draft.');
+    rerender(<ReviewPanel task={task({ reviewBrief: { ...first, headline: 'pending' }, aiReview: null })} {...props} />);
+    expect(screen.getByLabelText(/Your note to the agent/)).toHaveValue('Older board draft.');
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    // Different finding content resets the decision
     const second = v1Brief([{ severity: 'error', file: null, line: null, title: 'Still broken after the rework', detail: null }]);
     rerender(<ReviewPanel task={task({ reviewBrief: second, aiReview: null })} {...props} />);
     expect(checked('F1')).toBe('must');
   });
 
-  it('when a new review with equal content arrives (new review activity id)', async () => {
-    const equal = v1Brief([{ severity: 'error', file: null, line: null, title: 'Broken', detail: 'Same problem.' }]);
+  it('when a new review with equal content arrives (new reviewId)', async () => {
+    const first = parsedV1Review({ reviewId: 10, submissionId: 7 });
+    const second = parsedV1Review({ reviewId: 11, submissionId: 7 });
     const user = userEvent.setup();
-    const firstActivity = reviewActivity(10);
     const { rerender } = render(
-      <ReviewPanel task={task({ reviewBrief: equal, aiReview: null, submission: sub(7), activity: [firstActivity] })} {...props} />,
+      <ReviewPanel task={task({ reviewBrief: first.reviewBrief, aiReview: first.aiReview, submission: sub(7), activity: [first.activity] })} {...props} />,
     );
     await user.click(within(decision('F1')).getByRole('radio', { name: 'Dismiss' }));
     expect(checked('F1')).toBe('dismiss');
 
     rerender(
-      <ReviewPanel
-        task={task({ reviewBrief: structuredClone(equal), aiReview: null, submission: sub(7), activity: [firstActivity, reviewActivity(11)] })}
-        {...props}
-      />,
+      <ReviewPanel task={task({ reviewBrief: second.reviewBrief, aiReview: second.aiReview, submission: sub(7), activity: [first.activity, second.activity] })} {...props} />,
     );
     expect(checked('F1')).toBe('must');
   });
 
   it('when another task with equal review content is shown in the same panel', async () => {
-    const equal = v1Brief([{ severity: 'error', file: null, line: null, title: 'Broken', detail: 'Same problem.' }]);
+    const review = parsedV1Review({ reviewId: 10, submissionId: 7 });
     const user = userEvent.setup();
     const { rerender } = render(
-      <ReviewPanel task={task({ id: 146, key: 'AF-146', reviewBrief: equal, aiReview: null, submission: sub(7), activity: [reviewActivity(10)] })} {...props} />,
+      <ReviewPanel task={task({ id: 146, key: 'AF-146', reviewBrief: review.reviewBrief, aiReview: review.aiReview, submission: sub(7), activity: [review.activity] })} {...props} />,
     );
     await user.click(within(decision('F1')).getByRole('radio', { name: 'Dismiss' }));
     expect(checked('F1')).toBe('dismiss');
 
     rerender(
-      <ReviewPanel task={task({ id: 147, key: 'AF-147', reviewBrief: structuredClone(equal), aiReview: null, submission: sub(7), activity: [reviewActivity(10)] })} {...props} />,
+      <ReviewPanel task={task({ id: 147, key: 'AF-147', reviewBrief: structuredClone(review.reviewBrief), aiReview: structuredClone(review.aiReview), submission: sub(7), activity: [review.activity] })} {...props} />,
     );
     expect(checked('F1')).toBe('must');
   });
 
   it('when a new submission arrives with equal review content', async () => {
-    const equal = v1Brief([{ severity: 'error', file: null, line: null, title: 'Broken', detail: 'Same problem.' }]);
+    const review = parsedV1Review({ reviewId: 10, submissionId: 7 });
     const user = userEvent.setup();
     const { rerender } = render(
-      <ReviewPanel task={task({ reviewBrief: equal, aiReview: null, submission: sub(7), activity: [reviewActivity(10)] })} {...props} />,
+      <ReviewPanel task={task({ reviewBrief: review.reviewBrief, aiReview: review.aiReview, submission: sub(7), activity: [review.activity] })} {...props} />,
     );
     await user.click(within(decision('F1')).getByRole('radio', { name: 'Dismiss' }));
     expect(checked('F1')).toBe('dismiss');
 
     rerender(
-      <ReviewPanel task={task({ reviewBrief: structuredClone(equal), aiReview: null, submission: sub(8), activity: [reviewActivity(10)] })} {...props} />,
+      <ReviewPanel task={task({ reviewBrief: structuredClone(review.reviewBrief), aiReview: structuredClone(review.aiReview), submission: sub(8), activity: [review.activity] })} {...props} />,
     );
     expect(checked('F1')).toBe('must');
   });
 
-  it('a plain refresh of the same review keeps decisions, filter, and open dialogs', async () => {
+  it('keeps decisions, filter, and a filled dialog when 50 newer comments displace the review from recent activity', async () => {
     const user = userEvent.setup();
-    const firstActivity = reviewActivity(10, 'ai-review/v2 - findings\n\n```json\n{}\n```');
-    const noteActivity = { ...reviewActivity(11, 'A plain human comment'), actor: 'human' as const };
-    const { rerender } = render(
-      <ReviewPanel task={task({ submission: sub(7), activity: [firstActivity], updatedAt: 'u1' })} {...props} />,
-    );
-    await user.click(within(decision('F3')).getByRole('radio', { name: 'Must fix' }));
-    const pill = screen.getByRole('button', { name: 'Your call · 3' });
-    await user.click(pill);
-    await user.click(screen.getByRole('button', { name: 'Request changes (5)' }));
-    const sendBack = screen.getByRole('dialog', { name: 'Send back to the agent' });
-    await user.type(within(sendBack).getByLabelText(/Your note to the agent/), 'Keep this note.');
+    const review = parsedV1Review({
+      reviewId: 10,
+      submissionId: 7,
+      extraFindings: [{ severity: 'warning', file: 'src/b.ts', line: 20, title: 'Slow path', detail: 'Extra allocation.' }],
+    });
+    const comments49 = Array.from({ length: 49 }, (_, i) => humanComment(11 + i, `Plain comment ${i + 1}`));
+    const comments50 = [...comments49, humanComment(60, 'Plain comment 50')];
 
-    // Poll / SSE refresh of the same review (new task object, new updatedAt, new non-review comment)
+    const { rerender } = render(
+      <ReviewPanel task={task({ aiReview: review.aiReview, reviewBrief: review.reviewBrief, submission: sub(7), activity: [review.activity, ...comments49], updatedAt: 'u1' })} {...props} />,
+    );
+    await user.click(within(decision('F1')).getByRole('radio', { name: 'Dismiss' }));
+    await user.click(screen.getByRole('button', { name: 'Must fix · 1' }));
+    await user.click(screen.getByRole('button', { name: 'Request changes (1)' }));
+    const sendBack = screen.getByRole('dialog', { name: 'Send back to the agent' });
+    await user.type(within(sendBack).getByLabelText(/Your note to the agent/), 'Keep this draft across 50 comments.');
+
+    // 50th newer comment pushes review #10 out of the 50-row recent activity slice; core still returns reviewId: 10
     rerender(
-      <ReviewPanel task={task({ submission: sub(7), activity: [firstActivity, noteActivity], updatedAt: 'u2' })} {...props} />,
+      <ReviewPanel task={task({ aiReview: structuredClone(review.aiReview), reviewBrief: structuredClone(review.reviewBrief), submission: sub(7), activity: comments50, updatedAt: 'u2' })} {...props} />,
     );
     expect(screen.getByRole('dialog', { name: 'Send back to the agent' })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Your note to the agent/)).toHaveValue('Keep this note.');
+    expect(screen.getByLabelText(/Your note to the agent/)).toHaveValue('Keep this draft across 50 comments.');
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
-    expect(screen.getByRole('button', { name: 'Your call · 3' })).toHaveAttribute('aria-pressed', 'true');
-    expect(checked('F3')).toBe('must');
-
-    // Approve anyway dialog also stays open across a plain refresh
-    await user.click(screen.getByRole('button', { name: 'Approve anyway…' }));
-    await user.type(screen.getByLabelText(/Why is it OK to ship this\?/), 'Still typing.');
-    rerender(
-      <ReviewPanel task={task({ submission: sub(7), activity: [firstActivity, noteActivity], updatedAt: 'u3' })} {...props} />,
-    );
-    expect(screen.getByRole('dialog', { name: 'Approve with open issues?' })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Why is it OK to ship this\?/)).toHaveValue('Still typing.');
+    expect(screen.getByRole('button', { name: 'Must fix · 1' })).toHaveAttribute('aria-pressed', 'true');
+    expect(checked('F1')).toBe('dismiss');
   });
 
-  it('closes an open send-back or approve-anyway dialog when a new review replaces the old one', async () => {
+  it('keeps reason and 409 error when a failed approval turns the same bound review pending and stale', async () => {
     const user = userEvent.setup();
-    const firstActivity = reviewActivity(10, 'ai-review/v2 - findings\n\n```json\n{}\n```');
+    const onApprove = vi.fn().mockRejectedValueOnce(new Error('submission #7 is stale: branch moved to bbbbbbb'));
+    const current = parsedV1Review({ reviewId: 10, submissionId: 7, headSha: A, binding: 'current' });
+    const staleRev = parsedV1Review({ reviewId: 10, submissionId: 7, headSha: A, binding: 'stale' });
+    const currentSub = sub(7, { headSha: A, freshness: 'current' });
+    const staleSub = sub(7, { headSha: A, freshness: 'stale', lastObservation: { headSha: B, source: 'git', observedAt: 't2', error: null } });
+
     const { rerender } = render(
-      <ReviewPanel task={task({ submission: sub(7), activity: [firstActivity] })} {...props} />,
+      <ReviewPanel
+        task={task({ aiReview: current.aiReview, reviewBrief: current.reviewBrief, submission: currentSub, activity: [current.activity] })}
+        {...props}
+        onApprove={onApprove}
+      />,
     );
-
-    await user.click(within(decision('F3')).getByRole('radio', { name: 'Must fix' }));
-    await user.click(screen.getByRole('button', { name: 'Request changes (5)' }));
-    expect(screen.getByRole('dialog', { name: 'Send back to the agent' })).toBeInTheDocument();
-
-    rerender(
-      <ReviewPanel task={task({ submission: sub(7), activity: [firstActivity, reviewActivity(11, 'ai-review/v2 - findings\n\n```json\n{}\n```')] })} {...props} />,
-    );
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(checked('F3')).toBeNull();
-
     await user.click(screen.getByRole('button', { name: 'Approve anyway…' }));
-    expect(screen.getByRole('dialog', { name: 'Approve with open issues?' })).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog', { name: 'Approve with open issues?' });
+    await user.type(within(dialog).getByLabelText(/Why is it OK to ship this\?/), 'Approved with follow-up.');
+    await user.click(within(dialog).getByRole('button', { name: 'Approve anyway → deliver' }));
+    expect(await within(dialog).findByText(/submission #7 is stale/)).toBeInTheDocument();
+
+    // Refresh after the 409 head-check turns the same review pending and the submission stale
+    rerender(
+      <ReviewPanel
+        task={task({ aiReview: staleRev.aiReview, reviewBrief: staleRev.reviewBrief, submission: staleSub, activity: [current.activity], updatedAt: 'u2' })}
+        {...props}
+        onApprove={onApprove}
+      />,
+    );
+    const stillOpen = screen.getByRole('dialog', { name: 'Approve with open issues?' });
+    expect(within(stillOpen).getByLabelText(/Why is it OK to ship this\?/)).toHaveValue('Approved with follow-up.');
+    expect(within(stillOpen).getByText(/submission #7 is stale/)).toBeInTheDocument();
+    expect(within(stillOpen).getByRole('button', { name: 'Approve anyway → deliver' })).toBeDisabled();
+
+    // Back on the panel: pending is read-only and stale approval stays disabled
+    await user.click(within(stillOpen).getByRole('button', { name: 'Back to review' }));
+    expect(screen.getByRole('heading', { name: 'Review pending' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve → deliver' })).toBeDisabled();
+    for (const radio of within(decision('F1')).getAllByRole('radio')) expect(radio).toBeDisabled();
+  });
+
+  it('first committed render after replacement already has reset decisions and no open dialog', async () => {
+    const user = userEvent.setup();
+    const first = parsedV1Review({ reviewId: 10, submissionId: 7 });
+    const second = parsedV1Review({ reviewId: 11, submissionId: 7 });
+    const commits: Array<{ reviewId: number | undefined; f1: string | null; dialogOpen: boolean }> = [];
+
+    function ObservedPanel({ t }: { t: TaskDetailView }) {
+      useLayoutEffect(() => {
+        const f1Group = document.querySelector('[role="radiogroup"][aria-label="Decision for F1"]');
+        const f1 = f1Group
+          ? ([...f1Group.querySelectorAll('input[type="radio"]')].find((r) => (r as HTMLInputElement).checked)?.getAttribute('value') ?? null)
+          : null;
+        commits.push({ reviewId: t.aiReview?.reviewId, f1, dialogOpen: document.querySelector('[role="dialog"]') !== null });
+      });
+      return <ReviewPanel task={t} {...props} />;
+    }
+
+    const { rerender } = render(
+      <ObservedPanel t={task({ reviewBrief: first.reviewBrief, aiReview: first.aiReview, submission: sub(7), activity: [first.activity] })} />,
+    );
+    await user.click(within(decision('F1')).getByRole('radio', { name: 'Dismiss' }));
+    await user.click(screen.getByRole('button', { name: 'Request changes (0)' }));
+    expect(screen.getByRole('dialog', { name: 'Send back to the agent' })).toBeInTheDocument();
+    commits.length = 0;
 
     rerender(
-      <ReviewPanel task={task({ submission: sub(7), activity: [firstActivity, reviewActivity(11), reviewActivity(12)] })} {...props} />,
+      <ObservedPanel t={task({ reviewBrief: second.reviewBrief, aiReview: second.aiReview, submission: sub(7), activity: [first.activity, second.activity] })} />,
     );
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(commits.length).toBeGreaterThanOrEqual(1);
+    expect(commits[0]).toEqual({ reviewId: 11, f1: 'must', dialogOpen: false });
   });
 });
 

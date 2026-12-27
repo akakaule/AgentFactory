@@ -120,6 +120,7 @@ export type AiReviewVerdict = 'clean' | 'findings' | 'pending' | 'disputed';
  * Purely derived — there is no AI-review column. See src/aiReview.ts.
  */
 export interface AiReviewSummary {
+  reviewId?: number; // activity id of the parsed review comment; absent on older boards
   verdict: AiReviewVerdict;
   findings: number; // count of items (0 when clean); for pending, the superseded review's count
   reviewer: string | null;

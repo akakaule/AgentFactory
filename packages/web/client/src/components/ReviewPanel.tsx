@@ -44,17 +44,12 @@ const DECIDED: Record<ReviewDecisions[string] & string | 'none', string> = { non
 type Filter = { kind: 'group'; group: ReviewGroup } | { kind: 'criterion'; id: string } | null;
 type Overlay = { kind: 'evidence'; issueId: string } | { kind: 'sendback' } | { kind: 'approve' } | { kind: 'markdone' } | null;
 
-const AI_REVIEW_MARKER = /^ai-review\/v[12]\b/i;
-const latestReviewActivityId = (activity: TaskDetailView['activity']): number | null =>
-  activity.reduce<number | null>((max, a) => (a.type === 'comment' && AI_REVIEW_MARKER.test(a.body.trimStart()) && (max === null || a.id > max) ? a.id : max), null);
-
-/** A review's identity: task + submission + review activity id (plus content fallback when omitted). */
-const signatureOf = (task: TaskDetailView) => {
-  const brief = task.reviewBrief ?? null;
-  return JSON.stringify([
-    task.id, task.key, task.submission?.id ?? null, task.aiReview?.revision?.submissionId ?? null, latestReviewActivityId(task.activity),
-    brief ? [brief.headline, brief.headSha, brief.issues.map((i) => [i.id, i.group, i.title, i.source, i.problem])] : 'none',
-  ]);
+/** A review's identity: task + submission + reviewId (content fallback without headline for older boards). */
+const reviewKeyOf = (task: TaskDetailView) => {
+  const id = [task.id, task.key, task.submission?.id ?? null, task.aiReview?.revision?.submissionId ?? null];
+  if (task.aiReview?.reviewId !== undefined) return JSON.stringify([...id, task.aiReview.reviewId]);
+  const b = task.reviewBrief ?? null;
+  return JSON.stringify([...id, b ? [b.headSha, b.issues.map((i) => [i.id, i.group, i.title, i.source, i.problem])] : 'none']);
 };
 
 /**
@@ -62,16 +57,17 @@ const signatureOf = (task: TaskDetailView) => {
  * a verdict card, the criteria next to the worker's claims, each distinct issue with a decision, and
  * the dialogs that send the decided issues back or approve over them with a reason.
  */
-export function ReviewPanel({ task, willDeliver, onApprove, onMarkDone, onRequestChanges, onOpenChanges, sharedDiff }: Props) {
+export function ReviewPanel(props: Props) {
+  return <ReviewPanelBody key={reviewKeyOf(props.task)} {...props} />;
+}
+
+function ReviewPanelBody({ task, willDeliver, onApprove, onMarkDone, onRequestChanges, onOpenChanges, sharedDiff }: Props) {
   const brief = task.reviewBrief ?? null;
-  const signature = signatureOf(task);
   const [decisions, setDecisions] = useState<ReviewDecisions>(() => defaultDecisions(brief));
   const [filter, setFilter] = useState<Filter>(null);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
-
-  useEffect(() => { setDecisions(defaultDecisions(brief)); setFilter(null); setOverlay(null); setApproveError(null); setFlashId(null); }, [signature]);
 
   // A blocking-issue row jumps to its card (the filter cleared first, so the card is rendered).
   useEffect(() => {
@@ -250,7 +246,7 @@ export function ReviewPanel({ task, willDeliver, onApprove, onMarkDone, onReques
         <ReviewSendBack brief={brief} decisions={readOnly ? {} : decisions} onSend={onRequestChanges} onClose={() => setOverlay(null)} />
       )}
       {overlay?.kind === 'approve' && brief && (
-        <ReviewApprove brief={brief} confirmLabel={label.replace('Approve', 'Approve anyway')} onApprove={(reason) => onApprove(reason)} onClose={() => setOverlay(null)} />
+        <ReviewApprove brief={brief} confirmLabel={label.replace('Approve', 'Approve anyway')} disabled={approveBlocked} onApprove={(reason) => onApprove(reason)} onClose={() => setOverlay(null)} />
       )}
       {overlay?.kind === 'markdone' && onMarkDone && (
         <ReviewMarkDone submission={task.submission ?? null} onMarkDone={onMarkDone} onClose={() => setOverlay(null)} />
