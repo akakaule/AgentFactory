@@ -213,7 +213,7 @@ jobs:
           set -euo pipefail
           git --version && git config --global --add safe.directory "$PWD"
           npm ci --no-audit --no-fund && npx tsc -b
-          mapfile -t files < <(git grep -lE "(exec(File)?(Sync|Async)?|spawn(Sync)?)\([^)]*['\"]git['\" ]|gitFixtures" -- 'packages/*/test/*.test.*' 'packages/*/test/*.spec.*')
+          list=$(mktemp); git grep -zlE "(exec(File)?(Sync|Async)?|spawn(Sync)?)\([^)]*['\"]git['\" ]|gitFixtures" -- 'packages/*/test/*.test.*' 'packages/*/test/*.spec.*' > "$list"; mapfile -d '' -t files < "$list"
           [ "${#files[@]}" -gt 0 ]
           npx vitest run "${files[@]}"
 
