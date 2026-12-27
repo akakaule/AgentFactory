@@ -187,7 +187,6 @@ describe('a state file that is damaged after the first read', { timeout: 60_000 
 
     expect((await run(runRestart, root, 'watcher')).code).toBe(0);
 
-    expect(reads.count).toBe(1);
     expect(during.startTimes).toBeUndefined();
     expect(recorded(root)).toEqual({ watcher: await waitForCopy(root, 'watcher'), intake: await waitForCopy(root, 'intake') });
   });

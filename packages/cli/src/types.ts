@@ -51,6 +51,22 @@ export interface LauncherState extends RecordedProcess {
   background?: boolean | undefined;
   ready?: boolean | undefined;
   logFile?: string | undefined;
+  requests?: boolean | undefined;
+  stopping?: boolean | undefined;
+  mode?: RunMode | undefined;
+  port?: number | undefined;
+  dbPath?: string | undefined;
+  authMode?: AuthMode | undefined;
+}
+
+/** One named `af restart <part>` handed to the living `af up` through the state file. */
+export interface RestartRequest {
+  id: string;
+  launcher: RecordedProcess;
+  services: ServiceName[];
+  status: 'pending' | 'running' | 'done' | 'failed';
+  error?: string | undefined;
+  failedPart?: ManagedProcessName | undefined;
 }
 
 export interface ManagedProcessState extends RecordedProcess {
@@ -70,6 +86,7 @@ export interface RuntimeState {
   version: 1;
   launcher?: LauncherState | undefined;
   processes: Partial<Record<ManagedProcessName, ManagedProcessState>>;
+  request?: RestartRequest | undefined;
 }
 
 export type CheckSeverity = 'ok' | 'warn' | 'fail';
