@@ -94,6 +94,7 @@ export { attachVisualization, getVisualization, getVisualizationHtml, type Attac
 export { type VisualizationMeta } from './repo/visualizations.js';
 export { recordSupervisorHeartbeat, listSupervisors } from './ops/supervisorHeartbeat.js';
 export { killProcessTree, installCrashGuard, type KillableChild, type ExecFileSyncFn, type ProcessKillFn, type ProcessTreeOptions, type CrashProcess } from './supervisorRuntime.js';
+export { readStartTimes, wmiTimeToUtc, linuxStartTicks, readWithPs, isPidAlive, judge, type StartTimes, type Verdict, type Judged, type OsProcessRecord } from './processStart.js';
 export { type UpsertSupervisor } from './repo/supervisors.js';
 export { getIntakeSettings, setIntakeSettings } from './ops/intakeSettings.js';
 export { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideIntake, queueWithIntakeAcknowledgment, intakeRuntimeSettings, type BeginIntakeAssessmentResult } from './ops/intake.js';

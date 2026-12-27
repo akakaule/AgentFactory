@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readStartTimes, type StartTimes } from './processStart.js';
+import { isPidAlive, judge as judgeWith, type Judged as CoreJudged, type Verdict } from '@agentfactory/core';
+import { readStartTimes } from './processStart.js';
 import type { LauncherState, LogTarget, ManagedProcessState, RecordedProcess, RuntimeState } from './types.js';
 
 export const STATE_DIR_NAME = '.agentfactory';
@@ -127,60 +128,11 @@ export function removeEntry(rootDir: string, state: RuntimeState, entry: Launche
   writeRuntimeState(rootDir, state);
 }
 
-/**
- * Cross-platform PID liveness probe using `process.kill(pid, 0)`.
- * EPERM means the process exists (owned by another user); ESRCH means it does not exist.
- */
-export function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    return code === 'EPERM';
-  }
-}
+export { isPidAlive, type Verdict };
+export type Judged<E extends RecordedProcess = LauncherState | ManagedProcessState> = CoreJudged<E>;
 
-/**
- * What became of a recorded process:
- * - `ours`: it runs, its id and its start time are the recorded ones;
- * - `gone`: no process has its id, or the one that had it has ended;
- * - `another`: its id belongs to a process with another start time;
- * - `unverified`: its id is in use and nothing says by whom, because the entry holds no start time
- *   or the system gave none. Such a process is neither ended nor replaced.
- */
-export type Verdict = 'ours' | 'gone' | 'another' | 'unverified';
-
-export interface Judged<E extends RecordedProcess = LauncherState | ManagedProcessState> {
-  entry: E;
-  verdict: Verdict;
-  /** The start time the system reports for the id now. */
-  systemStart: string | undefined;
-  /** Why the start time could not be read. */
-  readError: string | undefined;
-}
-
-/** Asks the system once for all entries, and not at all when none of the ids is in use. */
 export function judge<E extends RecordedProcess>(entries: readonly E[]): Judged<E>[] {
-  const live = entries.filter((entry) => isPidAlive(entry.pid));
-  let starts: StartTimes = new Map();
-  let readError: string | undefined;
-  try {
-    if (live.length > 0) starts = readStartTimes(live.map((entry) => entry.pid));
-  } catch (err) {
-    readError = (err as Error).message.trim();
-  }
-  return entries.map((entry) => {
-    const start = starts.get(entry.pid);
-    const verdict = (): Verdict => {
-      // asked again after the read: what ended meanwhile is gone, what lives without a start time is not
-      if (!live.includes(entry) || start === null || !isPidAlive(entry.pid)) return 'gone';
-      if (start === undefined || entry.osStart === undefined) return 'unverified';
-      return entry.osStart === start ? 'ours' : 'another';
-    };
-    return { entry, verdict: verdict(), systemStart: start ?? undefined, readError };
-  });
+  return judgeWith(entries, readStartTimes);
 }
 
 /** Every entry of the state, the launcher first. */
