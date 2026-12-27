@@ -263,6 +263,17 @@ describe('ReviewPanel — a new review resets the decisions', () => {
     expect(checked('F1')).toBe('must');
   });
 
+  it('on an older board without reviewId, a replacement differing only in file or line resets decisions', async () => {
+    const first = v1Brief([{ severity: 'error', file: 'src/a.ts', line: 10, title: 'Broken', detail: 'Same problem.' }]);
+    const second = v1Brief([{ severity: 'error', file: 'src/a.ts', line: 42, title: 'Broken', detail: 'Same problem.' }]);
+    const user = userEvent.setup();
+    const { rerender } = render(<ReviewPanel task={task({ reviewBrief: first, aiReview: null })} {...props} />);
+    await user.click(within(decision('F1')).getByRole('radio', { name: 'Dismiss' }));
+    expect(checked('F1')).toBe('dismiss');
+    rerender(<ReviewPanel task={task({ reviewBrief: second, aiReview: null })} {...props} />);
+    expect(checked('F1')).toBe('must');
+  });
+
   it('when a new review with equal content arrives (new reviewId)', async () => {
     const first = parsedV1Review({ reviewId: 10, submissionId: 7 });
     const second = parsedV1Review({ reviewId: 11, submissionId: 7 });
@@ -342,8 +353,9 @@ describe('ReviewPanel — a new review resets the decisions', () => {
   it('keeps reason and 409 error when a failed approval turns the same bound review pending and stale', async () => {
     const user = userEvent.setup();
     const onApprove = vi.fn().mockRejectedValueOnce(new Error('submission #7 is stale: branch moved to bbbbbbb'));
-    const current = parsedV1Review({ reviewId: 10, submissionId: 7, headSha: A, binding: 'current' });
-    const staleRev = parsedV1Review({ reviewId: 10, submissionId: 7, headSha: A, binding: 'stale' });
+    const extraFindings = [{ severity: 'warning' as const, file: 'src/b.ts', line: 20, title: 'Minor', detail: 'Minor note.' }];
+    const current = parsedV1Review({ reviewId: 10, submissionId: 7, headSha: A, binding: 'current', extraFindings });
+    const staleRev = parsedV1Review({ reviewId: 10, submissionId: 7, headSha: A, binding: 'stale', extraFindings });
     const currentSub = sub(7, { headSha: A, freshness: 'current' });
     const staleSub = sub(7, { headSha: A, freshness: 'stale', lastObservation: { headSha: B, source: 'git', observedAt: 't2', error: null } });
 
@@ -354,6 +366,8 @@ describe('ReviewPanel — a new review resets the decisions', () => {
         onApprove={onApprove}
       />,
     );
+    await user.click(within(decision('F2')).getByRole('radio', { name: 'Dismiss' }));
+    expect(screen.getByRole('button', { name: 'Request changes (1)' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Approve anyway…' }));
     const dialog = screen.getByRole('dialog', { name: 'Approve with open issues?' });
     await user.type(within(dialog).getByLabelText(/Why is it OK to ship this\?/), 'Approved with follow-up.');
@@ -373,11 +387,33 @@ describe('ReviewPanel — a new review resets the decisions', () => {
     expect(within(stillOpen).getByText(/submission #7 is stale/)).toBeInTheDocument();
     expect(within(stillOpen).getByRole('button', { name: 'Approve anyway → deliver' })).toBeDisabled();
 
-    // Back on the panel: pending is read-only and stale approval stays disabled
+    // Back on the panel: pending is read-only, count is 0, stale approval stays disabled, and send-back preview sends no findings
     await user.click(within(stillOpen).getByRole('button', { name: 'Back to review' }));
     expect(screen.getByRole('heading', { name: 'Review pending' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve → deliver' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Request changes (0)' })).toBeInTheDocument();
     for (const radio of within(decision('F1')).getAllByRole('radio')) expect(radio).toBeDisabled();
+    expect(checked('F1')).toBeNull();
+    expect(checked('F2')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Request changes (0)' }));
+    const sendBack = screen.getByRole('dialog', { name: 'Send back to the agent' });
+    expect(within(sendBack).getByRole('button', { name: 'Send note' })).toBeDisabled();
+    expect(within(sendBack).getByText(/F1 Broken · not decided/)).toBeInTheDocument();
+    expect(within(sendBack).queryByText('Show the exact message')).toBeNull();
+    await user.click(within(sendBack).getByRole('button', { name: 'Cancel' }));
+
+    // If the same review is current again, the kept decisions come back
+    rerender(
+      <ReviewPanel
+        task={task({ aiReview: current.aiReview, reviewBrief: current.reviewBrief, submission: currentSub, activity: [current.activity], updatedAt: 'u3' })}
+        {...props}
+        onApprove={onApprove}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Request changes (1)' })).toBeInTheDocument();
+    expect(checked('F1')).toBe('must');
+    expect(checked('F2')).toBe('dismiss');
   });
 
   it('first committed render after replacement already has reset decisions and no open dialog', async () => {

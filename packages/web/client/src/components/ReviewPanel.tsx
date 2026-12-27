@@ -49,7 +49,7 @@ const reviewKeyOf = (task: TaskDetailView) => {
   const id = [task.id, task.key, task.submission?.id ?? null, task.aiReview?.revision?.submissionId ?? null];
   if (task.aiReview?.reviewId !== undefined) return JSON.stringify([...id, task.aiReview.reviewId]);
   const b = task.reviewBrief ?? null;
-  return JSON.stringify([...id, b ? [b.headSha, b.issues.map((i) => [i.id, i.group, i.title, i.source, i.problem])] : 'none']);
+  return JSON.stringify([...id, b ? [b.headSha, b.issues] : 'none']);
 };
 
 /**
@@ -86,7 +86,8 @@ function ReviewPanelBody({ task, willDeliver, onApprove, onMarkDone, onRequestCh
 
   const names = useMemo(() => shortNames(brief?.reviewers ?? []), [brief?.reviewers]);
   const readOnly = brief?.headline === 'pending';
-  const sendCount = selectedIssues(brief, decisions).length;
+  const effectiveDecisions = readOnly ? {} : decisions;
+  const sendCount = selectedIssues(brief, effectiveDecisions).length;
   const blocking = brief?.headline === 'changes_needed' || brief?.headline === 'your_call';
   const label = approveLabel(task.stage, willDeliver);
   const revision = revisionLines(task);
@@ -224,7 +225,7 @@ function ReviewPanelBody({ task, willDeliver, onApprove, onMarkDone, onRequestCh
                 </div>
                 {items.map((issue) => (
                   <ReviewIssueCard key={issue.id} issue={issue} criteria={brief.criteria} names={names} flash={issue.id === flashId}
-                    decision={decisions[issue.id]} readOnly={readOnly}
+                    decision={effectiveDecisions[issue.id]} readOnly={readOnly}
                     onDecide={(d) => setDecisions((prev) => ({ ...prev, [issue.id]: d }))}
                     onEvidence={() => setOverlay({ kind: 'evidence', issueId: issue.id })}
                     onCriterion={(id) => setFilter({ kind: 'criterion', id })} />
@@ -243,7 +244,7 @@ function ReviewPanelBody({ task, willDeliver, onApprove, onMarkDone, onRequestCh
           onClose={() => setOverlay(null)} onOpenChanges={() => { setOverlay(null); onOpenChanges(); }} />
       )}
       {overlay?.kind === 'sendback' && (
-        <ReviewSendBack brief={brief} decisions={readOnly ? {} : decisions} onSend={onRequestChanges} onClose={() => setOverlay(null)} />
+        <ReviewSendBack brief={brief} decisions={effectiveDecisions} onSend={onRequestChanges} onClose={() => setOverlay(null)} />
       )}
       {overlay?.kind === 'approve' && brief && (
         <ReviewApprove brief={brief} confirmLabel={label.replace('Approve', 'Approve anyway')} disabled={approveBlocked} onApprove={(reason) => onApprove(reason)} onClose={() => setOverlay(null)} />
