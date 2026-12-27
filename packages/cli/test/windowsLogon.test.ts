@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,6 +10,7 @@ import {
   RUN_KEY,
   RUN_VALUE,
   defaultRegExec,
+  inspectLogon,
   runInstall,
   runUninstall,
   type RegExec,
@@ -17,32 +19,28 @@ import { checkout, cleanUp, copiesOf } from './checkout.js';
 
 interface FakeReg {
   value: string | null;
-  type: string;
+  kind: string;
   calls: string[][];
   exec: RegExec;
 }
 
-function makeFakeReg(initial: string | null = null, type = 'REG_SZ'): FakeReg {
+const b64Json = (kind: string, value: string): string =>
+  Buffer.from(JSON.stringify({ kind, value }), 'utf8').toString('base64');
+
+function makeFakeReg(initial: string | null = null, kind = 'String'): FakeReg {
   const state: FakeReg = {
     value: initial,
-    type,
+    kind,
     calls: [],
     exec(args: readonly string[]): string {
       state.calls.push([...args]);
       const [op] = args;
-      if (op === 'query') {
-        if (state.value === null) {
-          const err = new Error('ERROR: The system was unable to find the specified registry key or value.') as Error & { status: number };
-          err.status = 1;
-          throw err;
-        }
-        return `\r\n${RUN_KEY.replace(/^HKCU\\/, 'HKEY_CURRENT_USER\\')}\r\n    ${RUN_VALUE}    ${state.type}    ${state.value}\r\n\r\n`;
-      }
+      if (op === 'read') return state.value === null ? 'absent\r\n' : `${b64Json(state.kind, state.value)}\r\n`;
       if (op === 'add') {
         const dIdx = args.indexOf('/d');
         const tIdx = args.indexOf('/t');
         state.value = dIdx >= 0 ? (args[dIdx + 1] ?? '') : '';
-        state.type = tIdx >= 0 ? (args[tIdx + 1] ?? 'REG_SZ') : 'REG_SZ';
+        state.kind = (tIdx >= 0 ? args[tIdx + 1] : 'REG_SZ') === 'REG_SZ' ? 'String' : 'ExpandString';
         return 'The operation completed successfully.\r\n';
       }
       if (op === 'delete') {
@@ -92,8 +90,9 @@ afterEach(async () => {
 }, 30_000);
 
 describe('Windows logon safety guard', () => {
-  it('refuses to call the real reg.exe inside tests', () => {
-    expect(() => defaultRegExec(['query', RUN_KEY, '/v', RUN_VALUE])).toThrow(/reg\.exe/);
+  it('refuses to call the real reg.exe or PowerShell registry reader inside tests', () => {
+    expect(() => defaultRegExec(['add', RUN_KEY, '/v', RUN_VALUE])).toThrow(/reg\.exe|registry/i);
+    expect(() => defaultRegExec(['read'])).toThrow(/reg\.exe|registry/i);
   });
 });
 
@@ -119,7 +118,7 @@ describe('af install and af uninstall', () => {
     expect(code).toBe(0);
     expect(err).toEqual([]);
     expect(fake.value).toBe(expectedCmd);
-    expect(fake.type).toBe('REG_SZ');
+    expect(fake.kind).toBe('String');
     expect(fake.calls.some((c) => c[0] === 'add' && c.includes(RUN_KEY) && c.includes(RUN_VALUE) && c.includes('REG_SZ'))).toBe(true);
     const text = out.join('\n');
     expect(text).toContain(RUN_KEY);
@@ -161,15 +160,16 @@ describe('af install and af uninstall', () => {
     expect(fake.value).toBe(`"${newNode}" "${join(dir, 'packages', 'cli', 'scripts', 'af.mjs')}" start --no-build --logon`);
   });
 
-  it('handles spaces and special characters (&()^%!) without cmd.exe', () => {
-    const dir = makeBuiltCheckout({ prefix: 'af (1) & %TEMP%!' });
+  it('round-trips paths with å, ü, spaces, and special characters without cmd.exe', () => {
+    const dir = makeBuiltCheckout({ prefix: 'af åke ü (1) & ' });
     const fake = makeFakeReg();
-    const node = 'C:\\Program Files (x86)\\Node & Tools\\node.exe';
+    const node = 'C:\\Program Files\\åke ü\\node.exe';
 
-    const code = runInstall({ rootDir: dir, platform: 'win32', nodePath: node, execReg: fake.exec, env: {}, log: () => {}, errorLog: () => {} });
-    expect(code).toBe(0);
+    expect(runInstall({ rootDir: dir, platform: 'win32', nodePath: node, execReg: fake.exec, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
     expect(fake.value).toBe(`"${node}" "${join(dir, 'packages', 'cli', 'scripts', 'af.mjs')}" start --no-build --logon`);
     expect(fake.value).not.toMatch(/cmd\.exe/i);
+    expect(runUninstall({ rootDir: dir, platform: 'win32', execReg: fake.exec, log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(fake.value).toBeNull();
   });
 
   it('refuses off Windows, when dist is missing, or when the command exceeds 260 characters', () => {
@@ -194,19 +194,40 @@ describe('af install and af uninstall', () => {
     expect(err.join('\n')).toContain('260');
   });
 
-  it('refuses when the Run value belongs to another checkout or something foreign', () => {
+  it('refuses another checkout, foreign command, non-node.exe or relative executable, and registry read failures', () => {
     const dir = makeBuiltCheckout();
-    const otherCmd = `"C:\\Program Files\\nodejs\\node.exe" "C:\\Other\\AgentFactory\\packages\\cli\\scripts\\af.mjs" start --no-build --logon`;
-    for (const existing of [otherCmd, '"C:\\SomeOtherApp\\app.exe" --bg']) {
+    const script = join(dir, 'packages', 'cli', 'scripts', 'af.mjs');
+    const foreignValues = [
+      `"C:\\Program Files\\nodejs\\node.exe" "C:\\Other\\AgentFactory\\packages\\cli\\scripts\\af.mjs" start --no-build --logon`,
+      '"C:\\SomeOtherApp\\app.exe" --bg',
+      `"C:\\Program Files\\bun\\bun.exe" "${script}" start --no-build --logon`,
+      `"node.exe" "${script}" start --no-build --logon`,
+      `"C:\\tools\\notnode.exe" "${script}" start --no-build --logon`,
+    ];
+    for (const existing of foreignValues) {
       const fake = makeFakeReg(existing);
       const err: string[] = [];
       expect(runInstall({ rootDir: dir, platform: 'win32', nodePath: 'C:\\node.exe', execReg: fake.exec, env: {}, log: () => {}, errorLog: (l) => err.push(l) })).toBe(1);
       expect(fake.value).toBe(existing);
       expect(err.join('\n')).toContain(existing);
+      expect(runUninstall({ rootDir: dir, platform: 'win32', execReg: fake.exec, log: () => {}, errorLog: () => {} })).toBe(1);
+      expect(fake.value).toBe(existing);
+    }
+
+    const failingReaders: RegExec[] = [
+      (args) => { if (args[0] === 'read') throw new Error('Access is denied'); throw new Error('must not mutate'); },
+      (args) => { if (args[0] === 'read') return ''; throw new Error('must not mutate'); },
+      (args) => { if (args[0] === 'read') return 'not-valid-base64-json'; throw new Error('must not mutate'); },
+    ];
+    for (const badExec of failingReaders) {
+      const err: string[] = [];
+      expect(runInstall({ rootDir: dir, platform: 'win32', nodePath: 'C:\\node.exe', execReg: badExec, env: {}, log: () => {}, errorLog: (l) => err.push(l) })).toBe(1);
+      expect(runUninstall({ rootDir: dir, platform: 'win32', execReg: badExec, log: () => {}, errorLog: (l) => err.push(l) })).toBe(1);
+      expect(err.join('\n')).toMatch(/could not read/i);
     }
   });
 
-  it('uninstall removes only our value, is harmless when absent, and refuses foreign values or non-Windows', () => {
+  it('uninstall removes only our value, is harmless when absent, and refuses non-Windows', () => {
     const dir = makeBuiltCheckout();
     const ourCmd = `"C:\\Old\\node.exe" "${join(dir, 'packages', 'cli', 'scripts', 'af.mjs')}" start --no-build --logon`;
 
@@ -216,19 +237,10 @@ describe('af install and af uninstall', () => {
     expect(fake.value).toBeNull();
     expect(out.join('\n')).toContain(RUN_VALUE);
 
-    // Absent: harmless, no delete call
     const empty = makeFakeReg(null);
     expect(runUninstall({ rootDir: dir, platform: 'win32', execReg: empty.exec, log: () => {}, errorLog: () => {} })).toBe(0);
     expect(empty.calls.some((c) => c[0] === 'delete')).toBe(false);
 
-    // Foreign: refused, untouched
-    const foreign = makeFakeReg('"C:\\Foreign\\tool.exe"');
-    const err: string[] = [];
-    expect(runUninstall({ rootDir: dir, platform: 'win32', execReg: foreign.exec, log: () => {}, errorLog: (l) => err.push(l) })).toBe(1);
-    expect(foreign.value).toBe('"C:\\Foreign\\tool.exe"');
-    expect(err.join('\n')).toContain('Foreign');
-
-    // Off Windows: refused, never calls reg
     const nonWin = makeFakeReg(ourCmd);
     expect(runUninstall({ rootDir: dir, platform: 'darwin', execReg: nonWin.exec, log: () => {}, errorLog: () => {} })).toBe(1);
     expect(nonWin.calls).toEqual([]);
@@ -236,93 +248,92 @@ describe('af install and af uninstall', () => {
 });
 
 describe('af doctor logon check', () => {
-  function baseDoctorOpts(dir: string, fake: FakeReg, extra: Partial<Parameters<typeof runDoctor>[0]> = {}) {
-    mkdirSync(join(dir, 'node_modules'), { recursive: true });
-    return {
-      rootDir: dir,
-      nodeVersion: 'v26.15.1',
-      probePort: false,
-      env: {},
-      tools: { git: 'git', claude: null, codex: null, agy: null },
-      platform: 'win32' as const,
-      execReg: fake.exec,
-      log: () => {},
-      ...extra,
-    };
-  }
-
-  it('reports not installed (ok), installed (ok), missing node/checkout (warn), another checkout (warn), and last logon failure (warn)', async () => {
-    const dir = makeBuiltCheckout();
+  it('inspects not installed, installed (with å/ü), missing node, another checkout, bun.exe, read errors, and complete logon.log lines', () => {
+    const dir = makeBuiltCheckout({ prefix: 'af-doc-å-ü ' });
     const script = join(dir, 'packages', 'cli', 'scripts', 'af.mjs');
-    const node = process.execPath;
+    const node = 'C:\\Program Files\\åke ü\\node.exe';
     const ourCmd = `"${node}" "${script}" start --no-build --logon`;
+    const fileExists = (p: string): boolean => p === node || existsSync(p);
 
-    // 1. Not installed -> ok
-    const r1 = await runDoctor(baseDoctorOpts(dir, makeFakeReg(null)));
-    expect(r1.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/not installed/i) });
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg(null).exec, fileExists })).toMatchObject({ status: 'ok', detail: expect.stringMatching(/not installed/i) });
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg(ourCmd).exec, fileExists })).toMatchObject({ status: 'ok', detail: expect.stringMatching(/installed/i) });
 
-    // 2. Installed -> ok
-    const r2 = await runDoctor(baseDoctorOpts(dir, makeFakeReg(ourCmd)));
-    expect(r2.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/installed/i) });
-
-    // 3. Node or checkout gone -> warn
     const missingNodeCmd = `"C:\\no-such-dir-af\\node.exe" "${script}" start --no-build --logon`;
-    const r3 = await runDoctor(baseDoctorOpts(dir, makeFakeReg(missingNodeCmd)));
-    expect(r3.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/node/i) });
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg(missingNodeCmd).exec, fileExists })).toMatchObject({ status: 'warn', detail: expect.stringMatching(/node/i) });
 
-    // 4. Another checkout or foreign value -> warn
     const otherCmd = `"${node}" "C:\\OtherCheckout\\packages\\cli\\scripts\\af.mjs" start --no-build --logon`;
-    const r4 = await runDoctor(baseDoctorOpts(dir, makeFakeReg(otherCmd)));
-    expect(r4.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/another checkout/i) });
-    const r4b = await runDoctor(baseDoctorOpts(dir, makeFakeReg('"C:\\Other\\tool.exe"')));
-    expect(r4b.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'warn', detail: expect.stringContaining('tool.exe') });
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg(otherCmd).exec, fileExists })).toMatchObject({ status: 'warn', detail: expect.stringMatching(/another checkout/i) });
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg('"C:\\Other\\tool.exe"').exec, fileExists })).toMatchObject({ status: 'warn', detail: expect.stringContaining('tool.exe') });
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg(`"C:\\bun\\bun.exe" "${script}" start --no-build --logon`).exec, fileExists })).toMatchObject({ status: 'warn', detail: expect.stringContaining('bun.exe') });
 
-    // 5. Last logon failed -> warn with the log line
+    for (const bad of [() => { throw new Error('Access denied'); }, () => '']) {
+      expect(inspectLogon({ rootDir: dir, execReg: bad, fileExists })).toMatchObject({ status: 'warn', detail: expect.stringMatching(/could not read/i) });
+    }
+
     const logPath = join(dir, '.agentfactory', 'logs', 'logon.log');
     mkdirSync(dirname(logPath), { recursive: true });
+    writeFileSync(logPath, '2026-12-27T08:00:00.000Z sta', 'utf8');
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg(ourCmd).exec, fileExists })).toMatchObject({ status: 'ok' });
+
     const failLine = '2026-12-27T08:00:00.000Z Missing build artifacts for [web]';
     writeFileSync(logPath, `${failLine}\n`, 'utf8');
-    const r5 = await runDoctor(baseDoctorOpts(dir, makeFakeReg(ourCmd)));
-    expect(r5.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'warn', detail: expect.stringContaining(failLine) });
+    const warn = inspectLogon({ rootDir: dir, execReg: makeFakeReg(ourCmd).exec, fileExists });
+    expect(warn).toMatchObject({ status: 'warn', detail: expect.stringMatching(/last recorded start/i) });
+    expect(warn.detail).toContain(failLine);
 
-    // 6. Subsequent logon succeeded ("started" or "already running") -> ok
-    writeFileSync(logPath, `${failLine}\n2026-12-27T08:05:00.000Z already running\n`, 'utf8');
-    const r6 = await runDoctor(baseDoctorOpts(dir, makeFakeReg(ourCmd)));
-    expect(r6.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'ok' });
+    writeFileSync(logPath, `${failLine}\n2026-12-27T08:05:00.000Z started\n2026-12-27T08:10:00.000Z sta`, 'utf8');
+    expect(inspectLogon({ rootDir: dir, execReg: makeFakeReg(ourCmd).exec, fileExists })).toMatchObject({ status: 'ok' });
+  });
 
-    // 7. Off Windows -> omitted, reg never called
+  it('wires the logon check into runDoctor on win32 and omits it off Windows', async () => {
+    const dir = makeBuiltCheckout();
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    const base = { rootDir: dir, nodeVersion: 'v26.15.1', probePort: false, env: {}, tools: { git: 'git', claude: null, codex: null, agy: null }, log: () => {} };
+
+    const rWin = await runDoctor({ ...base, platform: 'win32', execReg: makeFakeReg(null).exec });
+    expect(rWin.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/not installed/i) });
+
+    const rErr = await runDoctor({ ...base, platform: 'win32', execReg: () => '' });
+    expect(rErr.checks.find((c) => c.id === 'autostart')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/could not read/i) });
+
     const fakeLinux = makeFakeReg(null);
-    const r7 = await runDoctor(baseDoctorOpts(dir, fakeLinux, { platform: 'linux' }));
-    expect(r7.checks.find((c) => c.id === 'autostart')).toBeUndefined();
+    const rLinux = await runDoctor({ ...base, platform: 'linux', execReg: fakeLinux.exec });
+    expect(rLinux.checks.find((c) => c.id === 'autostart')).toBeUndefined();
     expect(fakeLinux.calls).toEqual([]);
   });
 });
 
 describe('af start --logon outcome logging and duplicate prevention', () => {
-  it('logs started, then already running without starting twice, and logs errors', async () => {
+  it('logs started, already running without starting twice, missing build, and occupied port reason', async () => {
     const root = checkout();
     startedRoots.push(root);
     const logPath = join(root, '.agentfactory', 'logs', 'logon.log');
 
-    const c1 = await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} });
-    expect(c1).toBe(0);
+    expect(await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
 
-    const c2 = await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} });
-    expect(c2).toBe(1);
+    expect(await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(1);
     expect(copiesOf(root, 'intake')).toHaveLength(1);
 
     await runStop({ rootDir: root, log: () => {}, errorLog: () => {} });
-    // Missing dist under --no-build records error in logon.log
-    rmSync(join(root, 'packages', 'intake', 'dist', 'index.js'));
-    const c3 = await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} });
-    expect(c3).toBe(1);
 
-    expect(existsSync(logPath)).toBe(true);
+    const blocker = createServer();
+    await new Promise<void>((res) => blocker.listen(0, '127.0.0.1', res));
+    const port = (blocker.address() as { port: number }).port;
+    try {
+      expect(await runStart({ rootDir: root, only: ['web'], port, noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(1);
+    } finally {
+      blocker.close();
+    }
+
+    rmSync(join(root, 'packages', 'intake', 'dist', 'index.js'));
+    expect(await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(1);
+
     const lines = readFileSync(logPath, 'utf8').trim().split(/\r?\n/);
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(4);
     expect(lines[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ started$/);
     expect(lines[1]).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ already running$/);
-    expect(lines[2]).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ Missing build artifacts/);
+    expect(lines[2]).toContain(`Port ${port} is already in use`);
+    expect(lines[3]).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ Missing build artifacts/);
   }, 30_000);
 });

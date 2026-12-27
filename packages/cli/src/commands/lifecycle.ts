@@ -1006,7 +1006,8 @@ export async function runStart(opts: LifecycleOptions): Promise<number> {
   catch (err) { if (!opts.logon) throw err; errLog((err as Error).message); }
   if (opts.logon) {
     const already = code !== 0 && errs.some((l) => l.startsWith('Already running in ')) && !errs.some((l) => l.includes('not verified'));
-    appendLogonOutcome(opts.rootDir, code === 0 ? 'started' : already ? 'already running' : (errs[0] ?? `exited with code ${code}`));
+    const tail = errs[1]?.startsWith('    ') ? errs[1].split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) : undefined;
+    appendLogonOutcome(opts.rootDir, code === 0 ? 'started' : already ? 'already running' : (tail ? `${errs[0]} (${tail})` : (errs[0] ?? `exited with code ${code}`)));
   }
   return code;
 }
