@@ -64,7 +64,7 @@ const parseDetail = (detail: string | null): { failing: DeliveryFailingCheck[]; 
     return {
       failing, ...(checks ? { checks } : {}),
       ...(typeof o.ciMode === 'string' && CI_MODES_RECORDED.has(o.ciMode) ? { ciMode: o.ciMode as CiMode } : {}),
-      ...(o.checksTarget === 'merge_commit' ? { checksTarget: 'merge_commit' as const } : {}),
+      ...(o.checksTarget === 'merge_commit' || o.checksTarget === 'head' ? { checksTarget: o.checksTarget } : {}),
       ...(typeof o.mergeCommitSha === 'string' && o.mergeCommitSha ? { mergeCommitSha: o.mergeCommitSha } : {}),
     };
   } catch {
@@ -72,13 +72,13 @@ const parseDetail = (detail: string | null): { failing: DeliveryFailingCheck[]; 
   }
 };
 
-const serializeDetail = (obs: Pick<DeliveryObservation, 'failing' | 'checks' | 'ciMode' | 'checksTarget' | 'mergeCommitSha'>): string | null => {
+const serializeDetail = (obs: Pick<DeliveryObservation, 'prState' | 'failing' | 'checks' | 'ciMode' | 'checksTarget' | 'mergeCommitSha'>): string | null => {
   const failing = obs.failing && obs.failing.length > 0 ? obs.failing : null;
   const checks = obs.checks && obs.checks.length > 0 ? obs.checks.map((c) => ({ name: c.name, state: c.state, url: c.url })) : null;
   const ciMode = obs.ciMode && CI_MODES_RECORDED.has(obs.ciMode) ? obs.ciMode : null;
-  const target = obs.checksTarget === 'merge_commit' ? 'merge_commit' : null;
+  const target = obs.checksTarget === 'merge_commit' ? 'merge_commit' : obs.prState === 'merged' && obs.checksTarget === 'head' ? 'head' : null;
   if (!failing && !checks && !ciMode && !target) return null;
-  return JSON.stringify({ ...(failing ? { failing } : {}), ...(checks ? { checks } : {}), ...(ciMode ? { ciMode } : {}), ...(target ? { checksTarget: target, ...(obs.mergeCommitSha ? { mergeCommitSha: obs.mergeCommitSha } : {}) } : {}) });
+  return JSON.stringify({ ...(failing ? { failing } : {}), ...(checks ? { checks } : {}), ...(ciMode ? { ciMode } : {}), ...(target ? { checksTarget: target, ...(target === 'merge_commit' && obs.mergeCommitSha ? { mergeCommitSha: obs.mergeCommitSha } : {}) } : {}) });
 };
 
 export function toDeliverySummary(r: DeliveryRow): DeliverySummary {

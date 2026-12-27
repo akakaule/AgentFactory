@@ -90,7 +90,8 @@ export function AgentModelsPanel({ engines, onClose }: { engines: EngineSettings
             )}
           </header>
           {reviewers.map((p, i) => {
-            const note = reviewerOffNote(reviewers, i, engines, catalog, !draft.reviewers);
+            const note = draft.reviewers || reviewDefault.kind === 'one'
+              ? reviewerOffNote(reviewers, i, engines, catalog, !draft.reviewers) : null;
             return (
               <div key={i} className="af-mcard-reviewer">
                 <div className="af-mcard-reviewer-h">

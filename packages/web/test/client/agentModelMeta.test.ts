@@ -55,5 +55,9 @@ describe('agent model meta: three engines', () => {
     expect(planStageNote({}, { d: { kind: 'dispatcher', at: 't', roles: { stages: {
       description: { engine: 'claude' }, plan: { engine: 'claude', extraArgs: ['--verbose'] },
     } } } }, cat)).toBe('Plan stage (legacy): Claude · default model · --verbose (from dispatcher.config.json · d).');
+    expect(planStageNote({ stages: { plan: { engine: 'claude' }, description: { engine: 'codex' } } }, {}, cat))
+      .toBe('Plan stage (legacy): Claude · no model set on the board (set on board).');
+    expect(planStageNote({ stages: { plan: { engine: 'claude', effort: 'high' }, description: { engine: 'codex' } } }, {}, cat))
+      .toBe('Plan stage (legacy): Claude · no model set on the board · high (set on board).');
   });
 });

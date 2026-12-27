@@ -121,12 +121,12 @@ export function planStageNote(layer: AgentModelLayer, defaults: AgentModelDefaul
   const plan = layer.stages?.plan, spec = layer.stages?.description;
   const specFile = fileDefault(defaults, 'description'), planFile = fileDefault(defaults, 'plan');
   const key = (p: ModelProfile | ReportedProfile) => JSON.stringify([p.engine, p.model ?? '', p.effort ?? '', ('extraArgs' in p ? p.extraArgs : undefined) ?? []]);
-  const show = (p: ModelProfile | ReportedProfile, src: string) =>
-    `Plan stage (legacy): ${describeProfile(p, catalog)}${'extraArgs' in p && p.extraArgs?.length ? ` · ${p.extraArgs.join(' ')}` : ''} (${src}).`;
+  const show = (p: ModelProfile | ReportedProfile, src: string, board = false) => {
+    const text = board && !p.model ? [ENGINE_LABEL[p.engine], 'no model set on the board', p.effort].filter(Boolean).join(' · ') : describeProfile(p, catalog);
+    return `Plan stage (legacy): ${text}${'extraArgs' in p && p.extraArgs?.length ? ` · ${p.extraArgs.join(' ')}` : ''} (${src}).`;
+  };
   const ref = spec ?? (specFile.kind === 'one' ? specFile.value as ReportedProfile : null);
-  if (plan) return ref && key(plan) === key(ref) ? 'Plan stage (legacy): same as Spec.' : show(plan, 'set on board');
-  if (spec) return 'Plan stage (legacy): same as Spec.';
-  if (planFile.kind !== 'one') return `Plan stage (legacy): ${sourceText(planFile)}.`;
-  const p = planFile.value as ReportedProfile;
-  return ref && key(p) === key(ref) ? 'Plan stage (legacy): same as Spec.' : show(p, sourceText(planFile));
+  const active = plan ?? (spec ? null : planFile.kind === 'one' ? planFile.value as ReportedProfile : null);
+  if (!active) return spec ? 'Plan stage (legacy): same as Spec.' : `Plan stage (legacy): ${sourceText(planFile)}.`;
+  return ref && key(active) === key(ref) ? 'Plan stage (legacy): same as Spec.' : show(active, plan ? 'set on board' : sourceText(planFile), !!plan);
 }

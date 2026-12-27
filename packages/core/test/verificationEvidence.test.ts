@@ -98,6 +98,21 @@ describe('verificationEvidence', () => {
     expect(verificationEvidence(source({ delivery: merged })))
       .toMatchObject([{ source: 'provider', state: 'passed', headSha: null, label: 'deploy' }]);
   });
+
+  it('a merged delivery with no stored checksTarget gives no commit, while an explicit head target names the PR head', () => {
+    const legacyMerged = { ...delivery, prState: 'merged' as const, checks: [{ name: 'deploy', state: 'passing' as const, url: null }] };
+    expect(verificationEvidence(source({ delivery: legacyMerged })))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: null, label: 'deploy' }]);
+    expect(verificationEvidence(source({ delivery: { ...legacyMerged, checksTarget: 'head' } })))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: HEAD, label: 'deploy' }]);
+
+    const { db, key, taskId } = threeSourceFixture();
+    const obs = { prState: 'merged' as const, checksState: 'passing' as const, checksTarget: 'head' as const, headSha: HEAD, checks: [{ name: 'build', state: 'passing' as const, url: null }] };
+    expect(updateDeliveryObservation(db, deliveryRowFor(db, taskId)!, obs, '2026-10-30T10:04:00.000Z')).toEqual({ changed: true, accepted: true });
+    expect(updateDeliveryObservation(db, deliveryRowFor(db, taskId)!, obs, '2026-10-30T10:05:00.000Z')).toEqual({ changed: false, accepted: true });
+    expect(getTask(db, key).evidence?.filter((e) => e.source === 'provider'))
+      .toMatchObject([{ source: 'provider', state: 'passed', headSha: HEAD, label: 'build' }]);
+  });
 });
 
 describe('TaskDetail.evidence', () => {

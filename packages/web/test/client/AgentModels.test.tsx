@@ -77,6 +77,30 @@ describe('Agents › Models tab', () => {
     expect(within(impl).getByRole('note').textContent).toContain('runs on Claude at its default model');
   });
 
+  it('suppresses the reviewer off warning when showing the placeholder (no report or varying files)', async () => {
+    const codexOff = { claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } };
+    mocked.getAgentModels.mockResolvedValueOnce(view({
+      settings: { global: {}, workspaces: {} },
+      defaults: {
+        r1: { kind: 'reviewer', at: '2026-10-23T08:00:00.000Z', roles: { reviewers: [{ engine: 'claude', model: 'claude-opus-5-5' }] } },
+        r2: { kind: 'reviewer', at: '2026-10-23T08:00:00.000Z', roles: { reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-5' }] } },
+      },
+    }));
+    const { unmount } = render(<AgentModelsPanel engines={codexOff} onClose={() => {}} />);
+    const review = await screen.findByRole('region', { name: 'Review' });
+    expect(within(review).queryByRole('note')).toBeNull();
+    unmount();
+
+    mocked.getAgentModels.mockResolvedValueOnce(view({
+      settings: { global: {}, workspaces: {} },
+      defaults: { r1: { kind: 'reviewer', at: '2026-10-23T08:00:00.000Z', roles: { reviewers: [{ engine: 'codex' }] } } },
+    }));
+    render(<AgentModelsPanel engines={codexOff} onClose={() => {}} />);
+    const reviewKnown = await screen.findByRole('region', { name: 'Review' });
+    expect(within(reviewKnown).getByRole('note').textContent)
+      .toBe('Codex is switched off: the config file decides whether another engine takes over or reviews wait.');
+  });
+
   it('Save sends the whole document, with the workspace overrides as loaded', async () => {
     const user = userEvent.setup();
     render(<AgentModelsPanel engines={ENGINES_ON} onClose={() => {}} />);
