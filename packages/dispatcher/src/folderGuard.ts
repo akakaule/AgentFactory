@@ -45,10 +45,6 @@ function allowUnrecorded(detail: TaskDetail | null): boolean {
   const last = rev.find((a) => a.type === 'status_change' && (a.fromStatus === 'in_progress' || a.toStatus === 'in_progress'));
   return Boolean(last && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
 }
-const hasNote = (detail: TaskDetail | null, note: string): boolean => {
-  const rev = [...(detail?.activity ?? [])].reverse(), cut = rev.findIndex((a) => a.type === 'status_change');
-  return (cut < 0 ? rev : rev.slice(0, cut)).some((a) => a.type === 'comment' && a.body === note);
-};
 /** Never ends any process: returns ok only when the last worker for `<repo>/.worktrees/<key>` is provably gone. */
 export async function ensureFolderFree(opts: {
   repo: string; key: string; host: string | null; now: number; probedAt?: ProbeCache; lastNoted?: string | undefined;
@@ -57,7 +53,8 @@ export async function ensureFolderFree(opts: {
   const folder = worktreePath(opts.repo, opts.key), recPath = workerRecordPath(opts.repo, opts.key), host = opts.host ?? 'unknown host', rec = readWorkerRecord(recPath);
   const wait = async (why: string, detail?: TaskDetail | null) => {
     const note = `${FOLDER_WAIT_PREFIX} \`${folder}\`: ${why}`;
-    return { ok: false as const, note, alreadyNoted: opts.lastNoted === note || hasNote(detail !== undefined ? detail : await opts.getDetail(), note) };
+    const rev = [...((detail !== undefined ? detail : await opts.getDetail())?.activity ?? [])].reverse(), cut = rev.findIndex((a) => a.type === 'status_change');
+    return { ok: false as const, note, alreadyNoted: opts.lastNoted === note || (cut < 0 ? rev : rev.slice(0, cut)).some((a) => a.type === 'comment' && a.body === note) };
   };
   if (rec.kind === 'broken') return wait(`on ${host}, worker record \`${recPath}\` is broken (${rec.error}). Confirm no worker runs, then remove \`${recPath}\`.`);
   const matchesReap = opts.expectedExecutionId === undefined || (opts.expectedExecutionId !== null && rec.kind === 'ok' && rec.record.executionId === opts.expectedExecutionId);
@@ -67,8 +64,7 @@ export async function ensureFolderFree(opts: {
     if (!isPidAlive(r.pid)) return { ok: true };
     const hit = opts.probedAt?.get(opts.key);
     if (hit && hit.pid === r.pid && hit.executionId === r.executionId && opts.now >= hit.at && opts.now - hit.at < 60_000) return hit.gone ? { ok: true } : wait(hit.why!);
-    const j = judge([r], opts.deps?.readStartTimes ?? readStartTimes)[0]!;
-    const sysMs = j.systemStart ? Date.parse(j.systemStart) : NaN, recMs = Date.parse(r.startedAt);
+    const j = judge([r], opts.deps?.readStartTimes ?? readStartTimes)[0]!, sysMs = j.systemStart ? Date.parse(j.systemStart) : NaN, recMs = Date.parse(r.startedAt);
     const clockNewer = j.verdict === 'unverified' && r.osStart === undefined && Number.isFinite(sysMs) && Number.isFinite(recMs);
     const gone = j.verdict === 'gone' || j.verdict === 'another' || (clockNewer && sysMs > recMs + 2_000);
     const why = gone ? undefined : (j.verdict === 'ours' || clockNewer)
