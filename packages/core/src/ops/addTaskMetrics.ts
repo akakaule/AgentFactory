@@ -34,9 +34,8 @@ export function addTaskMetrics(db: DB, key: string, input: AddTaskMetricsInput, 
     const priced = m.costUsd === undefined && m.tokensCached !== undefined && m.model
       ? priceUsage(getModelPrices(db), m.model, { tokensIn: m.tokensIn ?? 0, tokensCached: m.tokensCached, tokensOut: m.tokensOut ?? 0 })
       : undefined;
-    const ownTime = () => (db.prepare('SELECT started_at FROM agent_session WHERE task_id = ? AND execution_id = ? ORDER BY id DESC LIMIT 1').get(row.id, workerExec!.id) as { started_at: string } | undefined)?.started_at
-      ?? workerExec!.heartbeat_at ?? workerExec!.started_at ?? workerExec!.reserved_at;
-    const createdAt = m.role === 'worker' && m.reportedBy !== undefined && !isSelfReporter(m.reportedBy) && own !== undefined && own === workerExec && !isLatestOfPhase(db, workerExec) ? ownTime() : ts;
+    const createdAt = m.role === 'worker' && m.reportedBy !== undefined && !isSelfReporter(m.reportedBy) && own !== undefined && own === workerExec && !isLatestOfPhase(db, workerExec)
+      ? ((db.prepare('SELECT started_at FROM agent_session WHERE task_id = ? AND execution_id = ? ORDER BY id DESC LIMIT 1').get(row.id, workerExec.id) as { started_at: string } | undefined)?.started_at ?? ts) : ts;
     insertMetric(db, {
       taskId: row.id,
       model,

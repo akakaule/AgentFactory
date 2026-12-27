@@ -15,6 +15,8 @@ import { listLiveAgents } from '../src/ops/agentSession.js';
 import { submitResult } from '../src/ops/submitResult.js';
 import { reviewApprove } from '../src/ops/reviewApprove.js';
 import { reviewRequestChanges } from '../src/ops/reviewRequestChanges.js';
+import { reserveExecution } from '../src/ops/execution.js';
+import { settleRetry } from '../src/ops/retry.js';
 import { engineFromReporter } from '../src/activityAttribution.js';
 import { getVersion } from '../src/version.js';
 import { InvalidTransitionError, NotFoundError, ValidationError } from '../src/errors.js';
@@ -277,6 +279,34 @@ describe('self-report fallback vs measured worker usage', () => {
     addTaskMetrics(db, task.key, { tokensIn: 550, tokensOut: 55, role: 'worker', reportedBy: 'otel:codex', executionId: planRun.executionId }, () => iso(60));
 
     expect(stageTokensFor(db, id)).toEqual({ plan: 605, implementation: 880 });
+  });
+
+  it('a late measurement from a run that never claimed keeps arrival time instead of falling into the prior stage', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'T', spec: 'S', acceptanceCriteria: 'A', stage: 'plan' });
+    const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(task.key) as { id: number }).id;
+    updateStatus(db, task.key, 'queued', 'human', () => iso(0));
+
+    // Plan measures 400.
+    const planRun = claimNextTask(db, { claimedBy: 'w1' }, () => iso(10))!;
+    submitResult(db, task.key, { summary: 'plan', plan: '1. do it', links: [], executionId: planRun.executionId }, () => iso(20));
+    addTaskMetrics(db, task.key, { tokensIn: 400, role: 'worker', reportedBy: 'otel:codex', executionId: planRun.executionId }, () => iso(20));
+
+    // Approve plan → first implementation worker reserves and fails before claiming (no agent_session).
+    reviewApprove(db, task.key, () => iso(30), null, undefined, null, { submissionId: getTask(db, task.key).submission!.id });
+    const unclaimed = reserveExecution(db, task.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'w2' }, () => iso(40))!;
+    settleRetry(db, unclaimed.id, { state: 'failed', reason: 'exited before claiming' }, () => iso(45));
+
+    // Retry claims and measures 800.
+    const retryRun = claimNextTask(db, { claimedBy: 'w3' }, () => iso(50))!;
+    submitResult(db, task.key, { summary: 'impl', links: [], executionId: retryRun.executionId }, () => iso(60));
+    addTaskMetrics(db, task.key, { tokensIn: 800, role: 'worker', reportedBy: 'otel:claude-code', executionId: retryRun.executionId }, () => iso(60));
+
+    // Late pieces (200 + 400) from the unclaimed implementation worker arrive after retry.
+    addTaskMetrics(db, task.key, { tokensIn: 200, role: 'worker', reportedBy: 'otel:claude-code', executionId: unclaimed.id }, () => iso(70));
+    addTaskMetrics(db, task.key, { tokensIn: 400, role: 'worker', reportedBy: 'otel:claude-code', executionId: unclaimed.id }, () => iso(71));
+
+    expect(stageTokensFor(db, id)).toEqual({ plan: 400, implementation: 1400 });
   });
 
   it('delete and insert happen in one transaction (failed insert rolls back the delete)', () => {
