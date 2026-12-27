@@ -170,7 +170,7 @@ export function buildProtocol(input: ProtocolInput): Protocol {
     'claimAt (the claimedAt value from this claim)',
     'a branch link (label = the branch name)',
     ...(verify && !input.managedGit ? ['the `verification` outcome'] : []),
-    'best-effort metrics',
+    'best-effort metrics (fallback when the run is not measured)',
     ...(input.adoLinked
       ? ['`stakeholderSummary`: a brief (2–4 sentences) non-technical summary in the User Story\'s language for the Azure DevOps work-item comment']
       : []),
