@@ -396,6 +396,108 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(calls).toHaveLength(1);
   });
 
+  it('point 1: Live-view reassign of an unrecorded interactive session waits (cancel+reopen), while a reassigned dispatcher worker proceeds once dead', async () => {
+    // 1a: Interactive worker (no record) reassigned via Live view (agentSessionId) -> must WAIT with cancel+reopen.
+    const repo1 = makeRepoDir();
+    const core1 = makeCore('ws', repo1);
+    const key1 = seedQueued(core1, 'ws', 'Reassign interactive');
+    core1.claimNextTask({ workspace: 'ws', claimedBy: 'person-live' });
+    mkdirSync(worktreePath(repo1, key1), { recursive: true });
+    const live1 = core1.listLiveAgents().find((a) => a.key === key1)!;
+    core1.updateStatus(key1, 'queued', 'human', null, undefined, undefined, null, null, live1.agentSessionId);
+
+    const s1 = makeFakeSpawn();
+    const { d: d1 } = makeDispatcher(core1, s1.spawn, { host: 'box-a' });
+    await d1.tick();
+    expect(s1.calls).toHaveLength(0);
+    expect(waitNotes(core1, key1)).toHaveLength(1);
+    expect(waitNotes(core1, key1)[0]!.body).toContain('cancel the task and reopen it on the board');
+
+    // 1b: Dispatcher's own worker reassigned via Live view -> record proves dead PID -> next worker starts.
+    const repo2 = makeRepoDir();
+    const core2 = makeCore('ws', repo2);
+    const key2 = seedQueued(core2, 'ws', 'Reassign own worker');
+    const s2 = makeFakeSpawn();
+    const { d: d2 } = makeDispatcher(core2, s2.spawn, { host: 'box-a' });
+    await d2.tick();
+    expect(s2.calls).toHaveLength(1);
+    const env = s2.calls[0]!.req.env;
+    core2.claimNextTask({ workspace: 'ws', taskKey: key2, claimedBy: env['AGENTFACTORY_WORKER']!, executionId: env['AGENTFACTORY_EXECUTION_ID']! });
+    mkdirSync(worktreePath(repo2, key2), { recursive: true });
+    const live2 = core2.listLiveAgents().find((a) => a.key === key2)!;
+    core2.updateStatus(key2, 'queued', 'human', null, undefined, undefined, null, null, live2.agentSessionId);
+    // Dispatcher 1 ends its worker (simulated by child exiting; dead-PID record stays while folder exists).
+    await s2.calls[0]!.child.exit(0);
+    await d2.tick();
+    expect(s2.calls).toHaveLength(2);
+    expect(waitNotes(core2, key2)).toHaveLength(0);
+  });
+
+  it('point 2: when task details cannot be read (transient error -> null), waits silently with no note and retries next tick', async () => {
+    const repo = makeRepoDir();
+    const core = makeCore('ws', repo);
+    const key = seedQueued(core, 'ws', 'Detail read fails');
+    const c1 = core.claimNextTask({ workspace: 'ws', claimedBy: 'person-1' })!;
+    core.submitResult(key, { summary: 'done', executionId: c1.executionId });
+    core.reviewRequestChanges(key, { feedback: 'tweak' });
+    mkdirSync(worktreePath(repo, key), { recursive: true });
+
+    let failGetTask = true;
+    const origGetTask = core.getTask.bind(core);
+    const wrappedCore = Object.assign(Object.create(Object.getPrototypeOf(core)), core, {
+      getTask: (k: string) => {
+        if (failGetTask) throw new Error('board 503');
+        return origGetTask(k);
+      },
+    });
+
+    const { spawn: fakeSpawn, calls } = makeFakeSpawn();
+    const { d } = makeDispatcher(wrappedCore, fakeSpawn, { host: 'box-a' });
+    await d.tick();
+    expect(calls).toHaveLength(0);
+    expect(waitNotes(core, key)).toHaveLength(0); // waited silently — no false note!
+
+    // Board recovers next tick: voluntary in_review exit is seen and worker starts cleanly.
+    failGetTask = false;
+    await d.tick();
+    expect(calls).toHaveLength(1);
+    expect(waitNotes(core, key)).toHaveLength(0);
+  });
+
+  it('point 3: remembered wait note is scoped per execution or status change, so a later run hitting the same problem posts its note again', async () => {
+    const repo = makeRepoDir();
+    const core = makeCore('ws', repo);
+    const key = seedQueued(core, 'ws', 'Scoped note memory');
+    const recPath = workerRecordPath(repo, key);
+    mkdirSync(join(repo, '.worktrees'), { recursive: true });
+    writeFileSync(recPath, '{broken', 'utf8');
+
+    const { spawn: fakeSpawn, calls } = makeFakeSpawn();
+    const { d } = makeDispatcher(core, fakeSpawn, { host: 'box-a' });
+
+    // Episode 1: broken record -> posts note once.
+    await d.tick();
+    expect(waitNotes(core, key)).toHaveLength(1);
+    await d.tick();
+    expect(waitNotes(core, key)).toHaveLength(1);
+
+    // Problem resolved -> worker runs and submits -> review bounces back to queued (later status change).
+    rmSync(recPath, { force: true });
+    await d.tick();
+    expect(calls).toHaveLength(1);
+    const env = calls[0]!.req.env;
+    core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: env['AGENTFACTORY_WORKER']!, executionId: env['AGENTFACTORY_EXECUTION_ID']! });
+    core.submitResult(key, { summary: 'round 1', executionId: env['AGENTFACTORY_EXECUTION_ID']! });
+    await calls[0]!.child.exit(0);
+    core.reviewRequestChanges(key, { feedback: 'round 2' });
+
+    // Episode 2: same broken record reappears on the later run -> MUST post its note again!
+    writeFileSync(recPath, '{broken', 'utf8');
+    await d.tick();
+    expect(calls).toHaveLength(1);
+    expect(waitNotes(core, key)).toHaveLength(2);
+  });
+
   it('does not affect document stages (description / plan) even when a folder or broken record exists', async () => {
     const repo = makeRepoDir();
     const core = makeCore('ws', repo);

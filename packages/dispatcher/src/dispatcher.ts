@@ -836,10 +836,10 @@ export class Dispatcher {
     const repo = await this.repoPath(workspace);
     if (!repo) return true;
     const res = await ensureFolderFree({ repo, key, host: this.host, now: this.deps.now(), probedAt: this.folderProbedAt, lastNoted: this.notedFolderWait.get(key), expectedExecutionId, getDetail, deps: this.deps.folderGuard });
-    if (res.ok) return true;
-    if (!res.alreadyNoted) {
+    if (res.ok) { this.notedFolderWait.delete(key); return true; }
+    if (!res.silent && !res.alreadyNoted) {
       this.console.warn(`[dispatcher] ${key}: ${res.note}`);
-      try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(expectedExecutionId ? { executionId: expectedExecutionId } : {}) }); this.notedFolderWait.set(key, res.note); } catch { /* retry next tick */ }
+      try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(expectedExecutionId ? { executionId: expectedExecutionId } : {}) }); this.notedFolderWait.set(key, res.noteKey); } catch { /* retry next tick */ }
     }
     return false;
   }

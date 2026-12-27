@@ -37,11 +37,12 @@ export function recordWorkerStart(repo: string, key: string, host: string | null
   try { (deps?.writeRecord ?? writeWorkerRecord)(repo, key, rec); return true; }
   catch (err) { warn(`could not write worker record for ${key}: ${(err as Error).message}`); return false; }
 }
-function allowUnrecorded(detail: TaskDetail | null): boolean {
-  if (!detail || detail.status === 'in_progress') return false;
+function allowUnrecorded(detail: TaskDetail): boolean {
+  if (detail.status === 'in_progress') return false;
   const rev = [...detail.activity].reverse(), latest = rev.find((a) => a.type === 'status_change');
   if (!latest) return false;
-  if (latest.actor === 'human' && latest.fromStatus !== 'backlog' && !latest.body.trim().startsWith('system-reap:')) return true;
+  const body = latest.body.trim();
+  if (latest.actor === 'human' && latest.fromStatus !== 'backlog' && !body.startsWith('system-reap:') && !body.startsWith('reassigned from Live view')) return true;
   const last = rev.find((a) => a.type === 'status_change' && (a.fromStatus === 'in_progress' || a.toStatus === 'in_progress'));
   return Boolean(last && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
 }
@@ -49,12 +50,14 @@ function allowUnrecorded(detail: TaskDetail | null): boolean {
 export async function ensureFolderFree(opts: {
   repo: string; key: string; host: string | null; now: number; probedAt?: ProbeCache; lastNoted?: string | undefined;
   expectedExecutionId?: string | null | undefined; getDetail: () => Promise<TaskDetail | null>; deps?: FolderGuardDeps | undefined;
-}): Promise<{ ok: true } | { ok: false; note: string; alreadyNoted: boolean }> {
+}): Promise<{ ok: true } | { ok: false; silent: true } | { ok: false; silent?: false; note: string; noteKey: string; alreadyNoted: boolean }> {
   const folder = worktreePath(opts.repo, opts.key), recPath = workerRecordPath(opts.repo, opts.key), host = opts.host ?? 'unknown host', rec = readWorkerRecord(recPath);
   const wait = async (why: string, detail?: TaskDetail | null) => {
-    const note = `${FOLDER_WAIT_PREFIX} \`${folder}\`: ${why}`;
-    const rev = [...((detail !== undefined ? detail : await opts.getDetail())?.activity ?? [])].reverse(), cut = rev.findIndex((a) => a.type === 'status_change');
-    return { ok: false as const, note, alreadyNoted: opts.lastNoted === note || (cut < 0 ? rev : rev.slice(0, cut)).some((a) => a.type === 'comment' && a.body === note) };
+    const d = detail !== undefined ? detail : await opts.getDetail();
+    if (!d) return { ok: false as const, silent: true as const };
+    const note = `${FOLDER_WAIT_PREFIX} \`${folder}\`: ${why}`, rev = [...d.activity].reverse(), cut = rev.findIndex((a) => a.type === 'status_change');
+    const noteKey = `${opts.expectedExecutionId ?? ''}:${cut >= 0 ? rev[cut]!.id : 0}\0${note}`;
+    return { ok: false as const, note, noteKey, alreadyNoted: opts.lastNoted === noteKey || (cut < 0 ? rev : rev.slice(0, cut)).some((a) => a.type === 'comment' && a.body === note) };
   };
   if (rec.kind === 'broken') return wait(`on ${host}, worker record \`${recPath}\` is broken (${rec.error}). Confirm no worker runs, then remove \`${recPath}\`.`);
   const matchesReap = opts.expectedExecutionId === undefined || (opts.expectedExecutionId !== null && rec.kind === 'ok' && rec.record.executionId === opts.expectedExecutionId);
@@ -75,6 +78,7 @@ export async function ensureFolderFree(opts: {
   }
   if (!existsSync(folder)) return { ok: true };
   const detail = await opts.getDetail();
+  if (!detail) return { ok: false, silent: true };
   return allowUnrecorded(detail) ? { ok: true }
-    : wait(`on ${host}, the folder exists with no matching worker record and the last run did not end by itself. If that session is over, ${detail?.status === 'in_progress' ? 'release the claim on the board' : 'save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board'}.`, detail);
+    : wait(`on ${host}, the folder exists with no matching worker record and the last run did not end by itself. If that session is over, ${detail.status === 'in_progress' ? 'release the claim on the board' : 'save what is unfinished in that folder (an unfinished merge is dropped), then cancel the task and reopen it on the board'}.`, detail);
 }
