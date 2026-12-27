@@ -44,7 +44,8 @@ function allowUnrecorded(detail: TaskDetail): boolean {
   const latest = latestStatus(detail), body = latest?.body.trim() ?? '';
   if (latest?.actor === 'human' && latest.fromStatus !== 'backlog' && !body.startsWith('system-reap:') && !REASSIGN_RE.test(body)) return true;
   const last = [...detail.activity].reverse().find((a) => a.type === 'status_change' && (a.fromStatus === 'in_progress' || a.toStatus === 'in_progress'));
-  return Boolean(latest && last && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
+  if (!last) return detail.activity.some((a) => a.type === 'status_change' && a.fromStatus === null);
+  return Boolean(latest && (last.toStatus === 'in_review' || last.toStatus === 'blocked'));
 }
 /** Never ends any process: returns ok only when the last worker for `<repo>/.worktrees/<key>` is provably gone. */
 export async function ensureFolderFree(opts: {

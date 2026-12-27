@@ -591,6 +591,50 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(waitNotes(core, key)).toHaveLength(2);
   });
 
+  it('never-started task with an existing folder: starts when creation entry is visible, waits when creation is past 50 activities, and living-process record still wins', async () => {
+    // 1. Never started (complete history: creation entry fromStatus=null visible, no in_progress) + folder -> starts.
+    const repo1 = makeRepoDir();
+    const core1 = makeCore('ws', repo1);
+    const key1 = seedQueued(core1, 'ws', 'Never started with folder');
+    mkdirSync(worktreePath(repo1, key1), { recursive: true });
+    const s1 = makeFakeSpawn();
+    const { d: d1 } = makeDispatcher(core1, s1.spawn, { host: 'box-a' });
+    await d1.tick();
+    expect(s1.calls).toHaveLength(1);
+    expect(waitNotes(core1, key1)).toHaveLength(0);
+
+    // 2. Never started, but creation entry is pushed out of the 50-activity window -> waits.
+    const repo2 = makeRepoDir();
+    const core2 = makeCore('ws', repo2);
+    const created2 = core2.createTask({ workspace: 'ws', title: 'Creation past 50', spec: 'spec', acceptanceCriteria: 'criteria' });
+    for (let i = 0; i < 55; i++) core2.addComment(created2.key, { actor: 'human', body: `pre-queue chatter ${i}` });
+    core2.updateStatus(created2.key, 'queued', 'human');
+    mkdirSync(worktreePath(repo2, created2.key), { recursive: true });
+    const s2 = makeFakeSpawn();
+    const { d: d2 } = makeDispatcher(core2, s2.spawn, { host: 'box-a' });
+    await d2.tick();
+    expect(s2.calls).toHaveLength(0);
+    expect(waitNotes(core2, created2.key)).toHaveLength(1);
+    expect(waitNotes(core2, created2.key)[0]!.body).toContain('cancel the task and reopen it on the board');
+
+    // 3. Never started + folder + record of a living process on disk -> record still wins and waits.
+    const repo3 = makeRepoDir();
+    const core3 = makeCore('ws', repo3);
+    const key3 = seedQueued(core3, 'ws', 'Never started but live record');
+    mkdirSync(worktreePath(repo3, key3), { recursive: true });
+    const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore', windowsHide: true });
+    liveChildren.push(sleeper);
+    const pid = sleeper.pid!;
+    writeWorkerRecord(repo3, key3, { host: 'box-a', pid, startedAt: new Date(Date.now() + 5_000).toISOString(), executionId: 'exec-live' });
+    const s3 = makeFakeSpawn();
+    const { d: d3 } = makeDispatcher(core3, s3.spawn, { host: 'box-a' });
+    await d3.tick();
+    expect(s3.calls).toHaveLength(0);
+    expect(isPidAlive(pid)).toBe(true);
+    expect(waitNotes(core3, key3)).toHaveLength(1);
+    expect(waitNotes(core3, key3)[0]!.body).toContain(String(pid));
+  });
+
   it('does not affect document stages (description / plan) even when a folder or broken record exists', async () => {
     const repo = makeRepoDir();
     const core = makeCore('ws', repo);

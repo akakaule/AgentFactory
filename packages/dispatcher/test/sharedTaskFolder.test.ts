@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { openCore, killProcessTree, isPidAlive } from '@agentfactory/core';
+import { openCore, killProcessTree, isPidAlive, judge } from '@agentfactory/core';
 import { Dispatcher } from '../src/dispatcher.js';
 import { FOLDER_WAIT_PREFIX } from '../src/folderGuard.js';
 import { makeConfig, makeDeps, makeFakeConsole, seedQueued } from './helpers.js';
@@ -240,16 +240,26 @@ function makeRealSpawningDispatcher(f: Fixture, opts: { now?: () => number; stal
   return { d, core, spawned };
 }
 
-async function submitAndVerifyNextStarts(f: Fixture, w1Tag: string, w1: WorkerReady, disp: ReturnType<typeof makeRealSpawningDispatcher>): Promise<void> {
+const isWorkerGone = (pid: number): boolean => judge([{ pid }])[0]!.verdict === 'gone';
+
+async function submitAndVerifyNextStarts(
+  f: Fixture,
+  w1Tag: string,
+  w1: WorkerReady,
+  disp: ReturnType<typeof makeRealSpawningDispatcher>,
+  advanceClock?: () => void,
+): Promise<void> {
   // Living worker 1 can still commit, push, and submit its work cleanly.
   writeFileSync(join(f.markerDir, `${w1Tag}.submit.go`), 'go');
   const sub = await waitFor(() => readJsonIfExists<SubmitDone>(join(f.markerDir, `${w1Tag}.submit.done.json`)), 60_000, 'worker 1 submit');
   expect(sub.gitPushOk, sub.submitText).toBe(true);
   expect(sub.submitIsError, sub.submitText).toBe(false);
   expect(f.board.getTask(f.key).status).toBe('in_review');
-  await waitFor(() => !isPidAlive(w1.pid), 15_000, 'worker 1 exit after submit');
+  await waitFor(() => isWorkerGone(w1.pid), 15_000, 'worker 1 exit after submit');
 
   // Once worker 1 is gone and review sends the task back, the next worker starts cleanly in the same folder.
+  // Advance past the 60s probe cache so a zombie PID (unreaped in containers without --init) is re-probed.
+  advanceClock?.();
   f.board.reviewRequestChanges(f.key, { feedback: 'follow-up tweak' });
   await disp.d.tick();
   expect(disp.spawned.length).toBe(1);
@@ -260,7 +270,7 @@ async function submitAndVerifyNextStarts(f: Fixture, w1Tag: string, w1: WorkerRe
   }, 60_000, 'worker 2 ready in worktree');
   trackedPids.add(w2.pid);
   expect(samePath(w1.worktree, w2.worktree)).toBe(true);
-  expect(isPidAlive(w1.pid)).toBe(false);
+  expect(isWorkerGone(w1.pid)).toBe(true);
   expect(isPidAlive(w2.pid)).toBe(true);
 }
 
@@ -292,7 +302,8 @@ describe('two workers must not share one task folder (real processes and worktre
     expect(isPidAlive(w1.pid)).toBe(true);
 
     // Dispatcher 2 sees the claim past staleClaimMinutes: never ends worker 1, never releases, starts no second worker.
-    const disp2 = makeRealSpawningDispatcher(f, { now: () => Date.now() + 90 * MINUTE, staleClaimMinutes: 60 });
+    let clockOffset = 90 * MINUTE;
+    const disp2 = makeRealSpawningDispatcher(f, { now: () => Date.now() + clockOffset, staleClaimMinutes: 60 });
     await disp2.d.tick();
     await disp2.d.tick();
     expect(disp2.spawned.length).toBe(0);
@@ -303,7 +314,7 @@ describe('two workers must not share one task folder (real processes and worktre
     expect(notes[0]!.body).toContain(String(w1.pid));
     expect(notes[0]!.body).toContain(f.key);
 
-    await submitAndVerifyNextStarts(f, w1Tag, w1, disp2);
+    await submitAndVerifyNextStarts(f, w1Tag, w1, disp2, () => { clockOffset += 2 * MINUTE; });
   });
 
   it('(b) stale claim while an external worker still lives: waits with one note, external worker can still submit, and next starts once it is gone', async () => {
