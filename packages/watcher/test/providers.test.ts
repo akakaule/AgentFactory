@@ -146,6 +146,17 @@ describe('github provider', () => {
       (e: unknown) => e instanceof ProviderHttpError && e.pauseUntilMs === null,
     );
   });
+
+  it('reports draft: true when GitHub returns a draft PR', async () => {
+    const fetchJson = fakeFetch([
+      ['/pulls/42', { body: ghPr({ draft: true }) }],
+      ['/commits/headsha/check-runs', { body: { check_runs: [] } }],
+      ['/commits/headsha/status', { body: { statuses: [] } }],
+    ]);
+    const p = makeGitHubProvider({ fetchJson, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
+    const r = await p.check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false });
+    expect(r.pr).toMatchObject({ id: '#42', state: 'open', draft: true });
+  });
 });
 
 describe('combineAdoStatuses', () => {
@@ -376,5 +387,16 @@ describe('azdo provider', () => {
     const p = makeAzdoProvider({ fetchJson, pat: 'pat', apiVersion: '7.1' });
     const r = await p.check(adoRemote, 'feature/x', 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7', { postMergeChecks: false });
     expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'Compliance', url: 'https://gate' }] });
+  });
+
+  it('reports draft: true when Azure DevOps returns isDraft: true', async () => {
+    const fetchJson = fakeFetch([
+      ['/pullrequests/7?api-version', { body: adoPr({ status: 'active', isDraft: true }) }],
+      ['/pullRequests/7/statuses', { body: { value: [] } }],
+      ['/_apis/policy/evaluations?', { body: { value: [] } }],
+    ]);
+    const p = makeAzdoProvider({ fetchJson, pat: 'pat', apiVersion: '7.1' });
+    const r = await p.check(adoRemote, 'feature/x', 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7', { postMergeChecks: false });
+    expect(r.pr).toMatchObject({ id: '!7', state: 'open', draft: true });
   });
 });

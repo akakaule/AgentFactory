@@ -4,6 +4,7 @@
   "pollSeconds": 60,
   "postMergeChecks": false,
   "createPullRequests": true,
+  "draftPullRequests": false,
   "mergePullRequests": true,
   "mergeMethod": "merge",
   "syncWorkItems": true,

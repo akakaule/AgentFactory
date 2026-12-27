@@ -13,6 +13,7 @@ interface GitHubPr {
   number: number;
   html_url: string;
   state: 'open' | 'closed';
+  draft?: boolean;
   merged?: boolean;               // present on GET /pulls/{n}, absent on the list endpoint
   merged_at: string | null;       // list endpoint's merge signal
   mergeable?: boolean | null;      // null while GitHub is still computing mergeability
@@ -48,6 +49,7 @@ function toPr(pr: GitHubPr): PrObservation {
     id: `#${pr.number}`,
     url: pr.html_url,
     state: merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
+    ...(pr.draft ? { draft: true } : {}),
     headSha: pr.head.sha,
     mergeCommitSha: pr.merge_commit_sha,
     ...(pr.body !== undefined ? { body: pr.body ?? '' } : {}),
@@ -201,7 +203,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       return capExcerpts(messages);
     },
 
-    async openPullRequest(remote, { branch, base, title, body }): Promise<PrObservation | null> {
+    async openPullRequest(remote, { branch, base, title, body, draft }): Promise<PrObservation | null> {
       if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
       const repo = repoUrl(remote);
       let target = base ?? null;
@@ -212,14 +214,15 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       }
       const url = `${repo}/pulls`;
       const res = await fetchJson(url, {
-        headers, method: 'POST', body: JSON.stringify({ title, head: branch, base: target, body }),
+        headers, method: 'POST', body: JSON.stringify({ title, head: branch, base: target, body, ...(draft ? { draft: true } : {}) }),
       });
       if (res.status === 422) {
         // "A pull request already exists for owner:branch" — the search finds it next tick. Any
-        // other validation failure (e.g. no commits between base and head) is a real error.
-        const messages = ((res.body as { errors?: Array<{ message?: string }> } | null)?.errors ?? []).map((e) => e.message ?? '');
+        // other validation failure (e.g. no commits between base and head, drafts unsupported) is a real error.
+        const errBody = res.body as { message?: string; errors?: Array<{ message?: string }> } | null;
+        const messages = (errBody?.errors ?? []).map((e) => e.message ?? '');
         if (messages.some((m) => /already exists/i.test(m))) return null;
-        throw new ProviderHttpError(`github 422 opening a PR for ${branch}: ${messages.filter(Boolean).join('; ') || 'validation failed'}`, 422);
+        throw new ProviderHttpError(`github 422 opening a PR for ${branch}: ${messages.filter(Boolean).join('; ') || errBody?.message || 'validation failed'}`, 422);
       }
       return toPr(guard(res, url, 'Pull requests: write (needed to open the PR)').body as GitHubPr);
     },

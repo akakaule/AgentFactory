@@ -58,6 +58,7 @@ describe('watcher opens the PR after approval', () => {
 
     expect(posts(fetchJson)).toHaveLength(1);
     expect(posts(fetchJson)[0]!.body).toMatchObject({ head: branch, base: 'main', title: `${key}: Ship the widget` });
+    expect(posts(fetchJson)[0]!.body).not.toHaveProperty('draft');
     expect((posts(fetchJson)[0]!.body as { body: string }).body).toContain('done'); // the worker's result summary
     const t = core.getTask(key);
     expect(t.status).toBe('delivering');
@@ -178,6 +179,38 @@ describe('watcher opens the PR after approval', () => {
     expect(core.getTask(key).delivery).toMatchObject({ prState: 'not_found' });
   });
 
+  it('GitHub: draftPullRequests: true sends draft: true on POST', async () => {
+    const core = makeCore();
+    const key = deliverTask(core, 'Draft widget');
+    const branch = core.getTask(key).branch!;
+    const fetchJson = github([], { status: 201, body: ghPr({ number: 44, draft: true, html_url: 'https://github.com/acme/widgets/pull/44' }) });
+
+    await new Watcher(makeConfig({ draftPullRequests: true }), makeDeps(core, fetchJson)).tick();
+
+    expect(posts(fetchJson)).toHaveLength(1);
+    expect(posts(fetchJson)[0]!.body).toMatchObject({ head: branch, base: 'main', title: `${key}: Draft widget`, draft: true });
+    expect(core.getTask(key).delivery).toMatchObject({ prState: 'open', prId: '#44' });
+  });
+
+  it('GitHub: 422 when drafts are not allowed fails and backs off without opening a ready PR', async () => {
+    const core = makeCore();
+    const key = deliverTask(core);
+    const fetchJson = github([], { status: 422, body: { message: 'Draft pull requests are not supported in this repository.' } });
+    const warnings: string[] = [];
+    const w = new Watcher(makeConfig({ draftPullRequests: true }), makeDeps(core, fetchJson, { console: { log: () => {}, warn: (m: string) => warnings.push(m), error: () => {} } }));
+
+    await w.tick();
+
+    expect(posts(fetchJson)).toHaveLength(1);
+    expect(posts(fetchJson)[0]!.body).toMatchObject({ draft: true });
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prState: 'not_found' } });
+    expect(warnings.join('\n')).toMatch(/422/);
+    expect(warnings.join('\n')).toMatch(/Draft pull requests are not supported/i);
+    const before = fetchJson.calls.length;
+    await w.tick(); // inside backoff window → no retry
+    expect(fetchJson.calls.length).toBe(before);
+  });
+
   describe('Azure DevOps', () => {
     const adoPr = (id: number, status = 'active') => ({
       pullRequestId: id, status, mergeStatus: 'succeeded',
@@ -209,6 +242,7 @@ describe('watcher opens the PR after approval', () => {
       expect(posts(fetchJson)[0]!.body).toMatchObject({
         sourceRefName: `refs/heads/${branch}`, targetRefName: 'refs/heads/main', title: `${key}: Ship it`,
       });
+      expect(posts(fetchJson)[0]!.body).not.toHaveProperty('isDraft');
       expect(posts(fetchJson)[0]!.body).not.toHaveProperty('workItemRefs');
       expect(core.getTask(key).delivery).toMatchObject({
         prState: 'open', prId: '!77', prUrl: 'https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/77',
@@ -319,6 +353,21 @@ describe('watcher opens the PR after approval', () => {
       const fetchJson = ado([]);
       await new Watcher(makeConfig(), adoDeps(core, fetchJson)).tick();
       expect((posts(fetchJson)[0]!.body as { description: string }).description.length).toBeLessThanOrEqual(4000);
+    });
+
+    it('draftPullRequests: true sends isDraft: true on POST', async () => {
+      const core = makeCore(ADO_ORIGIN);
+      const key = deliverTask(core, 'Draft it');
+      const branch = core.getTask(key).branch!;
+      const fetchJson = ado([], { status: 201, body: { ...adoPr(78), isDraft: true } });
+
+      await new Watcher(makeConfig({ draftPullRequests: true }), adoDeps(core, fetchJson)).tick();
+
+      expect(posts(fetchJson)).toHaveLength(1);
+      expect(posts(fetchJson)[0]!.body).toMatchObject({
+        sourceRefName: `refs/heads/${branch}`, targetRefName: 'refs/heads/main', title: `${key}: Draft it`, isDraft: true,
+      });
+      expect(core.getTask(key).delivery).toMatchObject({ prState: 'open', prId: '!78' });
     });
   });
 });

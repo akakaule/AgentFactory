@@ -19,6 +19,7 @@ import { fitBody } from '../prBody.js';
 interface AdoPr {
   pullRequestId: number;
   status: 'active' | 'completed' | 'abandoned' | string;
+  isDraft?: boolean;
   mergeStatus?: 'notSet' | 'queued' | 'conflicts' | 'succeeded' | 'rejectedByPolicy' | 'failure' | string;
   mergeFailureMessage?: string | null;
   lastMergeSourceCommit?: { commitId: string } | null;
@@ -83,6 +84,7 @@ function toPr(remote: { organization: string; project: string; repo: string }, p
     id: `!${pr.pullRequestId}`,
     url: prWebUrl(remote, pr.pullRequestId),
     state: pr.status === 'completed' ? 'merged' : pr.status === 'abandoned' ? 'closed' : 'open',
+    ...(pr.isDraft ? { draft: true } : {}),
     headSha: pr.lastMergeSourceCommit?.commitId ?? null,
     mergeCommitSha: pr.lastMergeCommit?.commitId ?? null,
     // Azure DevOps omits the field when the description is empty
@@ -345,7 +347,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       return capExcerpts(messages);
     },
 
-    async openPullRequest(remote, { branch, base: baseBranch, title, body, workItemIds }): Promise<PrObservation | null> {
+    async openPullRequest(remote, { branch, base: baseBranch, title, body, workItemIds, draft }): Promise<PrObservation | null> {
       if (remote.provider !== 'azdo') throw new Error('azdo provider got a non-azdo remote');
       const base = repoBase(remote);
       let targetRefName = baseBranch ? `refs/heads/${baseBranch}` : null;
@@ -361,6 +363,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         title,
         description: fitBody(body, MAX_DESCRIPTION),
       };
+      if (draft) payload.isDraft = true;
       if (workItemIds && workItemIds.length > 0) {
         payload.workItemRefs = workItemIds.map((id) => ({ id: String(id) }));
       }

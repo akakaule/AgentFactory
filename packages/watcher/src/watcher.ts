@@ -409,7 +409,7 @@ export class Watcher {
 
     if (pr?.state === 'open') await this.syncPrBody(key, detail, provider, remote, pr);
     // Approved on the board and green on the approved head: merge it; the next poll sees the merge.
-    if (pr?.state === 'open' && !pr.mergeConflict && checks.state === 'passing' && detail.status === 'delivering') {
+    if (pr?.state === 'open' && !pr.draft && !pr.mergeConflict && checks.state === 'passing' && detail.status === 'delivering') {
       await this.mergePr(key, detail.workspace, provider, remote, pr, delivery.approvedHeadSha ?? null, cred);
     }
 
@@ -570,6 +570,7 @@ export class Watcher {
         base,
         title: `${key}: ${detail.title}`,
         body: withSection(`${summary}\n\n---\nOpened by AgentFactory for ${key} after its implementation review was approved.`, renderSection(detail) ?? ''),
+        ...(this.config.draftPullRequests ? { draft: true } : {}),
         ...(workItemIds.length > 0 ? { workItemIds } : {}),
       });
       this.deps.console.log(opened
@@ -624,7 +625,7 @@ export class Watcher {
     approvedHeadSha: string | null,
     cred: { envVar: string; base: string },
   ): Promise<void> {
-    if (!this.config.mergePullRequests || !provider.mergePullRequest) return;
+    if (pr.draft || !this.config.mergePullRequests || !provider.mergePullRequest) return;
     if (!approvedHeadSha) {
       this.warnOnce(`merge:${key}:unknown`, `[watcher] ${key}: checks passed on PR ${pr.id}, but the approved head is unknown — not merging it; merge it on the host`);
       return;

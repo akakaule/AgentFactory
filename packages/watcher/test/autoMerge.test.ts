@@ -28,15 +28,17 @@ function deliverAt(core: ReturnType<typeof makeCore>, headSha: string): string {
 /** GitHub with one PR (#42) at `head`; its single check run has `run`; PUT /merge answers `merge`. */
 function github(opts: {
   head: string;
+  draft?: boolean;
   run?: { status: string; conclusion: string | null };
   merge?: Partial<FetchResponse>;
-}): FetchJson & { calls: Call[] } {
+}): FetchJson & { calls: Call[]; setDraft: (v: boolean) => void } {
   const calls: Call[] = [];
   let merged = false;
+  let draft = opts.draft ?? false;
   const fn = (async (url, init) => {
     const method = init.method ?? 'GET';
     calls.push({ method, url, body: init.body ? JSON.parse(init.body) as unknown : undefined });
-    const pr = () => ghPr({ head: { sha: opts.head }, ...(merged ? { state: 'closed', merged: true, merged_at: '2026-10-28T00:00:00Z' } : {}) });
+    const pr = () => ghPr({ head: { sha: opts.head }, draft, ...(merged ? { state: 'closed', merged: true, merged_at: '2026-10-28T00:00:00Z' } : {}) });
     const ok = (body: unknown): FetchResponse => ({ status: 200, headers: {}, body });
     if (method === 'PUT' && url === `${GH_REPO}/pulls/42/merge`) {
       const res = { status: 200, headers: {}, body: { merged: true, sha: 'merge'.padEnd(40, '0') }, ...opts.merge };
@@ -52,8 +54,9 @@ function github(opts: {
     if (method === 'GET' && url.endsWith('/status')) return ok({ statuses: [] });
     if (method === 'PATCH' && url === `${GH_REPO}/pulls/42`) return ok(pr());
     throw new Error(`unrouted ${method} ${url}`);
-  }) as FetchJson & { calls: Call[] };
+  }) as FetchJson & { calls: Call[]; setDraft: (v: boolean) => void };
   fn.calls = calls;
+  fn.setDraft = (v: boolean) => { draft = v; };
   return fn;
 }
 
@@ -141,5 +144,41 @@ describe('watcher merges an approved GitHub PR once its checks pass', () => {
     const fetchJson = github({ head: ABC, merge: { status: 403, headers: { 'x-ratelimit-remaining': '4000' }, body: { message: 'Resource not accessible by personal access token' } } });
     await new Watcher(makeConfig(), makeDeps(core, fetchJson, { console: { log: () => {}, warn: (m: string) => warnings.push(m), error: () => {} } })).tick();
     expect(warnings.join('\n')).toMatch(/Contents: write.*GITHUB_TOKEN/s);
+  });
+
+  it('an open draft PR is left alone without a merge attempt or refusal warning, and merges once marked ready', async () => {
+    const core = makeCore();
+    const key = deliverAt(core, ABC);
+    const warnings: string[] = [];
+    const fetchJson = github({ head: ABC, draft: true });
+    const w = new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { console: { log: () => {}, warn: (m: string) => warnings.push(m), error: () => {} } }));
+
+    await w.tick();
+    await w.tick();
+    expect(merges(fetchJson)).toHaveLength(0);
+    expect(warnings).toEqual([]);
+    expect(core.getTask(key).status).toBe('delivering');
+
+    fetchJson.setDraft(false);
+    await w.tick();
+    expect(merges(fetchJson)).toEqual([{ method: 'PUT', url: `${GH_REPO}/pulls/42/merge`, body: { sha: ABC, merge_method: 'merge' } }]);
+
+    await w.tick();
+    expect(core.getTask(key).status).toBe('done');
+    expect(warnings).toEqual([]);
+  });
+
+  it('an open draft PR with red checks still bounces the task back to queued like a ready PR', async () => {
+    const core = makeCore();
+    const key = deliverAt(core, ABC);
+    const fetchJson = github({ head: ABC, draft: true, run: { status: 'completed', conclusion: 'failure' } });
+    const w = new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson));
+
+    await w.tick();
+
+    const t = core.getTask(key);
+    expect(merges(fetchJson)).toHaveLength(0);
+    expect(t.status).toBe('queued');
+    expect(t.activity.filter((a) => a.type === 'comment' && isFailureMarker(a.body))).toHaveLength(1);
   });
 });
