@@ -24,15 +24,24 @@ function fullest(entries: QuotaEntry[]): { used: number; out: boolean; window: Q
   return all.sort((a, b) => b.used - a.used)[0] ?? null;
 }
 
+/** Shared 30 s quota poll with client-side expiry when a reading or wait runs out offline. */
+export function useQuota(active = true): QuotaView | null {
+  const { data: last } = usePolledQuery<QuotaView | null>(useCallback(() => api.getQuota(), []), null, 30_000, active);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { if (!active) return; const t = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(t); }, [active]);
+  return last && {
+    ...last,
+    entries: last.entries.map((e): QuotaEntry => (e.freshUntil !== null && now < Date.parse(e.freshUntil) ? e : { ...e, state: 'unknown' })),
+    waits: (last.waits ?? []).filter((w) => now < Date.parse(w.freshUntil)),
+  };
+}
+
 /** Quota per provider in a line under the header; a click opens the figures of every computer. */
-export function QuotaStrip() {
+export function QuotaStrip({ data: propData }: { data?: QuotaView | null | undefined } = {}) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const { data: last } = usePolledQuery<QuotaView | null>(useCallback(() => api.getQuota(), []), null, 30_000);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(t); }, []);
-  // a figure also runs out while the board cannot be reached
-  const data = last && { ...last, entries: last.entries.map((e): QuotaEntry => (e.freshUntil !== null && now < Date.parse(e.freshUntil) ? e : { ...e, state: 'unknown' })) };
+  const own = useQuota(propData === undefined);
+  const data = propData !== undefined ? propData : own;
   useEffect(() => {
     if (!open) return;
     const close = (e: Event) => {
