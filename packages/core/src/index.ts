@@ -4,7 +4,9 @@ export * from './types.js';
 export { INTAKE_MARKER, INTAKE_OVERRIDE_MARKER, INTAKE_CLAIM_MARKER, INTAKE_QUESTION_SET, INTAKE_POLICY_VERSION, INTAKE_MARKER_PREFIXES, isIntakeMarker, isIntakeAssessmentMarker, parseIntakeAssessment, parseIntakeComment, validateIntakeAssessment, buildIntakeComment, buildIntakeOverrideComment, intakeOverrideRevision, buildIntakeClaimComment, parseIntakeClaimComment, intakeRevision, normalizeIntakeText, evaluateIntakePolicy, intakeQueueGate, skipSpecDecision, type IntakeRevisionInput, type IntakeClaimContext } from './intake.js';
 export { defaultIntakeSettings, normalizeIntakeSettings, parseIntakeSettingsUpdate, intakeEnabledFor, INTAKE_SETTINGS_KEY } from './intakeSettings.js';
 export { reviewSubmissionFingerprint, candidateOutcome, consensusFindings, consensusSchema, consensusVoteSchema, consensusFindingSchema, criterionIdsSchema, VOTE_REASON_MAX, parseConsensusReview, type ReviewConsensus, type ConsensusCandidate, type ConsensusVote } from './reviewConsensus.js';
-export { NotFoundError, InvalidTransitionError, ValidationError } from './errors.js';
+export { NotFoundError, InvalidTransitionError, ValidationError, ReviewRefusedError, type RefusalCode } from './errors.js';
+export { changeAreas, type ChangeAreas, type ChangedFile } from './changeAreas.js';
+export type { ReviewCard, ReviewLook } from './reviewCards.js';
 export { getVersion, getCacheStamp } from './version.js';
 export { createTask } from './ops/createTask.js';
 export { importTask, type ImportTaskInput } from './ops/importTask.js';
@@ -18,7 +20,7 @@ export { addTaskDependency, removeTaskDependency } from './ops/taskDependencies.
 export { claimNextTask, type ClaimOptions, type ClaimResult } from './ops/claimNextTask.js';
 export { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, getExecution, EXECUTION_LEASE_MS, type ReserveExecutionInput } from './ops/execution.js';
 export { featureBranch, kebabTitle } from './branch.js';
-export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, removeCancelledWorktree, clearLinkResidue, listTaskWorktreeKeys, GitError, type BranchDiff, type RemoteHead, type CancelledWorktreeCleanup } from './git.js';
+export { branchDiff, resolveBaseRef, refFromLabel, fetchRemoteRef, remoteBranchHead, revisionDiff, GitTimeoutError, removeCancelledWorktree, clearLinkResidue, listTaskWorktreeKeys, GitError, type BranchDiff, type RemoteHead, type CancelledWorktreeCleanup } from './git.js';
 export { observeRevision, issueRevisionReadTicket, type RevisionObservationInput } from './ops/observeRevision.js';
 export { isAiReviewMarker, parseAiReviewComment, summarizeAiReview, findingsAtApproval, normalizeCriteria, normalizeFix, formatReviewRevision, parseReviewRevision, type ParsedAiReview } from './aiReview.js';
 export { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA, MAX_SPEC_CRITERIA, type AcceptanceCriterion, type ParsedCriteria } from './acceptanceCriteria.js';
@@ -151,7 +153,9 @@ import { getWorkspacePat } from './repo/workspaces.js';
 import { getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt } from './agentPrompts.js';
 import type { AgentPromptKey } from './agentPrompts.js';
 import { reviewPrReviewed } from './ops/reviewPrReviewed.js';
-import { reviewRequestChanges } from './ops/reviewRequestChanges.js';
+import { reviewRequestChanges, type RequestChangesInput } from './ops/reviewRequestChanges.js';
+import { lookAtReview, type ShownCards } from './ops/approval.js';
+import type { ChangeAreas } from './changeAreas.js';
 import { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
 import { analyticsRows } from './ops/analyticsRows.js';
 import { spendByDay } from './ops/spendByDay.js';
@@ -197,7 +201,7 @@ export interface CoreOptions {
   /** Give this process's connection a larger page cache (see openDb). Read by openCore only. */
   largeCache?: boolean | undefined;
   /** Injectable approve-time head observation (tests pass a fake; production runs `git ls-remote`). */
-  resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null) => Promise<RemoteHead>) | undefined;
+  resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null, opts?: { timeoutMs?: number }) => Promise<RemoteHead>) | undefined;
   /** Injectable credential probe (tests pass a fake; production runs `git ls-remote` — probeCredential.ts). */
   probeCredential?: ((auth: GitAuth) => Promise<CredentialCheck>) | undefined;
 }
@@ -343,21 +347,23 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
      *  and pull the task back to queued to apply a warranted verdict (composed feedback for the worker). */
     addPrFeedback: (key: string, input: AddPrFeedbackInput) => addPrFeedback(db, key, input),
     applyFeedbackFix: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => applyFeedbackFix(db, key, actorUserId, nowIso, actorDelegate),
-    reviewApprove: (key: string, actorUserId: number | null = null, overrideReason?: string | null, expected?: ExpectedRevision | null, actorDelegate: string | null = null) => reviewApprove(db, key, nowIso, actorUserId, resolveOrigin, overrideReason ?? null, expected ?? null, actorDelegate),
+    reviewApprove: (key: string, actorUserId: number | null = null, overrideReason?: string | null, expected?: ExpectedRevision | null, actorDelegate: string | null = null, shown: ShownCards | null = null) => reviewApprove(db, key, nowIso, actorUserId, resolveOrigin, overrideReason ?? null, expected ?? null, actorDelegate, shown),
+    /** The cards of an implementation in review; `areas` is what its diff touches, null = not looked at. */
+    lookAtReview: (key: string, areas: ChangeAreas | null) => lookAtReview(db, key, areas),
     reviewMarkDone: (key: string, input: ReviewMarkDoneInput) => reviewMarkDone(db, key, input),
     observeRevision: (key: string, input: RevisionObservationInput) => observeRevision(db, key, input),
     /** The git adapter's approve-time refresh: observe the current implementation submission's
      *  branch head on origin (outside any transaction) and record it — a later push then reads
      *  stale, an unreachable origin reads unknown. No-op for doc stages / unresolved revisions.
      *  It takes a read ticket before reading, like every reader: the one that started last wins. */
-    refreshRevision: async (key: string): Promise<SubmissionSummary | null> => {
+    refreshRevision: async (key: string, opts: { timeoutMs?: number } = {}): Promise<SubmissionSummary | null> => {
       const task = getTask(db, key);
       const sub = task.submission ?? null;
       if (!sub || sub.stage !== 'implementation' || sub.headSha === null || task.branch === null) return sub;
       const ticket = issueRevisionReadTicket(db, key, sub.id);
       if (!ticket) return getTask(db, key).submission ?? null;
       const readStartedAt = nowIso();
-      const head = await resolveRemoteHead(task.repoPath, task.branch, resolveGitAuth(db, task.workspace, { env: process.env, resolveOrigin }));
+      const head = await resolveRemoteHead(task.repoPath, task.branch, resolveGitAuth(db, task.workspace, { env: process.env, resolveOrigin }), opts);
       return observeRevision(db, key, { submissionId: sub.id, headSha: head.headSha, source: 'git', error: head.error, readTicket: ticket.ticket, readStartedAt });
     },
     /** A read ticket for the task's current submission: the watcher takes one before each provider poll. */
@@ -372,7 +378,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     completeDelivery: (key: string, note: string, expectedStateChangedAt?: string) => completeDelivery(db, key, note, expectedStateChangedAt),
     failDelivery: (key: string, input: { reason: DeliveryFailureReason; detail: string; body?: string | undefined; expectedStateChangedAt?: string | undefined }) => failDelivery(db, key, input),
     reviewPrReviewed: (key: string, input: { review?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null }) => reviewPrReviewed(db, key, input),
-    reviewRequestChanges: (key: string, input: { feedback: string; actorUserId?: number | null; actorDelegate?: string | null }) => reviewRequestChanges(db, key, input),
+    reviewRequestChanges: (key: string, input: RequestChangesInput) => reviewRequestChanges(db, key, input),
     answerBlock: (key: string, input: AnswerBlockInput) => answerBlock(db, key, input),
     analyticsRows: () => analyticsRows(db),
     spendByDay: (opts: { month?: string | undefined; workspace?: string | undefined } = {}) => spendByDay(db, opts),

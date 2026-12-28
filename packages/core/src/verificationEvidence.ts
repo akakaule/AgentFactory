@@ -1,3 +1,4 @@
+import { isDaggerCommand } from './dagger.js';
 import type { Activity, DeliveryCheck, DeliverySummary, EvidenceItem, EvidenceState, Verification } from './types.js';
 
 /** The `verify:` attestation submitResult appends when a worker reports its verify outcome. */
@@ -27,9 +28,12 @@ export function verificationEvidence(task: EvidenceSource): EvidenceItem[] {
   const runner = task.verifications.map((v): EvidenceItem => {
     const bound = current !== null && v.submissionId === current.id;
     const state: EvidenceState = bound && (v.validForRevision === true || v.status !== 'passed') ? v.status : 'stale';
+    // Dagger reads a copy of the commit the run began with; anything else reads the folder, and one that moved proves no commit.
+    const known = v.headBefore === v.headAfter || isDaggerCommand(v.command);
+    const exact = bound && known && current.headSha !== null && v.headBefore === current.headSha && v.cleanBefore === true && v.cleanAfter === true;
     return {
-      source: 'runner', state,
-      headSha: v.headAfter ?? v.headBefore ?? (bound ? current.headSha : null),
+      source: 'runner', state, ...(exact ? { exact } : {}),
+      headSha: known ? v.headBefore ?? (bound ? current.headSha : null) : null,
       at: v.finishedAt, label: v.command,
     };
   });
