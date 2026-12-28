@@ -616,3 +616,21 @@ ALTER TABLE workspace ADD COLUMN target_host TEXT;
 export const MIGRATION_44_SQL = `
 ALTER TABLE agent_session ADD COLUMN execution_id TEXT;
 `;
+
+// Migration #45 — the draft pull request the watcher opens while an implementation is in review:
+// the per-workspace switch (NULL / 0 = off; guarded in migrate.ts) and one row per task that got one
+// (ops/earlyPr.ts). Deliberately not read by getVersion(): nothing on the board shows it.
+export const MIGRATION_45_WORKSPACE_SQL = `
+ALTER TABLE workspace ADD COLUMN draft_at_review INTEGER CHECK (draft_at_review IS NULL OR draft_at_review IN (0,1));
+`;
+export const MIGRATION_45_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS task_early_pr (
+  task_id       INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
+  mark          TEXT NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('opening','open','closing','closed','left')),
+  submission_id INTEGER NOT NULL,
+  pr_id         TEXT,
+  pr_url        TEXT,
+  updated_at    TEXT NOT NULL
+);
+`;

@@ -138,7 +138,7 @@ export const api = {
   setDisplayCurrency: (b: DisplayCurrency) => req<DisplayCurrency>('/api/display-currency', { method: 'PUT', body: JSON.stringify(b) }),
   updateWorkspace: (name: string, b: {
     repoPath?: string; policy?: string | null; verifyCommand?: string | null; pat?: string | null; promptOverrides?: Record<string, string>; adoSync?: AdoSyncSettings | null;
-    baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null;
+    baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null; draftAtReview?: boolean | null;
     targetHost?: string | null;
   }) =>
     req<Workspace>(`/api/workspaces/${name}`, { method: 'PATCH', body: JSON.stringify(b) }),

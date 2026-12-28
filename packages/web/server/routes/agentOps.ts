@@ -54,6 +54,8 @@ const deliveryCheckBody = z.object({
 }).passthrough();
 const deliveryCheckFailedBody = z.object({ error: z.string().min(1).max(2000), expected: deliveryEpisode.optional(), submissionId: z.number().int().positive().nullable().optional(), readStartedAt: z.string().datetime().optional(), readTicket: readTicket.optional() });
 const readTicketBody = z.object({ submissionId: z.number().int().positive().optional() });
+const earlyPrReserveBody = z.object({ submissionId: z.number().int().positive() });
+const earlyPrRecordBody = z.object({ mark: z.string().min(1), state: z.enum(['open', 'closing', 'closed', 'left']), prId: z.string().optional(), prUrl: z.string().optional() });
 const deliveryCompleteBody = z.object({ note: z.string(), expectedStateChangedAt: z.string().optional() });
 const deliveryFailBody = z.object({ reason: z.string().min(1), detail: z.string(), body: z.string().optional() }).passthrough();
 const retryReserveBody = z.object({ operation: z.string().min(1), maxAttempts: z.number().int().positive() });
@@ -366,6 +368,12 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
     c.json(core.completeDelivery(c.req.param('key'), c.req.valid('json').note, c.req.valid('json').expectedStateChangedAt)));
   r.post('/tasks/:key/delivery/fail', requireSupervisor, validated('json', deliveryFailBody), (c) =>
     c.json(core.failDelivery(c.req.param('key'), c.req.valid('json') as Parameters<Core['failDelivery']>[1])));
+  // The draft PR opened while an implementation is in review: what to do, and what was done.
+  r.get('/early-prs', requireSupervisor, (c) => c.json(core.listEarlyPrWork()));
+  r.post('/tasks/:key/early-pr/reserve', requireSupervisor, validated('json', earlyPrReserveBody), (c) =>
+    c.json(core.reserveEarlyPr(c.req.param('key'), c.req.valid('json').submissionId)));
+  r.post('/tasks/:key/early-pr/record', requireSupervisor, validated('json', earlyPrRecordBody), (c) =>
+    c.json(core.recordEarlyPr(c.req.param('key'), c.req.valid('json'))));
 
   return r;
 }

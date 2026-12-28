@@ -1,4 +1,4 @@
-import { InvalidTransitionError, LOCAL_CI_STATUS_CONTEXT, adoIdFromTitle, awaitingPostMergeChecks, findProvenVerification, isDaggerCommand, isSpentPr, resolveHost, buildVersion, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
+import { InvalidTransitionError, LOCAL_CI_STATUS_CONTEXT, adoIdFromTitle, awaitingPostMergeChecks, findProvenVerification, isDaggerCommand, isSpentPr, resolveHost, buildVersion, effectiveWorkspaceProfile, parseRemoteUrl, resolveServedWorkspaces, type RemoteRef, type Task, type DeliveryFailingCheck, type DeliverySummary, type EarlyPrWork, type RevisionReadTicket, type Status, type Workspace } from '@agentfactory/core';
 import type { WatcherConfig } from './config.js';
 import type { WatcherDeps } from './types.js';
 import { makeGitHubProvider } from './providers/github.js';
@@ -39,6 +39,9 @@ export function extractAdoWorkItemIds(detail: {
 function isOtherHead(observed: string | null | undefined, approved: string | null | undefined): boolean {
   return !!observed && !!approved && observed.toLowerCase() !== approved.toLowerCase();
 }
+
+/** The hidden line that, together with the board's record, proves a PR is the watcher's own early draft. */
+const earlyMark = (mark: string): string => `<!-- agentfactory:early-draft ${mark} -->`;
 
 /** HTTP statuses that mean "the credential is wrong", not "back off and retry" (see provider guards). */
 const AUTH_STATUSES = new Set([203, 401, 403]);
@@ -152,6 +155,13 @@ export class Watcher {
     return provider === 'github' ? this.config.github.tokenEnv : this.config.azdo.patEnv;
   }
 
+  /** A workspace's credential: its PAT stored on the board, else (on GitHub) its token command, else its
+   *  own <BASE>_<WORKSPACE> var, else the shared base. Workspaces can live in different orgs/hosts. */
+  private async credentialFor(workspace: string, provider: 'github' | 'azdo'): Promise<ReturnType<typeof resolveCredential>> {
+    const token = await this.deps.core.getWorkspacePat(workspace) ?? (provider === 'github' ? await this.commandToken(workspace) : null);
+    return resolveCredential(this.deps.env, this.baseEnvVar(provider), workspace, token);
+  }
+
   /** Build a provider bound to a specific token — rebuilt per task since the token varies by workspace. */
   protected buildProvider(provider: 'github' | 'azdo', token: string | null): DeliveryProviderApi {
     return provider === 'github'
@@ -218,11 +228,83 @@ export class Watcher {
         console.error(`[watcher] ${t.key}: check failed:`, err);
       }
     }
+    // a board from before the setting does not name it, and has no such list to ask for
+    if (workspaces.some((w) => w.draftAtReview !== undefined)) await this.earlyDrafts(servedSet);
     if (!this.config.syncWorkItems) return;
     for (const ws of workspaces) {
       if (!servedSet.has(ws.name) || !ws.adoSync?.enabled) continue;
       await this.syncWorkItems(ws.name, ws.repoPath, ws.adoSync);
     }
+  }
+
+  /**
+   * Draft PRs for implementations still in review, so CI runs before a person decides, and their
+   * close after a cancel. Core says what is due. Each task has a back-off of its own (`early:<key>`),
+   * so a failure here never delays the review or, later, the delivery.
+   */
+  private async earlyDrafts(served: ReadonlySet<string>): Promise<void> {
+    const { core, console, now } = this.deps;
+    for (const work of await core.listEarlyPrWork()) {
+      const backoffKey = `early:${work.key}`;
+      if (!served.has(work.workspace) || (this.backoffUntil.get(backoffKey) ?? 0) > now()) continue;
+      if (work.action === 'open' && !(this.workspaceProfiles.get(work.workspace)?.createPullRequests ?? this.config.createPullRequests)) continue;
+      const remote = this.remoteFor(this.repoFor(work));
+      if (remote?.provider !== 'github' || this.isScopePaused(this.pauseScopeFor(remote))) continue;
+      const cred = await this.credentialFor(work.workspace, 'github');
+      const provider = this.buildProvider('github', cred.token);
+      try {
+        await (work.action === 'open' ? this.openEarlyDraft(work, provider, remote) : this.closeEarlyDraft(work, provider, remote));
+        this.backoffUntil.delete(backoffKey);
+        this.backoffLevel.delete(backoffKey);
+      } catch (err) {
+        if (err instanceof InvalidTransitionError) console.log(`[watcher] ${work.key}: the early draft no longer applies (${err.message})`);
+        else this.noteFailure(backoffKey, err, cred, `${work.action === 'open' ? 'opening' : 'closing'} the early draft`, { scope: this.pauseScopeFor(remote), workspace: work.workspace });
+      }
+    }
+  }
+
+  private async openEarlyDraft(work: Extract<EarlyPrWork, { action: 'open' }>, provider: DeliveryProviderApi, remote: RemoteRef): Promise<void> {
+    const { core, console } = this.deps;
+    const { key } = work;
+    const detail = await core.getTask(key);
+    const { mark, branch, ignorePrs } = await core.reserveEarlyPr(key, work.submissionId);
+    const found = (await provider.check(remote, branch, null, { postMergeChecks: false, spentPrs: ignorePrs })).pr;
+    if (found && !(found.state === 'open' && found.body?.includes(earlyMark(mark)))) {
+      await core.recordEarlyPr(key, { mark, state: 'left' });
+      console.log(`[watcher] ${key}: the branch already has PR ${found.id} — opening no early draft`);
+      return;
+    }
+    const base = effectiveWorkspaceProfile(this.workspaceProfiles.get(work.workspace)!, null).baseBranch.value;
+    const text = `${escapeMarkers(detail.resultSummary?.trim() ?? '')}\n\n---\nOpened as a draft by AgentFactory when ${key} was handed in for review; the decision is made on the board.\n${earlyMark(mark)}`;
+    const pr = found ?? await provider.openPullRequest(remote, {
+      branch, base, draft: true, title: `${key}: ${detail.title}`, body: withSection(text.trimStart(), renderSection(detail) ?? ''),
+    });
+    if (!pr) return; // the host knows one already: the next tick's search finds it
+    await core.recordEarlyPr(key, { mark, state: 'open', prId: pr.id, prUrl: pr.url });
+    console.log(`[watcher] ${key}: early draft PR ${pr.id} (${pr.url})`);
+  }
+
+  /** Close the draft of a cancelled task: only the recorded PR, with our mark, still open and still a draft. */
+  private async closeEarlyDraft(work: Extract<EarlyPrWork, { action: 'close' }>, provider: DeliveryProviderApi, remote: RemoteRef): Promise<void> {
+    const { core, console } = this.deps;
+    const { key, mark, state } = work;
+    const known = state === 'opening' ? null : work; // an opening whose answer was lost has no PR on record yet
+    const pr = (await provider.check(remote, work.branch, known?.prUrl ?? null, { postMergeChecks: false, spentPrs: work.ignorePrs })).pr;
+    if (!pr) { await core.recordEarlyPr(key, { mark, state: 'closed' }); return; }
+    const ours = pr.body?.includes(earlyMark(mark)) === true && (known === null || pr.id === known.prId);
+    const closedByUs = state === 'closing' && pr.state === 'closed';
+    if (!ours || !(closedByUs || (pr.state === 'open' && pr.draft === true))) {
+      await core.recordEarlyPr(key, { mark, state: 'left' });
+      console.log(`[watcher] ${key}: cancelled, but PR ${pr.id} is no longer the watcher's own open draft — left as it is`);
+      return;
+    }
+    if (!closedByUs) {
+      await core.recordEarlyPr(key, { mark, state: 'closing', prId: pr.id, prUrl: pr.url });
+      await provider.closePullRequest!(remote, pr.id);
+    }
+    await provider.commentOnPullRequest!(remote, pr.id, `Closed by AgentFactory: task ${key} was cancelled. The branch is kept.`);
+    await core.recordEarlyPr(key, { mark, state: 'closed' });
+    console.log(`[watcher] ${key}: cancelled — closed its early draft PR ${pr.id}`);
   }
 
   /** One workspace's Azure DevOps work-item import + write-back (see adoSync.ts). Never throws. */
@@ -321,16 +403,7 @@ export class Watcher {
 
     const latestLinkUrl = [...detail.links].reverse().find((l) => l.kind === 'pr')?.url ?? null;
     const prUrl = delivery.prUrl ?? (latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null);
-    // Resolve this workspace's credential (its stored PAT set in the board UI, else — on GitHub — its
-    // token command, else its own <BASE>_<WORKSPACE> var, else the shared base) and build the
-    // provider bound to it — different workspaces can live in different orgs/hosts.
-    const storedPat = await this.deps.core.getWorkspacePat(detail.workspace);
-    const cred = resolveCredential(
-      this.deps.env,
-      this.baseEnvVar(delivery.provider),
-      detail.workspace,
-      storedPat ?? (delivery.provider === 'github' ? await this.commandToken(detail.workspace) : null),
-    );
+    const cred = await this.credentialFor(detail.workspace, delivery.provider);
     const provider = this.buildProvider(delivery.provider, cred.token);
     let result: DeliveryCheckResult;
     // a board-issued read ticket taken before the provider request: core records what this poll saw

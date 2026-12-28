@@ -141,6 +141,15 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
   const repoUrl = (remote: { owner: string; repo: string }): string =>
     `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 
+  /** One write to an existing PR; `what` completes the scope hint of an auth failure. */
+  const write = async (remote: RemoteRef, prId: string, method: 'PATCH' | 'POST', path: (repo: string, num: string) => string, body: unknown, what: string): Promise<void> => {
+    if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
+    const num = /^#(\d+)$/.exec(prId)?.[1];
+    if (!num) throw new Error(`not a GitHub PR id: ${prId}`);
+    const url = path(repoUrl(remote), num);
+    guard(await fetchJson(url, { headers, method, body: JSON.stringify(body) }), url, `Pull requests: write (needed to ${what})`);
+  };
+
   return {
     key: 'github',
     async check(remote, branch, prUrl, { postMergeChecks, spentPrs }): Promise<DeliveryCheckResult> {
@@ -228,11 +237,15 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
     },
 
     async updatePullRequestBody(remote, prId, body): Promise<void> {
-      if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
-      const num = /^#(\d+)$/.exec(prId)?.[1];
-      if (!num) throw new Error(`not a GitHub PR id: ${prId}`);
-      const url = `${repoUrl(remote)}/pulls/${num}`;
-      guard(await fetchJson(url, { headers, method: 'PATCH', body: JSON.stringify({ body }) }), url, 'Pull requests: write (needed to update the PR)');
+      await write(remote, prId, 'PATCH', (repo, num) => `${repo}/pulls/${num}`, { body }, 'update the PR');
+    },
+
+    async closePullRequest(remote, prId): Promise<void> {
+      await write(remote, prId, 'PATCH', (repo, num) => `${repo}/pulls/${num}`, { state: 'closed' }, 'close the PR');
+    },
+
+    async commentOnPullRequest(remote, prId, body): Promise<void> {
+      await write(remote, prId, 'POST', (repo, num) => `${repo}/issues/${num}/comments`, { body }, 'comment on the PR');
     },
 
     async mergePullRequest(remote, prId, { headSha, method }): Promise<MergeOutcome> {
