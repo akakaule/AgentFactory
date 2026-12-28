@@ -61,6 +61,15 @@ describe('QuotaStrip', () => {
     expect((await item('Claude')).textContent).toContain('<1%');
   });
 
+  it('shows one decimal, rounded down, and colours by the exact figure', async () => {
+    show([entry({ used: 79.99999999 })], { engines: ['claude'] });
+    const user = userEvent.setup();
+    render(<QuotaStrip />);
+    expect((await item('Claude')).className).toContain(' ok');
+    await user.click(screen.getByRole('button', { name: 'Provider quota' }));
+    expect(screen.getByText('79.9%')).toBeInTheDocument();
+  });
+
   it('opens the details per computer, with why a figure is unknown, and closes on Escape', async () => {
     show([entry(), entry({ host: 'server', state: 'unknown', error: 'unrecognized', used: 55 })]);
     const user = userEvent.setup();

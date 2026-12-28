@@ -69,7 +69,7 @@ export function QuotaStrip() {
                       <div key={`${w.pool}|${w.minutes}`} className={`af-quota-row ${e.state === 'ok' ? level(w.usedPercent, data.alertAt) : 'unknown'}`}>
                         <span>{w.pool} · {span(w.minutes)}</span>
                         <span className="bar"><i style={{ width: `${w.usedPercent}%` }} /></span>
-                        <b>{w.usedPercent}%</b>
+                        <b>{w.usedPercent > 0 && w.usedPercent < 0.1 ? '<0.1' : Math.floor(w.usedPercent * 10) / 10}%</b>
                         <span>{w.resetsAt ? `resets ${shortDateTime(w.resetsAt)}` : ''}</span>
                       </div>
                     ))}

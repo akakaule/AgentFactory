@@ -51,7 +51,8 @@ describe('quota alerts', () => {
       await notifier.tick();
     };
     const open = () => core.listOpenAttention().occurrences.map((o) => o.stateKey);
-    return { core, sent, read, open, notifier };
+    const acknowledge = () => { for (const o of core.listOpenAttention().occurrences) core.resolveAttention(o.id); };
+    return { core, sent, read, open, notifier, acknowledge };
   };
 
   it('sends one alert per limit, and starts again after a reset', async () => {
@@ -64,7 +65,7 @@ describe('quota alerts', () => {
     expect(sent[0]).toContain('*claude* quota on one: 80% of the 7-day limit used (all models), resets 2099-01-01T08:00:00.000Z.');
     await read(reading(96));
     expect(sent).toHaveLength(2);
-    expect(open()).toEqual([`quota:one:claude:all models:10080:high:${RESET}`]);
+    expect(open()).toEqual(['quota:one:claude:all models:10080:high']);
     await read(reading(1));
     expect(open()).toEqual([]);
     await read(reading(81));
@@ -88,7 +89,7 @@ describe('quota alerts', () => {
     expect(sent).toHaveLength(2);
     expect(sent[1]).toContain('85% of the 7-day limit');
     await read(reading(33, null)); // it no longer says
-    expect(open()).toEqual(['quota:one:claude:refused']);
+    expect(open()).toEqual(['quota-refused:one:claude']);
     await read(reading(33, true));
     expect(open()).toEqual([]);
   });
@@ -102,7 +103,54 @@ describe('quota alerts', () => {
     await read(reading(98, null, '2099-01-08T08:00:00.000Z'));
     expect(sent).toHaveLength(2);
     expect(sent[1]).toContain('resets 2099-01-08');
-    expect(open()).toEqual(['quota:one:claude:all models:10080:high:2099-01-08T08:00:00.000Z']);
+    expect(open()).toEqual(['quota:one:claude:all models:10080:high']);
+  });
+
+  it('gives an alert without a reset time the time when it becomes known, without sending it again', async () => {
+    const { sent, read } = setup();
+    await read(reading(96, null, null));
+    await read(reading(96));
+    expect(sent).toHaveLength(1);
+    await read(reading(97, null, '2099-01-08T08:00:00.000Z'));
+    expect(sent).toHaveLength(2);
+  });
+
+  it('tells two short windows in a row apart', async () => {
+    const { sent, read } = setup();
+    const hour = (resetsAt: string) => ({ windows: [{ pool: 'codex', minutes: 60, usedPercent: 96, resetsAt }], allowed: null });
+    await read(hour('2099-01-01T08:00:00.000Z'));
+    await read(hour('2099-01-01T08:01:00.000Z'));
+    expect(sent).toHaveLength(1);
+    await read(hour('2099-01-01T08:59:00.000Z'));
+    expect(sent).toHaveLength(2);
+  });
+
+  it('compares the exact figure with the limit and shows one decimal, rounded down', async () => {
+    const { sent, read } = setup();
+    await read(reading(79.99999999));
+    expect(sent).toEqual([]);
+    await read(reading(80.06));
+    expect(sent).toEqual([expect.stringContaining(': 80% of')]);
+  });
+
+  it('does not take a pool called refused for refused use', async () => {
+    const { read, open } = setup();
+    const pool = (usedPercent: number) => ({ windows: [{ pool: 'refused', minutes: 10080, usedPercent, resetsAt: RESET }], allowed: null });
+    await read(pool(96));
+    expect(open()).toHaveLength(1);
+    await read(pool(33));
+    expect(open()).toEqual([]);
+  });
+
+  it('keeps an acknowledged alert quiet while it lasts, and alerts again the next time', async () => {
+    const { sent, read, acknowledge } = setup();
+    await read(reading(96));
+    acknowledge();
+    await read(reading(96, null, '2099-01-01T08:01:00.000Z'));
+    expect(sent).toHaveLength(1);
+    await read(reading(1));
+    await read(reading(96));
+    expect(sent).toHaveLength(2);
   });
 
   it('ends an alert when its window was reset, even while the figure is unknown', async () => {
@@ -121,7 +169,7 @@ describe('quota alerts', () => {
     const { core, read, open, notifier } = setup();
     await read(reading(96));
     await read({ windows: [{ pool: 'Fable', minutes: 10080, usedPercent: 97, resetsAt: null }], allowed: null });
-    expect(open()).toEqual(['quota:one:claude:Fable:10080:high:']);
+    expect(open()).toEqual(['quota:one:claude:Fable:10080:high']);
     core.setEngineSettings({ claude: { enabled: false } });
     await notifier.tick();
     expect(open()).toEqual([]);

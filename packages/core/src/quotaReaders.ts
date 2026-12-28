@@ -60,12 +60,13 @@ export function parseClaudeUsage(raw: string, now: number = Date.now()): QuotaRe
   const r = claudeSchema.safeParse(json(raw.slice(Math.max(0, raw.search(/^\{/m))))); // a warning may come first
   if (!r.success) return null;
   const windows: QuotaWindow[] = [];
-  // below this heading come the names of sessions, projects and plugins
-  const above = r.data.result.split(/^What.s contributing to your usage\?/m)[0]!;
-  for (const line of above.split(/\r?\n/).filter((l) => /^Current\b/.test(l))) {
-    const pool = /^Current \w+ \(([^)]*)\):/.exec(line)?.[1];
-    if (pool !== undefined && !/^(all models|[A-Z][a-z]{1,19})$/.test(pool)) continue; // not the name of a model
-    const m = /^Current (session|week)(?: \(([^)]+)\))?: (\d{1,3})% used(?: · day \d of 7)?(?: · resets (.+))?$/.exec(line);
+  // The figures are the first run of `Current` lines. Further down come the names of sessions, projects and plugins.
+  const lines = r.data.result.split(/^(?:What.s contributing|Last \d)/m)[0]!.split(/\r?\n/);
+  const isFigure = (l: string): boolean => l.startsWith('Current ');
+  for (const line of lines.slice(lines.findIndex(isFigure))) {
+    if (!isFigure(line)) break;
+    // a line that is not understood spoils the reading: leaving it out could hide the fullest limit
+    const m = /^Current (session|week)(?: \((all models|[A-Z][a-z]{1,19}(?: only)?)\))?: (\d{1,3})% used(?: · day \d of 7)?(?: · resets (.+))?$/.exec(line);
     if (!m) return null;
     const minutes = m[1] === 'week' ? 7 * DAY : 5 * 60;
     const resetsAt = m[4] ? claudeReset(m[4], now) : null;
@@ -84,9 +85,8 @@ const agySchema = z.object({
   })) }) }),
 });
 
-/** To one decimal, rounded down (toFixed first: 1 - 0.8 is a little less than 0.2); 0 and 100 only when exact. */
-const usedOf = (remaining: number): number => (remaining === 0 || remaining === 1 ? (1 - remaining) * 100
-  : Math.min(99.9, Math.max(0.1, Math.floor(Number(((1 - remaining) * 1000).toFixed(6))) / 10)));
+/** toFixed only takes out the noise of binary fractions: 1 - 0.8 is a little less than 0.2. */
+const usedOf = (remaining: number): number => Number(((1 - remaining) * 100).toFixed(12));
 
 export function parseAgyUsage(raw: string): QuotaReading | null {
   const r = agySchema.safeParse(json(raw));

@@ -50,9 +50,18 @@ describe('Claude usage text', () => {
     ['a time zone that does not exist', WEEK.replace('Europe/Berlin', 'Mars/Base')],
   ])('is unknown for %s', (_name, text) => { expect(read(text)).toBeNull(); });
 
-  it('reads only the part above the list of sessions, and only pools that are a plain model name', () => {
-    const r = read(`${WEEK}\nCurrent week (Project Zephyr): 85% used\n\nWhat's contributing to your usage?\n\nCurrent session (Zephyr): 85% used\nCurrent session: 60% used\nCurrent month: 5% used`);
-    expect(r?.windows.map((w) => [w.pool, w.minutes])).toEqual([['all models', 10080]]);
+  it('reads the first block of figures and nothing below it', () => {
+    const LIST = 'Last 24h · 9 sessions\nCurrent session (Zephyr): 85% used\nCurrent session: 60% used';
+    for (const text of [`${WEEK}\n\n${LIST}`, `${WEEK}\n${LIST}`, `${WEEK}\n\nWhat's contributing to your usage?\nCurrent session: 60% used`]) {
+      expect(read(text)?.windows.map((w) => [w.pool, w.usedPercent])).toEqual([['all models', 7]]);
+    }
+    expect(read(LIST)).toBeNull(); // no figures at all: the list is not taken for them
+  });
+
+  it('takes a limit for one model only, and is unknown as a whole when one line of the block is not understood', () => {
+    expect(read(`${WEEK}\nCurrent week (Sonnet only): 99% used`)?.windows.map((w) => [w.pool, w.usedPercent])).toEqual([['all models', 7], ['Sonnet only', 99]]);
+    expect(read(`${WEEK}\nCurrent week (Project Zephyr): 85% used`)).toBeNull();
+    expect(read(`${WEEK}\nCurrent week (Sonnet only): almost used up`)).toBeNull();
   });
 
   const WARNING = 'Warning: this sign-in ends between 2027-02-01 and 2027-02-04. Run claude auth login before then.';
@@ -74,12 +83,12 @@ describe('Antigravity usage', () => {
   it('turns what remains into what is used, and reads 100 only when nothing remains', () => {
     const r = parseAgyUsage(agy([{ window: 'weekly', remaining_fraction: 0.0004, reset_time: '2026-12-28T09:39:34Z' }, { window: '5h', remaining_fraction: 1 }]));
     expect(r?.windows).toEqual([
-      { pool: 'Gemini Models', minutes: 10080, usedPercent: 99.9, resetsAt: '2026-12-28T09:39:34Z' },
+      { pool: 'Gemini Models', minutes: 10080, usedPercent: 99.96, resetsAt: '2026-12-28T09:39:34Z' },
       { pool: 'Gemini Models', minutes: 300, usedPercent: 0, resetsAt: null },
     ]);
   });
 
-  it.each([[0.8, 20], [0.9999, 0.1], [0.2, 80], [0.05, 95], [0.20001, 79.9], [1e-12, 99.9], [0, 100], [1, 0]])('%d remaining is %d used', (remaining_fraction, used) => {
+  it.each([[0.8, 20], [0.9999, 0.01], [0.2, 80], [0.05, 95], [0.2000000001, 79.99999999], [0.0004, 99.96], [0, 100], [1, 0]])('%d remaining is %d used', (remaining_fraction, used) => {
     expect(parseAgyUsage(agy([{ window: 'weekly', remaining_fraction }]))?.windows[0]!.usedPercent).toBe(used);
   });
 

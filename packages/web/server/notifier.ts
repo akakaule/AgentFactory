@@ -1,5 +1,5 @@
 import { parseFailureComment } from '@agentfactory/core';
-import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, NotificationOutboxEntry, NotificationEventType, OpenAttention, QuotaView, SupervisorView, Task, Status } from '@agentfactory/core';
+import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, NotificationOutboxEntry, NotificationEventType, QuotaView, SupervisorView, Task, Status } from '@agentfactory/core';
 
 /**
  * The unattended-loop notifier. A poll loop in the always-on web process that derives "you're
@@ -23,6 +23,9 @@ export const ALL_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'failed',
 export const DEFAULT_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'skip_listed', 'supervisor_down', 'blocked', 'setup_needed', 'delivery_stalled', 'quota'];
 
 const CURSOR_KEY = 'notify_cursor';
+/** The quota alerts that are on, each with the reset time of its window. */
+const QUOTA_ALERTS_KEY = 'notify_quota_alerts';
+type QuotaAlerts = Record<string, string | null>;
 const ACTIVITY_PAGE = 200;
 const MAX_NOTIFICATION_TEXT = 16384;
 
@@ -39,7 +42,6 @@ export interface NotifierCore {
   setKv(key: string, value: string): void;
   listSupervisors(): SupervisorView[];
   getQuota?(): QuotaView;
-  listOpenAttention?(): OpenAttention;
   listTasks(opts?: { status?: Status | undefined; doneSince?: string | undefined }): Task[];
   /** Resolves a task an activity row names that the scoped listing left out (a long-done one). */
   getTask?(key: string): Task;
@@ -307,6 +309,8 @@ export class Notifier {
       this.cursor = nextCursor;
       if (drained) break;
     }
+    // after the capture: stopped in between, an alert may come twice but is never lost
+    if (this.quotaAlerts !== null && this.quotaAlerts !== this.deps.core.getKv(QUOTA_ALERTS_KEY)) this.deps.core.setKv(QUOTA_ALERTS_KEY, this.quotaAlerts);
     await this.deliverOutbox();
   }
 
@@ -332,39 +336,54 @@ export class Notifier {
     return out;
   }
 
+  private quotaAlerts: string | null = null;
+
   /** One alert per computer, window and limit, for as long as the window runs; the higher limit takes over
    *  from the lower one. Refused use has its own. An unknown figure neither starts nor ends an alert, but
    *  a reset ends it, and so does a window or an engine that is gone. */
   private quotaOccurrences(): CaptureNotificationsInput['occurrences'] {
     const quota = this.deps.core.getQuota?.();
     if (!quota) return [];
-    const open = (this.deps.core.listOpenAttention?.().occurrences ?? []).filter((o) => o.eventType === 'quota' && o.stateKey);
+    const before = this.storedQuotaAlerts();
+    const after: QuotaAlerts = {};
     const out: CaptureNotificationsInput['occurrences'] = [];
     const add = (stateKey: string, target: string, text: string, active: boolean): void => {
       out.push({ key: stateKey, stateKey, eventType: 'quota', reason: 'quota', target, text, active });
     };
-    const resetOf = (stateKey: string): number => Date.parse(/:(\d{4}-[^Z]+Z)$/.exec(stateKey)?.[1] ?? '');
+    const over = (resetsAt: string | null): boolean => resetsAt !== null && Date.parse(resetsAt) <= Date.now();
     const [low, high] = quota.alertAt;
-    const unknown: string[] = [];
-    for (const e of quota.entries) {
-      const key = `quota:${e.host}:${e.engine}:`;
-      if (e.state === 'unknown') { unknown.push(key); continue; }
-      if (e.allowed === null) unknown.push(`${key}refused`);
-      if (e.allowed === false) add(`${key}refused`, e.engine, `:no_entry: *${e.engine[0]!.toUpperCase()}${e.engine.slice(1)} refuses included use* on ${e.host}.`, true);
+    const held = (stateKey: string): boolean => quota.entries.some((e) => (stateKey === `quota-refused:${e.host}:${e.engine}`
+      ? e.state === 'unknown' || e.allowed === null
+      : e.state === 'unknown' && stateKey.startsWith(`quota:${e.host}:${e.engine}:`)));
+    for (const e of quota.entries.filter((q) => q.state === 'ok')) {
+      if (e.allowed === false) {
+        const key = `quota-refused:${e.host}:${e.engine}`;
+        after[key] = null;
+        add(key, e.engine, `:no_entry: *${e.engine[0]!.toUpperCase()}${e.engine.slice(1)} refuses included use* on ${e.host}.`, true);
+      }
       for (const w of e.windows.filter((q) => q.usedPercent >= low)) {
         const span = w.minutes % 1440 === 0 ? `${w.minutes / 1440}-day` : `${w.minutes / 60}-hour`;
-        const text = `:hourglass: *${e.engine}* quota on ${e.host}: ${w.usedPercent}% of the ${span} limit used (${w.pool})${w.resetsAt ? `, resets ${w.resetsAt}` : ''}.`;
-        const limit = `${key}${w.pool}:${w.minutes}:${w.usedPercent >= high ? 'high' : 'low'}:`;
-        // the same window, although a provider may name its reset a little differently each time, or not at all
-        const same = open.find((o) => o.stateKey!.startsWith(limit) && !(Math.abs(resetOf(o.stateKey!) - Date.parse(w.resetsAt ?? '')) > 3_600_000));
-        add(same?.stateKey ?? `${limit}${w.resetsAt ?? ''}`, e.engine, text, true);
+        const text = `:hourglass: *${e.engine}* quota on ${e.host}: ${Math.floor(w.usedPercent * 10) / 10}% of the ${span} limit used (${w.pool})${w.resetsAt ? `, resets ${w.resetsAt}` : ''}.`;
+        const key = `quota:${e.host}:${e.engine}:${w.pool}:${w.minutes}:${w.usedPercent >= high ? 'high' : 'low'}`;
+        const reset = before[key] ?? null;
+        // a provider may name the reset of one window a little differently each time, or not at all
+        const same = reset && w.resetsAt ? Math.abs(Date.parse(w.resetsAt) - Date.parse(reset)) < Math.min(60, w.minutes / 2) * 60_000 : !over(reset);
+        if (key in before && !same) add(key, e.engine, text, false);
+        add(key, e.engine, text, true);
+        after[key] = w.resetsAt ?? (same ? reset : null);
       }
     }
-    for (const o of open) {
-      const held = unknown.some((p) => o.stateKey!.startsWith(p)) && !(resetOf(o.stateKey!) <= Date.now());
-      if (!held && !out.some((n) => n.stateKey === o.stateKey)) add(o.stateKey!, o.target, o.text, false);
+    for (const [key, reset] of Object.entries(before)) {
+      if (key in after) continue;
+      if (held(key) && !over(reset)) after[key] = reset;
+      else add(key, key.split(':')[2]!, key, false); // closing sends no text
     }
+    this.quotaAlerts = JSON.stringify(after);
     return out;
+  }
+
+  private storedQuotaAlerts(): QuotaAlerts {
+    try { return JSON.parse(this.deps.core.getKv(QUOTA_ALERTS_KEY) ?? '{}') as QuotaAlerts; } catch { return {}; }
   }
 
   private async deliverOutbox(): Promise<void> {
