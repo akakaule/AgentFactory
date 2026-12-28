@@ -4,7 +4,7 @@ import { parseBlockNote } from '../decision.js';
 import { RECENT_ACTIVITY_LIMIT } from '../types.js';
 import { recentActivity, activitySteps, criteriaClaimsFor, verifyReportsFor, latestAiReviewComments, latestFailureNotePairs, latestResultIds, latestRestartMarkerIds, intakeMarkerActivities, intakeMarkerActivitiesByTaskIds, failureTriageFeedbackActivities, listActivityMarkers, type ActivityMarkerBatch, type FailureNoteRow } from './activity.js';
 import { linksFor } from './links.js';
-import { RESERVED_BY_OTHER_SQL, reservedByOtherParams } from './execution.js';
+import { RESERVED_BY_OTHER_SQL, reservedByOtherParams, authorModelsForTask, quotaSwitchByTaskIds } from './execution.js';
 import { attachmentsMeta } from './attachments.js';
 import { visualizationMetaFor } from './visualizations.js';
 import { baseMarks, verificationsFor } from './verifications.js';
@@ -402,6 +402,8 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
     queueGate: queueGateFor(r, intake, storedIntakeSettings(db)),
     intakeHold: intakeHoldsByRows(db, [r], new Map([[r.id, intake]]), nowIso()).get(r.id) ?? null,
     hostHold: hostHoldsByRows(db, [r]).get(r.id) ?? null,
+    quotaSwitch: quotaSwitchByTaskIds(db, [r]).get(r.id) ?? null,
+    authorModels: authorModelsForTask(db, r.id),
     hasVisualization: viz !== null,
     visualizationGeneratedAt: viz?.generatedAt ?? null,
     visualizationRevision: viz?.revision ?? null,
@@ -547,6 +549,7 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   }
   const failingCredentials = failingCredentialWorkspaces(db);
   const hostHolds = hostHoldsByRows(db, rows);
+  const quotaSwitches = quotaSwitchByTaskIds(db, rows);
   const marks = baseMarks(db, rows.flatMap((r) => {
     const sub = r.status === 'in_review' && r.stage === 'implementation' ? latestSubmissions.get(`${r.id}:${r.stage}`) : undefined;
     return sub ? [{ taskId: r.id, submissionId: sub.id, summary: r.result_summary }] : [];
@@ -560,7 +563,8 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
       queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
       submission: latestSub ? { id: latestSub.id, headSha: latestSub.head_sha } : null, costUsd: costs.get(r.id) ?? null,
       credentialHold: r.status === 'queued' && r.stage === 'implementation' && failingCredentials.has(r.workspace_name),
-      hostHold: hostHolds.get(r.id) ?? null };
+      hostHold: hostHolds.get(r.id) ?? null,
+      quotaSwitch: quotaSwitches.get(r.id) ?? null };
   });
 }
 

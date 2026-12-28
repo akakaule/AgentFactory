@@ -82,7 +82,7 @@ const DEFAULTS_KV_KEY = 'agent_model_defaults';
 const MAX_DEFAULT_REPORTS = 50;
 
 const modelId = z.string().regex(MODEL_ID_PATTERN, 'model id may only use letters, digits and . _ : [ ] - (max 80, starting alphanumeric)');
-const profileSchema = z.object({
+export const profileSchema = z.object({
   engine: z.enum(AGENT_ENGINES),
   model: modelId.optional(),
   effort: z.enum(EFFORTS).optional(),

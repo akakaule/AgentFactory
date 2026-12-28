@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { makeTestDb } from './helpers.js';
-import { beginQuotaRead, getQuota, recordQuotaRead, setQuotaAlertAt } from '../src/quota.js';
+import { beginQuotaRead, getQuota, getQuotaFallbacks, recordQuotaRead, setQuotaAlertAt, setQuotaFallbacks, setQuotaWaits } from '../src/quota.js';
 import { setEngineSettings } from '../src/engineSettings.js';
 import { getKv, setKv } from '../src/repo/kv.js';
+import { createCore } from '../src/index.js';
 
 const at = (minutes: number) => () => new Date(Date.UTC(2026, 11, 28, 8) + minutes * 60_000).toISOString();
 const reading = (usedPercent: number, resetsAt: string | null = at(6000)()) => ({ windows: [{ pool: 'all models', minutes: 10080, usedPercent, resetsAt }], allowed: null });
@@ -104,5 +105,105 @@ describe('provider quota', () => {
     setKv(db, 'provider_quota', '[');
     expect(getQuota(db)).toMatchObject({ alertAt: [80, 95], entries: [] });
     expect(getKv(db, 'provider_quota')).toBe('[');
+  });
+
+  it('stores workspace fallbacks alongside alertAt, validates model ids, and refuses unknown workspaces', () => {
+    const db = makeTestDb();
+    setQuotaAlertAt(db, { alertAt: [75, 90] });
+    expect(setQuotaFallbacks(db, {
+      workspace: 'default',
+      fallbacks: [{ engine: 'claude', model: 'claude-opus-5-6', effort: 'high' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
+    })).toEqual({ default: [{ engine: 'claude', model: 'claude-opus-5-6', effort: 'high' }, { engine: 'codex', model: 'gpt-6.3-astra' }] });
+    // alertAt and fallbacks preserve each other on write
+    expect(getQuota(db).alertAt).toEqual([75, 90]);
+    setQuotaAlertAt(db, { alertAt: [80, 95] });
+    expect(getQuotaFallbacks(db)).toEqual({ default: [{ engine: 'claude', model: 'claude-opus-5-6', effort: 'high' }, { engine: 'codex', model: 'gpt-6.3-astra' }] });
+    // invalid model id (same rule as Agents > Models) and duplicates refused
+    expect(() => setQuotaFallbacks(db, { workspace: 'default', fallbacks: [{ engine: 'claude', model: 'bad model id' }] })).toThrow();
+    expect(() => setQuotaFallbacks(db, { workspace: 'default', fallbacks: [{ engine: 'claude', model: 'claude-opus-5-6' }, { engine: 'claude', model: 'claude-opus-5-6' }] })).toThrow();
+    expect(() => setQuotaFallbacks(db, { workspace: 'missing', fallbacks: [{ engine: 'claude' }] })).toThrow(/unknown workspace/);
+    // clearing removes the workspace key
+    expect(setQuotaFallbacks(db, { workspace: 'default', fallbacks: [] })).toEqual({});
+  });
+
+  it('records waits without touching task.updated_at and drops them when their cause ends', () => {
+    const db = onlyClaude();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Queued work', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const updatedBefore = core.getTask(t.key).updatedAt;
+
+    beginQuotaRead(db, 'pc1', at(0));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(100, at(20)()) }, at(0));
+    setQuotaWaits(db, {
+      host: 'pc1', role: 'worker', workspace: 'default',
+      waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(20)() }],
+    }, at(1));
+
+    // task.updated_at is untouched
+    expect(core.getTask(t.key).updatedAt).toBe(updatedBefore);
+    // visible while queued, before reset and within 30 minutes
+    expect(getQuota(db, at(5)).waits).toMatchObject([{ host: 'pc1', taskKey: t.key, role: 'worker', engine: 'claude', pool: 'all models', resetsAt: at(20)() }]);
+    // gone once reset passes
+    expect(getQuota(db, at(20)).waits).toEqual([]);
+    // gone once a newer reading is below 100%
+    beginQuotaRead(db, 'pc1', at(10));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 2, result: reading(50, at(60)()) }, at(10));
+    expect(getQuota(db, at(11)).waits).toEqual([]);
+    // re-exhaust and check report age > 30 minutes drops wait
+    beginQuotaRead(db, 'pc1', at(25));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 3, result: reading(100, at(200)()) }, at(25));
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(200)() }] }, at(40));
+    expect(getQuota(db, at(54)).waits).toHaveLength(1);
+    expect(getQuota(db, at(55)).waits).toEqual([]); // report readAt=25 is 30m old
+    // gone once task leaves queued
+    beginQuotaRead(db, 'pc1', at(60));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 4, result: reading(100, at(200)()) }, at(60));
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(200)() }] }, at(61));
+    expect(getQuota(db, at(62)).waits).toHaveLength(1);
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'w1' });
+    expect(getQuota(db, at(62)).waits).toEqual([]);
+  });
+
+  it('drops review waits once a review comment lands', () => {
+    const db = onlyClaude();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Review work', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'w1' });
+    core.submitResult(t.key, { summary: 'done' });
+
+    beginQuotaRead(db, 'pc1', at(0));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(100, at(60)()) }, at(0));
+    setQuotaWaits(db, {
+      host: 'pc1', role: 'review', workspace: 'default',
+      waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(60)() }],
+    }, at(1));
+    expect(getQuota(db, at(2)).waits).toMatchObject([{ taskKey: t.key, role: 'review' }]);
+    core.addComment(t.key, { actor: 'agent', body: 'ai-review/v1 - 1 finding (claude)\nsummary\n```json\n{"reviewer":"claude","verdict":"findings","findings":[{"severity":"warning","title":"check"}]}\n```' });
+    expect(getQuota(db, at(2)).waits).toEqual([]);
+  });
+
+  it('stores author models and active quota switch on task_execution beyond 50 activities', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Switched work', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const exec = core.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
+      profile: {
+        engine: 'claude', model: 'claude-opus-5-6',
+        switchedFrom: { engine: 'antigravity', model: 'gemini-4-neon' },
+        resetsAt: at(60)(),
+      },
+    })!;
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a1', executionId: exec.id });
+    for (let i = 0; i < 60; i++) core.addComment(t.key, { actor: 'agent', body: `note ${i}`, executionId: exec.id });
+    const detail = core.getTask(t.key);
+    expect(detail.authorModels).toEqual({ models: [{ engine: 'claude', model: 'claude-opus-5-6' }], hasUnknown: false });
+    expect(detail.quotaSwitch).toEqual({
+      engine: 'claude', model: 'claude-opus-5-6', fromEngine: 'antigravity', fromModel: 'gemini-4-neon', role: 'worker', resetsAt: at(60)(),
+    });
+    expect(core.listTasks()[0]!.quotaSwitch).toEqual(detail.quotaSwitch);
   });
 });

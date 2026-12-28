@@ -10,6 +10,10 @@ import { z } from 'zod';
 import type { DB } from './db.js';
 import { getKv, setKv } from './repo/kv.js';
 import { AGENT_ENGINES, getEngineSettings, type AgentEngine } from './engineSettings.js';
+import { profileSchema, type ModelProfile } from './agentModels.js';
+import { listWorkspaces } from './ops/listWorkspaces.js';
+import { aiReviewFor } from './repo/tasks.js';
+import { ValidationError } from './errors.js';
 import { sanitizeHost } from './host.js';
 import { nowIso } from './time.js';
 import { transaction } from './transaction.js';
@@ -30,10 +34,19 @@ export interface QuotaEntry {
   /** The figure holds until then: it is old, or one of its windows is reset. */
   freshUntil: string | null; allowed: boolean | null; windows: QuotaWindow[];
 }
-export interface QuotaView { engines: AgentEngine[]; alertAt: [number, number]; entries: QuotaEntry[] }
+export interface QuotaWait {
+  host: string; taskKey: string; role: 'worker' | 'review'; engine: AgentEngine;
+  pool: string | null; resetsAt: string | null; freshUntil: string;
+}
+export interface QuotaView {
+  engines: AgentEngine[]; alertAt: [number, number]; entries: QuotaEntry[];
+  fallbacks: Record<string, ModelProfile[]>; waits: QuotaWait[];
+}
 
 const KV_KEY = 'provider_quota';
 const SETTINGS_KEY = 'quota_settings';
+const WAITS_KEY = 'quota_waits';
+export const MAX_QUOTA_FALLBACKS = 6;
 export const QUOTA_READ_MINUTES = 10;
 const MINUTE = 60_000;
 const LEASE_MS = 90_000; // longer than a read may take, so a supervisor that died frees the computer
@@ -57,18 +70,36 @@ const recordSchema = z.object({
 }).strict();
 const alertAtSchema = z.tuple([z.number().int().min(1).max(100), z.number().int().min(1).max(100)])
   .refine(([low, high]) => low < high, 'the first limit must be below the second');
+const fallbackListSchema = z.array(profileSchema).max(MAX_QUOTA_FALLBACKS, `at most ${MAX_QUOTA_FALLBACKS} fallbacks`).refine(
+  (ps) => new Set(ps.map((p) => JSON.stringify([p.engine, p.model ?? null]))).size === ps.length,
+  'fallbacks must have distinct engine/model pairs',
+);
+const setFallbacksSchema = z.object({ workspace: z.string().min(1), fallbacks: fallbackListSchema }).strict();
+const waitItemSchema = z.object({
+  taskKey: z.string().min(1).max(40), engine: z.enum(AGENT_ENGINES),
+  pool: z.string().max(60).nullable(), resetsAt: z.string().datetime().nullable(),
+}).strict();
+const setWaitsSchema = z.object({
+  host: z.string(), role: z.enum(['worker', 'review']), workspace: z.string().min(1).max(100),
+  waits: z.array(waitItemSchema).max(200),
+}).strict();
+
+interface StoredWaitBucket { host: string; role: 'worker' | 'review'; workspace: string; at: string; waits: z.output<typeof waitItemSchema>[] }
+type WaitsDoc = Record<string, StoredWaitBucket>;
+interface SettingsDoc { alertAt?: unknown; fallbacks?: unknown }
 
 /** Both times are the start of the read: what the provider says may be as old as that. */
 interface EngineRecord { checkedAt: string; error: QuotaError | null; readAt: string | null; reading: QuotaReading | null }
 interface HostRecord { issued: number; pending: (QuotaTicket & { at: string }) | null; engines: Partial<Record<AgentEngine, EngineRecord>> }
 type Doc = Record<string, HostRecord>;
 
-function readDoc(db: DB): Doc {
+function readJsonObject<T extends object>(db: DB, key: string): T {
   try {
-    const doc = JSON.parse(getKv(db, KV_KEY) ?? '{}') as unknown;
-    return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc as Doc : {};
-  } catch { return {}; }
+    const doc = JSON.parse(getKv(db, key) ?? '{}') as unknown;
+    return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc as T : {} as T;
+  } catch { return {} as T; }
 }
+const readDoc = (db: DB): Doc => readJsonObject<Doc>(db, KV_KEY);
 
 const hostKey = (host: string | null): string => sanitizeHost(host)?.toLowerCase() ?? 'unnamed';
 /** A window that has been reset since it was read: its figure says nothing any more. */
@@ -119,12 +150,50 @@ export function recordQuotaRead(db: DB, input: unknown, now: () => string = nowI
   });
 }
 
-/** Every computer's figures for the engines the board has switched on. */
+function activeWaits(db: DB, doc: Doc, engines: readonly AgentEngine[], at: number): QuotaWait[] {
+  const buckets = Object.values(readJsonObject<WaitsDoc>(db, WAITS_KEY));
+  if (buckets.length === 0) return [];
+  const taskMap = new Map<string, { id: number; status: string }>();
+  const keys = [...new Set(buckets.flatMap((b) => b.waits.map((w) => w.taskKey)))];
+  if (keys.length === 0) return [];
+  for (const r of db.prepare('SELECT id, key, status FROM task WHERE archived_at IS NULL AND key IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify(keys)) as Array<{ id: number; key: string; status: string }>) taskMap.set(r.key, { id: r.id, status: r.status });
+  const out: QuotaWait[] = [];
+  for (const b of buckets) {
+    const bucketAt = Date.parse(b.at);
+    if (!Number.isFinite(bucketAt) || at - bucketAt >= STALE_MS) continue;
+    const rec = doc[hostKey(b.host)];
+    for (const w of b.waits) {
+      if (!engines.includes(w.engine)) continue;
+      if (w.resetsAt !== null && Date.parse(w.resetsAt) <= at) continue;
+      const r = rec?.engines[w.engine];
+      if (!r || r.error !== null || !r.reading) continue;
+      const reportUntil = freshUntil(r);
+      if (at >= reportUntil) continue;
+      const stillOut = r.reading.allowed === false || r.reading.windows.some((win) => win.usedPercent >= 100 && (win.resetsAt === null || Date.parse(win.resetsAt) > at));
+      if (!stillOut) continue;
+      const task = taskMap.get(w.taskKey);
+      if (!task) continue;
+      if (b.role === 'worker' && task.status !== 'queued') continue;
+      if (b.role === 'review') {
+        if (task.status !== 'in_review') continue;
+        const rev = aiReviewFor(db, task.id);
+        if (rev && (rev.verdict !== 'pending' || rev.binding === 'stale' || rev.binding === 'unverified')) continue;
+      }
+      const until = Math.min(reportUntil, bucketAt + STALE_MS, ...(w.resetsAt ? [Date.parse(w.resetsAt)] : []));
+      out.push({ host: hostKey(b.host), taskKey: w.taskKey, role: b.role, engine: w.engine, pool: w.pool, resetsAt: w.resetsAt, freshUntil: new Date(until).toISOString() });
+    }
+  }
+  return out;
+}
+
+/** Every computer's figures for the engines the board has switched on, plus fallback lists and active waits. */
 export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
   const at = Date.parse(now());
   const settings = getEngineSettings(db);
   const engines = AGENT_ENGINES.filter((e) => settings[e].enabled);
-  const entries = Object.entries(readDoc(db)).sort(([a], [b]) => a.localeCompare(b)).flatMap(([host, rec]) =>
+  const doc = readDoc(db);
+  const entries = Object.entries(doc).sort(([a], [b]) => a.localeCompare(b)).flatMap(([host, rec]) =>
     engines.flatMap((engine): QuotaEntry[] => {
       const r = rec.engines[engine];
       if (!r || at - Date.parse(r.checkedAt) > FORGET_MS) return [];
@@ -132,18 +201,63 @@ export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
       return [{ host, engine, state: r.error === null && at < until ? 'ok' : 'unknown', error: r.error, readAt: r.readAt,
         freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows: r.reading?.windows ?? [] }];
     }));
-  return { engines, alertAt: getQuotaAlertAt(db), entries };
+  return { engines, alertAt: getQuotaAlertAt(db), entries, fallbacks: getQuotaFallbacks(db), waits: activeWaits(db, doc, engines, at) };
 }
 
 export function getQuotaAlertAt(db: DB): [number, number] {
-  try {
-    const r = alertAtSchema.safeParse((JSON.parse(getKv(db, SETTINGS_KEY) ?? '{}') as { alertAt?: unknown }).alertAt);
-    return r.success ? r.data : [80, 95];
-  } catch { return [80, 95]; }
+  const r = alertAtSchema.safeParse(readJsonObject<SettingsDoc>(db, SETTINGS_KEY).alertAt);
+  return r.success ? r.data : [80, 95];
 }
 
 export function setQuotaAlertAt(db: DB, input: unknown): [number, number] {
   const { alertAt } = parse(z.object({ alertAt: alertAtSchema }).strict(), input);
-  setKv(db, SETTINGS_KEY, JSON.stringify({ alertAt }));
-  return alertAt;
+  return transaction(db, () => {
+    const cur = readJsonObject<SettingsDoc>(db, SETTINGS_KEY);
+    setKv(db, SETTINGS_KEY, JSON.stringify({ ...cur, alertAt }));
+    return alertAt;
+  });
+}
+
+export function getQuotaFallbacks(db: DB): Record<string, ModelProfile[]> {
+  const raw = readJsonObject<SettingsDoc>(db, SETTINGS_KEY).fallbacks;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const names = new Set(listWorkspaces(db).map((w) => w.name));
+  const out: Record<string, ModelProfile[]> = {};
+  for (const [ws, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!names.has(ws)) continue;
+    const r = fallbackListSchema.safeParse(list);
+    if (r.success && r.data.length > 0) out[ws] = r.data as ModelProfile[];
+  }
+  return out;
+}
+
+export function setQuotaFallbacks(db: DB, input: unknown): Record<string, ModelProfile[]> {
+  const { workspace, fallbacks } = parse(setFallbacksSchema, input);
+  const names = new Set(listWorkspaces(db).map((w) => w.name));
+  if (!names.has(workspace)) throw new ValidationError(`unknown workspace: ${workspace}`);
+  return transaction(db, () => {
+    const cur = readJsonObject<SettingsDoc>(db, SETTINGS_KEY);
+    const next = getQuotaFallbacks(db);
+    if (fallbacks.length > 0) next[workspace] = fallbacks as ModelProfile[];
+    else delete next[workspace];
+    setKv(db, SETTINGS_KEY, JSON.stringify({ ...cur, fallbacks: next }));
+    return next;
+  });
+}
+
+/** Record one supervisor's current quota waits for a workspace (never touches task.updated_at). */
+export function setQuotaWaits(db: DB, input: unknown, now: () => string = nowIso): void {
+  const { host, role, workspace, waits } = parse(setWaitsSchema, input);
+  transaction(db, () => {
+    const ts = now();
+    const at = Date.parse(ts);
+    const doc = readJsonObject<WaitsDoc>(db, WAITS_KEY);
+    const prev = JSON.stringify(doc);
+    for (const [k, b] of Object.entries(doc)) if (at - Date.parse(b.at) >= STALE_MS) delete doc[k];
+    const key = `${hostKey(host)}|${role}|${workspace}`;
+    if (waits.length > 0) doc[key] = { host: hostKey(host), role, workspace, at: ts, waits };
+    else delete doc[key];
+    const next = JSON.stringify(doc);
+    if (next !== prev) setKv(db, WAITS_KEY, next);
+  });
 }

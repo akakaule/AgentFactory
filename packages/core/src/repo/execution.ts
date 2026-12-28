@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DB } from '../db.js';
-import type { Execution, ExecutionState, Stage, Status } from '../types.js';
+import type { AuthorModelsSummary, Execution, ExecutionProfile, ExecutionState, QuotaSwitchSummary, Stage, Status } from '../types.js';
+import type { ModelProfile } from '../agentModels.js';
 import { InvalidTransitionError } from '../errors.js';
 import { settleRetry } from './retry.js';
 
@@ -39,35 +40,46 @@ interface ExecutionRow {
   id: string; task_id: number; stage: Stage; operation: string; generation: number; attempt: number; max_attempts: number;
   owner: string | null; state: ExecutionState; reserved_at: string; started_at: string | null;
   heartbeat_at: string | null; retry_after_at: string | null; terminal_reason: string | null;
-  retry_id: string | null; task_key?: string;
+  retry_id: string | null; model_profile?: string | null; task_key?: string;
+}
+
+function parseProfile(raw: string | null | undefined): ExecutionProfile | null {
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as ExecutionProfile;
+    return p && typeof p === 'object' && typeof p.engine === 'string' ? p : null;
+  } catch { return null; }
 }
 
 function toExecution(row: ExecutionRow, taskKey: string): Execution {
+  const profile = parseProfile(row.model_profile);
   return {
     id: row.id, taskKey, stage: row.stage, operation: row.operation, generation: row.generation,
     attempt: row.attempt, maxAttempts: row.max_attempts, owner: row.owner, state: row.state, reservedAt: row.reserved_at,
     startedAt: row.started_at, heartbeatAt: row.heartbeat_at, retryAfterAt: row.retry_after_at,
-    terminalReason: row.terminal_reason,
+    terminalReason: row.terminal_reason, ...(profile ? { profile } : {}),
   };
 }
 
 export function createExecution(
   db: DB,
-  input: { id?: string | undefined; taskId: number; taskKey: string; stage: Stage; operation: string; generation: number; attempt: number; maxAttempts: number; owner: string | null; retryId?: string | null; now: string; state?: ExecutionState },
+  input: { id?: string | undefined; taskId: number; taskKey: string; stage: Stage; operation: string; generation: number; attempt: number; maxAttempts: number; owner: string | null; retryId?: string | null; now: string; state?: ExecutionState; profile?: ExecutionProfile | null | undefined },
 ): Execution {
   const id = input.id ?? randomUUID();
   const state = input.state ?? 'running';
+  const profileJson = input.profile ? JSON.stringify(input.profile) : null;
   db.prepare(
     `INSERT INTO task_execution(id, task_id, stage, operation, generation, attempt, max_attempts, owner, state,
-       reserved_at, started_at, heartbeat_at, retry_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       reserved_at, started_at, heartbeat_at, retry_id, model_profile)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(id, input.taskId, input.stage, input.operation, input.generation, input.attempt, input.maxAttempts, input.owner, state,
-    input.now, state === 'running' ? input.now : null, state === 'running' ? input.now : null, input.retryId ?? null);
+    input.now, state === 'running' ? input.now : null, state === 'running' ? input.now : null, input.retryId ?? null, profileJson);
   return {
     id, taskKey: input.taskKey, stage: input.stage, operation: input.operation,
     generation: input.generation, attempt: input.attempt, maxAttempts: input.maxAttempts, owner: input.owner, state,
     reservedAt: input.now, startedAt: state === 'running' ? input.now : null,
     heartbeatAt: state === 'running' ? input.now : null, retryAfterAt: null, terminalReason: null,
+    ...(input.profile ? { profile: input.profile } : {}),
   };
 }
 
@@ -201,4 +213,54 @@ export function abandonedExecutionIds(db: DB, cutoff: string): string[] {
          OR (e.state = 'running' AND t.status = 'queued' AND (e.heartbeat_at IS NULL OR e.heartbeat_at <= ?))
       ORDER BY e.reserved_at ASC`,
   ).all(cutoff, cutoff) as Array<{ id: string }>).map((r) => r.id);
+}
+
+/** Worker models recorded on a task's non-cancelled executions (author history outside the 50-activity window). */
+export function authorModelsForTask(db: DB, taskId: number): AuthorModelsSummary {
+  const rows = db.prepare(
+    `SELECT model_profile FROM task_execution
+      WHERE task_id = ? AND (operation LIKE 'dispatcher:%' OR operation LIKE 'worker:%') AND state != 'cancelled'`,
+  ).all(taskId) as Array<{ model_profile: string | null }>;
+  const seen = new Set<string>();
+  const models: ModelProfile[] = [];
+  let hasUnknown = rows.length === 0;
+  for (const r of rows) {
+    const p = parseProfile(r.model_profile);
+    if (!p) { hasUnknown = true; continue; }
+    const key = `${p.engine}|${p.model ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    models.push({ engine: p.engine, ...(p.model ? { model: p.model } : {}) });
+  }
+  return { models, hasUnknown };
+}
+
+/** Active quota-switch chip per task, from the latest non-cancelled execution of the task's current phase. */
+export function quotaSwitchByTaskIds(db: DB, rows: ReadonlyArray<{ id: number; status: Status }>): Map<number, QuotaSwitchSummary> {
+  const out = new Map<number, QuotaSwitchSummary>();
+  const active = rows.filter((r) => r.status === 'in_progress' || r.status === 'in_review');
+  if (active.length === 0) return out;
+  const statusById = new Map(active.map((r) => [r.id, r.status] as const));
+  const execs = db.prepare(
+    `SELECT task_id, operation, model_profile FROM task_execution
+      WHERE task_id IN (SELECT value FROM json_each(?)) AND state != 'cancelled'
+      ORDER BY reserved_at DESC, rowid DESC`,
+  ).all(JSON.stringify(active.map((r) => r.id))) as Array<{ task_id: number; operation: string; model_profile: string | null }>;
+  const decided = new Set<number>();
+  for (const e of execs) {
+    if (decided.has(e.task_id)) continue;
+    const status = statusById.get(e.task_id);
+    const isWorker = e.operation.startsWith('dispatcher:') || e.operation.startsWith('worker:');
+    const isReview = e.operation.startsWith('reviewer:') && e.operation !== 'reviewer:feedback-eval';
+    if ((status === 'in_progress' && !isWorker) || (status === 'in_review' && !isReview)) continue;
+    decided.add(e.task_id);
+    const p = parseProfile(e.model_profile);
+    if (!p?.switchedFrom) continue;
+    out.set(e.task_id, {
+      engine: p.engine, ...(p.model ? { model: p.model } : {}),
+      fromEngine: p.switchedFrom.engine, ...(p.switchedFrom.model ? { fromModel: p.switchedFrom.model } : {}),
+      role: isReview ? 'review' : 'worker', resetsAt: p.resetsAt ?? null,
+    });
+  }
+  return out;
 }

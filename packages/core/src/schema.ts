@@ -631,3 +631,9 @@ ALTER TABLE task_verification ADD COLUMN base_exit_code INTEGER;
 ALTER TABLE task_verification ADD COLUMN base_log TEXT;
 CREATE INDEX idx_task_verification_base ON task_verification(base_sha, command) WHERE base_outcome IS NOT NULL;
 `;
+
+// Migration #48 — effective model profile (and any quota switch) recorded with each execution.
+// Guarded in migrate.ts.
+export const MIGRATION_48_SQL = `
+ALTER TABLE task_execution ADD COLUMN model_profile TEXT;
+`;

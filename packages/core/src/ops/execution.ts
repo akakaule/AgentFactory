@@ -1,5 +1,5 @@
 import type { DB } from '../db.js';
-import type { Execution, RetryOperation, Status } from '../types.js';
+import type { Execution, ExecutionProfile, RetryOperation, Status } from '../types.js';
 import { transaction } from '../transaction.js';
 import { findRowByKey, claimableQueuedRow, touch, workerHostOf, sameHost } from '../repo/tasks.js';
 import {
@@ -18,6 +18,8 @@ export interface ReserveExecutionInput {
   operation: RetryOperation; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined;
   /** The machine the reserving supervisor runs on; a worker-phase reserve must match the task's worker host. */
   host?: string | null | undefined;
+  /** The resolved model profile (and any quota switch) launched by this execution. */
+  profile?: ExecutionProfile | null | undefined;
 }
 
 /**
@@ -60,7 +62,7 @@ export function reserveExecution(db: DB, key: string, input: ReserveExecutionInp
       id: retry.id,
       taskId: row.id, taskKey: key, stage: row.stage, operation: retry.operation,
       generation: retry.generation, attempt: retry.attempt, maxAttempts: retry.maxAttempts, owner: input.owner ?? null,
-      retryId: retry.id, now: ts, state: input.startImmediately === true ? 'running' : 'reserved',
+      retryId: retry.id, now: ts, state: input.startImmediately === true ? 'running' : 'reserved', profile: input.profile ?? null,
     });
   });
 }
