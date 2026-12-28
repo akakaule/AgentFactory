@@ -224,6 +224,8 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
   // ── runner verification records (core validates the body and the live-execution fence) ──
   r.post('/tasks/:key/verifications', async (c) =>
     c.json(core.recordVerification(c.req.param('key'), await body<Parameters<Core['recordVerification']>[1]>(c)), 201));
+  r.post('/tasks/:key/verifications/base', async (c) =>
+    c.json(core.recordBaseCheck(c.req.param('key'), await body<Parameters<Core['recordBaseCheck']>[1]>(c))));
   r.get('/tasks/:key/verifications/latest', (c) => {
     const executionId = c.req.query('executionId');
     if (!executionId) throw new ValidationError('verification executionId query parameter is required');
@@ -283,6 +285,13 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
     core.recordSupervisorHeartbeat(c.req.valid('json') as Parameters<Core['recordSupervisorHeartbeat']>[0]);
     return c.json({ ok: true });
   });
+
+  // Provider quota as this supervisor's computer sees it. Core checks every field.
+  r.post('/quota/begin', async (c) => {
+    const { host } = (await body(c) ?? {}) as { host?: unknown };
+    return c.json(core.beginQuotaRead(typeof host === 'string' ? host : null));
+  });
+  r.post('/quota/record', async (c) => c.json(core.recordQuotaRead(await body(c))));
 
   r.get('/live-agents', (c) => c.json(core.listLiveAgents()));
 

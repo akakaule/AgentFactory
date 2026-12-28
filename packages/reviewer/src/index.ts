@@ -3,9 +3,9 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
+import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, resolveHost, QuotaReader } from '@agentfactory/core';
 import { loadConfig } from './config.js';
-import { Reviewer } from './reviewer.js';
+import { Reviewer, sanitizeReviewEnv } from './reviewer.js';
 import { resolveEngineCommand, pickFromWhich } from './engine.js';
 import type { ReviewerDeps, LogWriter, SpawnFn } from './types.js';
 
@@ -139,6 +139,14 @@ const deps: ReviewerDeps = {
   console,
 };
 
+deps.quota = new QuotaReader({
+  core, host: resolveHost(), env: sanitizeReviewEnv(process.env, config.board),
+  resolve: (engine) => {
+    const found = deps.resolveEngine(engine);
+    return typeof found === 'string' ? { command: found, args: [] } : found;
+  },
+  warn: (m) => console.warn(`[reviewer] ${m}`),
+});
 const reviewer = new Reviewer(config, deps);
 
 const wsDesc = config.workspaces

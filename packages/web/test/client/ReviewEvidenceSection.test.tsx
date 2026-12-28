@@ -35,6 +35,17 @@ const AF248: EvidenceItem[] = [
 const status = () => screen.getByLabelText('Verification status');
 const history = () => within(screen.getByLabelText('Evidence')).queryAllByRole('listitem').map((li) => li.textContent);
 
+describe('the base mark', () => {
+  it('is shown with its reason next to the verification status', () => {
+    render(<ReviewEvidenceSection evidence={[]} baseMark={{ kind: 'not_run', text: 'base could not be run', reason: 'missing in the base folder: dist/' }} />);
+    expect(screen.getByLabelText('Base commit').textContent).toBe('base could not be run · missing in the base folder: dist/');
+  });
+  it('is absent when there is nothing to say', () => {
+    render(<ReviewEvidenceSection evidence={[]} baseMark={null} />);
+    expect(screen.queryByLabelText('Base commit')).toBeNull();
+  });
+});
+
 describe('verificationStatus', () => {
   it('a pass on the reviewed commit is the headline, whatever older runs said', () => {
     expect(verificationStatus(AF248)).toEqual({ tone: 'passed', text: 'Tests passed on 6abdc3e' });

@@ -45,10 +45,10 @@ export type HttpCore = Pick<
   Asyncified<SyncCore>,
   | 'claimNextTask' | 'submitResult' | 'createTask' | 'updateTaskAsAgent' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution' | 'getExecution'
   | 'reportProgress' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'releaseClaim' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
-  | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'latestVerification'
+  | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'recordBaseCheck' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
-  | 'getAgentModels' | 'reportAgentModelDefaults'
+  | 'getAgentModels' | 'reportAgentModelDefaults' | 'beginQuotaRead' | 'recordQuotaRead'
   | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'issueRevisionReadTicket'
   | 'listEarlyPrWork' | 'reserveEarlyPr' | 'recordEarlyPr'
   | 'listTasks' | 'getTask' | 'listWorkspaces' | 'getAttachment' | 'attachVisualization'
@@ -176,6 +176,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     saveTranscript: async (key, input) => { await req('PUT', `/api/agent/tasks/${enc(key)}/transcript`, fenced(key, input)); },
     addTaskMetrics: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/metrics`, fenced(key, input))) as never,
     recordVerification: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/verifications`, input)) as never,
+    recordBaseCheck: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/verifications/base`, input)) as never,
     latestVerification: async (key, executionId) =>
       (await req('GET', `/api/agent/tasks/${enc(key)}/verifications/latest?executionId=${enc(executionId)}`)) as never,
     touchAgentSession: async (key) => { await req('POST', `/api/agent/tasks/${enc(key)}/session/touch`, {}); },
@@ -199,6 +200,8 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
       if (executionId) headers['x-agentfactory-execution-id'] = executionId;
       return (await req('GET', `/api/agent/workspaces/${enc(workspace)}/git-auth`, undefined, headers)) as never;
     },
+    beginQuotaRead: async (host) => (await req('POST', '/api/agent/quota/begin', { host })) as never,
+    recordQuotaRead: async (input) => (await req('POST', '/api/agent/quota/record', input)) as never,
     getEngineSettings: async () => (await req('GET', '/api/agent/engines')) as never,
     getAgentModels: async () => (await req('GET', '/api/agent/agent-models')) as never,
     reportAgentModelDefaults: async (report) => { await req('POST', '/api/agent/agent-models/defaults', report); },

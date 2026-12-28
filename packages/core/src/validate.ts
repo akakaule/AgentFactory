@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ValidationError } from './errors.js';
-import { AGENT_ROLES, ATTACHMENT_MIMES, CI_MODES, VERIFICATION_STATUSES } from './types.js';
+import { AGENT_ROLES, ATTACHMENT_MIMES, BASE_OUTCOMES, CI_MODES, VERIFICATION_STATUSES } from './types.js';
 import { AGENT_PROMPT_KEYS } from './agentPrompts.js';
 import { adoSyncSettingsSchema } from './adoSync.js';
 import { isSafeRef } from './git.js';
@@ -80,13 +80,13 @@ export const updateWorkspaceSchema = z
     createPullRequests: z.boolean().nullable().optional(),
     publishVerificationStatus: z.boolean().nullable().optional(),
     draftAtReview: z.boolean().nullable().optional(),
-    targetHost: hostInput.optional(),
+    targetHost: hostInput.optional(), baseInstallCommand: clearable.optional(),
   })
   .refine(
     (o) => o.repoPath !== undefined || o.policy !== undefined || o.verifyCommand !== undefined || o.pat !== undefined || o.promptOverrides !== undefined || o.adoSync !== undefined
       || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined
-      || o.draftAtReview !== undefined || o.targetHost !== undefined,
-    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, targetHost)',
+      || o.draftAtReview !== undefined || o.targetHost !== undefined || o.baseInstallCommand !== undefined,
+    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, targetHost, baseInstallCommand)',
   );
 export const updateTaskSchema = z
   .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional(), workspace: workspaceSlug.optional(), stakeholderSummary: clearable.optional(), targetHost: hostInput.optional() })
@@ -161,6 +161,13 @@ export const recordVerificationSchema = z.object({
   truncated: z.boolean(),
   startedAt: z.string().datetime().optional(),
   finishedAt: z.string().datetime().optional(),
+  base: z.object({ sha: z.string().min(1), installCommand: z.string().min(1).nullable(), setup: z.array(z.string()) }).optional(),
+});
+
+export const recordBaseCheckSchema = z.object({
+  executionId: z.string().min(1), verificationId: z.number().int(), outcome: z.enum(BASE_OUTCOMES),
+  reason: z.string().nullable().optional(), exitCode: z.number().int().nullable().optional(),
+  log: z.string().transform((s) => s.slice(-4000)),
 });
 
 export function parse<S extends z.ZodTypeAny>(schema: S, input: unknown): z.output<S> {

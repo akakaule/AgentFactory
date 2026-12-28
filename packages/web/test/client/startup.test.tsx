@@ -16,6 +16,7 @@ const answers: Record<string, () => unknown> = {
   '/api/workspaces': () => [{ id: 1, name: 'default', repoPath: '/a', policy: null, verifyCommand: null, hasPat: false, promptOverrides: {}, createdAt: '2026-01-01T00:00:00Z' }],
   '/api/display-currency': () => ({ currency: 'DKK', usdToDkk: 6 }),
   '/api/build': () => ({ version: '1.0.0' }),
+  '/api/quota': () => ({ engines: [], alertAt: [80, 95], entries: [] }),
 };
 const respond = (url: string) => new Response(JSON.stringify(answers[url.split('?')[0]!]?.() ?? []), { status: 200 });
 

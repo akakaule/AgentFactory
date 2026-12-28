@@ -10,6 +10,8 @@ import { getTask } from '../src/ops/getTask.js';
 
 const GH = 'https://github.com/acme/widgets.git';
 
+afterEach(() => { vi.useRealTimers(); });
+
 function makeCore(origin: string | null = GH): Core {
   return openCore(':memory:', { resolveOrigin: () => origin });
 }
@@ -132,13 +134,18 @@ describe('delivery ops', () => {
   });
 
   it('recordDeliveryCheck bumps the version only when the observed state changes', () => {
+    // The version is a time stamp in milliseconds, so every step gets a millisecond of its own.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T00:00:00.000Z') });
+    const nextMs = () => vi.setSystemTime(Date.now() + 1);
     const core = makeCore();
     const key = deliverTask(core);
     const v0 = core.getVersion();
+    nextMs();
     const first = core.recordDeliveryCheck(key, { prUrl: 'https://x/pull/1', prId: '#1', prState: 'open', checksState: 'pending' });
     expect(first.changed).toBe(true);
     const v1 = core.getVersion();
     expect(v1).not.toBe(v0);
+    nextMs();
     const second = core.recordDeliveryCheck(key, { prUrl: 'https://x/pull/1', prId: '#1', prState: 'open', checksState: 'pending' });
     expect(second.changed).toBe(false);
     expect(core.getVersion()).toBe(v1);
@@ -310,7 +317,6 @@ describe('delivery ops', () => {
   });
 
   describe('post-merge checks not yet published', () => {
-    afterEach(() => { vi.useRealTimers(); });
     const prUrl = 'https://github.com/acme/widgets/pull/1';
     const obs = (checksState: 'none' | 'unknown' | 'pending' | 'passing' | 'failing') =>
       ({ prUrl, prId: '#1', prState: 'merged' as const, checksState, checksTarget: 'merge_commit' as const,

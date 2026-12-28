@@ -459,7 +459,7 @@ describe('notifierConfigFromEnv', () => {
   it('parses comma-separated webhooks and defaults the event set', () => {
     const c = notifierConfigFromEnv({ AF_NOTIFY_WEBHOOKS: 'http://a, http://b' })!;
     expect(c.webhooks).toEqual(['http://a', 'http://b']);
-    expect([...c.events].sort()).toEqual(['blocked', 'delivery_stalled', 'in_review', 'setup_needed', 'skip_listed', 'supervisor_down']);
+    expect([...c.events].sort()).toEqual(['blocked', 'delivery_stalled', 'in_review', 'quota', 'setup_needed', 'skip_listed', 'supervisor_down']);
     expect(c.pollMs).toBe(15000);
   });
 

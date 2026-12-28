@@ -180,6 +180,20 @@ describe('buildReviewPrompt evidence', () => {
     expect(lines).toContain('Provider · passed · build');
   });
 
+  it('says what is shown about the base, beside the end of both logs', () => {
+    const prompt = (baseMark: TaskDetail['baseMark']) => buildReviewPrompt({
+      task: detail({ evidence: [], baseMark: baseMark ?? null }), engine: 'codex', branch: 'feature/x',
+      diff: { baseRef: 'main', diff: 'D', commits: 1 },
+    });
+    const shown = prompt({ kind: 'fails', text: 'shown: fails on base bbbbbbb too', reason: null, runLog: 'BRANCH-END', baseLog: 'BASE-END' });
+    expect(shown).toContain('shown: fails on base bbbbbbb too');
+    expect(shown.indexOf('BRANCH-END')).toBeLessThan(shown.indexOf('BASE-END'));
+    const claimed = prompt({ kind: 'claimed', text: 'claimed, not shown', reason: 'missing: dist/' });
+    expect(claimed).toContain('claimed, not shown (missing: dist/)');
+    expect(claimed).not.toContain('end of the log');
+    expect(prompt(null)).not.toContain('older than the change');
+  });
+
   it('says so when no evidence is recorded', () => {
     expect(impl([]).split('\n')).toContain('Evidence: none recorded');
   });

@@ -7,6 +7,7 @@ vi.mock('../../client/src/api.js', () => ({
   api: {
     getAgentPrompts: vi.fn().mockResolvedValue({ reviewer: 'existing reviewer prompt' }),
     setAgentPrompts: vi.fn().mockResolvedValue({}),
+    getQuota: vi.fn().mockResolvedValue({ engines: [], alertAt: [80, 95], entries: [] }),
     getEngineSettings: vi.fn().mockResolvedValue({ claude: { enabled: true }, codex: { enabled: false } }),
     setEngineSettings: vi.fn().mockResolvedValue({ claude: { enabled: true }, codex: { enabled: true } }),
     getAgentModels: vi.fn().mockResolvedValue({ settings: { global: {}, workspaces: {} }, defaults: {}, catalog: [] }),

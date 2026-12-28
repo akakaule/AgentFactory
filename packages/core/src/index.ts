@@ -35,6 +35,8 @@ export { buildVersion, versionLabel, buildMismatchNote, normalizeVersion, resolv
 export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, buildInboundWiql, htmlToText, adoIdFromTitle, ADO_IMPORT_MARKER, type AdoSyncSettings, type AdoSyncSettingsInput } from './adoSync.js';
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
 export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
+export { type QuotaError, type QuotaWindow, type QuotaResult, type QuotaTicket, type QuotaEntry, type QuotaView } from './quota.js';
+export { QuotaReader, type QuotaReaderDeps } from './quotaReaders.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
 export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
 export { isPrFeedbackMarker, parsePrFeedbackComment, buildPrFeedbackComment, isFeedbackEvalMarker, parseFeedbackEvalComment, buildFeedbackEvalComment, FEEDBACK_DISPOSITIONS, type FeedbackDisposition, type ParsedPrFeedback, type ParsedFeedbackEval } from './prFeedback.js';
@@ -74,7 +76,7 @@ export { type ResultEvent, type ResultKind, type CostBucket } from './resultCost
 export { spendByDay, type SpendRow, type SpendMonth } from './ops/spendByDay.js';
 export { estimatePastCosts, PAST_COST_CACHED_SHARE } from './ops/estimatePastCosts.js';
 export { addTaskMetrics } from './ops/addTaskMetrics.js';
-export { recordVerification, latestVerification } from './ops/verification.js';
+export { recordVerification, recordBaseCheck, latestVerification } from './ops/verification.js';
 export { verificationEvidence, type EvidenceSource } from './verificationEvidence.js';
 export { addAttachment } from './ops/addAttachment.js';
 export { deleteAttachment } from './ops/deleteAttachment.js';
@@ -154,7 +156,7 @@ import { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
 import { analyticsRows } from './ops/analyticsRows.js';
 import { spendByDay } from './ops/spendByDay.js';
 import { addTaskMetrics } from './ops/addTaskMetrics.js';
-import { recordVerification, latestVerification } from './ops/verification.js';
+import { recordVerification, recordBaseCheck, latestVerification } from './ops/verification.js';
 import { addAttachment } from './ops/addAttachment.js';
 import { deleteAttachment } from './ops/deleteAttachment.js';
 import { getAttachment } from './ops/getAttachment.js';
@@ -177,13 +179,14 @@ import { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideI
 import { getEngineSettings, setEngineSettings } from './engineSettings.js';
 import { getAgentModels, setAgentModels, getAgentModelDefaults, reportAgentModelDefaults } from './agentModels.js';
 import { getModelPrices, setModelPrices } from './modelPrices.js';
+import { beginQuotaRead, recordQuotaRead, getQuota, setQuotaAlertAt } from './quota.js';
 import { getDisplayCurrency, setDisplayCurrency } from './displayCurrency.js';
 import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
 import { nowIso } from './time.js';
 import type { ExpectedRevision, SubmissionSummary } from './types.js';
 import type { GitAuth, GitAuthScope } from './gitAuth.js';
-import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
+import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordBaseCheckInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
 
 export interface CoreOptions {
   /** Injectable origin-URL resolver for the approve→delivering routing (tests pass a fake;
@@ -299,6 +302,11 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     reportAgentModelDefaults: (report: unknown) => { reportAgentModelDefaults(db, report); },
     /** Board-editable USD-per-1M-token prices; the OTLP receiver prices Codex usage with them. */
     getModelPrices: () => getModelPrices(db),
+    /** Provider quota: a supervisor asks for the next read of its computer, then reports the answer. */
+    beginQuotaRead: (host: string | null) => beginQuotaRead(db, host),
+    recordQuotaRead: (input: unknown) => recordQuotaRead(db, input),
+    getQuota: () => getQuota(db),
+    setQuotaAlertAt: (input: unknown) => setQuotaAlertAt(db, input),
     /** Latest OTel usage rows (newest first) — the live Telemetry feed restores these on a restart. */
     recentTokenMetrics: (limit: number) => recentTokenMetrics(db, limit),
     setModelPrices: (prices: unknown) => setModelPrices(db, prices),
@@ -371,6 +379,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     addTaskMetrics: (key: string, input: AddTaskMetricsInput) => addTaskMetrics(db, key, fenced(key, input)),
     /** Runner verification records (migration #33): one per verify-command run of a live execution. */
     recordVerification: (key: string, input: RecordVerificationInput) => recordVerification(db, key, input),
+    recordBaseCheck: (key: string, input: RecordBaseCheckInput) => recordBaseCheck(db, key, input),
     latestVerification: (key: string, executionId: string) => latestVerification(db, key, executionId),
     addAttachment: (key: string, input: AddAttachmentInput) => addAttachment(db, key, input),
     deleteAttachment: (id: number) => deleteAttachment(db, id),

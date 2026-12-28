@@ -617,13 +617,28 @@ export const MIGRATION_44_SQL = `
 ALTER TABLE agent_session ADD COLUMN execution_id TEXT;
 `;
 
-// Migration #45 — the draft pull request the watcher opens while an implementation is in review:
+// Migration #45 — whether a failed verify run fails on the task's base commit too. base_sha,
+// base_install_command and base_setup (JSON) name what a base run tests; base_outcome is NULL until known, base_log is the
+// end of its output. The index serves the reuse of a known result. Guarded in migrate.ts.
+export const MIGRATION_45_SQL = `
+ALTER TABLE workspace ADD COLUMN base_install_command TEXT;
+ALTER TABLE task_verification ADD COLUMN base_sha TEXT;
+ALTER TABLE task_verification ADD COLUMN base_install_command TEXT;
+ALTER TABLE task_verification ADD COLUMN base_setup TEXT;
+ALTER TABLE task_verification ADD COLUMN base_outcome TEXT CHECK (base_outcome IS NULL OR base_outcome IN ('failed','passed','not_run'));
+ALTER TABLE task_verification ADD COLUMN base_reason TEXT;
+ALTER TABLE task_verification ADD COLUMN base_exit_code INTEGER;
+ALTER TABLE task_verification ADD COLUMN base_log TEXT;
+CREATE INDEX idx_task_verification_base ON task_verification(base_sha, command) WHERE base_outcome IS NOT NULL;
+`;
+
+// Migration #47 — the draft pull request the watcher opens while an implementation is in review:
 // the per-workspace switch (NULL / 0 = off; guarded in migrate.ts) and one row per task that got one
 // (ops/earlyPr.ts). Deliberately not read by getVersion(): nothing on the board shows it.
-export const MIGRATION_45_WORKSPACE_SQL = `
+export const MIGRATION_47_WORKSPACE_SQL = `
 ALTER TABLE workspace ADD COLUMN draft_at_review INTEGER CHECK (draft_at_review IS NULL OR draft_at_review IN (0,1));
 `;
-export const MIGRATION_45_TABLE_SQL = `
+export const MIGRATION_47_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS task_early_pr (
   task_id       INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
   mark          TEXT NOT NULL,

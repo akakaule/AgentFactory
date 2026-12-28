@@ -87,6 +87,17 @@ describe('WorkspaceSettings — saving', () => {
     expect(vi.mocked(api.updateWorkspace).mock.calls[0]![1]).not.toHaveProperty('pat');
   });
 
+  it('saves the install command for the base run, and only when it changed', async () => {
+    const user = userEvent.setup();
+    renderSettings(ws({ verifyCommand: 'npm test' }));
+    await user.type(screen.getByLabelText('Install command for the base run'), 'npm ci');
+    await save();
+    expect(api.updateWorkspace).toHaveBeenLastCalledWith('repo-a', expect.objectContaining({ baseInstallCommand: 'npm ci' }));
+    await user.type(screen.getByLabelText('Verify command'), 'x');
+    await save();
+    expect(vi.mocked(api.updateWorkspace).mock.lastCall![1]).not.toHaveProperty('baseInstallCommand');
+  });
+
   it('keeps the verify command on one line: Enter does not add a newline', async () => {
     const user = userEvent.setup();
     renderSettings(ws());

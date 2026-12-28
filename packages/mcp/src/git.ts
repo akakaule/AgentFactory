@@ -109,7 +109,7 @@ export interface SubmitGuardResult { ok: boolean; message?: string; revision?: S
 const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /** The merge-base of `head` with the default branch (origin's HEAD, else main/master), or null. */
-async function mergeBaseWithDefault(repoPath: string, head: string): Promise<string | null> {
+export async function mergeBaseWithDefault(repoPath: string, head: string): Promise<string | null> {
   const originHead = await runGit(repoPath, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
   const candidates = [...(originHead.ok ? [originHead.stdout.trim()] : []), 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'];
   for (const ref of candidates) {

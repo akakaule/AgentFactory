@@ -8,7 +8,7 @@ import { NotFoundError } from '../errors.js';
 export interface WorkspaceRow {
   id: number; name: string; repo_path: string; created_at: string;
   updated_at: string | null; // stamped on every field edit (#23); null only pre-migration in-flight
-  policy: string | null; verify_command: string | null;
+  policy: string | null; verify_command: string | null; base_install_command: string | null;
   pat: string | null; // the git-host credential — SECRET; never leaves core (masked to hasPat below)
   prompt_overrides: string | null; // JSON map of per-workspace agent system-prompt overrides (#20)
   ado_sync: string | null; // JSON AdoSyncSettings — Azure DevOps work-item import (#27)
@@ -16,7 +16,7 @@ export interface WorkspaceRow {
   base_branch: string | null; required_checks: string | null /* JSON string[] */; ci_mode: CiMode | null;
   create_pull_requests: number | null; // watcher PR creation (#34); NULL = follow the watcher config
   publish_verification_status: number | null; // watcher local-CI commit status (#42); NULL/0 = off
-  draft_at_review: number | null; // watcher opens a draft PR at review (#45); NULL/0 = off
+  draft_at_review: number | null; // watcher opens a draft PR at review (#47); NULL/0 = off
   target_host: string | null; // worker host default (#43); NULL = any host
 }
 
@@ -31,7 +31,7 @@ function parseOverrides(raw: string | null): AgentPrompts {
 export function toWorkspace(r: WorkspaceRow): Workspace {
   return {
     id: r.id, name: r.name, repoPath: r.repo_path, createdAt: r.created_at,
-    policy: r.policy, verifyCommand: r.verify_command,
+    policy: r.policy, verifyCommand: r.verify_command, baseInstallCommand: r.base_install_command ?? null,
     hasPat: r.pat != null && r.pat !== '',
     promptOverrides: parseOverrides(r.prompt_overrides),
     adoSync: parseAdoSyncSettings(r.ado_sync),
@@ -58,7 +58,7 @@ export function requireWorkspaceByName(db: DB, name: string): WorkspaceRow {
 }
 export function insertWorkspace(db: DB, name: string, repoPath: string, ts: string): Workspace {
   const info = db.prepare('INSERT INTO workspace(name, repo_path, created_at) VALUES (?, ?, ?)').run(name, repoPath, ts);
-  return { id: Number(info.lastInsertRowid), name, repoPath, createdAt: ts, policy: null, verifyCommand: null, hasPat: false, promptOverrides: {}, adoSync: null, baseBranch: null, requiredChecks: null, ciMode: null, createPullRequests: null, publishVerificationStatus: null, draftAtReview: null, targetHost: null };
+  return { id: Number(info.lastInsertRowid), name, repoPath, createdAt: ts, policy: null, verifyCommand: null, baseInstallCommand: null, hasPat: false, promptOverrides: {}, adoSync: null, baseBranch: null, requiredChecks: null, ciMode: null, createPullRequests: null, publishVerificationStatus: null, draftAtReview: null, targetHost: null };
 }
 
 /** Patch a workspace's editable fields: repoPath (defining, non-null), the discipline fields
@@ -79,7 +79,7 @@ export function updateWorkspaceFields(
     createPullRequests?: boolean | null | undefined;
     publishVerificationStatus?: boolean | null | undefined;
     draftAtReview?: boolean | null | undefined;
-    targetHost?: string | null | undefined;
+    targetHost?: string | null | undefined; baseInstallCommand?: string | null | undefined;
   },
   ts: string,
 ): void {
@@ -115,6 +115,7 @@ export function updateWorkspaceFields(
     sets.push('draft_at_review = ?'); vals.push(v === null ? null : v ? 1 : 0);
   }
   if ('targetHost' in fields && fields.targetHost !== undefined) { sets.push('target_host = ?'); vals.push(fields.targetHost); }
+  if (fields.baseInstallCommand !== undefined) { sets.push('base_install_command = ?'); vals.push(fields.baseInstallCommand); }
   if (sets.length === 0) return;
   sets.push('updated_at = ?'); vals.push(ts);
   vals.push(id);

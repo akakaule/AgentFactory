@@ -1,4 +1,4 @@
-import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView } from './types.js';
+import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView, QuotaView } from './types.js';
 import type { AnalyticsData, SpendMonth } from './metrics.js';
 
 export interface TaskDiff {
@@ -130,6 +130,8 @@ export const api = {
   getAgentModels: () => req<AgentModelsView>('/api/agent-models'),
   // always the WHOLE document (global + every workspace's overrides): a save replaces it
   setAgentModels: (doc: AgentModels) => req<AgentModelsView>('/api/agent-models', { method: 'PUT', body: JSON.stringify(doc) }),
+  getQuota: () => req<QuotaView>('/api/quota'),
+  setQuotaAlertAt: (alertAt: [number, number]) => req<{ alertAt: [number, number] }>('/api/quota/alerts', { method: 'PUT', body: JSON.stringify({ alertAt }) }),
   getModelPrices: () => req<{ prices: ModelPrices }>('/api/model-prices'),
   // the WHOLE table: a save replaces it
   setModelPrices: (prices: ModelPrices) => req<{ prices: ModelPrices }>('/api/model-prices', { method: 'PUT', body: JSON.stringify(prices) }),
@@ -139,7 +141,7 @@ export const api = {
   updateWorkspace: (name: string, b: {
     repoPath?: string; policy?: string | null; verifyCommand?: string | null; pat?: string | null; promptOverrides?: Record<string, string>; adoSync?: AdoSyncSettings | null;
     baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null; draftAtReview?: boolean | null;
-    targetHost?: string | null;
+    targetHost?: string | null; baseInstallCommand?: string | null;
   }) =>
     req<Workspace>(`/api/workspaces/${name}`, { method: 'PATCH', body: JSON.stringify(b) }),
   // read-only setup diagnosis (human-only); never carries the PAT, only whether one is set

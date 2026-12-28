@@ -102,6 +102,10 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     expect(await http.latestVerification(t.key, claim.executionId)).toEqual(recorded);
     expect(recorded).toMatchObject({ ...input, submissionId: null, validForRevision: null });
     expect(await http.latestVerification(t.key, 'no-such-execution')).toBeNull();
+    const run = await http.recordVerification(t.key, { ...input, base: { sha: 'b'.repeat(40), installCommand: null, setup: [] } });
+    const based = await http.recordBaseCheck(t.key, { executionId: claim.executionId, verificationId: run.id, outcome: 'failed', exitCode: 1, log: 'b' });
+    expect(based.base).toMatchObject({ outcome: 'failed', exitCode: 1, log: 'b' });
+    expect(await http.latestVerification(t.key, claim.executionId)).toEqual(based);
     await expect(http.recordVerification(t.key, { ...input, status: 'ok' } as never)).rejects.toBeInstanceOf(ValidationError);
   });
 

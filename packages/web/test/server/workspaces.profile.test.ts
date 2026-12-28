@@ -55,6 +55,16 @@ describe('workspaces — repository profile', () => {
     expect((await list(app)).find((w) => w.name === 'default')!.profile.baseBranch).toEqual({ value: null, source: 'unresolved' });
   });
 
+  it('the install command for the base run is set by a human and refused for a service token', async () => {
+    const service = core.createApiToken({ label: 'worker', isService: true }).token;
+    const refused = await buildApp(core, { auth: { mode: 'token' } }).request('/api/workspaces/app', { method: 'PATCH', body: JSON.stringify({ baseInstallCommand: 'evil' }),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${service}` } });
+    expect(refused.status).toBe(403);
+    expect(core.listWorkspaces().find((w) => w.name === 'app')!.baseInstallCommand).toBeNull();
+    expect((await patch(app, '/api/workspaces/app', { baseInstallCommand: 'npm ci' })).status).toBe(200);
+    expect((await list(app)).find((w) => w.name === 'app')).toMatchObject({ baseInstallCommand: 'npm ci' });
+  });
+
   it('PATCH stores the profile and publishVerificationStatus; configured values are served as configured and skip detection', async () => {
     const res = await patch(app, '/api/workspaces/app', { baseBranch: 'develop', requiredChecks: ['build', 'test'], ciMode: 'required', publishVerificationStatus: true });
     expect(res.status).toBe(200);

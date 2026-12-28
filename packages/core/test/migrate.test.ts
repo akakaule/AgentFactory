@@ -12,9 +12,58 @@ describe('runMigrations', () => {
     const db = openDb(':memory:');
     runMigrations(db);
     expect(tables(db)).toEqual(expect.arrayContaining(['activity', 'link', 'task', 'task_dependency', 'workspace', 'app_user', 'api_token', 'agent_session', 'supervisor_heartbeat', 'app_kv', 'task_transcript', 'task_visualization', 'retry_budget', 'retry_attempt', 'attention_occurrence', 'notification_outbox']));
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     runMigrations(db); // second run is a no-op
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
+  });
+
+  it('slot #46 lets attention hold a quota alert, keeps the data of a database at #45, and is a no-op when run again', () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const insert = (key: string, type: string) => db.prepare(
+      "INSERT INTO attention_occurrence(event_key,event_type,reason,target,text,first_seen_at,last_seen_at) VALUES (?,?,?,'t','x','2026-01-01','2026-01-01')",
+    ).run(key, type, type);
+    const sql = () => (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'attention_occurrence'").get() as { sql: string }).sql;
+    // back to the table as #45 left it
+    const narrow = sql().replaceAll(",'quota')", ')');
+    db.exec('PRAGMA foreign_keys = OFF; DROP TABLE attention_occurrence');
+    db.exec(narrow);
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA user_version = 45');
+    insert('old', 'failed');
+    expect(() => insert('new', 'quota')).toThrow(/CHECK/);
+    db.prepare("INSERT INTO notification_outbox(occurrence_id,destination,text,state,max_attempts,next_attempt_at,created_at,updated_at) VALUES (1,'http://hook','x','pending',5,'2026-01-01','2026-01-01','2026-01-01')").run();
+
+    db.exec("INSERT INTO task(key,title,spec,acceptance_criteria,status,seq,workspace_id,created_at,updated_at) VALUES ('AF-1','t','s','a','in_progress',1,1,'2026-01-01','2026-01-01')");
+    db.exec("INSERT INTO task_execution(id,task_id,stage,operation,generation,attempt,max_attempts,owner,state,reserved_at) SELECT 'e1', id, 'implementation', 'implementation', 1, 1, 2, 'w', 'running', '2026-01-01' FROM task");
+    db.exec("INSERT INTO task_verification(task_id,execution_id,command,status,exit_code,log,truncated,started_at,finished_at,base_sha,base_outcome) SELECT id,'e1','npm test','failed',1,'x',0,'2026-01-01','2026-01-01','abc','failed' FROM task");
+
+    runMigrations(db);
+    insert('new', 'quota');
+    db.exec('PRAGMA user_version = 45');
+    runMigrations(db);
+    expect(db.prepare('SELECT event_key FROM attention_occurrence ORDER BY id').all()).toMatchObject([{ event_key: 'old' }, { event_key: 'new' }]);
+    expect(db.prepare('SELECT occurrence_id FROM notification_outbox').all()).toMatchObject([{ occurrence_id: 1 }]);
+    expect(db.prepare('SELECT base_sha, base_outcome FROM task_verification').all()).toMatchObject([{ base_sha: 'abc', base_outcome: 'failed' }]);
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('slot #45 adds the base result columns, keeps a stored verification, and is a no-op when already present', () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    db.exec('DROP INDEX idx_task_verification_base');
+    for (const c of ['base_sha', 'base_install_command', 'base_setup', 'base_outcome', 'base_reason', 'base_exit_code', 'base_log']) db.exec(`ALTER TABLE task_verification DROP COLUMN ${c}`);
+    db.exec('ALTER TABLE workspace DROP COLUMN base_install_command');
+    db.exec("INSERT INTO task(key,title,spec,acceptance_criteria,status,seq,workspace_id,created_at,updated_at) VALUES ('AF-1','t','s','a','in_progress',1,1,'2026-01-01','2026-01-01')");
+    db.exec("INSERT INTO task_execution(id,task_id,stage,operation,generation,attempt,max_attempts,owner,state,reserved_at) SELECT 'e1', id, 'implementation', 'implementation', 1, 1, 2, 'w', 'running', '2026-01-01' FROM task");
+    db.exec("INSERT INTO task_verification(task_id,execution_id,command,status,exit_code,log,truncated,started_at,finished_at) SELECT id,'e1','npm test','failed',1,'x',0,'2026-01-01','2026-01-01' FROM task");
+    db.exec('PRAGMA user_version = 44');
+    runMigrations(db);
+    db.exec('PRAGMA user_version = 44');
+    runMigrations(db);
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
+    expect(createCore(db).latestVerification('AF-1', 'e1')).toMatchObject({ status: 'failed', base: null });
+    expect(createCore(db).listWorkspaces()[0]).toMatchObject({ baseInstallCommand: null });
   });
 
   it('slot #44 adds a nullable execution_id to agent_session, keeping pre-existing sessions null, and is a no-op when already present', () => {
@@ -32,7 +81,7 @@ describe('runMigrations', () => {
     ).run(tid);
 
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(cols(db, 'agent_session')).toContain('execution_id');
     expect(db.prepare("SELECT execution_id FROM agent_session WHERE label = 'legacy'").get()).toMatchObject({ execution_id: null });
     // A fenced session end does not close a pre-migration session without an execution_id.
@@ -49,7 +98,7 @@ describe('runMigrations', () => {
     // Re-running with column already present is a no-op.
     db.exec('PRAGMA user_version = 43');
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('slot #43 adds a nullable worker host to task and workspace and is a no-op when already present', () => {
@@ -60,13 +109,13 @@ describe('runMigrations', () => {
     db.exec('ALTER TABLE workspace DROP COLUMN target_host');
     db.exec('PRAGMA user_version = 42');
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(cols(db, 'task')).toContain('target_host');
     expect(cols(db, 'workspace')).toContain('target_host');
     expect(createCore(db).getWorkspace('default').targetHost).toBeNull();
     db.exec('PRAGMA user_version = 42');
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('slot #42 adds nullable publish_verification_status to workspace and is a no-op when already present', () => {
@@ -76,13 +125,13 @@ describe('runMigrations', () => {
     db.exec('ALTER TABLE workspace DROP COLUMN publish_verification_status');
     db.exec('PRAGMA user_version = 41');
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(cols(db, 'workspace')).toContain('publish_verification_status');
     expect(createCore(db).getWorkspace('default').publishVerificationStatus).toBeNull();
     // Re-running with column already present is a no-op
     db.exec('PRAGMA user_version = 41');
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('slot #41 adds nullable stakeholder_summary to task and is a no-op when already present', () => {
@@ -92,11 +141,11 @@ describe('runMigrations', () => {
     db.exec('ALTER TABLE task DROP COLUMN stakeholder_summary');
     db.exec('PRAGMA user_version = 40');
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(cols(db, 'task')).toContain('stakeholder_summary');
     db.exec('PRAGMA user_version = 40');
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('slot #39 adds the performance indexes for agent_session, task_visualization and task_submission', () => {
@@ -106,7 +155,7 @@ describe('runMigrations', () => {
     for (const n of names) db.exec(`DROP INDEX ${n}`);
     db.exec('PRAGMA user_version = 38');
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     const have = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((r) => r.name);
     expect(have).toEqual(expect.arrayContaining(names));
   });
@@ -120,7 +169,7 @@ describe('runMigrations', () => {
     db.prepare("INSERT INTO supervisor_heartbeat (name, kind, started_at, last_seen_at) VALUES ('dispatcher', 'dispatcher', 'x', 'x')").run();
     db.exec('PRAGMA user_version = 37');
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(cols(db, 'supervisor_heartbeat')).toContain('host');
     expect(cols(db, 'agent_session')).toContain('host');
     expect(db.prepare("SELECT host FROM supervisor_heartbeat WHERE name = 'dispatcher'").get()).toMatchObject({ host: null });
@@ -131,7 +180,7 @@ describe('runMigrations', () => {
     runMigrations(db);
     db.exec('PRAGMA user_version = 37'); // columns still present, as if another branch's #38 ran first
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('slot #37 adds the getVersion indexes to a database at the previous head', () => {
@@ -141,7 +190,7 @@ describe('runMigrations', () => {
     for (const n of names) db.exec(`DROP INDEX ${n}`);
     db.exec('PRAGMA user_version = 36');
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     const have = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((r) => r.name);
     expect(have).toEqual(expect.arrayContaining(names));
   });
@@ -155,7 +204,7 @@ describe('runMigrations', () => {
     const t = core.createTask({ title: 'T', spec: 'S', acceptanceCriteria: 'A' });
     db.prepare("INSERT INTO task_metric(task_id, tokens_in, created_at) VALUES (?, 5, '2026-11-01T00:00:00.000Z')").run(t.id);
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(db.prepare('SELECT role FROM task_metric').get()).toEqual({ role: null });
     const insert = (role: string) => db.prepare("INSERT INTO task_metric(task_id, tokens_in, role, created_at) VALUES (?, 1, ?, 'x')").run(t.id, role);
     for (const role of ['worker', 'review', 'visualization', 'feedback']) expect(() => insert(role)).not.toThrow();
@@ -170,7 +219,7 @@ describe('runMigrations', () => {
     runMigrations(db);
     const cols = (db.prepare("PRAGMA table_info('workspace')").all() as Array<{ name: string }>).map((c) => c.name);
     expect(cols).toContain('create_pull_requests');
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(createCore(db).getWorkspace('default').createPullRequests).toBeNull();
   });
 
@@ -182,7 +231,7 @@ describe('runMigrations', () => {
     runMigrations(db);
     expect(tables(db)).toContain('task_verification');
     expect(db.prepare('SELECT COUNT(*) AS n FROM task_verification').get()).toEqual({ n: 0 });
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('slot #32 widens an existing attention schema and preserves its outbox', () => {
@@ -196,7 +245,7 @@ describe('runMigrations', () => {
 
     runMigrations(db);
 
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(db.prepare("SELECT event_key FROM attention_occurrence WHERE id=1").get()).toMatchObject({ event_key: 'old' });
     expect(db.prepare('SELECT state FROM notification_outbox WHERE occurrence_id=1').get()).toMatchObject({ state: 'succeeded' });
     expect(() => db.prepare("INSERT INTO attention_occurrence(event_key,event_type,reason,target,text,first_seen_at,last_seen_at) VALUES ('new','blocked','blocked','AF-1','hello','t','t')").run()).not.toThrow();
@@ -211,7 +260,7 @@ describe('runMigrations', () => {
 
     expect(tables(db)).toContain('task_execution');
     expect(tables(db)).toContain('attention_occurrence');
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
@@ -317,7 +366,7 @@ describe('runMigrations', () => {
     const cols = (db.prepare("PRAGMA table_info('task')").all() as Array<{ name: string }>).map((c) => c.name);
     expect(cols).toContain('original_spec');
     expect(cols).toContain('original_acceptance_criteria');
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('migration #15 adds task_transcript with a unique (task_id, attempt) index and a state CHECK', () => {
@@ -489,7 +538,7 @@ describe('runMigrations', () => {
       "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='task_dependency'"
     ).all() as Array<{ name: string }>).map((row) => row.name);
     expect(indexes).toContain('idx_task_dependency_reverse');
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('migration #28 adds task_execution to a main-line version-27 database', () => {
@@ -501,7 +550,7 @@ describe('runMigrations', () => {
     runMigrations(db);
 
     expect(tables(db)).toContain('task_execution');
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('migration #28 reconciles a database whose slot #26 was consumed by the pre-merge execution branch', () => {
@@ -530,7 +579,7 @@ describe('runMigrations', () => {
     const workspaceColumns = (db.prepare("PRAGMA table_info('workspace')").all() as Array<{ name: string }>).map((c) => c.name);
     expect(workspaceColumns).toContain('ado_sync');
     expect(db.prepare("SELECT state FROM task_execution WHERE id='e1'").get()).toMatchObject({ state: 'running' });
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('migration #28 reconciles a database whose slot #27 was consumed by the pre-merge execution branch', () => {
@@ -553,7 +602,7 @@ describe('runMigrations', () => {
     const workspaceColumns = (db.prepare("PRAGMA table_info('workspace')").all() as Array<{ name: string }>).map((c) => c.name);
     expect(workspaceColumns).toContain('ado_sync');
     expect(db.prepare("SELECT state FROM task_execution WHERE id='e1'").get()).toMatchObject({ state: 'running' });
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('enforces the stage CHECK constraint', () => {
@@ -613,7 +662,7 @@ describe('migration #30 revision-bound submissions', () => {
     expect(cols(db, 'task_visualization')).toEqual(expect.arrayContaining(['submission_id', 'head_sha']));
     expect(cols(db, 'task_delivery')).toEqual(expect.arrayContaining(['submission_id', 'approved_head_sha', 'head_sha']));
     expect(() => insertCancelled(db, 'AF-1')).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it("upgrades main's version-29 (cancelled) history: the revision schema it never had is added", () => {
@@ -627,7 +676,7 @@ describe('migration #30 revision-bound submissions', () => {
     expect(cols(db, 'task_visualization')).toEqual(expect.arrayContaining(['submission_id', 'head_sha']));
     expect(cols(db, 'task_delivery')).toEqual(expect.arrayContaining(['submission_id', 'approved_head_sha', 'head_sha']));
     expect(db.prepare("SELECT status FROM task WHERE key='AF-1'").get()).toEqual({ status: 'cancelled' });
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('upgrades the pre-merge AF-148 version-29 history: cancelled is added, submissions are kept', () => {
@@ -647,7 +696,7 @@ describe('migration #30 revision-bound submissions', () => {
     expect(() => insertCancelled(db, 'AF-2')).not.toThrow();
     expect(db.prepare("SELECT head_sha, read_ticket_seq, last_recorded_ticket FROM task_submission WHERE task_id = (SELECT id FROM task WHERE key='AF-1')").get()).toEqual({ head_sha: 'abc', read_ticket_seq: 0, last_recorded_ticket: 0 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 
   it('is a no-op on a version-29 database that already carries both schemas', () => {
@@ -655,6 +704,6 @@ describe('migration #30 revision-bound submissions', () => {
     runMigrations(db);
     db.exec('PRAGMA user_version = 29');
     expect(() => runMigrations(db)).not.toThrow();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 45 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 47 });
   });
 });

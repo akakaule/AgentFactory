@@ -193,7 +193,7 @@ describe('closing after a cancel', () => {
 it('a database that already carries the table and the column migrates again without harm', () => {
   const key = handIn();
   open(key);
-  db.exec('PRAGMA user_version = 44');
+  db.exec('PRAGMA user_version = 46');
   runMigrations(db);
   expect(core.listWorkspaces()[0]!.draftAtReview).toBe(true);
   expect(work()).toEqual([]);

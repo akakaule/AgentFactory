@@ -16,6 +16,7 @@ import { TaskForm } from './components/TaskForm.js';
 import { useWorkerHosts } from './useSupervisors.js';
 import type { WorkspaceSection } from './components/WorkspaceSettings.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
+import { QuotaStrip } from './components/QuotaStrip.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
 import { AgentPromptsModal } from './components/AgentPromptsModal.js';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher.js';
@@ -304,6 +305,7 @@ export function App() {
           </button>
         )}
       </header>
+      <QuotaStrip />
 
       <CredentialAlerts
         health={credentials.health}

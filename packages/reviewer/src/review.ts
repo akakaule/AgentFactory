@@ -86,10 +86,16 @@ function evidenceLine(item: EvidenceItem): string {
 /** The task's verification evidence (verificationEvidence), one line per item. */
 function evidenceSection(task: TaskDetail): string[] {
   const items = task.evidence ?? [];
+  const mark = task.baseMark;
   return [
     '=== VERIFICATION EVIDENCE ===',
     "Reported evidence is the worker's claim, not proof. Stale evidence covers an older commit than the one under review.",
     ...(items.length === 0 ? ['Evidence: none recorded'] : items.map(evidenceLine)),
+    ...(mark ? [
+      `Is the failure older than the change? ${mark.text}${mark.reason ? ` (${mark.reason})` : ''}`,
+      'Only "shown" is proof, and only that the same command fails: compare the logs before you call it the same failure.',
+      ...(mark.baseLog ? ['--- end of the log on the branch ---', mark.runLog ?? '', '--- end of the log on the base ---', mark.baseLog, '--- end of logs ---'] : []),
+    ] : []),
   ];
 }
 

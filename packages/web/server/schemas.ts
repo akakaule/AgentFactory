@@ -22,13 +22,13 @@ export const workspaceUpdateBody = z
     createPullRequests: z.boolean().nullable().optional(),
     publishVerificationStatus: z.boolean().nullable().optional(),
     draftAtReview: z.boolean().nullable().optional(),
-    targetHost: z.string().max(200).nullable().optional(),
+    targetHost: z.string().max(200).nullable().optional(), baseInstallCommand: z.string().nullable().optional(),
   })
   .refine(
     (o) => o.repoPath !== undefined || o.policy !== undefined || o.verifyCommand !== undefined || o.pat !== undefined || o.promptOverrides !== undefined || o.adoSync !== undefined
       || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined
-      || o.draftAtReview !== undefined || o.targetHost !== undefined,
-    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, targetHost)',
+      || o.draftAtReview !== undefined || o.targetHost !== undefined || o.baseInstallCommand !== undefined,
+    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, targetHost, baseInstallCommand)',
   );
 // Global agent system prompts: a map of prompt-key → text (a blank value clears that key). Keys are
 // validated against the known set in core (setGlobalPrompts ignores unknown keys).
