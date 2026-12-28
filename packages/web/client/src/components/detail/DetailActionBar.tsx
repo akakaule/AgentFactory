@@ -1,5 +1,5 @@
 import type { TaskDetailView } from '../../types.js';
-import { STATUS_LABELS, STATUS_COLORS, STAGE_LABELS, STAGE_COLORS } from '../../status.js';
+import { STATUS_LABELS, STATUS_COLORS, STAGE_LABELS, STAGE_COLORS, hasOpenDelivery } from '../../status.js';
 import { api } from '../../api.js';
 import { timeAgo } from '../../time.js';
 import { queueBlockMessage } from '../../queueGate.js';
@@ -89,6 +89,15 @@ export function DetailActionBar({
             Release claim
           </button>
         </>)}
+        {task.status === 'queued' && !task.archivedAt && !hasOpenDelivery(task) && (
+          <button
+            className="af-mini"
+            onClick={() => runAction(api.setStatus(task.key, 'backlog'), 'Could not move task to Backlog.')}
+            title="Move back to Backlog — keeps stage, branch, history and attempts."
+          >
+            Move to Backlog
+          </button>
+        )}
         {task.status === 'queued' && !editing && <button className="af-mini" onClick={onStartEdit}>Edit</button>}
         {task.status === 'queued' && task.kind === 'pr-review' && (
           <button

@@ -202,9 +202,10 @@ export class Notifier {
 
   private async processActivity(): Promise<void> {
     const rows = this.deps.core.activitySince(this.cursor, 200);
+    const parked = rows.length ? new Set(this.deps.core.listTasks({ status: 'backlog' }).map((t) => t.key)) : null;
     for (const row of rows) {
       const ev = this.classify(row);
-      if (ev && this.cfg.events.has(ev.type)) await this.send(ev.text);
+      if (ev && this.cfg.events.has(ev.type) && !(ev.type === 'failed' && parked?.has(row.taskKey))) await this.send(ev.text);
       this.cursor = row.id;
     }
     if (rows.length) this.deps.core.setKv(CURSOR_KEY, String(this.cursor));
@@ -294,6 +295,7 @@ export class Notifier {
         const event = this.classify(row);
         if (!event || !this.cfg.events.has(event.type)) continue;
         if (task && (event.type === 'skip_listed' || this.needsSetup(task))) continue;
+        if (task?.status === 'backlog' && event.type === 'failed') continue;
         occurrences.push({
           key: `activity:${row.id}`, eventType: event.type,
           reason: this.reasonFor(event.type), target: row.taskKey, taskKey: row.taskKey, text: event.text,
@@ -484,13 +486,13 @@ export class Notifier {
       const deliveryAge = Date.now() - Date.parse(task.delivery?.stateChangedAt ?? task.updatedAt);
       const stalled = task.status === 'delivering' && (task.delivery?.checksState === 'failing' ||
         deliveryAge >= (this.cfg.deliveryWaitMs ?? 3600000));
-      const setup = this.needsSetup(task) && task.status !== 'done';
+      const setup = this.needsSetup(task) && task.status !== 'done' && task.status !== 'backlog';
       const attempts = task.failure ? ` Attempt ${task.failure.attempt ?? '?'}/${task.failure.maxAttempts ?? '?'}.` : '';
       const states: Array<[NotifyEvent, boolean, string]> = [
         ['in_review', reviewReady, 'needs review. Action: inspect the findings and deliverable, then approve or request changes.'],
         ['blocked', task.status === 'blocked' && !setup, 'is blocked. Automatic work is paused. Action: answer the blocker shown on the task, then unblock it.'],
         ['setup_needed', setup, `needs setup repair.${attempts} Action: repair credentials, permissions or tool installation before restarting the task.`],
-        ['skip_listed', task.status !== 'done' && task.failure?.skipListed === true && !setup,
+        ['skip_listed', task.status !== 'done' && task.status !== 'backlog' && task.failure?.skipListed === true && !setup,
           `is skip-listed and needs you.${attempts} No automatic retries remain. Action: inspect the failure, fix its cause, then restart the task.`],
         ['delivery_wait', task.status === 'delivering' && !stalled, 'is awaiting delivery. Action: inspect PR checks and merge readiness; the watcher is monitoring.'],
         ['delivery_stalled', stalled, 'has stalled delivery. Action: inspect the PR and failing or pending checks; resolve the delivery blocker.'],

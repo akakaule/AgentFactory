@@ -105,6 +105,19 @@ describe('delegate tokens over HTTP', () => {
     expect(newestRaw(t.key)).toMatchObject({ toStatus: 'queued', actorDelegate: 'Claude Code' });
   });
 
+  it('refuses queued -> backlog for a delegate token and service token, while allowing a plain user', async () => {
+    const t = core.createTask({ title: 'Back to backlog', spec: 'S', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+
+    expect((await app.request(`/api/tasks/${t.key}/status`, postJson(delegate, { status: 'backlog' }))).status).toBe(403);
+    expect((await app.request(`/api/tasks/${t.key}/status`, postJson(service, { status: 'backlog' }))).status).toBe(403);
+    expect(core.getTask(t.key).status).toBe('queued');
+
+    const ok = await app.request(`/api/tasks/${t.key}/status`, postJson(plain, { status: 'backlog', note: 'later' }));
+    expect(ok.status).toBe(200);
+    expect(core.getTask(t.key).status).toBe('backlog');
+  });
+
   it('serves actorDelegate on GET /api/tasks/:key and keeps it through httpCore (AC7)', async () => {
     const a = inReview('delegate');
     await app.request(`/api/tasks/${a.key}/approve`, postJson(delegate, { submissionId: a.submissionId }));

@@ -597,6 +597,16 @@ describe('update_status', () => {
     expect(core.getTask(t.key).status).toBe('backlog');
   });
 
+  it('refuses moving a queued task back to backlog', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Queued'));
+    core.updateStatus(t.key, 'queued', 'human');
+
+    const res = await client.callTool({ name: 'update_status', arguments: { key: t.key, status: 'backlog' } });
+    expect(res.isError).toBe(true);
+    expect(core.getTask(t.key).status).toBe('queued');
+  });
+
   it('moves in_progress task to blocked', async () => {
     const { client, core } = await makeClient();
     const t = core.createTask(makeTaskInput('Task'));
@@ -1035,6 +1045,20 @@ describe('cancel_task', () => {
     expect(core.getTask(t.key).status).toBe('in_progress');
   });
 
+  it('refuses a backlog task that was previously claimed before moving back to backlog', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Begun then parked'));
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask();
+    core.updateStatus(t.key, 'queued', 'human');
+    core.updateStatus(t.key, 'backlog', 'human');
+
+    const res = await client.callTool({ name: 'cancel_task', arguments: { key: t.key, reason: 'stop' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toContain('already begun');
+    expect(core.getTask(t.key).status).toBe('backlog');
+  });
+
   it('requires a reason', async () => {
     const { client, core } = await makeClient();
     const t = core.createTask(makeTaskInput('Task'));
@@ -1203,6 +1227,20 @@ describe('update_task', () => {
     expect(res.isError).toBe(true);
     expect(core.getTask(t.key).title).toBe('T');
     expect(core.getTask(t.key).activity).toHaveLength(before.activity.length);
+  });
+
+  it('refuses edits on a backlog task that was previously claimed, leaving never-claimed tasks editable', async () => {
+    const { client, core } = await makeClient({ workerLabel: 'w1' });
+    const t = core.createTask({ title: 'Begun', spec: 'Original spec', acceptanceCriteria: 'A' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask();
+    core.updateStatus(t.key, 'queued', 'human');
+    core.updateStatus(t.key, 'backlog', 'human');
+
+    const res = await client.callTool({ name: 'update_task', arguments: { key: t.key, spec: 'Overwritten' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toContain('already begun');
+    expect(core.getTask(t.key).spec).toBe('Original spec');
   });
 
   it('refuses non-brief fields (workspace, targetHost, stakeholderSummary) and empty updates', async () => {

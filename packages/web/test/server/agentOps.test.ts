@@ -180,6 +180,13 @@ describe('agent ops — authorization boundary', () => {
     expect(core.getTask(gated.key).status).toBe('backlog');
   });
 
+  it('refuses queued -> backlog on the agent status route', async () => {
+    const t = queuedTask(core);
+    expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'backlog' }, service)).status).toBe(409);
+    expect((await post(app, `/api/agent/tasks/${t.key}/status`, { status: 'backlog' }, supervisor)).status).toBe(409);
+    expect(core.getTask(t.key).status).toBe('queued');
+  });
+
   it('cancelling begun work is human-only: a service token is refused, a human cancels a claimed task', async () => {
     const t = queuedTask(core);
     core.claimNextTask({ claimedBy: 'w1' });

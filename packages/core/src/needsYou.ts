@@ -26,8 +26,8 @@ export function needsSetup(task: Pick<Task, 'failure'>): boolean {
 function needOf(t: Task, now: number): Need | null {
   if (t.archivedAt || t.status === 'done' || t.status === 'cancelled') return null;
   if (t.status === 'blocked') return { task: t, kind: 'question', since: t.block?.at ?? t.updatedAt };
-  if (t.failure && needsSetup(t)) return { task: t, kind: 'setup', since: t.failure.at };
-  if (t.failure?.skipListed) return { task: t, kind: 'attempts', since: t.failure.at };
+  if (t.status !== 'backlog' && t.failure && needsSetup(t)) return { task: t, kind: 'setup', since: t.failure.at };
+  if (t.status !== 'backlog' && t.failure?.skipListed) return { task: t, kind: 'attempts', since: t.failure.at };
   // bound to a worker host where no healthy dispatcher serves its workspace: it waits for a person
   if (t.status === 'queued' && t.hostHold && !t.hostHold.ready) return { task: t, kind: 'host', since: t.updatedAt };
   if (t.status === 'delivering') {

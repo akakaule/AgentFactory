@@ -58,6 +58,11 @@ export const STAGE_COLORS: Record<Stage, string> = {
   implementation: '#94A3B8',
 };
 
+/** True while the task still has a delivery whose pull request can be merged or is waited for. */
+export function hasOpenDelivery(task: Pick<Task, 'delivery'>): boolean {
+  return task.delivery !== null && task.delivery.prState !== 'merged' && task.delivery.prState !== 'closed';
+}
+
 /**
  * Dragging a card out of review (to done or delivering) approves it, so the request names the
  * submission the card lists (AF-148), whatever its AI review is bound to: a submission that

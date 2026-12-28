@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { validated } from '../validate.js';
 import type { Core } from '../types.js';
 import { compressPayload, etagMatches, negotiateEncoding } from '../compress.js';
@@ -326,6 +327,8 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
 
   r.post('/:key/status', rejectService, validated('json', statusBody), async (c) => {
     const b = c.req.valid('json');
+    if (b.status === 'backlog' && actorDelegateOf(c) !== null)
+      throw new HTTPException(403, { res: Response.json({ message: 'Only a person can move a queued task back to Backlog.' }, { status: 403 }) });
     const from = core.getTask(c.req.param('key')).status;
     // Closing a review by status is an approval: refresh the branch head first, as /approve does,
     // so a push nobody observed yet reads stale (409) and an unreachable origin is audited.

@@ -178,6 +178,20 @@ describe('BoardView', () => {
       expect(canDropTask(makeTask('AF-1', 'T', 'done'), 'in_review')).toBe(false);
       expect(canDropTask({ ...makeTask('AF-1', 'T', 'backlog'), kind: 'pr-review' }, 'queued')).toBe(false);
     });
+
+    it('lets a queued task move back to backlog unless it has an open delivery', () => {
+      const delivery = (prState: 'open' | 'not_found' | 'unknown' | 'closed' | 'merged') => ({
+        provider: 'github' as const, branch: 'feature/AF-1', prUrl: 'https://github.com/o/r/pull/1', prId: '#1',
+        prState, checksState: 'failing' as const, failing: [], checkedAt: null, stateChangedAt: '2024-01-01T00:00:00Z',
+      });
+      expect(canDropTask(makeTask('AF-1', 'T', 'queued'), 'backlog')).toBe(true);
+      expect(canDropTask({ ...makeTask('AF-1', 'T', 'queued'), delivery: delivery('closed') }, 'backlog')).toBe(true);
+      expect(canDropTask({ ...makeTask('AF-1', 'T', 'queued'), delivery: delivery('merged') }, 'backlog')).toBe(true);
+      expect(canDropTask({ ...makeTask('AF-1', 'T', 'queued'), delivery: delivery('open') }, 'backlog')).toBe(false);
+      expect(canDropTask({ ...makeTask('AF-1', 'T', 'queued'), delivery: delivery('not_found') }, 'backlog')).toBe(false);
+      expect(canDropTask({ ...makeTask('AF-1', 'T', 'queued'), delivery: delivery('unknown') }, 'backlog')).toBe(false);
+      expect(canDropTask(makeTask('AF-1', 'T', 'in_progress'), 'backlog')).toBe(false);
+    });
   });
 
   it('calls onSelect with the task key on click', async () => {

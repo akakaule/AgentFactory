@@ -3,7 +3,7 @@ import type { Task, CreateTaskInput } from '../types.js';
 import { transaction } from '../transaction.js';
 import { ValidationError, InvalidTransitionError } from '../errors.js';
 import { createTaskWithinTransaction } from './createTask.js';
-import { queueWithIntakeAcknowledgment } from './intake.js';
+import { queueWithIntakeAcknowledgmentWithinTransaction } from './intake.js';
 import { appendActivity } from '../repo/activity.js';
 import { findByKey } from '../repo/tasks.js';
 import { requireWorkspaceByName } from '../repo/workspaces.js';
@@ -34,23 +34,35 @@ export function importTask(db: DB, input: ImportTaskInput, now: () => string = n
   if (!prefix) throw new ValidationError('dedupPrefix is required');
   if (!input.title.startsWith(prefix)) throw new ValidationError(`title must start with the dedup prefix '${prefix}'`);
 
-  const { key, created } = transaction(db, () => {
+  return transaction(db, () => {
     const ws = requireWorkspaceByName(db, input.workspace);
     const existing = db.prepare('SELECT key FROM task WHERE workspace_id = ? AND substr(title, 1, ?) = ? ORDER BY id LIMIT 1')
       .get(ws.id, prefix.length, prefix) as { key: string } | undefined;
-    if (existing) return { key: existing.key, created: false };
-    const { workspace, dedupPrefix: _p, note, queue: _q, ...fields } = input;
-    const task = createTaskWithinTransaction(db, { ...fields, workspace, actor: 'human' }, now);
-    appendActivity(db, { taskId: task.id, type: 'comment', actor: 'human', body: `${ADO_IMPORT_MARKER} — ${note.trim()}`, createdAt: now() });
-    return { key: task.key, created: true };
-  });
-
-  if (input.queue && findByKey(db, key)!.status === 'backlog') {
-    try {
-      queueWithIntakeAcknowledgment(db, key, {}, now);
-    } catch (err) {
-      if (!(err instanceof InvalidTransitionError)) throw err; // intake wants a person first — leave it in backlog
+    let key: string;
+    let created: boolean;
+    if (existing) {
+      key = existing.key;
+      created = false;
+    } else {
+      const { workspace, dedupPrefix: _p, note, queue: _q, ...fields } = input;
+      const task = createTaskWithinTransaction(db, { ...fields, workspace, actor: 'human' }, now);
+      appendActivity(db, { taskId: task.id, type: 'comment', actor: 'human', body: `${ADO_IMPORT_MARKER} — ${note.trim()}`, createdAt: now() });
+      key = task.key;
+      created = true;
     }
-  }
-  return { task: findByKey(db, key)!, created };
+    const current = findByKey(db, key)!;
+    if (input.queue && current.status === 'backlog') {
+      const lastMove = db.prepare(
+        "SELECT from_status, to_status FROM activity WHERE task_id = ? AND type = 'status_change' ORDER BY id DESC LIMIT 1",
+      ).get(current.id) as { from_status: string | null; to_status: string | null } | undefined;
+      if (lastMove?.from_status !== 'queued' || lastMove.to_status !== 'backlog') {
+        try {
+          queueWithIntakeAcknowledgmentWithinTransaction(db, key, {}, now);
+        } catch (err) {
+          if (!(err instanceof InvalidTransitionError)) throw err; // intake wants a person first — leave it in backlog
+        }
+      }
+    }
+    return { task: findByKey(db, key)!, created };
+  });
 }

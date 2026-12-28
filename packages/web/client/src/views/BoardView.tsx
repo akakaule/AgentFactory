@@ -1,6 +1,6 @@
 import { useMemo, useState, type DragEvent } from 'react';
 import type { Task, Status, Workspace, QuotaWait } from '../types.js';
-import { LIFECYCLE_ORDER, tasksForColumn } from '../status.js';
+import { LIFECYCLE_ORDER, hasOpenDelivery, tasksForColumn } from '../status.js';
 import { useLiveAgents } from '../useLiveAgents.js';
 import { StatusColumn } from '../components/StatusColumn.js';
 
@@ -11,7 +11,7 @@ import { StatusColumn } from '../components/StatusColumn.js';
 // through 'delivering' and writes the override audit — a drag would silently bypass both.
 const HUMAN_MOVES: Record<Status, Status[]> = {
   backlog: ['queued', 'in_review'], // in_review: park a pr-review task straight into review
-  queued: ['in_review'], // pr-review rescue (kind-gated below)
+  queued: ['backlog', 'in_review'], // backlog: move back ("not now"); in_review: pr-review rescue (kind-gated below)
   in_progress: ['queued'], // release a stranded claim
   in_review: ['queued'],
   delivering: ['queued', 'done'], // human override: re-queue for rework, or force-complete
@@ -29,7 +29,8 @@ export const canDropTask = (task: Task, to: Status): boolean =>
   HUMAN_MOVES[task.status].includes(to)
   && (to !== 'done' || task.stage === 'implementation')
   && (to !== 'queued' || task.kind !== 'pr-review')
-  && (to !== 'in_review' || task.kind === 'pr-review');
+  && (to !== 'in_review' || task.kind === 'pr-review')
+  && (to !== 'backlog' || !hasOpenDelivery(task));
 
 interface Props {
   tasks: Task[];

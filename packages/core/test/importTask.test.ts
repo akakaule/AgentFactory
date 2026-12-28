@@ -76,4 +76,40 @@ describe('importTask', () => {
     createWorkspace(db, { name: 'kl-dis', repoPath: '/r' });
     expect(() => importTask(db, input({ dedupPrefix: 'AB#7:' }))).toThrow(ValidationError);
   });
+
+  it('does not re-queue a task whose last move was queued -> backlog, but respects a later re-queue', () => {
+    const db = makeTestDb();
+    createWorkspace(db, { name: 'kl-dis', repoPath: '/r' });
+    const first = importTask(db, input());
+    expect(first.task.status).toBe('queued');
+
+    updateStatus(db, first.task.key, 'backlog', 'human');
+    const afterPark = importTask(db, input());
+    expect(afterPark.created).toBe(false);
+    expect(afterPark.task.status).toBe('backlog');
+
+    updateStatus(db, first.task.key, 'queued', 'human');
+    const afterRequeue = importTask(db, input());
+    expect(afterRequeue.task.status).toBe('queued');
+  });
+
+  it('reads the last move and queues inside one transaction (no interleaving window)', () => {
+    const db = makeTestDb();
+    createWorkspace(db, { name: 'kl-dis', repoPath: '/r' });
+    const existing = createTask(db, { workspace: 'kl-dis', title: 'AB#42: Export invoices', spec: 's', stage: 'description' });
+
+    let txCount = 0;
+    const origExec = db.exec.bind(db);
+    Object.defineProperty(db, 'exec', {
+      value: (sql: string) => {
+        if (sql === 'BEGIN IMMEDIATE') txCount += 1;
+        return origExec(sql);
+      },
+    });
+
+    const r = importTask(db, input());
+    expect(r.task.key).toBe(existing.key);
+    expect(r.task.status).toBe('queued');
+    expect(txCount).toBe(1);
+  });
 });
