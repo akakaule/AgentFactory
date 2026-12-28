@@ -8,7 +8,7 @@ const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
 const REPO = 'https://api.github.com/repos/acme/widgets';
 
-interface Suite { status: string; conclusion: string | null; latest_check_runs_count?: number; app?: { name?: string } }
+interface Suite { status: string; conclusion: string | null; latest_check_runs_count?: number; created_at?: string; updated_at?: string; app?: { slug?: string; name?: string } }
 interface Run { name: string; status: string; conclusion: string | null; html_url?: string | null; details_url?: string | null }
 interface StatusItem { context: string; state: string; target_url?: string | null }
 interface Pr { number: number; state: 'open' | 'closed'; draft: boolean; body: string; ref: string; headSha: string }
@@ -60,7 +60,11 @@ function fakeHost() {
         const perPage = Number(new URL(url).searchParams.get('per_page') ?? '100');
         return { status: 200, headers: {}, body: { check_runs: runs.slice((page - 1) * perPage, page * perPage) } };
       }
-      if (url.endsWith('/status')) return { status: 200, headers: {}, body: { statuses } };
+      if (url.includes('/status')) {
+        const page = Number(new URL(url).searchParams.get('page') ?? '1');
+        const perPage = Number(new URL(url).searchParams.get('per_page') ?? '100');
+        return { status: 200, headers: {}, body: { statuses: statuses.slice((page - 1) * perPage, page * perPage) } };
+      }
       throw new Error(`unrouted ${method} ${url}`);
     }) as FetchJson,
   };
@@ -112,7 +116,7 @@ describe('watcher reads CI checks on its own early draft', () => {
     expect(host.writes).toEqual([]);
     expect(host.calls).toContain(`GET /commits/${A}/check-suites?per_page=100&page=1`);
     expect(host.calls).toContain(`GET /commits/${A}/check-runs?per_page=100&page=1`);
-    expect(host.calls).toContain(`GET /commits/${A}/status`);
+    expect(host.calls).toContain(`GET /commits/${A}/status?per_page=100&page=1`);
     expect(core.lookAtReview(key, null).cards.map((c) => c.kind)).toContain('ci_running');
 
     // Suite completed with required check success -> Tests: passed (CI)
@@ -264,5 +268,113 @@ describe('watcher reads CI checks on its own early draft', () => {
     await w.tick();
     expect(host.calls).toEqual([]);
     expect(warnings).toEqual([]);
+  });
+
+  it('reads all pages of commit statuses (sees failure on page 2, treats truncated statuses as incomplete)', async () => {
+    const w = watcher();
+    const key1 = await openDraft(w);
+    const page1Statuses: StatusItem[] = Array.from({ length: 100 }, (_, i) => ({ context: `s-${i}`, state: 'success' }));
+    host.setChecks({
+      suites: [{ status: 'completed', conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } }],
+      runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }],
+      statuses: [...page1Statuses, { context: 'ci', state: 'failure' }],
+    });
+    await w.tick();
+    expect(core.lookAtReview(key1, null).cards.find((c) => c.kind === 'ci_failed')!.detail).toContain('ci');
+
+    // Truncated at 10 full pages (1000 statuses) -> not complete -> running, never passed
+    const key2 = await openDraft(w);
+    host.setChecks({
+      suites: [{ status: 'completed', conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } }],
+      runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }],
+      statuses: Array.from({ length: 1000 }, (_, i) => ({ context: `s-${i}`, state: 'success' })),
+    });
+    await w.tick();
+    expect(core.lookAtReview(key2, null).cards.map((c) => c.kind)).toContain('ci_running');
+  });
+
+  it('treats 403 with Retry-After or secondary-rate-limit text as a rate limit and pauses the whole host', async () => {
+    const w = watcher();
+    const key1 = await openDraft(w);
+    const key2 = await openDraft(w);
+    host.fail = (_m, u) => (u.includes('/check-suites')
+      ? { status: 403, headers: { 'x-ratelimit-remaining': '4900', 'retry-after': '90' }, body: { message: 'You have exceeded a secondary rate limit.' } }
+      : undefined);
+    await w.tick();
+    expect(core.lookAtReview(key1, null).cards.find((c) => c.kind === 'ci_unreadable')!.detail).toContain('rate limit');
+    // Host scope was paused by key1's 403 Retry-After, so key2 was not asked at all in this tick
+    expect(host.calls.filter((c) => c.includes('/pulls/'))).toHaveLength(1);
+
+    // Also 403 with secondary limit text and NO Retry-After header
+    clock += 120_000;
+    host.calls.length = 0;
+    host.fail = (_m, u) => (u.includes('/check-suites')
+      ? { status: 403, headers: { 'x-ratelimit-remaining': '4900' }, body: { message: 'You have exceeded a secondary rate limit.' } }
+      : undefined);
+    await w.tick();
+    expect(core.lookAtReview(key1, null).cards.find((c) => c.kind === 'ci_unreadable')!.detail).toContain('rate limit');
+    expect(host.calls.filter((c) => c.includes('/pulls/'))).toHaveLength(1);
+  });
+
+  it('ignores idle third-party app check suites older than 10m with 0 runs, but always counts github-actions', async () => {
+    const w = watcher();
+    const key = await openDraft(w);
+    const oldTs = new Date(clock - 11 * 60_000).toISOString();
+    const freshTs = new Date(clock - 2 * 60_000).toISOString();
+
+    // Young third-party suite (2m old) still counts -> running
+    host.setChecks({
+      suites: [
+        { status: 'completed', conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } },
+        { status: 'queued', conclusion: null, latest_check_runs_count: 0, created_at: freshTs, app: { slug: 'vercel' } },
+      ],
+      runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }],
+    });
+    await w.tick();
+    expect(core.lookAtReview(key, null).cards.map((c) => c.kind)).toContain('ci_running');
+
+    // Old github-actions suite (11m old, 0 runs) ALWAYS counts -> still running
+    host.setChecks({
+      suites: [
+        { status: 'completed', conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } },
+        { status: 'queued', conclusion: null, latest_check_runs_count: 0, created_at: oldTs, app: { slug: 'github-actions' } },
+      ],
+      runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }],
+    });
+    await w.tick();
+    expect(core.lookAtReview(key, null).cards.map((c) => c.kind)).toContain('ci_running');
+
+    // Old third-party suite (11m old, 0 runs) is ignored -> passes!
+    host.setChecks({
+      suites: [
+        { status: 'completed', conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } },
+        { status: 'queued', conclusion: null, latest_check_runs_count: 0, created_at: oldTs, app: { slug: 'vercel' } },
+      ],
+      runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }],
+    });
+    await w.tick();
+    expect(core.lookAtReview(key, null).lines).toContainEqual({ label: 'Tests', text: 'passed (CI): ci' });
+  });
+
+  it('a failed credential lookup skips only that task and continues other early drafts in the round', async () => {
+    core.createWorkspace({ name: 'other', repoPath: '/other' });
+    core.updateWorkspace('other', { draftAtReview: true, requiredChecks: ['ci'] });
+    const k1 = handIn();
+    const t2 = core.createTask({ title: 'Other ws', spec: 's', acceptanceCriteria: 'a', workspace: 'other' });
+    core.updateStatus(t2.key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w', workspace: 'other', taskKey: t2.key });
+    core.submitResult(t2.key, { summary: 'done', revision: { headSha: A, baseSha: null, source: 'origin' } });
+
+    const w = new Watcher(makeConfig({ workspaces: ['default', 'other'] }), makeDeps(core, host.fetchJson, {
+      now: () => clock,
+      console: { log: () => {}, warn: (m: string) => warnings.push(m), error: (...m: unknown[]) => warnings.push(m.join(' ')) },
+      core: {
+        ...core,
+        getWorkspacePat: (ws) => { if (ws === 'default') throw new Error('pat read boom'); return core.getWorkspacePat(ws); },
+      },
+    }));
+    await w.tick();
+    expect(host.prs.map((p) => p.ref)).toEqual([core.getTask(t2.key).branch]);
+    expect(core.getTask(k1).status).toBe('in_review');
   });
 });

@@ -150,8 +150,13 @@ export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, no
     // two watchers may close the same draft: the slower one finds it closed and must not say it was left,
     // because a task whose draft was left gets no new one after it is reopened
     if (row.state === 'closed' && input.state === 'left') throw new InvalidTransitionError(`the early draft of ${key} is already closed`);
+    const ts = now();
     db.prepare('UPDATE task_early_pr SET state = ?, pr_id = COALESCE(?, pr_id), pr_url = COALESCE(?, pr_url), updated_at = ? WHERE task_id = ?')
-      .run(input.state, input.prId ?? null, input.prUrl ?? null, now(), task.id);
+      .run(input.state, input.prId ?? null, input.prUrl ?? null, ts, task.id);
+    // Leaving an open draft hides any stored pre-approval CI result: bump changed_at so SSE refreshes.
+    if (row.state === 'open' && input.state === 'left') {
+      db.prepare('UPDATE submission_checks SET changed_at = ? WHERE submission_id IN (SELECT id FROM task_submission WHERE task_id = ?) AND checked_at IS NOT NULL').run(ts, task.id);
+    }
     return { recorded: true };
   });
 }

@@ -6,8 +6,9 @@ import { NotFoundError } from '../errors.js';
 import { nowIso } from '../time.js';
 import { transaction } from '../transaction.js';
 
-/** Completed suites are re-checked at most every 10 minutes while the task stays in review. */
+/** Completed or stagnant (unchanged for 15m) drafts are re-checked at most every 10 minutes. */
 export const COMPLETE_RECHECK_MS = 10 * 60_000;
+export const UNCHANGED_SLOWDOWN_MS = 15 * 60_000;
 
 export interface SubmissionCheckTicket { submissionId: number; ticket: number }
 export interface RecordSubmissionChecksInput {
@@ -36,16 +37,20 @@ export function submissionChecksFor(db: DB, taskId: number, submissionId: number
   if (!earlyDraftOpen(db, taskId)) return null;
   const r = rowFor(db, submissionId);
   if (!r?.checked_at) return null;
-  return { submissionId: r.submission_id, commitSha: r.commit_sha, state: r.state, suitesComplete: r.suites_complete === 1, checks: parseChecks(r.checks), error: r.error };
+  return { submissionId: r.submission_id, commitSha: r.commit_sha, state: r.state, suitesComplete: r.suites_complete === 1, checks: parseChecks(r.checks), error: r.error, checkedAt: r.checked_at };
 }
 
-/** Due every poll while incomplete/unreadable; at most every 10 minutes once suites are complete. */
+/** Due every poll while changing; slowed to every 10m once complete or unchanged for 15 minutes. */
 export function isChecksRecheckDue(db: DB, submissionId: number, headSha: string, nowMs: number): boolean {
   const r = rowFor(db, submissionId);
-  if (!r?.checked_at || r.state === 'running' || r.state === 'unreadable' || r.suites_complete !== 1) return true;
-  if (!r.commit_sha || r.commit_sha.toLowerCase() !== headSha.toLowerCase()) return true;
+  if (!r?.checked_at) return true;
   const checked = Date.parse(r.checked_at);
-  return !Number.isFinite(checked) || nowMs - checked >= COMPLETE_RECHECK_MS;
+  if (!Number.isFinite(checked)) return true;
+  const complete = r.suites_complete === 1 && r.state !== 'running' && r.state !== 'unreadable'
+    && !!r.commit_sha && r.commit_sha.toLowerCase() === headSha.toLowerCase();
+  const changed = r.changed_at ? Date.parse(r.changed_at) : NaN;
+  const stagnant = Number.isFinite(changed) && nowMs - changed >= UNCHANGED_SLOWDOWN_MS;
+  return complete || stagnant ? nowMs - checked >= COMPLETE_RECHECK_MS : true;
 }
 
 /** Take a ticket BEFORE asking the host. Own counter, independent of revision read tickets. */

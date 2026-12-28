@@ -79,4 +79,26 @@ describe('evaluateSubmissionCi (strict pass rule)', () => {
       requiredChecks: input.requiredChecks ?? null,
     })).toEqual(expected);
   });
+
+  describe('freshness (30-minute limit)', () => {
+    const t0 = '2030-01-01T00:00:00.000Z';
+    const baseMs = Date.parse(t0);
+    const MIN = 60_000;
+
+    it('turns passed (with or without requiredChecks) and running into stale after 30 minutes', () => {
+      expect(evaluateSubmissionCi({ submission: sub, record: rec({ checks: [ok('ci')], checkedAt: t0 }), ciMode: null, requiredChecks: ['ci'], nowMs: baseMs + 30 * MIN }))
+        .toEqual({ state: 'passed', countsAsTests: true, checks: ['ci'] });
+      expect(evaluateSubmissionCi({ submission: sub, record: rec({ checks: [ok('ci')], checkedAt: t0 }), ciMode: null, requiredChecks: ['ci'], nowMs: baseMs + 30 * MIN + 1 }))
+        .toEqual({ state: 'stale', countsAsTests: false, checkedAt: t0 });
+      expect(evaluateSubmissionCi({ submission: sub, record: rec({ checks: [ok('build')], checkedAt: t0 }), ciMode: null, requiredChecks: null, nowMs: baseMs + 31 * MIN }))
+        .toEqual({ state: 'stale', countsAsTests: false, checkedAt: t0 });
+      expect(evaluateSubmissionCi({ submission: sub, record: rec({ state: 'running', suitesComplete: false, checks: [run('ci')], checkedAt: t0 }), ciMode: null, requiredChecks: ['ci'], nowMs: baseMs + 31 * MIN }))
+        .toEqual({ state: 'stale', countsAsTests: false, checkedAt: t0 });
+    });
+
+    it('keeps a stored failure as failed even after 30 minutes', () => {
+      expect(evaluateSubmissionCi({ submission: sub, record: rec({ state: 'failed', checks: [fail('ci')], checkedAt: t0 }), ciMode: null, requiredChecks: ['ci'], nowMs: baseMs + 120 * MIN }))
+        .toEqual({ state: 'failed', countsAsTests: false, checks: ['ci'] });
+    });
+  });
 });

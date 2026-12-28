@@ -104,6 +104,38 @@ describe('submission_checks storage, ticket counter and board refresh', () => {
     expect(watchWork()).toHaveLength(1);
   });
 
+  it('slows an unchanged running or unreadable answer to every 10 minutes after 15 minutes, and speeds back up on change', () => {
+    const { key, submissionId } = handIn();
+    openDraft(key);
+    let now = Date.parse('2030-01-01T00:00:00.000Z');
+    const clock = () => new Date(now).toISOString();
+    const watchWork = () => listEarlyPrWork(db, () => origin, { now: clock }).filter((w) => w.action === 'watch');
+
+    // Initial running answer (e.g. pending preview status) at T=0
+    const t1 = core.issueSubmissionCheckTicket(key, submissionId)!;
+    recordSubmissionChecks(db, key, { submissionId, commitSha: A, state: 'running', suitesComplete: false, checks: [{ name: 'preview', outcome: 'running' }], ticket: t1.ticket }, clock);
+
+    // At T=14m: still polled every poll
+    now += 14 * 60_000;
+    expect(watchWork()).toHaveLength(1);
+    const t2 = core.issueSubmissionCheckTicket(key, submissionId)!;
+    recordSubmissionChecks(db, key, { submissionId, commitSha: A, state: 'running', suitesComplete: false, checks: [{ name: 'preview', outcome: 'running' }], ticket: t2.ticket }, clock);
+
+    // At T=15m: unchanged for 15m, last checked 1m ago -> NOT due until T=24m (10m after T=14m)
+    now += 60_000;
+    expect(watchWork()).toHaveLength(0);
+    now += 8 * 60_000 + 59_000;
+    expect(watchWork()).toHaveLength(0);
+    now += 1_000;
+    expect(watchWork()).toHaveLength(1);
+
+    // When the answer changes (e.g. a new check appears), it resumes polling every poll
+    const t3 = core.issueSubmissionCheckTicket(key, submissionId)!;
+    recordSubmissionChecks(db, key, { submissionId, commitSha: A, state: 'running', suitesComplete: false, checks: [{ name: 'preview', outcome: 'running' }, { name: 'ci', outcome: 'running' }], ticket: t3.ticket }, clock);
+    now += 60_000;
+    expect(watchWork()).toHaveLength(1);
+  });
+
   it('hides watch work when includeWatch is false, ciMode is none, origin is ADO, or draft is left', () => {
     const { key, submissionId } = handIn();
     const mark = openDraft(key);
@@ -138,15 +170,31 @@ describe('submission_checks storage, ticket counter and board refresh', () => {
     expect(core.lookAtReview(key, null).cards.map((c) => c.kind)).toContain('ci_unknown');
   });
 
-  it('migrates cleanly at #48 placeholder and #49 submission_checks, and is idempotent on re-run', () => {
-    const { user_version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
-    expect(user_version).toBe(49);
+  it('moves changed_at (bumping getVersion) when an open draft with recorded checks is marked left', () => {
+    const { key, submissionId } = handIn();
+    const mark = openDraft(key);
+    const t = core.issueSubmissionCheckTicket(key, submissionId)!;
+    recordSubmissionChecks(db, key, { submissionId, commitSha: A, state: 'passed', suitesComplete: true, checks: [{ name: 'ci', outcome: 'success' }], ticket: t.ticket }, () => '2025-01-01T00:01:00.000Z');
+    const before = core.getVersion();
+    core.recordEarlyPr(key, { mark, state: 'left' });
+    expect(core.getVersion()).not.toBe(before);
+  });
+
+  it('migrates cleanly from a real #48 database (without submission_checks) to #49', () => {
+    db.exec('DROP TABLE submission_checks; PRAGMA user_version = 48;');
+    const execCols = (db.prepare("PRAGMA table_info('task_execution')").all() as Array<{ name: string }>).map((c) => c.name);
+    expect(execCols).toContain('model_profile');
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='submission_checks'").get()).toBeUndefined();
+
+    runMigrations(db);
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 49 });
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='submission_checks'").get()).toBeDefined();
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_submission_checks_changed'").get()).toBeDefined();
+
     const { key, submissionId } = handIn();
     openDraft(key);
     const t = core.issueSubmissionCheckTicket(key, submissionId)!;
     core.recordSubmissionChecks(key, { submissionId, commitSha: A, state: 'passed', suitesComplete: true, checks: [{ name: 'ci', outcome: 'success' }], ticket: t.ticket });
-    db.exec('PRAGMA user_version = 47');
-    runMigrations(db);
     expect(core.lookAtReview(key, null).lines).toContainEqual({ label: 'Tests', text: 'passed (CI): ci' });
   });
 });

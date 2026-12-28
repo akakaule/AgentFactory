@@ -46,7 +46,7 @@ function fakeHost() {
       if (method === 'GET' && pr) return answer(200, view(pr));
       if (url.includes('/check-suites')) return answer(200, { check_suites: [] });
       if (url.includes('/check-runs')) return answer(200, { check_runs: [] });
-      if (url.endsWith('/status')) return answer(200, { statuses: [] });
+      if (url.includes('/status')) return answer(200, { statuses: [] });
       throw new Error(`unrouted ${method} ${url}`);
     }) as FetchJson,
   };

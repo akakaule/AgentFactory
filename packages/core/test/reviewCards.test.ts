@@ -241,4 +241,19 @@ describe('CI before approval cards and card ids', () => {
     const failed2 = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ state: 'failed', checks: [{ name: 'ci', outcome: 'failed' }, { name: 'lint', outcome: 'failed' }] }) });
     expect(changedCards(failed1.cards.map((c) => c.id), failed2.cards).map((c) => c.kind)).toEqual(['ci_failed']);
   });
+
+  it('shows a stale CI card after 30 minutes without time in its id, while keeping stored failures', () => {
+    const t1 = '2030-01-01T00:00:00.000Z';
+    const t2 = '2030-01-01T00:05:00.000Z';
+    const later = Date.parse('2030-01-01T01:00:00.000Z');
+    const stale1 = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ checkedAt: t1 }), nowMs: later });
+    const stale2 = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ checkedAt: t2 }), nowMs: later });
+    expect(stale1.cards.map((c) => c.kind)).toEqual(['tests_unknown', 'ci_stale']);
+    expect(stale1.cards[1]!.detail).toContain('CI: last read');
+    expect(stale1.cards[1]!.detail).toContain('not since');
+    expect(stale1.cards[1]!.id).toBe(stale2.cards[1]!.id); // id never carries the timestamp
+
+    const staleFail = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ state: 'failed', checks: [{ name: 'ci', outcome: 'failed' }], checkedAt: t1 }), nowMs: later });
+    expect(staleFail.cards.map((c) => c.kind)).toEqual(['ci_failed', 'tests_unknown']);
+  });
 });
