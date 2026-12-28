@@ -179,3 +179,66 @@ describe('what counts as the same card', () => {
     expect(changedCards(ids(facts()), shown.cards).map((c) => c.kind)).toEqual(['high_risk']);
   });
 });
+
+describe('CI before approval cards and card ids', () => {
+  const ci = (over: Partial<NonNullable<CardFacts['submissionChecks']>> = {}): NonNullable<CardFacts['submissionChecks']> => ({
+    submissionId: 3, commitSha: A, state: 'passed', suitesComplete: true,
+    checks: [{ name: 'ci', outcome: 'success' }], error: null, ...over,
+  });
+
+  it('listed required checks passing removes tests_unknown and shows Tests: passed (CI)', () => {
+    const r = facts({ evidence: [], verifyCommand: null, requiredChecks: ['ci'], submissionChecks: ci() });
+    expect(r.cards).toEqual([]);
+    expect(line(r, 'Tests')).toBe('passed (CI): ci');
+  });
+
+  it('none listed: shows CI: passed but keeps tests_unknown with No required checks listed', () => {
+    const r = facts({ evidence: [], verifyCommand: null, requiredChecks: null, submissionChecks: ci({ checks: [{ name: 'build', outcome: 'success' }] }) });
+    expect(r.cards.map((c) => c.kind)).toEqual(['tests_unknown']);
+    expect(r.cards[0]!.detail).toContain('No required checks listed');
+    expect(line(r, 'CI')).toBe('passed: build');
+  });
+
+  it('keeps tests_failed for a failed system run on this commit, whatever CI says', () => {
+    const r = facts({ evidence: [run('failed')], requiredChecks: ['ci'], submissionChecks: ci() });
+    expect(r.cards.map((c) => c.kind)).toEqual(['tests_failed']);
+    expect(line(r, 'CI')).toBe('passed: ci');
+  });
+
+  it('emits ci_failed, ci_running, ci_unreadable and head_mismatch cards with names and plain reasons', () => {
+    const failed = facts({ submissionChecks: ci({ state: 'failed', checks: [{ name: 'lint', outcome: 'failed' }, { name: 'test', outcome: 'failed' }] }) });
+    expect(failed.cards.map((c) => c.kind)).toEqual(['ci_failed']);
+    expect(failed.cards[0]!.detail).toContain('lint, test');
+
+    const running = facts({ submissionChecks: ci({ state: 'running', suitesComplete: false, checks: [{ name: 'ci', outcome: 'running' }] }) });
+    expect(running.cards.map((c) => c.kind)).toEqual(['ci_running']);
+    expect(running.cards[0]!.detail).toContain('ci');
+
+    const unreadable = facts({ submissionChecks: ci({ state: 'unreadable', suitesComplete: false, checks: [], error: 'GitHub rate limit reached; try again later.' }) });
+    expect(unreadable.cards.map((c) => c.kind)).toEqual(['ci_unreadable']);
+    expect(unreadable.cards[0]!.detail).toContain('rate limit');
+
+    const mismatch = facts({ submissionChecks: ci({ commitSha: B, state: 'not_run', suitesComplete: false, checks: [] }) });
+    expect(mismatch.cards.map((c) => c.kind)).toEqual(['ci_unknown']);
+    expect(mismatch.cards[0]!.detail).toContain(B.slice(0, 7));
+  });
+
+  it('card id changes when state or failing names change, not when running turns into passed', () => {
+    const running = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ state: 'running', suitesComplete: false, checks: [{ name: 'ci', outcome: 'running' }] }) });
+    const passed = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci() });
+    expect(changedCards(running.cards.map((c) => c.id), passed.cards)).toEqual([]);
+
+    // Also when no required checks are listed: tests_unknown stays with "No required checks listed" and must not refuse approve
+    const runningNoReq = facts({ evidence: [], requiredChecks: null, submissionChecks: ci({ state: 'running', suitesComplete: false, checks: [{ name: 'build', outcome: 'running' }] }) });
+    const passedNoReq = facts({ evidence: [], requiredChecks: null, submissionChecks: ci({ checks: [{ name: 'build', outcome: 'success' }] }) });
+    expect(changedCards(runningNoReq.cards.map((c) => c.id), passedNoReq.cards)).toEqual([]);
+
+    // Running turning into failed MUST refuse approve
+    const failed1 = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ state: 'failed', checks: [{ name: 'ci', outcome: 'failed' }] }) });
+    expect(changedCards(running.cards.map((c) => c.id), failed1.cards).map((c) => c.kind)).toEqual(['ci_failed']);
+
+    // Adding a second failing check changes the card id and MUST refuse approve
+    const failed2 = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ state: 'failed', checks: [{ name: 'ci', outcome: 'failed' }, { name: 'lint', outcome: 'failed' }] }) });
+    expect(changedCards(failed1.cards.map((c) => c.id), failed2.cards).map((c) => c.kind)).toEqual(['ci_failed']);
+  });
+});

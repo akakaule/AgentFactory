@@ -14,9 +14,9 @@ interface Refusal { message: string; code: string; cards?: Look['cards'] }
 let repo: string | undefined;
 afterEach(() => { if (repo) cleanupRepo(repo); repo = undefined; });
 
-function board(mode: 'none' | 'token' = 'none', resolveRemoteHead?: CoreOptions['resolveRemoteHead']) {
+function board(mode: 'none' | 'token' = 'none', resolveRemoteHead?: CoreOptions['resolveRemoteHead'], origin: string | null = null) {
   const remote: RemoteHead = { headSha: null, error: 'n/a' };
-  const core = openCore(':memory:', { resolveOrigin: () => null, resolveRemoteHead: resolveRemoteHead ?? (async () => remote) });
+  const core = openCore(':memory:', { resolveOrigin: () => origin, resolveRemoteHead: resolveRemoteHead ?? (async () => remote) });
   const app = buildApp(core, { auth: { mode } });
   const send = (path: string, body?: unknown, token?: string) => app.request(path, {
     ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
@@ -122,5 +122,35 @@ describe('GET /api/tasks/:key/look', () => {
     expect(await code('request-changes', { ...decision, feedback: 'old thoughts' })).toEqual([409, 'newer_submission']);
     expect(await code('request-changes', { feedback: 'x', submissionId: b.core.getTask(key).submission!.id, headSha: B, cards: [] })).toEqual([409, 'cards_changed']);
     expect(b.core.getTask(key).status).toBe('in_review');
+  });
+
+  it('approving over CI running succeeds if CI turns passed, but refuses if CI turns failed', async () => {
+    const b = board('none', undefined, 'https://github.com/acme/widgets.git');
+    b.core.updateWorkspace('default', { draftAtReview: true, requiredChecks: ['ci'] });
+    const key = handIn(b);
+    const subId = b.core.getTask(key).submission!.id;
+    const r = b.core.reserveEarlyPr(key, subId);
+    b.core.recordEarlyPr(key, { mark: r.mark, state: 'open', prId: '#41', prUrl: 'https://github.com/acme/widgets/pull/41' });
+
+    // Record CI running
+    const t1 = b.core.issueSubmissionCheckTicket(key, subId)!;
+    b.core.recordSubmissionChecks(key, { submissionId: subId, commitSha: A, state: 'running', suitesComplete: false, checks: [{ name: 'ci', outcome: 'running' }], ticket: t1.ticket });
+    const seen = await look(b, key);
+    expect(seen.cards.map((c) => c.kind)).toContain('ci_running');
+
+    // CI turns failed -> Approve MUST refuse with cards_changed carrying ci_failed
+    const t2 = b.core.issueSubmissionCheckTicket(key, subId)!;
+    b.core.recordSubmissionChecks(key, { submissionId: subId, commitSha: A, state: 'failed', suitesComplete: true, checks: [{ name: 'ci', outcome: 'failed' }], ticket: t2.ticket });
+    const refused = await b.send(`/api/tasks/${key}/approve`, { submissionId: subId, headSha: A, cards: seen.cards.map((c) => c.id), reason: 'Looks ok.' });
+    expect(refused.status).toBe(409);
+    const body = (await refused.json()) as Refusal;
+    expect(body.code).toBe('cards_changed');
+    expect(body.cards!.map((c) => c.kind)).toContain('ci_failed');
+
+    // CI turns passed -> Approve using the earlier running cards MUST succeed!
+    const t3 = b.core.issueSubmissionCheckTicket(key, subId)!;
+    b.core.recordSubmissionChecks(key, { submissionId: subId, commitSha: A, state: 'passed', suitesComplete: true, checks: [{ name: 'ci', outcome: 'success' }], ticket: t3.ticket });
+    const approved = await b.send(`/api/tasks/${key}/approve`, { submissionId: subId, headSha: A, cards: seen.cards.map((c) => c.id), reason: 'Looks ok.' });
+    expect(approved.status).toBe(200);
   });
 });
