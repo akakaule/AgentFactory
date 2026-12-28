@@ -50,6 +50,7 @@ export type HttpCore = Pick<
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
   | 'getAgentModels' | 'reportAgentModelDefaults' | 'beginQuotaRead' | 'recordQuotaRead'
   | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'issueRevisionReadTicket'
+  | 'listEarlyPrWork' | 'reserveEarlyPr' | 'recordEarlyPr'
   | 'listTasks' | 'getTask' | 'listWorkspaces' | 'getAttachment' | 'attachVisualization'
   | 'recordIntakeAssessment' | 'beginIntakeAssessment' | 'intakeRuntimeSettings'
 > & {
@@ -215,6 +216,9 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     recordDeliveryCheckFailure: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/check-failed`, input)) as never,
     completeDelivery: async (key, note, expectedStateChangedAt) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/complete`, { note, ...(expectedStateChangedAt !== undefined ? { expectedStateChangedAt } : {}) })) as never,
     failDelivery: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/fail`, input)) as never,
+    listEarlyPrWork: async () => (await req('GET', '/api/agent/early-prs')) as never,
+    reserveEarlyPr: async (key, submissionId) => (await req('POST', `/api/agent/tasks/${enc(key)}/early-pr/reserve`, { submissionId })) as never,
+    recordEarlyPr: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/early-pr/record`, input)) as never,
 
     // spec images ride the claim payload as MCP image blocks — the one binary read.
     // Row metadata comes back in headers; bytes are the body.

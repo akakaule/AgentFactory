@@ -152,6 +152,24 @@ describe('WorkspaceSettings — repository profile', () => {
     ]);
   });
 
+  it('the early draft switch sends true, says who marks it ready, and exists on GitHub only', async () => {
+    const user = userEvent.setup();
+    const name = { name: 'Open a draft at review' };
+    const { unmount } = renderSettings(ws({ remote: { provider: 'github' } }));
+    const toggle = screen.getByRole('switch', name);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText(/stays a draft, and nothing merges, until a person marks it ready/)).toBeInTheDocument();
+    await user.click(toggle);
+    await save();
+    expect(vi.mocked(api.updateWorkspace).mock.calls[0]![1]).toMatchObject({ draftAtReview: true });
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
+    await pick('Watcher opens PRs', 'Never');
+    expect(screen.getByRole('switch', name)).toBeDisabled();
+    unmount();
+    renderSettings(ws({ remote: { provider: 'azdo', organization: 'o', project: 'p' } }));
+    expect(screen.queryByRole('switch', name)).toBeNull();
+  });
+
   it('Run diagnose lists every result with its status and reason', async () => {
     const diagnosis: WorkspaceDiagnosis = {
       workspace: 'repo-a', repoPath: '/a',

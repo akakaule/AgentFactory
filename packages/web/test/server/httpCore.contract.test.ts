@@ -40,6 +40,33 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     expect(core.getTask(first.key).status).toBe('queued');
   });
 
+  it('lists, reserves and records an early draft pull request, for a supervisor only', async () => {
+    core = openCore(':memory:', { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const client = (isSupervisor: boolean) => createHttpCore('http://board', core.createApiToken({ label: `s-${isSupervisor}`, isService: true, isSupervisor }).token, {
+      fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+    });
+    core.updateWorkspace('default', { draftAtReview: true });
+    const t = core.createTask({ title: 'T', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w' });
+    core.submitResult(t.key, { summary: 'done', revision: { headSha: 'a'.repeat(40), baseSha: null, source: 'origin' } });
+
+    const http = client(true);
+    const work = await http.listEarlyPrWork();
+    expect(work).toEqual(core.listEarlyPrWork());
+    const submissionId = core.getTask(t.key).submission!.id;
+    const { mark } = await http.reserveEarlyPr(t.key, submissionId);
+    await http.recordEarlyPr(t.key, { mark, state: 'open', prId: '#43', prUrl: 'https://github.com/acme/widgets/pull/43' });
+    expect(await http.listEarlyPrWork()).toEqual([]);
+    await expect(http.reserveEarlyPr(t.key, submissionId)).rejects.toBeInstanceOf(InvalidTransitionError);
+
+    const plain = client(false);
+    await expect(plain.listEarlyPrWork()).rejects.toThrow(/403/);
+    await expect(plain.reserveEarlyPr(t.key, submissionId)).rejects.toThrow(/403/);
+    await expect(plain.recordEarlyPr(t.key, { mark, state: 'closed' })).rejects.toThrow(/403/);
+  });
+
   it('claims, narrates, and submits a task exactly like a local core', async () => {
     const t = core.createTask({ title: 'Remote work', spec: 'S', acceptanceCriteria: 'A' });
     core.updateStatus(t.key, 'queued', 'human');

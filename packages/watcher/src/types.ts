@@ -15,6 +15,7 @@ export type WatcherCore = AwaitableSlice<
   | 'recordSupervisorHeartbeat' | 'getWorkspacePat'
   | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'issueRevisionReadTicket'
   | 'importTask'
+  | 'listEarlyPrWork' | 'reserveEarlyPr' | 'recordEarlyPr'
 >;
 
 /** A JSON HTTP response as the providers consume it (headers lower-cased). */

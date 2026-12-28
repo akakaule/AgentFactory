@@ -631,3 +631,21 @@ ALTER TABLE task_verification ADD COLUMN base_exit_code INTEGER;
 ALTER TABLE task_verification ADD COLUMN base_log TEXT;
 CREATE INDEX idx_task_verification_base ON task_verification(base_sha, command) WHERE base_outcome IS NOT NULL;
 `;
+
+// Migration #47 — the draft pull request the watcher opens while an implementation is in review:
+// the per-workspace switch (NULL / 0 = off; guarded in migrate.ts) and one row per task that got one
+// (ops/earlyPr.ts). Deliberately not read by getVersion(): nothing on the board shows it.
+export const MIGRATION_47_WORKSPACE_SQL = `
+ALTER TABLE workspace ADD COLUMN draft_at_review INTEGER CHECK (draft_at_review IS NULL OR draft_at_review IN (0,1));
+`;
+export const MIGRATION_47_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS task_early_pr (
+  task_id       INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
+  mark          TEXT NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('opening','open','closed','left')),
+  submission_id INTEGER NOT NULL,
+  pr_id         TEXT,
+  pr_url        TEXT,
+  updated_at    TEXT NOT NULL
+);
+`;

@@ -49,6 +49,7 @@ export { probeCredential, parseGithubExpiry } from './probeCredential.js';
 export { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
 export { AGENT_PROMPT_KEYS, getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt, getWorkspacePromptOverrides, isAgentPromptKey, type AgentPromptKey, type AgentPrompts } from './agentPrompts.js';
 export { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, awaitingPostMergeChecks, POST_MERGE_CHECK_PUBLICATION_MS, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
+export type { EarlyPrWork, EarlyPrReservation, EarlyPrState, RecordEarlyPrInput } from './ops/earlyPr.js';
 export { isSpentPr, type DeliveryObservation, type DeliveryChecksTarget } from './repo/delivery.js';
 export { addComment } from './ops/addComment.js';
 export { submitResult } from './ops/submitResult.js';
@@ -139,6 +140,7 @@ import { reviewApprove } from './ops/reviewApprove.js';
 import { reviewMarkDone, type ReviewMarkDoneInput } from './ops/reviewMarkDone.js';
 import { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
 import type { DeliveryObservation } from './repo/delivery.js';
+import { listEarlyPrWork, recordEarlyPr, reserveEarlyPr, type RecordEarlyPrInput } from './ops/earlyPr.js';
 import { resolveOriginUrl } from './remote.js';
 import { observeRevision, issueRevisionReadTicket, type RevisionObservationInput } from './ops/observeRevision.js';
 import { remoteBranchHead, type RemoteHead } from './git.js';
@@ -360,6 +362,9 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     },
     /** A read ticket for the task's current submission: the watcher takes one before each provider poll. */
     issueRevisionReadTicket: (key: string, submissionId?: number) => issueRevisionReadTicket(db, key, submissionId),
+    listEarlyPrWork: () => listEarlyPrWork(db, resolveOrigin),
+    reserveEarlyPr: (key: string, submissionId: number) => reserveEarlyPr(db, key, submissionId, resolveOrigin),
+    recordEarlyPr: (key: string, input: RecordEarlyPrInput) => recordEarlyPr(db, key, input),
     getDelivery: (key: string) => getDelivery(db, key),
     beginDelivery: (key: string, seed: { provider: DeliveryProvider; branch: string; prUrl?: string | null }) => beginDelivery(db, key, seed),
     recordDeliveryCheckFailure: (key: string, input: DeliveryCheckFailureInput) => recordDeliveryCheckFailure(db, key, input),
