@@ -68,16 +68,20 @@ export const statusBody = z.object({
 });
 /** The live session a reassign releases, as GET /api/agents names it. */
 export const reassignBody = z.object({ agentSessionId: z.number().int().positive() });
-export const feedbackBody = z.object({ feedback: z.string().min(1) });
+/** The submission a person decided on and the ids of the cards they saw (GET /:key/look). */
+const shownFields = {
+  submissionId: z.number().int().positive().optional(),
+  headSha: FullSha.nullable().optional(),
+  cards: z.array(z.string().regex(/^(?:diff-)?[0-9a-f]{16}$/, 'not the id of a card')).max(100).optional(),
+};
+export const feedbackBody = z.object({ feedback: z.string().min(1), ...shownFields });
 /** Answer a blocked task: a decision/v1 option id, free text, or both (core requires one). */
 export const answerBody = z.object({ optionId: z.string().min(1).max(20).optional(), answer: z.string().max(4000).optional() });
 // Approve: the human's reason for approving over must-fix issues or open decisions (core decides
 // when one is required). Blank normalizes to absent so core's message, not zod's, explains it.
 export const approveBody = z.object({
   reason: z.string().max(2000, 'reason must be at most 2000 characters').transform((s) => s.trim() || undefined).optional(),
-  // the submission (and head) the human reviewed; core refuses a superseded or moved revision
-  submissionId: z.number().int().positive().optional(),
-  headSha: FullSha.nullable().optional(),
+  ...shownFields, // core refuses a superseded or moved revision
 });
 // Deliberate human break-glass close for an implementation review whose work landed externally
 // (e.g. a branch moved and was merged directly on GitHub/ADO, leaving the board submission stale).

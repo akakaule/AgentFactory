@@ -3,16 +3,19 @@ import { Hono } from 'hono';
 import { validated } from '../validate.js';
 import type { Core } from '../types.js';
 import { compressPayload, etagMatches, negotiateEncoding } from '../compress.js';
-import { NotFoundError, ValidationError, type UpdateTaskInput, type AddTaskMetricsInput } from '@agentfactory/core';
+import { NotFoundError, ReviewRefusedError, ValidationError, type UpdateTaskInput, type AddTaskMetricsInput } from '@agentfactory/core';
 import { createBody, updateBody, commentBody, statusBody, reassignBody, feedbackBody, answerBody, approveBody, markDoneBody, prReviewedBody, prFeedbackBody, listQuery, metricsBody, attachmentBody, archiveAllBody, intakeOverrideBody, failureTriageFeedbackBody, failureTriageHistoryQuery, activityIdParam } from '../schemas.js';
 import { branchDiff } from '../git.js';
 import { refFromLabel, fetchRemoteRef, revisionDiff, parseRemoteUrl, pullRequestCreateUrl, type TaskDetail } from '@agentfactory/core';
+import { createChangeReader } from '../changeReader.js';
 import { createOriginCache, type OriginUrlResolver, type SharedOriginCache } from '../originCache.js';
 import { actorUserIdOf, actorDelegateOf, actorOf, rejectService } from '../auth.js';
 
 // Generous ceiling for an attached visualization (self-contained HTML compresses well; a real one
 // is tens of KB). Bounds a runaway/abusive upload without rejecting a legitimately rich page.
 const MAX_VISUALIZATION_BYTES = 4 * 1024 * 1024;
+
+const APPROVE_MS = 17_000; // for reading the change and the branch head together: the browser waits 20 s
 
 const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
@@ -40,6 +43,23 @@ export type TaskDetailView = TaskDetail & { createPrUrl?: string };
 export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   const r = new Hono();
   const originCache = opts.originCache ?? createOriginCache(opts.resolveOrigin);
+
+  /** The exact revision handed over (base..head from task_submission). */
+  const submissionDiff = async (task: TaskDetail, deadline?: number): Promise<Awaited<ReturnType<typeof revisionDiff>>> => {
+    const sub = task.submission;
+    if (!sub || sub.headSha === null || sub.baseSha === null)
+      throw new NotFoundError(`no submitted revision recorded for ${task.key}`);
+    const at = () => revisionDiff(task.repoPath, sub.baseSha!, sub.headSha!, deadline === undefined ? {} : { deadline });
+    try {
+      return await at();
+    } catch (err) {
+      // the submitted commits may exist only on origin (pushed from another clone): fetch once
+      if (!(err instanceof NotFoundError) || task.branch === null) throw err;
+      await fetchRemoteRef(task.repoPath, task.branch, { auth: core.resolveGitAuth(task.workspace), ...(deadline === undefined ? {} : { timeoutMs: Math.max(1, deadline - Date.now()) }) });
+      return at();
+    }
+  };
+  const readChange = createChangeReader(async (task, deadline) => (await submissionDiff(task, deadline)).diff);
 
   // A delivering task whose watcher poll found no PR gets a deep link to the git host's
   // create-PR page — Azure DevOps has no PR step in the finish protocol (that's gh-only), so
@@ -194,21 +214,8 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     // ?at=submission: the exact revision handed over (base..head from task_submission), so the
     // reviewed snapshot is reproducible after a later push or the worktree's removal.
     if (c.req.query('at') === 'submission') {
-      const sub = task.submission;
-      if (!sub || sub.headSha === null || sub.baseSha === null)
-        throw new NotFoundError(`no submitted revision recorded for ${task.key}`);
-      const at = () => revisionDiff(task.repoPath, sub.baseSha!, sub.headSha!);
-      let snap: Awaited<ReturnType<typeof at>>;
-      try {
-        snap = await at();
-      } catch (err) {
-        // the submitted commits may exist only on origin (pushed from another clone): fetch once
-        if (!(err instanceof NotFoundError) || task.branch === null) throw err;
-        await fetchRemoteRef(task.repoPath, task.branch, { auth: core.resolveGitAuth(task.workspace) });
-        snap = await at();
-      }
-      const { baseRef, diff, commits } = snap;
-      return c.json({ branch: task.branch ?? '', baseRef, diff, commits, headSha: sub.headSha, baseSha: sub.baseSha, submissionId: sub.id });
+      const { baseRef, diff, commits, headSha, baseSha } = await submissionDiff(task);
+      return c.json({ branch: task.branch ?? '', baseRef, diff, commits, headSha, baseSha, submissionId: task.submission!.id });
     }
     const branchLink = task.links.filter((l) => l.kind === 'branch').at(-1);
     if (!branchLink) throw new NotFoundError(`no branch link recorded for ${task.key}`);
@@ -240,6 +247,17 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     }
     const { baseRef, diff, commits, headSha, baseSha } = result;
     return c.json({ branch: branchLink.label, baseRef, diff, commits, headSha, baseSha, submissionId: task.submission?.id ?? null });
+  });
+
+  // What to look at before deciding on an implementation: cards (worst first), one line for each
+  // thing that is fine, and the files. The decision sends the ids of the cards back.
+  r.get('/:key/look', rejectService, async (c) => {
+    const task = core.getTask(c.req.param('key'));
+    core.lookAtReview(task.key, null); // nothing to read for a task that is not in review
+    const change = await readChange(task);
+    const look = core.lookAtReview(task.key, change);
+    if (look.submission?.id !== task.submission?.id) throw new ReviewRefusedError(`${task.key} was handed in again meanwhile; load it again`, 'newer_submission');
+    return c.json({ key: task.key, title: task.title, ...look, files: change.files, fileCount: change.fileCount });
   });
 
   // getTranscript never throws — an unknown task / no capture returns { state: 'none', … }.
@@ -354,9 +372,13 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   // (409) instead of riding the old verdict; an unreachable origin reads unknown and is audited.
   r.post('/:key/approve', rejectService, validated('json', approveBody), async (c) => {
     const key = c.req.param('key');
-    const { reason, submissionId, headSha } = c.req.valid('json');
-    await core.refreshRevision(key);
-    return c.json(core.reviewApprove(key, actorUserIdOf(c), reason ?? null, submissionId === undefined ? null : { submissionId, headSha }, actorDelegateOf(c)));
+    const { reason, submissionId, headSha, cards } = c.req.valid('json');
+    // The change first (at most 10 of the seconds), the branch head last: a push meanwhile must be seen.
+    const deadline = Date.now() + APPROVE_MS;
+    const areas = cards ? await readChange(core.getTask(key)) : null;
+    await core.refreshRevision(key, cards ? { timeoutMs: Math.max(1, deadline - Date.now()) } : {});
+    return c.json(core.reviewApprove(key, actorUserIdOf(c), reason ?? null, submissionId === undefined ? null : { submissionId, headSha }, actorDelegateOf(c),
+      areas && cards ? { ids: cards, areas } : null));
   });
 
   // Deliberate human break-glass close for a stale implementation review (e.g. merged externally).
@@ -374,8 +396,13 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
     }));
   });
 
-  r.post('/:key/request-changes', rejectService, validated('json', feedbackBody), (c) =>
-    c.json(core.reviewRequestChanges(c.req.param('key'), { feedback: c.req.valid('json').feedback, actorUserId: actorUserIdOf(c), actorDelegate: actorDelegateOf(c) })));
+  r.post('/:key/request-changes', rejectService, validated('json', feedbackBody), (c) => {
+    const { feedback, submissionId, headSha, cards } = c.req.valid('json');
+    return c.json(core.reviewRequestChanges(c.req.param('key'), {
+      feedback, actorUserId: actorUserIdOf(c), actorDelegate: actorDelegateOf(c),
+      expected: submissionId === undefined ? null : { submissionId, headSha }, shown: cards ?? null,
+    }));
+  });
 
   // Answer a blocked task's question (decision/v1 option and/or free text): binding feedback + unblock.
   r.post('/:key/answer', rejectService, validated('json', answerBody), (c) => {
