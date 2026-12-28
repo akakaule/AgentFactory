@@ -5,7 +5,7 @@ const FAILS = /\b(?:fail(?:s|ed|ing)?|broken|red)\b/i;
 const CHECK = /\b(?:tests?|suites?|builds?|checks?|lint|typecheck|ci|verify|verification)\b/i;
 // "on main" only where the phrase ends there: "on main pages" is about something else.
 const OLDER = /\bpre-?existing\b|\bpre-?dat(?:e|es|ed|ing)\b|\bolder than (?:my|this|the) change|\bon (?:the )?[`'"]?(?:origin\/)?(?:main|master|base)(?=$|[`'",.;:)!?]| (?:branch|commit|too|also|already|as well|itself|and|before|without)\b)/i;
-const SETTLED = /\b(?:fixe[sd]|resolve[sd]|repair(?:s|ed)|no longer|(?:no|0|zero|without)(?: \w+)? fail\w*)\b/i;
+const SETTLED = /\b(?:fixe[sd]|resolve[sd]|repair(?:s|ed)|no longer|(?:not|n't|never) fail|(?:pass(?:es|ed)?|succeeds?|green) (?:\w+ )?on|(?:no|0|zero|without)(?: \w+)? fail\w*)\b/i;
 
 /** Whether the text claims that a failure is older than the change: one sentence that names both a
  *  failing check and an older state. "already" alone is no claim, nor is a failure that was fixed. */
@@ -19,7 +19,7 @@ export function claimsOlderFailure(text: string): boolean {
 export function deriveBaseMark(baseSha: string | null, run: Pick<Verification, 'status' | 'validForRevision' | 'log' | 'base'> | null, text: string): BaseMark | null {
   const claimed = claimsOlderFailure(text);
   if (run?.status !== 'failed') return claimed && run?.validForRevision !== true ? { kind: 'claimed', text: 'claimed, not shown', reason: null } : null;
-  const base = run.base && run.base.outcome !== null && (baseSha === null || run.base.sha === baseSha) ? run.base : null;
+  const base = run.base && run.base.outcome !== null && run.base.sha === baseSha ? run.base : null;
   const sha = base?.sha.slice(0, 7);
   const [kind, label]: [BaseMark['kind'], string] =
     base?.outcome === 'failed' ? ['fails', `shown: fails on base ${sha} too`]

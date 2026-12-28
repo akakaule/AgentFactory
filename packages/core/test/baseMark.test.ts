@@ -23,11 +23,11 @@ function claimed(db: DB, workspace?: string) {
   const claim = claimNextTask(db, { claimedBy: `w-${task.key}`, ...(workspace ? { workspace } : {}) })!;
   return { key: task.key, executionId: claim.executionId };
 }
-const record = (db: DB, t: { key: string; executionId: string }, over: { status?: VerificationStatus; sha?: string; command?: string; installCommand?: string | null } = {}) =>
+const record = (db: DB, t: { key: string; executionId: string }, over: { status?: VerificationStatus; sha?: string; command?: string; installCommand?: string | null; setup?: string[] | null } = {}) =>
   recordVerification(db, t.key, {
     executionId: t.executionId, command: over.command ?? 'npm test', status: over.status ?? 'failed', exitCode: 1,
     headBefore: HEAD, headAfter: HEAD, cleanBefore: true, cleanAfter: true, log: 'branch log', truncated: false,
-    base: { sha: over.sha ?? BASE, installCommand: over.installCommand ?? null },
+    base: { sha: over.sha ?? BASE, installCommand: over.installCommand ?? null, setup: over.setup ?? ['node_modules/'] },
   });
 const answer = (db: DB, t: { key: string; executionId: string }, verificationId: number, over: Partial<RecordBaseCheckInput> = {}) =>
   recordBaseCheck(db, t.key, { executionId: t.executionId, verificationId, outcome: 'failed', exitCode: 1, log: 'base log', ...over });
@@ -54,6 +54,9 @@ describe('claimsOlderFailure', () => {
     'Failed uploads keep their pre-existing name.',
     'Base64 input failed the check; it works now.',
     'The red badge is shown on main.',
+    'Tests fail here but pass on main.',
+    'The failing test does not fail on main.',
+    'One test fails here and is green on main.',
   ])('is no claim: %s', (text) => expect(claimsOlderFailure(text)).toBe(false));
 });
 
@@ -76,6 +79,15 @@ describe('a known base result', () => {
     expect(record(db, t, { installCommand: 'npm ci' }).base!.outcome).toBeNull();
     createWorkspace(db, { name: 'other', repoPath: '/other' });
     expect(record(db, claimed(db, 'other')).base!.outcome).toBeNull();
+  });
+
+  it('a fail does not answer a run with another setup, a pass does', () => {
+    const db = makeTestDb();
+    const t = claimed(db);
+    answer(db, t, record(db, t).id);
+    expect(record(db, t, { setup: ['.env', 'node_modules/'] }).base!.outcome).toBeNull();
+    answer(db, t, record(db, t, { sha: HEAD }).id, { outcome: 'passed', exitCode: 0 });
+    expect(record(db, t, { sha: HEAD, setup: ['.env'] }).base!.outcome).toBe('passed');
   });
 
   it('could not be run counts only within the same execution', () => {
@@ -106,7 +118,7 @@ describe('a known base result', () => {
 });
 
 describe('the base mark of a submission', () => {
-  function submitted(o: { base?: Partial<RecordBaseCheckInput>; text?: string; summary?: string; status?: VerificationStatus; noRun?: boolean; baseSha?: string }) {
+  function submitted(o: { base?: Partial<RecordBaseCheckInput>; text?: string; summary?: string; status?: VerificationStatus; noRun?: boolean; baseSha?: string | null; headSha?: string }) {
     const db = makeTestDb();
     const t = claimed(db);
     if (!o.noRun) {
@@ -114,7 +126,7 @@ describe('the base mark of a submission', () => {
       if (o.base) answer(db, t, v.id, o.base);
     }
     submitResult(db, t.key, { summary: o.summary ?? 'Did it.', executionId: t.executionId, verification: o.text ?? 'see the run',
-      revision: { headSha: HEAD, baseSha: o.baseSha ?? BASE, source: 'origin' } });
+      revision: { headSha: o.headSha ?? HEAD, baseSha: o.baseSha === undefined ? BASE : o.baseSha, source: 'origin' } });
     const detail = getTask(db, t.key).baseMark ?? null;
     const card = listTasks(db)[0]!.baseMark ?? null;
     expect(card && [card.kind, card.text]).toEqual(detail && [detail.kind, detail.text]);
@@ -132,6 +144,8 @@ describe('the base mark of a submission', () => {
     [{ text: CLAIM }, 'claimed', 'claimed, not shown'],
     [{ noRun: true, summary: CLAIM }, 'claimed', 'claimed, not shown'],
     [{ base: { outcome: 'failed' as const }, baseSha: 'd'.repeat(40) }, 'not_checked', 'fails; base not checked'],
+    [{ base: { outcome: 'failed' as const }, baseSha: null }, 'not_checked', 'fails; base not checked'],
+    [{ base: { outcome: 'failed' as const }, headSha: 'e'.repeat(40), text: CLAIM }, 'claimed', 'claimed, not shown'],
   ])('%j reads %s', (o, kind, text) => expect(submitted(o)).toMatchObject({ kind, text }));
 
   it('has no mark without a failure and without a claim, or when the submitted commit is proven', () => {

@@ -16,7 +16,7 @@ export interface InsertVerification {
   taskId: number; executionId: string; command: string; status: VerificationStatus;
   exitCode: number | null; headBefore: string | null; headAfter: string | null;
   cleanBefore: boolean | null; cleanAfter: boolean | null; log: string; truncated: boolean;
-  startedAt: string; finishedAt: string; baseSha: string | null; baseInstallCommand: string | null;
+  startedAt: string; finishedAt: string; baseSha: string | null; baseInstallCommand: string | null; baseSetup: string | null;
 }
 
 const flag = (v: boolean | null): number | null => (v === null ? null : v ? 1 : 0);
@@ -37,10 +37,10 @@ function toVerification(row: VerificationRow, taskKey: string): Verification {
 export function insertVerification(db: DB, v: InsertVerification): number {
   const r = db.prepare(
     `INSERT INTO task_verification(task_id, execution_id, command, status, exit_code, head_before, head_after,
-       clean_before, clean_after, log, truncated, started_at, finished_at, base_sha, base_install_command)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       clean_before, clean_after, log, truncated, started_at, finished_at, base_sha, base_install_command, base_setup)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(v.taskId, v.executionId, v.command, v.status, v.exitCode, v.headBefore, v.headAfter,
-    flag(v.cleanBefore), flag(v.cleanAfter), v.log, v.truncated ? 1 : 0, v.startedAt, v.finishedAt, v.baseSha, v.baseInstallCommand);
+    flag(v.cleanBefore), flag(v.cleanAfter), v.log, v.truncated ? 1 : 0, v.startedAt, v.finishedAt, v.baseSha, v.baseInstallCommand, v.baseSetup);
   return Number(r.lastInsertRowid);
 }
 
@@ -60,14 +60,15 @@ export function verificationById(db: DB, id: number, taskKey: string): Verificat
 type BaseResult = Pick<BaseCheck, 'reason' | 'exitCode' | 'log'> & { outcome: BaseOutcome };
 
 /** The result already stored for what run `id` would test on its base: the first pass or fail of any
- *  task in the workspace, else this execution's own "could not be run". */
+ *  task in the workspace (a fail only for the same setup), else this execution's own "could not be run". */
 export function knownBaseCheck(db: DB, id: number): BaseResult | null {
   return (db.prepare(
     `SELECT k.base_outcome AS outcome, k.base_reason AS reason, k.base_exit_code AS exitCode, k.base_log AS log
      FROM task_verification v JOIN task t ON t.id = v.task_id
      JOIN task_verification k ON k.base_sha = v.base_sha AND k.command = v.command AND k.base_install_command IS v.base_install_command
      JOIN task kt ON kt.id = k.task_id AND kt.workspace_id = t.workspace_id
-     WHERE v.id = ? AND v.status = 'failed' AND k.base_outcome IS NOT NULL AND (k.base_outcome != 'not_run' OR k.execution_id = v.execution_id)
+     WHERE v.id = ? AND v.status = 'failed' AND k.base_outcome IS NOT NULL
+       AND (k.base_outcome = 'passed' OR k.base_setup IS v.base_setup) AND (k.base_outcome != 'not_run' OR k.execution_id = v.execution_id)
      ORDER BY k.base_outcome = 'not_run', k.id LIMIT 1`
   ).get(id) as BaseResult | undefined) ?? null;
 }
@@ -77,7 +78,7 @@ export function setBaseCheck(db: DB, id: number, b: BaseResult): void {
     .run(b.outcome, b.reason, b.exitCode, b.log, id);
 }
 
-/** The base mark per task, for each task's given submission: its bound verify run, and what the
+/** The base mark per task, for each task's given submission: its bound verify run of the submitted commit, and what the
  *  agent wrote in the summary and the `verify:` report stored with it. */
 export function baseMarks(db: DB, tasks: Array<{ taskId: number; submissionId: number; summary: string | null }>): Map<number, BaseMark> {
   const out = new Map<number, BaseMark>();
@@ -87,12 +88,11 @@ export function baseMarks(db: DB, tasks: Array<{ taskId: number; submissionId: n
        (SELECT a.body FROM activity a WHERE a.task_id = s.task_id AND a.created_at = s.created_at AND a.type = 'comment'
           AND a.actor = 'agent' AND a.body LIKE 'verify: %' LIMIT 1) AS report
      FROM task_submission s LEFT JOIN task_verification v
-       ON v.task_id = s.task_id AND v.execution_id = s.execution_id AND v.submission_id = s.id
+       ON v.task_id = s.task_id AND v.execution_id = s.execution_id AND v.submission_id = s.id AND v.head_after = s.head_sha
      WHERE s.id IN (${tasks.map(() => '?').join(',')})`
   ).all(...tasks.map((t) => t.submissionId)) as unknown as Array<VerificationRow & { taskId: number; submittedBase: string | null; report: string | null }>;
   for (const r of rows) {
-    const summary = tasks.find((t) => t.taskId === r.taskId)?.summary ?? '';
-    const mark = deriveBaseMark(r.submittedBase, r.id === null ? null : toVerification(r, ''), `${summary}\n${r.report ?? ''}`);
+    const mark = deriveBaseMark(r.submittedBase, r.id === null ? null : toVerification(r, ''), `${tasks.find((t) => t.taskId === r.taskId)?.summary ?? ''}\n${r.report ?? ''}`);
     if (mark) out.set(r.taskId, mark);
   }
   return out;

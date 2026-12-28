@@ -733,8 +733,8 @@ export interface RecordVerificationInput {
   cleanBefore?: boolean | null; cleanAfter?: boolean | null; log: string; truncated: boolean;
   /** Default to the board's clock when the runner does not report them. */
   startedAt?: string; finishedAt?: string;
-  /** What a base run would test. The answer's `base` carries a result already known for it. */
-  base?: { sha: string; installCommand: string | null };
+  /** What a base run would test, and the setup its failure is judged by. The answer's `base` carries a known result. */
+  base?: { sha: string; installCommand: string | null; setup: string[] | null };
 }
 export interface AddTaskMetricsInput {
   model?: string; tokensIn?: number; tokensOut?: number; costUsd?: number; reportedBy?: string; executionId?: string;

@@ -249,7 +249,6 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
           // when the worktree is clean, so gitignored host files or concurrent edits cannot alter
           // the tree Dagger tests.
           const snapshot = isDaggerCommand(command) && cleanBefore;
-          const setup = snapshot ? [] : await setupOf(git, worktree).catch(() => null); // unknown setup = no base run
           const timeoutMs = opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS;
           const started = Date.now();
           const runOptions = { command, env: verifyEnvForCommand(verifyEnv, command), timeoutMs, secrets: verifySecrets(auth?.configValue, env) };
@@ -261,30 +260,34 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
               return r;
             });
           const took = Date.now() - started;
+          const found = snapshot || run.status !== 'failed' ? [] : await setupOf(git, worktree).catch(() => ['(the installed files could not be listed)']);
+          // Nothing there even after the run: maybe never installed, and then the base fails for that too.
+          const setup = snapshot || found.length ? found : null;
           const headAfter = await git(worktree, ['rev-parse', 'HEAD']);
           const cleanAfter = (await clean()) && snapshotClean;
           // Only a failure of a commit can be older than the branch: not one of a dirty or moved tree.
-          const baseSha = run.status === 'failed' && setup && cleanBefore && cleanAfter && headBefore === headAfter
+          const baseSha = run.status === 'failed' && cleanBefore && cleanAfter && headBefore === headAfter
             ? await mergeBaseWithDefault(repo, headAfter) : null;
           const installCommand = task.baseInstallCommand?.trim() || null;
           try {
             const stored = await core.recordVerification(task.key, { executionId, command, status: run.status, exitCode: run.exitCode,
               headBefore, headAfter, cleanBefore, cleanAfter, log: run.log, truncated: run.truncated,
               startedAt: run.startedAt, finishedAt: run.finishedAt,
-              ...(baseSha ? { base: { sha: baseSha, installCommand } } : {}) });
+              ...(baseSha ? { base: { sha: baseSha, installCommand, setup } } : {}) });
             const verification: Record<string, unknown> = { id: stored.id, status: run.status, exitCode: run.exitCode, truncated: run.truncated,
               headBefore, headAfter, cleanBefore, cleanAfter, logTail: run.log.slice(-4000) };
             result = { verification };
             // The branch result is stored; nothing below may lose it. An old board answers without `base`.
             if (stored.base) verification.base = stored.base;
-            if (baseSha && setup && stored.base?.outcome === null) {
+            if (baseSha && stored.base?.outcome === null) {
               try {
                 removeAbandoned();
-                const deadline = started + timeoutMs;
-                const base: BaseRun = deadline - Date.now() < took
+                const left = started + timeoutMs - Date.now();
+                const base: BaseRun = left < took
                   ? { outcome: 'not_run', reason: 'not enough time left in this call', exitCode: null, log: '' }
                   : await withCheckout(`${BASE_DIR_PREFIX}${process.pid}-`, baseSha, (dir) =>
-                    runOnBase({ ...runOptions, dir, installCommand, deadline, setup, git, baseSha, headSha: headAfter }));
+                    runOnBase({ ...runOptions, timeoutMs: left, dir, installCommand, setup, git, baseSha, headSha: headAfter }))
+                    .catch((err: Error): BaseRun => ({ outcome: 'not_run', reason: `the base folder could not be prepared: ${redact(err.message)}`, exitCode: null, log: '' }));
                 verification.base = (await core.recordBaseCheck(task.key, { executionId, verificationId: stored.id, ...base })).base;
               } catch (err) {
                 verification.baseError = redact(err instanceof Error ? err.message : String(err));

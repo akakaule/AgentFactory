@@ -67,7 +67,7 @@
 .af-tag.review { color: var(--st-review); background: color-mix(in srgb, var(--st-review) 15%, transparent); }
 .af-tag.base { color: var(--ink-2); background: color-mix(in srgb, var(--ink-2) 14%, transparent); }
 .af-tag.base.claimed { color: var(--st-progress); background: color-mix(in srgb, var(--st-progress) 15%, transparent); }
-.af-tag.base.claimed_passes { color: #fff; background: var(--st-blocked); }
+.af-tag.base.claimed_passes { color: #fff; background: color-mix(in srgb, var(--st-blocked) 68%, #000); }
 .af-tag svg { width: 12px; height: 12px; }
 
 /* AI-review verdict chip (in_review card + drawer) — amber for open findings, green for clean */

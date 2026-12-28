@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import type { Core, GitAuth, RecordBaseCheckInput, RecordVerificationInput } from '@agentfactory/core';
 import { makeClient, textOf } from './harness.js';
+import { runOnBase } from '../src/baseCheck.js';
 import { StreamRedactor } from '../src/verify.js';
 import { sanitizeVerifyEnv, verifyEnvForCommand, verifySecrets } from '../src/tools/taskGit.js';
 
@@ -236,7 +237,7 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
   /** A fresh base commit on main with `files`, and the branch one failing commit ahead of it. */
   const base = (files: Record<string, string>) => {
     git(f.worktree, 'clean', '-ffdx');
-    writeFileSync(join(f.worktree, '.gitignore'), '');
+    writeFileSync(join(f.worktree, '.gitignore'), 'out/\n');
     for (const [name, text] of Object.entries(files)) { mkdirSync(dirname(join(f.worktree, name)), { recursive: true }); writeFileSync(join(f.worktree, name), text); }
     writeFileSync(join(f.worktree, 'n.txt'), String(Math.random()));
     commit('base');
@@ -248,7 +249,8 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
     commit('branch');
     return sha;
   };
-  const CHECK = `const fs = require('fs'); console.log('cwd=' + process.cwd()); process.exit(Number(fs.readFileSync('code.txt', 'utf8')));`;
+  // A run leaves something built (out/), as a real one does.
+  const CHECK = `const fs = require('fs'); fs.mkdirSync('out', { recursive: true }); fs.writeFileSync('out/o', ''); console.log('cwd=' + process.cwd()); process.exit(Number(fs.readFileSync('code.txt', 'utf8')));`;
   // One repository for all cases: every case starts from its own new base commit in a cleaned folder.
   beforeAll(async () => { f = await fixture(); }, 180_000);
   afterAll(async () => { await f?.dispose(); });
@@ -278,7 +280,7 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
   });
 
   it('a base folder without something the branch run had is "could not be run", never "fails too"', async () => {
-    base({ '.gitignore': 'node_modules/\n.npm-cache/\n', 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '1' });
+    base({ '.gitignore': 'node_modules/\n.npm-cache/\nout/\n', 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '1' });
     mkdirSync(join(f.worktree, 'node_modules', 'dep'), { recursive: true });
     writeFileSync(join(f.worktree, 'node_modules', 'dep', 'index.js'), '');
     mkdirSync(join(f.worktree, '.npm-cache'));
@@ -287,6 +289,31 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
     expect(body.verification.base).toMatchObject({ outcome: 'not_run' });
     expect(body.verification.base.reason).toContain('node_modules/');
     expect(body.verification.base.reason).not.toContain('.npm-cache');
+  });
+
+  it('a task folder that was never installed proves nothing: its failure and the base\'s have the same cause', async () => {
+    base({ 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '0' });
+    const { body } = await f.verify(VERIFY);
+    expect(body.verification).toMatchObject({ status: 'failed', base: { outcome: 'not_run' } });
+    expect(body.verification.base.reason).toContain('nothing is installed or built');
+    f.core.updateWorkspace('test', { baseInstallCommand: 'node -e "0"' });
+    expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ outcome: 'failed' });
+  });
+
+  it('a verify command whose own install breaks on the base proves nothing, also on a first run', async () => {
+    base({ 'check.js': `if (require('fs').readFileSync('code.txt', 'utf8') === '2') process.exit(2); ${CHECK}`, 'code.txt': '2' });
+    const { body } = await f.verify(VERIFY);
+    expect(body.verification.base).toMatchObject({ outcome: 'not_run', reason: 'missing in the base folder: out/' });
+  });
+
+  it('a Dagger command, which brings its own setup, can show that the base fails too', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'af-fake-dagger-'));
+    const dagger = join(bin, process.platform === 'win32' ? 'dagger.cmd' : 'dagger');
+    writeFileSync(dagger, process.platform === 'win32' ? '@node check.js\r\n' : '#!/bin/sh\nexec node check.js\n', { mode: 0o755 });
+    try {
+      base({ 'check.js': `process.exit(Number(require('fs').readFileSync('code.txt', 'utf8')));`, 'code.txt': '5' });
+      expect((await f.verify(`"${dagger}" call ci`)).body.verification.base).toMatchObject({ outcome: 'failed', exitCode: 5 });
+    } finally { rmSync(bin, { recursive: true, force: true }); }
   });
 
   it('packages the branch run found in a parent folder count as missing setup', async () => {
@@ -298,7 +325,7 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
   });
 
   it('an ignored folder of a package that only the branch has does not count as missing', async () => {
-    base({ '.gitignore': 'dist/\n', 'check.js': CHECK, 'code.txt': '1' });
+    base({ '.gitignore': 'dist/\nout/\n', 'check.js': CHECK, 'code.txt': '1' });
     mkdirSync(join(f.worktree, 'packages', 'new', 'dist'), { recursive: true });
     writeFileSync(join(f.worktree, 'packages', 'new', 'dist', 'o.js'), '');
     writeFileSync(join(f.worktree, 'packages', 'new', 'package.json'), '{}');
@@ -308,7 +335,7 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
 
   it('runs the install command first, only on the base, with secrets redacted and stripped', async () => {
     const install = `node -e "require('fs').mkdirSync('node_modules/dep',{recursive:true});require('fs').writeFileSync('node_modules/dep/index.js','console.log(String(process.env.AGENTFACTORY_TOKEN)+String.fromCharCode(32)+[112,97,116].map(c=>String.fromCharCode(c)).join(String())+String(-123))')"`;
-    base({ '.gitignore': 'node_modules/\n', 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '4' });
+    base({ '.gitignore': 'node_modules/\nout/\n', 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '4' });
     mkdirSync(join(f.worktree, 'node_modules', 'dep'), { recursive: true });
     writeFileSync(join(f.worktree, 'node_modules', 'dep', 'index.js'), '');
     f.core.updateWorkspace('test', { baseInstallCommand: install });
@@ -363,6 +390,16 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
     expect(f.baseRecord).not.toHaveBeenCalled();
   });
 
+  it('stores a base folder that cannot be prepared as "could not be run"', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '0', '.gitattributes': 'large.bin filter=broken', 'large.bin': 'x' });
+    git(f.worktree, 'config', 'filter.broken.clean', 'cat');
+    git(f.worktree, 'config', 'filter.broken.smudge', 'exit 1');
+    git(f.worktree, 'config', 'filter.broken.required', 'true');
+    const { body } = await f.verify(VERIFY).finally(() => git(f.worktree, 'config', '--remove-section', 'filter.broken'));
+    expect(body.verification.base).toMatchObject({ outcome: 'not_run' });
+    expect(body.verification.base.reason).toContain('could not be prepared');
+  });
+
   it('keeps the branch result when storing the base result fails', async () => {
     base({ 'check.js': CHECK, 'code.txt': '0' });
     f.state.rejectBase = new Error('HTTP 500');
@@ -377,14 +414,27 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
     const dead = spawnSync(process.execPath, ['-e', '0']).pid;
     const left = mkdtempSync(join(tmpdir(), `af-base-${dead}-`));
     const live = mkdtempSync(join(tmpdir(), `af-base-${process.ppid}-`));
+    const foreign = [join(tmpdir(), `af-base-${dead}-backup-files`), mkdtempSync(join(tmpdir(), `af-base-${dead}-`))];
+    mkdirSync(foreign[0]!);
+    writeFileSync(join(foreign[1]!, 'notes.txt'), '');
     try {
       await f.verify(VERIFY);
-      expect([existsSync(left), existsSync(live)]).toEqual([false, true]);
-    } finally { rmSync(live, { recursive: true, force: true }); }
+      expect([left, live, ...foreign].map((p) => existsSync(p))).toEqual([false, true, true, true]);
+    } finally { for (const p of [live, ...foreign]) rmSync(p, { recursive: true, force: true }); }
   });
 });
 
 describe('task_git verify on the base, out of time', { timeout: 180_000 }, () => {
+  it('gives the install command its own limit, apart from the verify command\'s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-task-verify-install-'));
+    const run = (installMs: number, installTimeoutMs?: number) => runOnBase({ command: 'node -e "process.exit(1)"', env: process.env, timeoutMs: 2500, dir, setup: [],
+      installCommand: `node -e "setTimeout(()=>{},${installMs})"`, git: async () => '', baseSha: 'b', headSha: 'h', ...(installTimeoutMs ? { installTimeoutMs } : {}) });
+    try {
+      expect(await run(3500)).toMatchObject({ outcome: 'failed', exitCode: 1 });
+      expect(await run(3500, 500)).toMatchObject({ outcome: 'not_run', reason: 'the install command ran out of time' });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('does not start a base run that cannot finish in the time left', async () => {
     const f = await fixture(6000);
     try {

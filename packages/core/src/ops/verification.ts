@@ -27,7 +27,7 @@ export function recordVerification(db: DB, key: string, input: RecordVerificatio
       exitCode: v.exitCode ?? null, headBefore: v.headBefore ?? null, headAfter: v.headAfter ?? null,
       cleanBefore: v.cleanBefore ?? null, cleanAfter: v.cleanAfter ?? null, log: v.log, truncated: v.truncated,
       startedAt: v.startedAt ?? ts, finishedAt: v.finishedAt ?? ts,
-      baseSha: v.base?.sha ?? null, baseInstallCommand: v.base?.installCommand ?? null,
+      baseSha: v.base?.sha ?? null, baseInstallCommand: v.base?.installCommand ?? null, baseSetup: v.base?.setup ? JSON.stringify(v.base.setup) : null,
     });
     const known = knownBaseCheck(db, id);
     if (known) setBaseCheck(db, id, known);

@@ -21,7 +21,7 @@ describe('runMigrations', () => {
     const db = openDb(':memory:');
     runMigrations(db);
     db.exec('DROP INDEX idx_task_verification_base');
-    for (const c of ['base_sha', 'base_install_command', 'base_outcome', 'base_reason', 'base_exit_code', 'base_log']) db.exec(`ALTER TABLE task_verification DROP COLUMN ${c}`);
+    for (const c of ['base_sha', 'base_install_command', 'base_setup', 'base_outcome', 'base_reason', 'base_exit_code', 'base_log']) db.exec(`ALTER TABLE task_verification DROP COLUMN ${c}`);
     db.exec('ALTER TABLE workspace DROP COLUMN base_install_command');
     db.exec("INSERT INTO task(key,title,spec,acceptance_criteria,status,seq,workspace_id,created_at,updated_at) VALUES ('AF-1','t','s','a','in_progress',1,1,'2026-01-01','2026-01-01')");
     db.exec("INSERT INTO task_execution(id,task_id,stage,operation,generation,attempt,max_attempts,owner,state,reserved_at) SELECT 'e1', id, 'implementation', 'implementation', 1, 1, 2, 'w', 'running', '2026-01-01' FROM task");
