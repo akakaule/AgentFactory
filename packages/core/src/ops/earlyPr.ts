@@ -118,7 +118,11 @@ export function reserveEarlyPr(db: DB, key: string, submissionId: number, resolv
 export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, now: () => string = nowIso): { recorded: true } {
   return transaction(db, () => {
     const task = requireTask(db, key);
-    if (rowFor(db, task.id)?.mark !== input.mark) throw new InvalidTransitionError(`the early draft of ${key} is not the one named`);
+    const row = rowFor(db, task.id);
+    if (row?.mark !== input.mark) throw new InvalidTransitionError(`the early draft of ${key} is not the one named`);
+    // two watchers may close the same draft: the slower one finds it closed and must not say it was left,
+    // because a task whose draft was left gets no new one after it is reopened
+    if (row.state === 'closed' && input.state === 'left') throw new InvalidTransitionError(`the early draft of ${key} is already closed`);
     db.prepare('UPDATE task_early_pr SET state = ?, pr_id = COALESCE(?, pr_id), pr_url = COALESCE(?, pr_url), updated_at = ? WHERE task_id = ?')
       .run(input.state, input.prId ?? null, input.prUrl ?? null, now(), task.id);
     return { recorded: true };

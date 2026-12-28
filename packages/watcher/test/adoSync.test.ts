@@ -104,6 +104,28 @@ describe('watcher — Azure DevOps work-item import (inbound)', () => {
     expect(String(item.fields['System.History'])).toContain(`Imported to AgentFactory as <b>${t!.key}</b>`);
   });
 
+  const refusing = () => { throw new Error('board unreachable'); };
+  const broken: Array<[string, (core: Core) => Partial<Core>]> = [
+    ['the list of early drafts', () => ({ listEarlyPrWork: refusing })],
+    ['the credential for an early draft', (core) => ({
+      listEarlyPrWork: () => [{ action: 'open', key: 'AF-1', workspace: 'widgets', repoPath: 'C:/clones/widgets', branch: 'feature/af-1', submissionId: 1 }],
+      getWorkspacePat: (name) => (name === 'widgets' ? refusing() : core.getWorkspacePat(name)),
+    })],
+  ];
+  it.each(broken)('still imports in the same tick when %s cannot be read', async (_what, fault) => {
+    const core = enabledCore();
+    core.createWorkspace({ name: 'widgets', repoPath: 'C:/clones/widgets' });
+    core.updateWorkspace('widgets', { draftAtReview: true });
+    const ado = fakeAdo([story(42)]);
+    const errors: string[] = [];
+    await tick({ ...core, ...fault(core) }, ado.fetchJson, makeConfig({ workspaces: ['default', 'widgets'] }), {
+      resolveOrigin: (path) => (path === 'C:/clones/widgets' ? GH_ORIGIN : ADO_ORIGIN),
+      console: { log: () => {}, warn: () => {}, error: (...m: unknown[]) => errors.push(m.join(' ')) },
+    });
+    expect(abTasks(core).map((t) => t.title)).toEqual(['AB#42: Story 42']);
+    expect(errors).toEqual([expect.stringContaining('board unreachable')]);
+  });
+
   it('uses assignTo when set (no identity lookup) and enters at implementation with the item\'s acceptance criteria', async () => {
     const core = enabledCore({ assignTo: 'bot@acme.com', stage: 'implementation' });
     const ado = fakeAdo([story(7, { 'Microsoft.VSTS.Common.AcceptanceCriteria': '<ul><li>works</li></ul>' })]);

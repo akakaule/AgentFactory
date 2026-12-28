@@ -232,7 +232,13 @@ export class Watcher {
       }
     }
     // a board from before the setting does not name it, and has no such list to ask for
-    if (workspaces.some((w) => w.draftAtReview !== undefined)) await this.earlyDrafts(servedSet);
+    if (workspaces.some((w) => w.draftAtReview !== undefined)) {
+      try {
+        await this.earlyDrafts(servedSet);
+      } catch (err) { // the list or a credential could not be read: the work-item import below still runs
+        console.error('[watcher] early drafts failed:', err);
+      }
+    }
     if (!this.config.syncWorkItems) return;
     for (const ws of workspaces) {
       if (!servedSet.has(ws.name) || !ws.adoSync?.enabled) continue;

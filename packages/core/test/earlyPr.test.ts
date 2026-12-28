@@ -177,6 +177,15 @@ describe('closing after a cancel', () => {
     expect(work()).toEqual([]);
   });
 
+  it('a close stays recorded when a second watcher reports the same draft as left', () => {
+    const { key, mark } = cancelled();
+    core.recordEarlyPr(key, { mark, state: 'closed' });
+    expect(() => core.recordEarlyPr(key, { mark, state: 'left' })).toThrow(InvalidTransitionError);
+    core.updateStatus(key, 'queued', 'human');
+    handInAgain(key, B);
+    expect(work()).toEqual([`open ${key}`]);
+  });
+
   it('a reopened task gets one new draft with its next hand-in, under a new mark', () => {
     const { key, mark } = cancelled();
     core.recordEarlyPr(key, { mark, state: 'closed' });
