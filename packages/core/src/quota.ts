@@ -153,10 +153,10 @@ export function recordQuotaRead(db: DB, input: unknown, now: () => string = nowI
     if (!rec?.pending || rec.pending.ticket !== ticket || rec.pending.engine !== engine || !underWay(rec, Date.parse(now()))) return false;
     const at = rec.pending.at;
     const prev = rec.engines[engine];
-    // Once a sign-in has ended, the CLI may stop reporting the date: keep it until a later date arrives.
-    const keepEnded = prev?.loginExpiresAt && Date.parse(prev.loginExpiresAt) <= Date.parse(at) ? prev.loginExpiresAt : null;
-    const nextLogin = loginExpiresAt ?? keepEnded;
-    const nextLoginReadAt = loginExpiresAt ? at : (nextLogin ? prev?.loginReadAt ?? at : null);
+    // A dateless answer keeps the last known date with its old reading time; cleared by a later date or a quota read after the end.
+    const cleared = !('error' in result) && !!prev?.loginExpiresAt && Date.parse(prev.loginExpiresAt) <= Date.parse(at);
+    const nextLogin = loginExpiresAt ?? (cleared ? null : prev?.loginExpiresAt ?? null);
+    const nextLoginReadAt = loginExpiresAt ? at : (nextLogin ? prev?.loginReadAt ?? null : null);
     rec.engines[engine] = {
       ...('error' in result
         ? { checkedAt: at, error: result.error, readAt: prev?.readAt ?? null, reading: prev?.reading ?? null }
@@ -233,7 +233,7 @@ export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
   const entries = Object.entries(doc).sort(([a], [b]) => a.localeCompare(b)).flatMap(([host, rec]) =>
     engines.flatMap((engine): QuotaEntry[] => {
       const r = rec.engines[engine];
-      if (!r || at - Date.parse(r.checkedAt) > FORGET_MS) return [];
+      if (!r || at - Date.parse(r.checkedAt) >= FORGET_MS) return [];
       const until = freshUntil(r, at);
       const ok = r.error === null && at < until;
       const windows = r.reading ? (ok ? r.reading.windows.filter((w) => w.resetsAt === null || Date.parse(w.resetsAt) > at) : r.reading.windows) : [];

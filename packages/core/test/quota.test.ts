@@ -294,33 +294,43 @@ describe('provider quota', () => {
     expect(core.getTask(t.key).quotaSwitch).toBeNull();
   });
 
-  it('tracks loginExpiresAt freshness for future dates, keeps ended sign-in across dateless reads, and forgets after 7 days', () => {
+  it('keeps the last date with its old reading time on dateless reads, clears on later date or post-end quota, and forgets at 7 days', () => {
     const db = onlyClaude();
     const ahead = at(3 * 24 * 60)(); // 3 days ahead
     beginQuotaRead(db, 'pc1', at(0));
     expect(recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(9), loginExpiresAt: ahead }, at(0))).toBe(true);
+    // dateless read while still ahead keeps the date with its old reading time (0), so it still ages out at +30m
+    beginQuotaRead(db, 'pc1', at(10));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 2, result: reading(10) }, at(10));
     expect(getQuota(db, at(29)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: ahead, loginFreshUntil: at(30)() });
-    // future date goes silent once freshness (30m) passes
-    expect(getQuota(db, at(30)).entries[0]).toMatchObject({ state: 'unknown', loginExpiresAt: null, loginFreshUntil: null });
+    expect(getQuota(db, at(30)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: null, loginFreshUntil: null });
 
-    // passed date stays 'sign-in ended' even beyond 30m and even when a later read brings no date
-    const soon = at(50)();
+    // ticket starts 3s before expiry and finishes without a date -> expiry is NOT erased, so ended warning shows
+    const endAt = new Date(Date.parse(at(50)()) + 3_000).toISOString();
     beginQuotaRead(db, 'pc1', at(40));
-    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 2, result: reading(9), loginExpiresAt: soon }, at(40));
-    expect(getQuota(db, at(55)).entries[0]).toMatchObject({ loginExpiresAt: soon });
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 3, result: reading(9), loginExpiresAt: endAt }, at(40));
+    beginQuotaRead(db, 'pc1', at(50));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 4, result: reading(9) }, () => new Date(Date.parse(at(50)()) + 8_000).toISOString());
+    expect(getQuota(db, () => new Date(Date.parse(at(50)()) + 8_000).toISOString()).entries[0]).toMatchObject({ loginExpiresAt: endAt });
+
+    // failed read after end keeps ended, even beyond 30m
     beginQuotaRead(db, 'pc1', at(60));
-    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 3, result: { error: 'failed' } }, at(60));
-    expect(getQuota(db, at(61)).entries[0]).toMatchObject({ state: 'unknown', loginExpiresAt: soon });
-    expect(getQuota(db, at(120)).entries[0]).toMatchObject({ state: 'unknown', loginExpiresAt: soon });
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 5, result: { error: 'failed' } }, at(60));
+    expect(getQuota(db, at(120)).entries[0]).toMatchObject({ state: 'unknown', loginExpiresAt: endAt });
 
-    // renewed sign-in (later date) replaces the ended one
-    const renewed = at(30 * 24 * 60)();
+    // successful quota read after end (without a date) clears ended (sign-in evidently works)
     beginQuotaRead(db, 'pc1', at(130));
-    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 4, result: reading(5), loginExpiresAt: renewed }, at(130));
-    expect(getQuota(db, at(131)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: renewed });
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 6, result: reading(5) }, at(130));
+    expect(getQuota(db, at(131)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: null });
 
-    // computer not seen for > 7 days is forgotten completely
-    expect(getQuota(db, at(130 + 7 * 24 * 60 + 1)).entries).toEqual([]);
+    // later date replaces ended too
+    const renewed = at(30 * 24 * 60)();
+    beginQuotaRead(db, 'pc1', at(140));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 7, result: reading(5), loginExpiresAt: renewed }, at(140));
+    expect(getQuota(db, at(141)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: renewed });
+
+    // computer unseen for exactly 7 days is forgotten completely
+    expect(getQuota(db, at(140 + 7 * 24 * 60)).entries).toEqual([]);
   });
 
   it('stays compatible with old stored documents and old supervisors, refuses invalid dates, and never refuses starts', () => {

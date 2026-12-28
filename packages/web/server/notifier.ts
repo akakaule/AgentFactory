@@ -26,6 +26,11 @@ const CURSOR_KEY = 'notify_cursor';
 /** The quota alerts that are on, each with the reset time of its window. */
 const QUOTA_ALERTS_KEY = 'notify_quota_alerts';
 type QuotaAlerts = Record<string, string | null>;
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const utcStamp = (iso: string): string => {
+  const d = new Date(iso), p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+};
 const ACTIVITY_PAGE = 200;
 const MAX_NOTIFICATION_TEXT = 16384;
 
@@ -357,7 +362,6 @@ export class Notifier {
     const now = Date.now();
     const held = (stateKey: string): boolean => quota.entries.some((e) => (stateKey === `quota-refused:${e.host}:${e.engine}`
       ? e.state === 'unknown' || e.allowed === null
-      : stateKey.startsWith(`quota-login:${e.host}:${e.engine}:`) ? !e.loginExpiresAt
       : e.state === 'unknown' && stateKey.startsWith(`quota:${e.host}:${e.engine}:`)));
     for (const e of quota.entries) {
       if (!e.loginExpiresAt) continue;
@@ -366,13 +370,16 @@ export class Notifier {
       if (!tier) continue;
       const name = `${e.engine[0]!.toUpperCase()}${e.engine.slice(1)}`;
       const key = `quota-login:${e.host}:${e.engine}:${tier}`;
-      const days = Math.floor(ms / DAY);
+      const sentKey = `quota-login-sent:${e.host}:${e.engine}:${tier}`;
+      if (!(key in before) && before[sentKey] === e.loginExpiresAt) continue;
+      const when = utcStamp(e.loginExpiresAt);
       const text = tier === 'ended'
-        ? `:no_entry: *${name}* sign-in on ${e.host} has ended (${e.loginExpiresAt}).`
-        : `:key: *${name}* sign-in on ${e.host} ends ${days < 1 ? 'within 24 hours' : `in ${days} ${days === 1 ? 'day' : 'days'}`} (${e.loginExpiresAt}).`;
+        ? `${name}: the sign-in on ${e.host} has ended (${when}). Sign in again there.`
+        : `${name}: the sign-in on ${e.host} ends on ${when}. Sign in again there before then.`;
       if (key in before && before[key] !== e.loginExpiresAt) add(key, e.engine, text, false);
       add(key, e.engine, text, true);
       after[key] = e.loginExpiresAt;
+      after[sentKey] = e.loginExpiresAt;
     }
     for (const e of quota.entries.filter((q) => q.state === 'ok')) {
       if (e.allowed === false) {
@@ -394,7 +401,8 @@ export class Notifier {
     }
     for (const [key, reset] of Object.entries(before)) {
       if (key in after) continue;
-      if (held(key) && (key.startsWith('quota-login:') || !over(reset))) after[key] = reset;
+      if (key.startsWith('quota-login-sent:')) { after[key] = reset; continue; }
+      if (held(key) && !over(reset)) after[key] = reset;
       else add(key, key.split(':')[2]!, key, false); // closing sends no text
     }
     this.quotaAlerts = JSON.stringify(after);

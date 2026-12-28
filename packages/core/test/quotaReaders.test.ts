@@ -96,6 +96,7 @@ describe('Claude auth status', () => {
     ['missing field', '{"loggedIn":true}'],
     ['null field', '{"loginExpiresAt":null}'],
     ['invalid timestamp', '{"loginExpiresAt":"next week"}'],
+    ['out-of-range offset', '{"loginExpiresAt":"2027-01-03T08:00:00+24:00"}'],
     ['plain text', 'unknown command: auth'],
   ])('is unknown for %s', (_name, raw) => {
     expect(parseClaudeAuthStatus(raw)).toBeNull();
@@ -189,8 +190,9 @@ describe('asking the programs', () => {
     expect(JSON.stringify(sent)).not.toContain('Example Org');
   });
 
-  it('keeps the quota figure when claude auth status fails, times out, or omits the date', async () => {
-    const resolve = fake(`if (process.argv[2] === 'auth') { console.log('unknown command'); process.exit(1); }
+  it('keeps the quota figure when claude auth status fails, exits nonzero with a date, throws on spawn, or omits the date', async () => {
+    // nonzero exit even with a valid JSON date gives no date, and quota is still sent
+    const resolve = fake(`if (process.argv[2] === 'auth') { console.log(JSON.stringify({ loginExpiresAt: '2027-01-03T08:00:00.000Z' })); process.exit(1); }
       console.log(${JSON.stringify(claude('Current week (all models): 9% used'))});`);
     const recordQuotaRead = vi.fn(() => true);
     const r = reader(resolve, { core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 1 }), recordQuotaRead } });
@@ -199,6 +201,30 @@ describe('asking the programs', () => {
     expect(recordQuotaRead).toHaveBeenCalledWith({
       host: 'one', engine: 'claude', ticket: 1,
       result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 9, resetsAt: null }] },
+    });
+
+    // synchronous throw starting the auth process (e.g. ENOMEM) still sends the already-read quota figure
+    let calls = 0;
+    const rec2 = vi.fn(() => true);
+    const spawnThrowOnAuth = ((...args: Parameters<NonNullable<QuotaReaderDeps['spawn']>>) => {
+      if (++calls === 2) throw Object.assign(new Error('spawn ENOMEM'), { code: 'ENOMEM' });
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, kill: () => true });
+      queueMicrotask(() => {
+        child.stdout.end(`${claude('Current week (all models): 7% used')}\n`);
+        child.exitCode = 0;
+        child.emit('close', 0, null);
+      });
+      return child;
+    }) as never;
+    const r2 = reader(() => ({ command: 'fake', args: [] }), {
+      core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 2 }), recordQuotaRead: rec2 },
+      spawn: spawnThrowOnAuth,
+    });
+    r2.tick();
+    await vi.waitFor(() => expect(rec2).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(rec2).toHaveBeenCalledWith({
+      host: 'one', engine: 'claude', ticket: 2,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 7, resetsAt: null }] },
     });
   });
 

@@ -301,22 +301,21 @@ describe('quota alerts', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('alerts once at 7 days, 2 days, and the end; survives restart; clears on renewal; skips unseen computers', async () => {
+  it('alerts once at 7d/2d/end with UTC date (no countdown), closes stale future alerts, survives restart and engine toggle, clears on renewal or post-end quota, skips unseen', async () => {
     const DAY = 24 * 60 * 60_000;
-    const base = Date.UTC(2026, 11, 28, 8);
+    const base = Date.UTC(2026, 11, 25, 2, 52);
     vi.useFakeTimers({ toFake: ['Date'], now: base });
     try {
       const { core, sent, read, open, notifier } = setup();
-      const end1 = new Date(base + 10 * DAY).toISOString();
+      const end1 = '2027-01-04T02:52:00.000Z'; // 10 days ahead
       await read(reading(10), end1);
       expect(sent).toEqual([]); // > 7 days away
 
-      // 6 days left -> 7d alert once
+      // 6 days left -> 7d alert once, exact UTC date and no countdown
       vi.setSystemTime(base + 4 * DAY);
       await read(reading(10), end1);
       await read(reading(11), end1);
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain('sign-in');
+      expect(sent).toEqual(['Claude: the sign-in on one ends on 4 January 2027, 02:52 UTC. Sign in again there before then.']);
       expect(open()).toEqual(['quota-login:one:claude:7d']);
 
       // board restart (new Notifier on same DB) does not repeat alert
@@ -325,30 +324,47 @@ describe('quota alerts', () => {
       await restarted.tick();
       expect(sent).toHaveLength(1);
 
-      // 2 days left -> 2d alert once, closes 7d
-      vi.setSystemTime(base + 8 * DAY);
+      // stale future reading (>30m old, still ahead) closes the alert; returning fresh at same step/date does not repeat
+      vi.setSystemTime(base + 4 * DAY + 35 * 60_000);
+      await notifier.tick();
+      expect(open()).toEqual([]);
+      await read(reading(11), end1);
+      expect(sent).toHaveLength(1);
+      expect(open()).toEqual([]);
+
+      // switching Claude off and on does not repeat an alert for the same step and expiry
+      vi.setSystemTime(base + 8 * DAY); // 2 days left -> 2d alert once
       await read(reading(12), end1);
       expect(sent).toHaveLength(2);
       expect(open()).toEqual(['quota-login:one:claude:2d']);
+      core.setEngineSettings({ claude: { enabled: false } });
+      await notifier.tick();
+      expect(open()).toEqual([]);
+      core.setEngineSettings({ claude: { enabled: true } });
+      await notifier.tick();
+      expect(sent).toHaveLength(2);
+      expect(open()).toEqual([]);
 
-      // at the end (even when program answers without the date!) -> ended alert once
+      // at the end (even when program answers without the date) -> ended alert once
       vi.setSystemTime(base + 10 * DAY + 60_000);
       await read({ error: 'failed' });
       await read({ error: 'failed' });
       expect(sent).toHaveLength(3);
-      expect(sent[2]).toContain('ended');
+      expect(sent[2]).toBe('Claude: the sign-in on one has ended (4 January 2027, 02:52 UTC). Sign in again there.');
       expect(open()).toEqual(['quota-login:one:claude:ended']);
 
-      // renewed sign-in (later date > 7d) clears it
-      const end2 = new Date(base + 40 * DAY).toISOString();
-      await read(reading(5), end2);
+      // successful quota read after end without a date clears the ended alert
+      await read(reading(5));
       expect(open()).toEqual([]);
 
-      // computer not seen for > 7 days triggers no alert and closes any open one
-      vi.setSystemTime(base + 34 * DAY);
+      // renewed sign-in (later date) alerts cleanly when within 7 days, and unseen >= 7 days closes & skips
+      const end2 = '2027-01-12T02:52:00.000Z';
+      await read(reading(5), end2);
+      expect(sent).toHaveLength(3); // 8 days away
+      vi.setSystemTime(base + 12 * DAY); // 6 days left
       await read(reading(5), end2);
       expect(sent).toHaveLength(4);
-      vi.setSystemTime(base + 42 * DAY); // 8 days unseen -> forgotten
+      vi.setSystemTime(base + 19 * DAY); // exactly 7 days unseen -> forgotten
       await notifier.tick();
       expect(sent).toHaveLength(4);
       expect(open()).toEqual([]);

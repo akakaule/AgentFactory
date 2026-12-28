@@ -60,8 +60,12 @@ const claudeAuthSchema = z.object({ loginExpiresAt: z.string().datetime({ offset
 
 /** Reads only `loginExpiresAt` from `claude auth status --json`; every other field (e-mail, org) is discarded. */
 export function parseClaudeAuthStatus(raw: string): string | null {
-  const r = claudeAuthSchema.safeParse(json(raw.slice(Math.max(0, raw.search(/^\{/m)))));
-  return r.success ? new Date(r.data.loginExpiresAt).toISOString() : null;
+  try {
+    const r = claudeAuthSchema.safeParse(json(raw.slice(Math.max(0, raw.search(/^\{/m)))));
+    if (!r.success) return null;
+    const ms = Date.parse(r.data.loginExpiresAt);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  } catch { return null; }
 }
 
 export function parseClaudeUsage(raw: string, now: number = Date.now()): QuotaReading | null {
@@ -193,7 +197,7 @@ export class QuotaReader {
     try {
       const result = await this.ask(engine, cmd, dir);
       const loginExpiresAt = withLogin && engine === 'claude' && !this.off && !('error' in result && result.error === 'not_installed')
-        ? await this.askClaudeAuth(cmd, dir) : null;
+        ? await this.askClaudeAuth(cmd, dir).catch(() => null) : null;
       return loginExpiresAt ? { result, loginExpiresAt } : { result };
     } finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* an empty folder in temp */ } }
   }
@@ -208,7 +212,8 @@ export class QuotaReader {
   }
 
   private askClaudeAuth(cmd: ResolvedCommand, cwd: string): Promise<string | null> {
-    const child = this.spawnProgram(cmd, ['auth', 'status', '--json'], cwd);
+    let child: ChildProcess;
+    try { child = this.spawnProgram(cmd, ['auth', 'status', '--json'], cwd); } catch { return Promise.resolve(null); }
     this.child = child;
     return new Promise<string | null>((resolve) => {
       let out = '', done = false;
@@ -223,8 +228,8 @@ export class QuotaReader {
       child.stdin?.on('error', () => {}); child.stderr?.on('error', () => {});
       child.stdout?.on('error', () => finish(null));
       child.stdout?.setEncoding('utf8').on('data', (c: string) => { out += c; if (out.length > MAX_OUTPUT) finish(null); });
-      child.on('close', () => finish(parseClaudeAuthStatus(out)));
-      child.stdin?.end();
+      child.on('close', (code, signal) => finish(code === 0 && !signal ? parseClaudeAuthStatus(out) : null));
+      try { child.stdin?.end(); } catch { /* ignore */ }
     });
   }
 
