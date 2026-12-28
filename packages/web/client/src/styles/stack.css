@@ -1,0 +1,35 @@
+/* ============================== DECIDE ON A PHONE ============================== */
+/* components/ReviewStack.tsx: the cards scroll, the decision stays at the bottom. Sizes in rem follow large text. */
+.af-stk-overlay { position: fixed; inset: 0; z-index: 55; background: var(--bg); } /* below .af-overlay: signing in again comes on top */
+.af-stk { height: 100%; display: flex; flex-direction: column; outline: none; overflow-y: auto; font-size: 0.9375rem; line-height: 1.45; overflow-wrap: anywhere; }
+.af-stk-head { display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px 6px; }
+.af-stk-head .af-x { flex: none; width: 44px; height: 44px; }
+.af-stk-head .af-x svg { transform: rotate(90deg); }
+.af-stk-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 1rem; font-weight: 500; color: var(--ink-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.af-stk-body { flex: 1 1 auto; min-height: 96px; overflow-y: auto; padding: 4px 14px 14px; }
+.af-stk-body h3 { margin: 6px 0 10px; font-family: "Space Grotesk", sans-serif; font-size: 1.0625rem; font-weight: 600; }
+.af-stk-body ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.af-stk-card { display: flex; gap: 10px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--active-2); border-radius: var(--r-card); }
+.af-stk-card.serious { border-left-color: var(--st-blocked); }
+.af-stk-card .ic { flex: none; width: 1.4em; height: 1.4em; line-height: 1.3em; text-align: center; font-weight: 700; border: 1.5px solid currentColor; border-radius: 50%; color: var(--active-2); }
+.af-stk-card.serious .ic { color: var(--st-blocked); }
+.af-stk-card > div { min-width: 0; }
+.af-stk-card p { margin: 2px 0 0; color: #CBD5E1; white-space: pre-line; }
+.af-stk-card .new { margin-left: 8px; padding: 1px 8px; border-radius: var(--r-pill); background: var(--accent-2); color: var(--bg); font-size: 0.75rem; font-weight: 700; }
+.af-stk-body dl { margin: 12px 0 0; }
+.af-stk-body dl > div, .af-stk-body .file { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; padding: 8px 2px; border-bottom: 1px solid var(--line-soft); }
+.af-stk-body dt, .af-stk-body summary, .af-stk-foot p, .af-stk-foot label { color: var(--ink-2); }
+.af-stk-body dd { margin: 0; }
+.af-stk-body summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.af-stk-body summary::before { content: "▸"; margin-right: 8px; }
+.af-stk-body details[open] summary::before { content: "▾"; }
+.af-stk-foot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--panel); border-top: 1px solid var(--line); }
+.af-stk-foot p { margin: 0; font-size: 0.8125rem; text-align: center; }
+.af-stk-foot textarea { width: 100%; resize: none; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-deep); color: var(--ink); font-size: max(16px, 1rem) !important; /* below 16px iOS zooms in */ }
+.af-stk-note .text { margin-top: 6px; max-height: 6rem; overflow-y: auto; text-align: left; white-space: pre-wrap; color: var(--ink); user-select: text; -webkit-user-select: text; }
+.af-stk-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.af-stk-actions button { flex: 1 1 auto; min-height: 44px; height: auto; justify-content: center; font-size: 0.9375rem; color: var(--ink); }
+.af-stk-actions .af-btn-primary { flex-basis: 100%; color: #fff; }
+.af-stk-foot textarea + .af-stk-actions .af-btn-primary { flex: 2 1 auto; }
+.af-stk-note { padding: 8px 12px; border: 1px solid var(--active); border-radius: 8px; }
+.af-stk-note button { min-height: 44px; margin-left: 6px; padding: 0 14px; font-size: 0.9375rem; color: var(--ink); }

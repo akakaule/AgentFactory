@@ -6,6 +6,7 @@ import { useSupervisors } from '../useSupervisors.js';
 import { AnswerForm } from '../components/AnswerForm.js';
 import { STAGE_LABELS } from '../status.js';
 import { shortTime } from '../time.js';
+import { isDecision, usePhone } from '../phone.js';
 
 const CHIP: Record<NeedKind, { label: (t: Task) => string; cls: string }> = {
   question: { label: (t) => (t.block?.decision ? 'Agent asks' : 'Blocked'), cls: 'q' },
@@ -111,7 +112,8 @@ function ReviewBody({ task: t, onOpen, onChanged }: { task: Task; onOpen: (key: 
   const criteria = t.reviewBrief?.criteria ?? [];
   const met = criteria.filter((c) => c.status === 'clear').length;
   const sha = t.submission?.headSha?.slice(0, 7) ?? null;
-  const quick = canQuickApprove(t);
+  const decide = usePhone() && isDecision(t); // there the decision shows more than this card knows
+  const quick = !decide && canQuickApprove(t);
   const aiText = !ai ? 'No AI review yet'
     : ai.binding === 'unverified' ? 'No review can prove this revision'
     : ai.verdict === 'clean' ? 'AI review: no findings'
@@ -134,7 +136,7 @@ function ReviewBody({ task: t, onOpen, onChanged }: { task: Task; onOpen: (key: 
       {quick && <p className="af-ny-text-p">Approving sends it to delivery: by default the watcher opens the PR and, on GitHub, merges it once it is ready (not a draft) and checks pass on {sha}.</p>}
       {error && <div role="alert" className="af-ny-error">{error}</div>}
       <div className="af-ny-actions">
-        <button className="af-btn-primary" onClick={() => onOpen(t.key)}>Open the review</button>
+        <button className="af-btn-primary" onClick={() => onOpen(t.key)}>{decide ? 'Decide' : 'Open the review'}</button>
         {quick && <button className="af-mini" disabled={busy} onClick={() => void approve()}>Approve {sha}</button>}
       </div>
     </>

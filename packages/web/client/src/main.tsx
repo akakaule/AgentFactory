@@ -13,6 +13,7 @@ import './styles/review.css';
 import './styles/needs-you.css';
 import './styles/workspaces.css';
 import './styles/mobile.css';
+import './styles/stack.css';
 import { App } from './App.js';
 
 const rootEl = document.getElementById('root');

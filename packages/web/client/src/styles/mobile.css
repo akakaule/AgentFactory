@@ -46,8 +46,8 @@
   }
   .af-tabbar button {
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 3px; height: 54px; border: none; background: transparent; color: var(--ink-3);
-    font-family: "Space Grotesk", sans-serif; font-size: 11px; font-weight: 600;
+    gap: 3px; height: 54px; min-width: 0; padding: 0; position: relative; white-space: nowrap; border: none; background: transparent; color: var(--ink-3);
+    font-family: "Space Grotesk", sans-serif; font-size: clamp(9.5px, 2.7vw, 11px); font-weight: 600;
   }
   .af-tabbar button svg { width: 20px; height: 20px; }
   .af-tabbar button.on { color: var(--accent-2); }
@@ -109,3 +109,9 @@
 .af-attention-item { padding: 12px; margin: 6px 0; border: 1px solid currentColor; border-radius: 8px; }
 .af-attention-delivery { margin-top: 6px; opacity: .8; }
 .af-attention-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+
+/* Installed on an iPhone the page lies under the status bar, and there 100%, 100dvh and a fixed box with inset 0
+   can end above the bottom of the screen by the height of that bar. 100vh is the whole screen in an installed app. */
+@media (display-mode: standalone) {
+  html, body, #root, #app, .af-overlay, .af-rv-overlay, .af-stk-overlay, .af-line-overlay { height: 100vh; }
+}
