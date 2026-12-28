@@ -245,4 +245,21 @@ describe('quota alerts', () => {
       expect(sent).toHaveLength(1); // no new alert after 5h reset
     } finally { vi.useRealTimers(); }
   });
+
+  it('keeps an allowed=false refusal visible and alerting after its windows pass, until a newer reading', async () => {
+    const { core, read, open, notifier } = setup();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    try {
+      const soon = new Date(Date.now() + 60_000).toISOString();
+      await read({ allowed: false, windows: [{ pool: 'all models', minutes: 300, usedPercent: 100, resetsAt: soon }] });
+      // freshUntil must cover the full 30m read window even before the 1m window passes
+      const before = core.getQuota().entries.find((e) => e.engine === 'claude')!;
+      expect(Date.parse(before.freshUntil!) - Date.parse(before.readAt!)).toBe(30 * 60_000);
+      expect(open()).toContain('quota-refused:one:claude');
+      vi.setSystemTime(Date.now() + 61_000);
+      await notifier.tick();
+      expect(core.getQuota().entries.find((e) => e.engine === 'claude')).toMatchObject({ state: 'ok', allowed: false, windows: [] });
+      expect(open()).toEqual(['quota-refused:one:claude']);
+    } finally { vi.useRealTimers(); }
+  });
 });

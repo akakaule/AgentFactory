@@ -27,7 +27,7 @@ export interface QuotaSkip { profile: ModelProfile; pool: string | null; resetsA
 
 export type QuotaChoice =
   | { kind: 'run'; profiles: ModelProfile[]; switchedFrom?: QuotaSkip | undefined; skipped?: QuotaSkip[] | undefined; engineFallbackFrom?: AgentEngine | undefined }
-  | { kind: 'wait'; engine: AgentEngine; pool: string | null; resetsAt: string | null; reason: string }
+  | { kind: 'wait'; engine: AgentEngine; pool: string | null; resetsAt: string | null; reason: string; skipped: QuotaSkip[] }
   | { kind: 'disabled' };
 
 export const formatModelProfile = (p: ModelProfile): string => (p.model ? `${p.engine}/${p.model}` : `${p.engine} (default)`);
@@ -154,8 +154,8 @@ export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
     else usable.push(p);
   }
   if (usable.length > 0) return { kind: 'run', profiles: usable, ...(out.length > 0 ? { skipped: out } : {}), ...(engineFallbackFrom ? { engineFallbackFrom } : {}) };
-  const trigger = out[0]!;
+  const trigger = out.find((s) => s.reason !== 'same model as switched author') ?? out[0]!;
   const chosen = fallbacks.find((cand) => engineUsable(cand.engine) && quotaOutFor(cand, entries, host, now) === null && !exclude.some((ex) => sameModel(cand, ex)));
   if (chosen) return { kind: 'run', profiles: [chosen], switchedFrom: trigger, ...(engineFallbackFrom ? { engineFallbackFrom } : {}) };
-  return { kind: 'wait', engine: trigger.profile.engine, pool: trigger.pool, resetsAt: trigger.resetsAt, reason: trigger.reason };
+  return { kind: 'wait', engine: trigger.profile.engine, pool: trigger.pool, resetsAt: trigger.resetsAt, reason: trigger.reason, skipped: out };
 }
