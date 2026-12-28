@@ -1,11 +1,11 @@
 import type { DB } from '../db.js';
-import type { RecordVerificationInput, Verification } from '../types.js';
+import type { RecordBaseCheckInput, RecordVerificationInput, Verification } from '../types.js';
 import { transaction } from '../transaction.js';
 import { findRowByKey } from '../repo/tasks.js';
 import { assertExecutionOwnership } from '../repo/execution.js';
-import { insertVerification, latestVerificationFor } from '../repo/verifications.js';
-import { recordVerificationSchema, parse } from '../validate.js';
-import { NotFoundError } from '../errors.js';
+import { insertVerification, latestVerificationFor, knownBaseCheck, setBaseCheck, verificationById } from '../repo/verifications.js';
+import { recordBaseCheckSchema, recordVerificationSchema, parse } from '../validate.js';
+import { NotFoundError, ValidationError } from '../errors.js';
 import { nowIso } from '../time.js';
 
 /**
@@ -22,13 +22,31 @@ export function recordVerification(db: DB, key: string, input: RecordVerificatio
     if (!row) throw new NotFoundError(`task not found: ${key}`);
     assertExecutionOwnership(db, row.id, key, v.executionId, { requireRunning: true });
     const ts = now();
-    insertVerification(db, {
+    const id = insertVerification(db, {
       taskId: row.id, executionId: v.executionId, command: v.command, status: v.status,
       exitCode: v.exitCode ?? null, headBefore: v.headBefore ?? null, headAfter: v.headAfter ?? null,
       cleanBefore: v.cleanBefore ?? null, cleanAfter: v.cleanAfter ?? null, log: v.log, truncated: v.truncated,
       startedAt: v.startedAt ?? ts, finishedAt: v.finishedAt ?? ts,
+      baseSha: v.base?.sha ?? null, baseInstallCommand: v.base?.installCommand ?? null, baseSetup: v.base ? JSON.stringify(v.base.setup) : null,
     });
+    const known = knownBaseCheck(db, id);
+    if (known) setBaseCheck(db, id, known);
     return latestVerificationFor(db, row.id, key, v.executionId)!;
+  });
+}
+
+/** Store what the base run of a failed verification showed: its own result and log, whatever is known already. */
+export function recordBaseCheck(db: DB, key: string, input: RecordBaseCheckInput): Verification {
+  const v = parse(recordBaseCheckSchema, input);
+  return transaction(db, () => {
+    const row = findRowByKey(db, key);
+    if (!row) throw new NotFoundError(`task not found: ${key}`);
+    assertExecutionOwnership(db, row.id, key, v.executionId, { requireRunning: true });
+    const run = verificationById(db, v.verificationId, key);
+    if (run?.executionId !== v.executionId || run.status !== 'failed' || run.base === null)
+      throw new ValidationError(`verification ${v.verificationId} is not a failed run of this execution with a base commit`);
+    setBaseCheck(db, run.id, { outcome: v.outcome, reason: v.reason ?? null, exitCode: v.exitCode ?? null, log: v.log });
+    return verificationById(db, run.id, key)!;
   });
 }
 

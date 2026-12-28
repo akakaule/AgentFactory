@@ -5,7 +5,7 @@ export type { CiMode, EffectiveWorkspaceProfile, WorkspaceDiagnosis, DiagnosticC
 /** A workspace as GET /api/workspaces serves it: core's shape plus the board-only origin, for an
  *  Azure DevOps import the WIQL it runs, and the effective repository profile. Optional so older
  *  payloads/fixtures stay valid. */
-export type Workspace = Omit<CoreWorkspace, 'adoSync' | 'baseBranch' | 'requiredChecks' | 'ciMode' | 'createPullRequests' | 'publishVerificationStatus' | 'targetHost'> & {
+export type Workspace = Omit<CoreWorkspace, 'adoSync' | 'baseBranch' | 'requiredChecks' | 'ciMode' | 'createPullRequests' | 'publishVerificationStatus' | 'targetHost' | 'baseInstallCommand'> & {
   adoSync?: AdoSyncSettings | null;
   baseBranch?: string | null;
   requiredChecks?: string[] | null;
@@ -13,12 +13,13 @@ export type Workspace = Omit<CoreWorkspace, 'adoSync' | 'baseBranch' | 'required
   createPullRequests?: boolean | null;
   publishVerificationStatus?: boolean | null;
   targetHost?: string | null; // worker host default; absent from an older server
+  baseInstallCommand?: string | null;
   profile?: EffectiveWorkspaceProfile;
   remote?: { provider: 'github' } | { provider: 'azdo'; organization: string; project: string } | null;
   adoSyncWiql?: string | null;
 };
 
-export type { Task, TaskDetail, Activity, ActivityRole, Link, Status, Stage, TaskKind, Actor, ActivityType, LinkKind, TaskMetricsView, Attachment, AiReviewSummary, AiReviewFinding, AiReviewVerdict, AiReviewSeverity, ReviewBrief, ReviewIssue, ReviewOpinion, ReviewCandidateRef, ReviewCriterionRow, ReviewHeadline, ReviewGroup, ReviewDispute, CriterionClaim, EvidenceItem, EvidenceSourceKind, EvidenceState, FailureSummary, DeliverySummary, DeliveryProvider, DeliveryPrState, DeliveryChecksState, DeliveryFailingCheck, AgentSessionView, AgentMilestone, SupervisorView, SupervisorKind, TranscriptEngine, TranscriptBlockBase, TranscriptBlock, TranscriptResponse, AgentPromptKey, AgentPrompts, AgentEngine, EngineSettings, IntakeSettings, IntakeSummary, IntakeAssessmentV1, FailureTriageCategory, FailureTriageSummary, FailureTriageFeedback, FailureTriageFeedbackInput, FailureTriageHistoryItem, FailureTriageHistoryPage, Effort, ModelCatalogEntry, ModelProfile, AgentModelStages, AgentModelLayer, WorkspaceModelLayer, AgentModels, ReportedProfile, ReportedRoles, AgentModelDefaults, ModelPrice, ModelPrices, DisplayCurrency, DisplayCurrencyCode, BlockSummary, DecisionRequest, DecisionOption, CredentialHealthView, CredentialState } from '@agentfactory/core';
+export type { Task, TaskDetail, Activity, ActivityRole, Link, Status, Stage, TaskKind, Actor, ActivityType, LinkKind, TaskMetricsView, Attachment, AiReviewSummary, AiReviewFinding, AiReviewVerdict, AiReviewSeverity, ReviewBrief, ReviewIssue, ReviewOpinion, ReviewCandidateRef, ReviewCriterionRow, ReviewHeadline, ReviewGroup, ReviewDispute, CriterionClaim, BaseMark, EvidenceItem, EvidenceSourceKind, EvidenceState, FailureSummary, DeliverySummary, DeliveryProvider, DeliveryPrState, DeliveryChecksState, DeliveryFailingCheck, AgentSessionView, AgentMilestone, SupervisorView, SupervisorKind, TranscriptEngine, TranscriptBlockBase, TranscriptBlock, TranscriptResponse, AgentPromptKey, AgentPrompts, AgentEngine, EngineSettings, IntakeSettings, IntakeSummary, IntakeAssessmentV1, FailureTriageCategory, FailureTriageSummary, FailureTriageFeedback, FailureTriageFeedbackInput, FailureTriageHistoryItem, FailureTriageHistoryPage, Effort, ModelCatalogEntry, ModelProfile, AgentModelStages, AgentModelLayer, WorkspaceModelLayer, AgentModels, ReportedProfile, ReportedRoles, AgentModelDefaults, ModelPrice, ModelPrices, DisplayCurrency, DisplayCurrencyCode, BlockSummary, DecisionRequest, DecisionOption, CredentialHealthView, CredentialState } from '@agentfactory/core';
 
 /** GET/PUT /api/agent-models: the board's model settings, supervisors' file defaults, the catalogue. */
 export interface AgentModelsView {

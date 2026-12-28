@@ -179,7 +179,7 @@ function ReviewPanelBody({ task, willDeliver, onApprove, onMarkDone, onRequestCh
             {concerns.map((c) => <li key={c} className={c === revision.stale ? 'stale' : undefined}>{c}</li>)}
           </ul>
         )}
-        {task.evidence && <ReviewEvidenceSection evidence={task.evidence} />}
+        {task.evidence && <ReviewEvidenceSection evidence={task.evidence} baseMark={task.baseMark} />}
         <div className="actions">
           {blocking ? <>{requestButton}{approveButton}</> : <>{approveButton}{requestButton}</>}
           {approveBlocked && onMarkDone && (
