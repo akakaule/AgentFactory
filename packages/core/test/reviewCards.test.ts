@@ -1,0 +1,128 @@
+import { describe, it, expect } from 'vitest';
+import { reviewCards, changedCards, cardsPhrase, type CardFacts } from '../src/reviewCards.js';
+import { changeAreas, type ChangeAreas } from '../src/changeAreas.js';
+import { buildReviewBrief } from '../src/reviewBrief.js';
+import type { AiReviewFinding, AiReviewSummary, EvidenceState } from '../src/types.js';
+
+const A = 'a'.repeat(40);
+const B = 'b'.repeat(40);
+const CRITERIA = '1. Race — one claim wins\n2. Logs — one line';
+const none = changeAreas('');
+const review = (items: Partial<AiReviewFinding>[] = [], over: Partial<AiReviewSummary> = {}): AiReviewSummary => ({
+  reviewId: 7, verdict: items.length ? 'findings' : 'clean', findings: items.length, reviewer: 'codex',
+  items: items.map((i) => ({ title: 't', severity: 'error', file: null, line: null, detail: null, ...i })) as AiReviewFinding[],
+  binding: 'current', revision: { submissionId: 3, headSha: A }, ...over,
+});
+const intake = (risk: string, state = 'current') => ({ state, assessment: { status: 'assessed', decisions: { risk: { value: risk } } }, policy: null, overridden: false }) as never;
+const run = (state: EvidenceState, at = '2030-01-01') => ({ source: 'runner' as const, state, headSha: A, at, label: 'npm test' });
+
+/** A task with nothing to look at but CI, which the board does not know before the approval. */
+function facts(over: Partial<CardFacts> = {}, areas: ChangeAreas | null = none, aiReview: AiReviewSummary | null = review()) {
+  const base: CardFacts = {
+    acceptanceCriteria: CRITERIA, verifyCommand: 'npm test', baseMark: null, failure: null, intake: intake('low'),
+    submission: { id: 3, headSha: A, baseSha: B, freshness: 'current', lastObservation: null } as never,
+    evidence: [run('passed')], aiReview, reviewBrief: buildReviewBrief(aiReview, over.acceptanceCriteria ?? CRITERIA, 'implementation'),
+  };
+  return reviewCards({ ...base, ...over }, areas);
+}
+const kinds = (r: ReturnType<typeof reviewCards>) => r.cards.map((c) => c.kind).filter((k) => k !== 'ci_unknown');
+const line = (r: ReturnType<typeof reviewCards>, label: string) => r.lines.find((l) => l.label === label)?.text;
+
+describe('reviewCards', () => {
+  it('has only the CI card when everything else is known and fine, and says the rest in lines', () => {
+    const r = facts();
+    expect(r.cards.map((c) => c.kind)).toEqual(['ci_unknown']);
+    expect(line(r, 'AI review')).toBe('no findings (codex)');
+    expect(line(r, 'Criteria')).toBe('2, no concern raised');
+    expect(line(r, 'Tests')).toBe('passed (system): npm test');
+    expect(line(r, 'Risk')).toBe('low');
+    expect(line(r, 'Areas')).toBe('No matching patterns found');
+  });
+
+  it.each<[string, Partial<CardFacts>, string[]]>([
+    ['the branch moved', { submission: { id: 3, headSha: A, freshness: 'stale', lastObservation: { headSha: B } } as never }, ['branch_moved']],
+    ['the branch could not be checked', { submission: { id: 3, headSha: A, freshness: 'unknown', lastObservation: { error: 'origin timed out' } } as never }, ['branch_unchecked']],
+    ['a failed run', { evidence: [run('failed')] }, ['tests_failed']],
+    ['a run that timed out', { evidence: [run('timed_out')] }, ['tests_failed']],
+    ['a run on an older commit', { evidence: [run('stale')] }, ['tests_unknown']],
+    ['only the word of the worker', { evidence: [{ source: 'reported', state: 'unverified', headSha: null, at: 'x', label: 'npm test (exit 0)' }] }, ['tests_unknown']],
+    ['no verify command', { evidence: [], verifyCommand: null }, ['tests_unknown']],
+    ['an open failure note', { failure: { reason: 'crashed', detail: 'timed out after 60m', at: 'x' } as never }, ['failure_note']],
+    ['high risk', { intake: intake('critical') }, ['high_risk']],
+    ['an outdated risk rating', { intake: intake('low', 'stale') }, ['risk_unknown']],
+    ['no risk rating', { intake: null }, ['risk_unknown']],
+    ['a claim about the base that a run disproves', { baseMark: { kind: 'claimed_passes', text: 'claimed, but passes on base 1234567', reason: null } }, ['claim_wrong']],
+    ['a claim about the base without proof', { baseMark: { kind: 'claimed', text: 'claimed, not shown', reason: null } }, ['claim_unproven']],
+    ['no criteria', { acceptanceCriteria: ' ' }, ['no_criteria']],
+    ['criteria nobody has written yet', { acceptanceCriteria: 'To be defined by the description stage.' }, ['no_criteria']],
+    ['criteria as plain text', { acceptanceCriteria: 'It should just work.' }, []],
+  ])('%s', (_what, over, expected) => { expect(kinds(facts(over))).toEqual(expected); });
+
+  it('names the missing setting', () => {
+    expect(facts({ evidence: [], verifyCommand: null }).cards.find((c) => c.kind === 'tests_unknown')!.detail).toContain('no verify command');
+  });
+
+  it('makes one card of each must-fix finding and open decision; smaller ones are one line', () => {
+    const r = facts({}, none, review([{ title: 'AC1 two claims win', detail: 'Both write.' }, { title: 'Slow', severity: 'warning' }]));
+    expect(r.cards[0]).toMatchObject({ kind: 'must_fix', title: 'Must fix', detail: 'AC1 two claims win: Both write.' });
+    expect(kinds(r)).toEqual(['must_fix']);
+    expect(line(r, 'AI review')).toBe('1 minor finding (codex)');
+    expect(line(r, 'Criteria')).toBe('2, 1 with a concern');
+  });
+
+  it.each<[string, Partial<AiReviewSummary> | null, string]>([
+    ['there is none', null, 'not finished'],
+    ['it names no commit', { revision: { submissionId: 3, headSha: null } }, 'does not name'],
+    ['it is unbound', { binding: 'legacy', revision: null }, 'does not name'],
+    ['it is for an older submission', { verdict: 'pending', binding: 'superseded' }, 'older version'],
+  ])('a review is no good news when %s', (_what, over, text) => {
+    const r = facts({}, none, over && review([], over));
+    expect(kinds(r)).toEqual(['no_ai_review']);
+    expect(r.cards.find((c) => c.kind === 'no_ai_review')!.detail).toContain(text);
+    expect(line(r, 'Criteria')).toBeUndefined();
+  });
+
+  it('still shows the findings of an unbound review, marked as unverified, but none of a replaced one', () => {
+    const finding = [{ title: 'Race' }];
+    const unbound = facts({}, none, review(finding, { binding: 'legacy', revision: null }));
+    expect(kinds(unbound)).toEqual(['must_fix', 'no_ai_review']);
+    expect(unbound.cards[0]!.detail).toContain('unverified');
+    expect(kinds(facts({}, none, review(finding, { verdict: 'pending', binding: 'superseded' })))).toEqual(['no_ai_review']);
+  });
+
+  it('puts the worst first, with the areas of the change among them', () => {
+    const big = changeAreas(['diff --git a/src/schema.ts b/src/schema.ts', '--- a/src/schema.ts', '+++ b/src/schema.ts', '@@ -9 +9 @@',
+      "+db.exec('DELETE FROM task');", ...Array.from({ length: 401 }, () => '+x')].join('\n'));
+    const r = facts({ evidence: [run('failed')], intake: intake('high') }, { ...big, undetermined: ['tool.exe'] }, review([{ title: 'Race' }]));
+    expect(r.cards.map((c) => c.kind)).toEqual(['must_fix', 'tests_failed', 'deletes_data', 'high_risk', 'database', 'ci_unknown', 'big_change', 'undetermined']);
+    expect(r.cards.find((c) => c.kind === 'deletes_data')!.detail).toContain("schema.ts: db.exec('DELETE FROM task');");
+    expect(cardsPhrase(r.cards.slice(0, 2).concat(r.cards[0]!))).toBe('2 × must fix, tests failed');
+  });
+
+  it('leaves the change out when it was not asked for', () => { expect(line(facts({}, null), 'Areas')).toBeUndefined(); });
+});
+
+describe('what counts as the same card', () => {
+  const ids = (r: ReturnType<typeof reviewCards>) => r.cards.map((c) => c.id);
+
+  it('a newer time or another order changes nothing', () => {
+    const at = (t: string) => facts({ evidence: [run('failed', t)], failure: { reason: 'crashed', detail: 'd', at: t } as never });
+    expect(ids(at('2030-01-01'))).toEqual(ids(at('2031-01-01')));
+    const now = facts({}, none, review([{ title: 'One' }, { title: 'Two' }])).cards;
+    expect(changedCards(now.map((c) => c.id).reverse(), now)).toEqual([]);
+  });
+
+  it('another review with a finding at the same position does', () => {
+    const shown = facts({}, none, review([{ title: 'Race' }]));
+    const again = facts({}, none, review([{ title: 'Leak' }], { reviewId: 8 }));
+    expect(changedCards(ids(shown), again.cards).map((c) => c.detail)).toEqual(['Leak']);
+    const sameWords = facts({}, none, review([{ title: 'Race' }], { reviewId: 8 }));
+    expect(changedCards(ids(shown), sameWords.cards)).toHaveLength(1);
+  });
+
+  it('a card that went away does not, a new one does', () => {
+    const shown = facts({ intake: intake('high') });
+    expect(changedCards(ids(shown), facts().cards)).toEqual([]);
+    expect(changedCards(ids(facts()), shown.cards).map((c) => c.kind)).toEqual(['high_risk']);
+  });
+});
