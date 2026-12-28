@@ -58,6 +58,11 @@ describe('Claude usage text', () => {
     expect(read(LIST)).toBeNull(); // no figures at all: the list is not taken for them
   });
 
+  it('looks past an empty line for more figures, and ends at the first other line', () => {
+    expect(read('Current session: 7% used\n\nCurrent week (all models): 99% used')?.windows.map((w) => w.usedPercent)).toEqual([7, 99]);
+    expect(read(`${WEEK}\n\nSomething else\nCurrent session: 60% used`)?.windows.map((w) => w.usedPercent)).toEqual([7]);
+  });
+
   it('takes a limit for one model only, and is unknown as a whole when one line of the block is not understood', () => {
     expect(read(`${WEEK}\nCurrent week (Sonnet only): 99% used`)?.windows.map((w) => [w.pool, w.usedPercent])).toEqual([['all models', 7], ['Sonnet only', 99]]);
     expect(read(`${WEEK}\nCurrent week (Project Zephyr): 85% used`)).toBeNull();

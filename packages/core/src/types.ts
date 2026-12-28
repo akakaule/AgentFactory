@@ -453,6 +453,8 @@ export interface CaptureNotificationsInput {
   destinations: string[];
   maxAttempts: number;
   occurrences: NotificationOccurrenceInput[];
+  /** What the caller remembers about these occurrences (app_kv), written in the same transaction. */
+  state?: { key: string; value: string };
   now?: string;
 }
 

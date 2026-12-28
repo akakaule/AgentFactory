@@ -1,4 +1,5 @@
 import type { DB } from '../db.js';
+import { setKv } from './kv.js';
 import type { AttentionOccurrence, CaptureNotificationsInput, NotificationOutboxEntry, NotificationOutboxState, OpenAttention, SettleNotificationInput } from '../types.js';
 
 export const MAX_NOTIFICATION_TEXT = 16_384;
@@ -73,6 +74,7 @@ export function captureNotifications(db: DB, input: CaptureNotificationsInput, n
   }
   db.prepare("INSERT INTO app_kv(key, value) VALUES ('notify_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(input.sourceCursor));
+  if (input.state) setKv(db, input.state.key, input.state.value);
 }
 
 export function selectAttentionOccurrences(db: DB): AttentionOccurrence[] {

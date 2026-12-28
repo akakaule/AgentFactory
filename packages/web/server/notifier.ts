@@ -301,16 +301,17 @@ export class Notifier {
       // current-state observation after the drain then decides (doc-stage deferral included) whether to alert.
       occurrences.push(...current.filter(o => o.stateKey !== undefined && episodeStarts.has(o.stateKey)).map(o => ({ ...o, active: false })));
       if (drained) occurrences.push(...this.stateOccurrences(), ...current);
+      const quotaAlerts = this.quotaAlerts;
+      this.quotaAlerts = null; // if the write fails, the next round starts from what is stored
       await this.deps.core.captureNotifications!({
         sourceCursor: nextCursor, destinations: this.cfg.webhooks,
         maxAttempts: this.cfg.maxAttempts ?? 5, occurrences,
+        ...(quotaAlerts !== null && quotaAlerts !== this.deps.core.getKv(QUOTA_ALERTS_KEY) ? { state: { key: QUOTA_ALERTS_KEY, value: quotaAlerts } } : {}),
         now: new Date().toISOString(),
       });
       this.cursor = nextCursor;
       if (drained) break;
     }
-    // after the capture: stopped in between, an alert may come twice but is never lost
-    if (this.quotaAlerts !== null && this.quotaAlerts !== this.deps.core.getKv(QUOTA_ALERTS_KEY)) this.deps.core.setKv(QUOTA_ALERTS_KEY, this.quotaAlerts);
     await this.deliverOutbox();
   }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createHttpCore, openCore } from '@agentfactory/core';
+import { createCore, createHttpCore, openCore, openDb, runMigrations } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { Notifier, type NotifyEvent } from '../../server/notifier.js';
 
@@ -36,7 +36,9 @@ describe('quota routes', () => {
 
 describe('quota alerts', () => {
   const setup = () => {
-    const core = openCore(':memory:');
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
     core.setEngineSettings({ codex: { enabled: false } });
     const sent: string[] = [];
     const notifier = new Notifier({ webhooks: ['http://hook'], events: new Set<NotifyEvent>(['quota']), pollMs: 1000 },
@@ -52,7 +54,7 @@ describe('quota alerts', () => {
     };
     const open = () => core.listOpenAttention().occurrences.map((o) => o.stateKey);
     const acknowledge = () => { for (const o of core.listOpenAttention().occurrences) core.resolveAttention(o.id); };
-    return { core, sent, read, open, notifier, acknowledge };
+    return { db, core, sent, read, open, notifier, acknowledge };
   };
 
   it('sends one alert per limit, and starts again after a reset', async () => {
@@ -131,6 +133,19 @@ describe('quota alerts', () => {
     expect(sent).toEqual([]);
     await read(reading(80.06));
     expect(sent).toEqual([expect.stringContaining(': 80% of')]);
+  });
+
+  it('leaves neither the alert nor its remembered state when it is interrupted between the two', async () => {
+    const { db, core, sent, read, open } = setup();
+    db.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON app_kv WHEN NEW.key = 'notify_quota_alerts' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+    await read(reading(33, false)).catch(() => {});
+    expect(open()).toEqual([]);
+    expect(core.getKv('notify_quota_alerts')).toBeNull();
+    db.exec('DROP TRIGGER interrupt');
+    await read(reading(33, true)); // allowed again before the next try: nothing to say
+    expect(sent).toEqual([]);
+    await read(reading(33, false));
+    expect(sent).toHaveLength(1);
   });
 
   it('does not take a pool called refused for refused use', async () => {

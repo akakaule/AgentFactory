@@ -60,10 +60,11 @@ export function parseClaudeUsage(raw: string, now: number = Date.now()): QuotaRe
   const r = claudeSchema.safeParse(json(raw.slice(Math.max(0, raw.search(/^\{/m))))); // a warning may come first
   if (!r.success) return null;
   const windows: QuotaWindow[] = [];
-  // The figures are the first run of `Current` lines. Further down come the names of sessions, projects and plugins.
+  // The figures are the first `Current` lines, up to the first other line that is not empty. Further down come the names of sessions, projects and plugins.
   const lines = r.data.result.split(/^(?:What.s contributing|Last \d)/m)[0]!.split(/\r?\n/);
   const isFigure = (l: string): boolean => l.startsWith('Current ');
   for (const line of lines.slice(lines.findIndex(isFigure))) {
+    if (line.trim() === '') continue;
     if (!isFigure(line)) break;
     // a line that is not understood spoils the reading: leaving it out could hide the fullest limit
     const m = /^Current (session|week)(?: \((all models|[A-Z][a-z]{1,19}(?: only)?)\))?: (\d{1,3})% used(?: · day \d of 7)?(?: · resets (.+))?$/.exec(line);
