@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { reviewCards, changedCards, cardsPhrase, type CardFacts } from '../src/reviewCards.js';
 import { changeAreas, type ChangeAreas } from '../src/changeAreas.js';
+import { verificationEvidence } from '../src/verificationEvidence.js';
 import { buildReviewBrief } from '../src/reviewBrief.js';
 import type { AiReviewFinding, AiReviewSummary, EvidenceState } from '../src/types.js';
 
@@ -116,6 +117,15 @@ describe('reviewCards', () => {
     expect(facts({ evidence: [dirty] }).cards[0]!.detail).toContain('An earlier run failed: npm test (not exactly this commit)');
     expect(kinds(facts({ evidence: [earlier, run('passed')] }))).toEqual([]);
     expect(kinds(facts({ evidence: [run('failed'), { ...earlier, at: '2031-01-01' }] }))).toEqual(['tests_failed']);
+  });
+
+  it('names no commit for a run during which the folder moved, except when Dagger read a copy', () => {
+    const detail = (command: string) => {
+      const verifications = [{ command, status: 'failed', submissionId: 3, validForRevision: false, headBefore: B, headAfter: A, cleanBefore: true, cleanAfter: true, finishedAt: 'x' }] as never;
+      return facts({ evidence: verificationEvidence({ submission: { id: 3, headSha: A }, verifications, activity: [], delivery: null }) }).cards.find((c) => c.kind === 'tests_unknown')!.detail;
+    };
+    expect(detail('npm test')).toContain('An earlier run failed: npm test (not exactly this commit)');
+    expect(detail('dagger call ci')).toContain('(at bbbbbbb)');
   });
 
   it('does not say that a review names no commit when only the branch moved', () => {
