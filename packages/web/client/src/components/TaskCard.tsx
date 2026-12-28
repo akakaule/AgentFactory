@@ -105,11 +105,11 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, quotaW
         {/* surfaces a supervisor failure (timeout/crash/denial/out-of-attempts) right on the card */}
         <FailureChip failure={task.failure} />
         <IntakeChip task={task} />
-        {quotaWait && ((quotaWait.role === 'worker' && task.status === 'queued') || (quotaWait.role === 'review' && task.status === 'in_review' && !liveAgent)) && (
+        {quotaWait && ((quotaWait.role === 'worker' && task.status === 'queued') || (quotaWait.role === 'review' && task.status === 'in_review')) && (
           <span
             className="af-intake-chip af-quota-wait"
             title={quotaWait.pool === 'same_model'
-              ? `Review waits on ${quotaWait.host}: no usable model left (configured reviewer wrote this itself; see task activity for details)`
+              ? `Review waits on ${quotaWait.host}: no usable reviewer left — see task activity for details`
               : `${quotaWait.role === 'review' ? 'Review waits' : 'Waits'} on ${quotaWait.host} for ${ENGINE_LABEL[quotaWait.engine]} quota${quotaWait.resetsAt ? ` until ${shortDateTime(quotaWait.resetsAt)}` : ''}`}
           >
             {quotaWait.pool === 'same_model'

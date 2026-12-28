@@ -3,12 +3,10 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskCard } from '../../client/src/components/TaskCard.js';
 import { WorkspaceSettings } from '../../client/src/components/WorkspaceSettings.js';
-import { BoardView } from '../../client/src/views/BoardView.js';
 import type { AgentSessionView, QuotaWait, Task, Workspace } from '../../client/src/types.js';
 
 vi.mock('../../client/src/api.js', () => ({
   api: {
-    listAgents: vi.fn().mockResolvedValue([]),
     updateWorkspace: vi.fn().mockResolvedValue({}),
     getAgentModels: vi.fn().mockResolvedValue({
       settings: { global: {}, workspaces: {} }, defaults: {},
@@ -74,7 +72,7 @@ describe('TaskCard quota chips', () => {
     expect(screen.getByText('Opus 5.6 instead of Gemini 4 Neon')).toBeInTheDocument();
   });
 
-  it('names non-quota waits honestly without claiming no other model exists', () => {
+  it('names non-quota waits honestly without claiming who wrote the submission, and hides cached worker waits once in progress', () => {
     const sameModelWait: QuotaWait = {
       host: 'pc1', taskKey: 'AF-10', role: 'review', engine: 'codex',
       pool: 'same_model', resetsAt: null, freshUntil: '2099-01-01T00:00:00Z',
@@ -88,24 +86,12 @@ describe('TaskCard quota chips', () => {
     const { rerender } = render(<TaskCard task={task({ status: 'in_review' })} onOpen={() => {}} quotaWait={sameModelWait} />);
     const chip = screen.getByText('Review waits: no usable model left');
     expect(chip.textContent).not.toMatch(/no other model/i);
-    expect(chip.getAttribute('title')).not.toMatch(/no other model/i);
-    expect(chip.getAttribute('title')).toMatch(/activity/i);
+    expect(chip.getAttribute('title')).not.toMatch(/wrote|no other model/i);
+    expect(chip.getAttribute('title')).toMatch(/no usable reviewer left/i);
 
     // Cached worker wait must not show on an in_progress card (e.g. alongside "working")
     rerender(<TaskCard task={task({ status: 'in_progress' })} onOpen={() => {}} quotaWait={workerWait} liveAgent={live} />);
     expect(screen.queryByText(/Waits for/i)).toBeNull();
-  });
-
-  it('hides cached review waits through BoardView when a review session is live', async () => {
-    const reviewWait: QuotaWait = {
-      host: 'pc1', taskKey: 'AF-10', role: 'review', engine: 'codex',
-      pool: 'codex', resetsAt: '2026-12-28T10:39:00Z', freshUntil: '2099-01-01T00:00:00Z',
-    };
-    const live = { key: 'AF-10', startedAt: '2026-12-28T09:00:00Z', heartbeatAt: '2026-12-28T09:01:00Z', phase: 'reviewing', stale: false } as unknown as AgentSessionView;
-    vi.mocked(api.listAgents).mockResolvedValueOnce([live]);
-    render(<BoardView tasks={[task({ status: 'in_review' })]} quotaWaits={[reviewWait]} onSelect={() => {}} />);
-    await waitFor(() => expect(api.listAgents).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByText(/Review waits/i)).toBeNull());
   });
 });
 
