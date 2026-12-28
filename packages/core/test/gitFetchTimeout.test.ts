@@ -42,7 +42,11 @@ describe('fetchRemoteRef against a hung origin', () => {
     execFileSync('git', ['config', 'remote.origin.uploadpack', `${posix(process.execPath)} ${posix(join(repo, 'helper.cjs'))}`], { cwd: repo });
     await expect(fetchRemoteRef(repo, 'feature/x', { timeoutMs: 4000 })).rejects.toThrow(/timed out/);
     const pid = Number(readFileSync(pidFile, 'utf8'));
-    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const alive = () => {
+      try { process.kill(pid, 0); } catch { return false; }
+      // In a container nobody may collect an ended process: it stays as a zombie, which still answers.
+      try { return !/^State:\s*Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return process.platform !== 'linux'; }
+    };
     try {
       for (let i = 0; i < 20 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
       expect(alive()).toBe(false);
