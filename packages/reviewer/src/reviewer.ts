@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
-import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ReviewRevision, AgentModels, ModelProfile, ResolvedCommand } from '@agentfactory/core';
+import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
 import { formatReviewRevision, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type OtelSession } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers } from '@agentfactory/core';
+import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
 import { collectReview, combinedReview, reviewFingerprint, validateReview, type ReviewRound } from './reviewRound.js';
@@ -98,6 +98,9 @@ export class Reviewer {
   private engineSettings: EngineSettings = defaultEngineSettings();
   /** Board per-role model settings, read once per tick (empty = the config file decides). */
   private agentModels: AgentModels = emptyAgentModels();
+  private quotaView: QuotaView | null = null;
+  private warnedQuotaRead = false;
+  private warnedQuotaWaits = false;
   private reportedDefaults = false;
 
   private warnedNoEngine = false;
@@ -116,6 +119,10 @@ export class Reviewer {
     private readonly config: ReviewerConfig,
     private readonly deps: ReviewerDeps,
   ) {}
+
+  private get host(): string | null {
+    return this.deps.host === undefined ? resolveHost() : this.deps.host;
+  }
 
   private get console(): Pick<Console, 'log' | 'warn' | 'error'> {
     return this.deps.console ?? console;
@@ -171,6 +178,7 @@ export class Reviewer {
     await this.stopCancelledSessions();
     await this.refreshEngineSettings();
     await this.refreshAgentModels();
+    await this.refreshQuota();
     await this.reportModelDefaults();
     await this.reconcileAbandonedReservations();
     await this.enforceTimeouts();
@@ -246,16 +254,59 @@ export class Reviewer {
     return board ? { engine: board.engine, model: board.model, reasoningEffort: board.effort } : { engine: fileEngine, model: fileModel, reasoningEffort: undefined };
   }
 
+  /** Provider quota & fallback lists, read once per tick. On error, quota reads unknown so work never stops. */
+  private async refreshQuota(): Promise<void> {
+    if (!this.deps.core.getQuota) return;
+    try {
+      this.quotaView = await this.deps.core.getQuota();
+      this.warnedQuotaRead = false;
+    } catch (err) {
+      this.quotaView = null;
+      if (!this.warnedQuotaRead) {
+        this.warnedQuotaRead = true;
+        this.console.warn(`[reviewer] could not read quota; treating as unknown: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private availableEngines(): ReadonlySet<ReviewEngine> {
+    const out = new Set<ReviewEngine>(['codex', 'claude']);
+    if (this.deps.agyRunner && this.deps.writeFile) {
+      try { this.resolveCommand('antigravity'); out.add('antigravity'); } catch { /* not installed */ }
+    }
+    return out;
+  }
+
+  /** Author models to exclude from review fallbacks; older tasks without stored models exclude every stage's configured worker model. */
+  private authorModelsFor(detail: TaskDetail, workspace: string): ModelProfile[] {
+    const list: ModelProfile[] = [...(detail.authorModels?.models ?? [])];
+    if (!detail.authorModels || detail.authorModels.hasUnknown) {
+      for (const s of ['description', 'plan', 'implementation'] as const) {
+        const p = resolveAgentModel(this.agentModels, s, workspace);
+        if (p) list.push(p);
+      }
+    }
+    return list;
+  }
+
+  private async syncQuotaWaits(workspace: string, waits: Array<{ taskKey: string; engine: ReviewEngine; pool: string | null; resetsAt: string | null }>): Promise<void> {
+    if (!this.deps.core.setQuotaWaits) return;
+    try {
+      await this.deps.core.setQuotaWaits({ host: this.host ?? '', role: 'review', workspace, waits });
+      this.warnedQuotaWaits = false;
+    } catch (err) {
+      if (!this.warnedQuotaWaits) {
+        this.warnedQuotaWaits = true;
+        this.console.warn(`[reviewer] could not report quota waits: ${(err as Error).message}`);
+      }
+    }
+  }
+
   /** The reviewer list for a workspace: the board's (workspace → global, replaced whole) or the file's. */
   private reviewersFor(workspace: string): ReviewerProfile[] | undefined {
     const board = resolveReviewers<ModelProfile>(this.agentModels, workspace);
     if (!board) return this.config.reviewers;
     return board.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.effort ? { reasoningEffort: p.effort } : {}) }));
-  }
-
-  /** The workspace's reviewer profiles whose engine the board currently allows. */
-  private activeReviewers(workspace: string): ReviewerProfile[] | undefined {
-    return this.reviewersFor(workspace)?.filter((p) => this.engineSettings[p.engine].enabled);
   }
 
   /** Whether reviews run the consensus round: the board's switch, else the file's. Global only. */
@@ -464,13 +515,15 @@ export class Reviewer {
       }
     }
 
+    const waits: Array<{ taskKey: string; engine: ReviewEngine; pool: string | null; resetsAt: string | null }> = [];
     for (const task of inReview) {
       if (slots <= 0) break;
       if (this.skipped.has(task.key)) continue;
       if (this.hasRunningFor(task.key)) continue; // already reviewing this cycle
       if (!this.needsReview(task)) continue; // already has a current verdict
-      if (await this.startReview(workspace, task.key)) slots -= 1;
+      if (await this.startReview(workspace, task.key, 'review', waits)) slots -= 1;
     }
+    await this.syncQuotaWaits(workspace, waits);
 
     // Delivering-feedback evaluation: a human forwarded a PR-review comment (pr-feedback/v1) onto a
     // delivering task — critically evaluate it and post a feedback-eval/v1 verdict.
@@ -581,49 +634,83 @@ export class Reviewer {
   }
 
   /** Build the prompt + spawn one review/evaluation; returns false (no slot consumed) on a pre-spawn failure. */
-  private async startReview(workspace: string, key: string, mode: ReviewMode = 'review'): Promise<boolean> {
-    // Board engine toggles (read each tick). With `reviewers` configured, a review round runs the
-    // members whose engine is enabled — a single remaining member reviews alone, no round; the
-    // single-engine and feedback-eval paths fall back to the other engine on its default model.
-    let engine: ReviewEngine;
-    let model = this.config.model;
-    let reasoningEffort: ReasoningEffort | undefined;
-    let members = mode === 'review' ? this.activeReviewers(workspace) : undefined;
-    if (members && members.length === 0) { this.warnNoEngine(); return false; }
-    if (members && members.length === 1) {
-      const solo = members[0]!;
-      ({ engine, model, reasoningEffort } = solo);
-      const off = (this.reviewersFor(workspace) ?? []).filter((p) => !this.engineSettings[p.engine].enabled).map((p) => p.engine);
-      if (off.length > 0) this.console.log(`[reviewer] ${key}: ${[...new Set(off)].join(', ')} disabled on the board; single-reviewer mode via ${engine}`);
-      members = undefined;
-    } else if (members) {
-      engine = this.config.engine;
-      this.warnedNoEngine = false;
-    } else {
-      // feedback evaluation (and a review with no reviewer list anywhere) is one session
-      const role = mode === 'feedback-eval'
-        ? this.roleProfile('feedbackEval', workspace, this.config.engine, this.config.model)
-        : { engine: this.config.engine, model: this.config.model, reasoningEffort: undefined };
-      const choice = this.engineChoice(role.engine, role.model, role.reasoningEffort);
-      if (!choice) return false;
-      if (choice.engine !== role.engine) this.console.log(`[reviewer] ${key}: ${role.engine} disabled on the board; falling back to ${choice.engine} for ${mode}`);
-      ({ engine, model, reasoningEffort } = choice);
-    }
-    const deadlineMs = this.consensusEnabled() ? this.deps.now() + this.consensusLimits().totalMinutes * 60000 : undefined;
-    let prompt: string;
-    let stage: Stage;
-    let round: ReviewRound | undefined;
-    let bound: ReviewRevision | undefined;
+  private async startReview(
+    workspace: string, key: string, mode: ReviewMode = 'review',
+    waits?: Array<{ taskKey: string; engine: ReviewEngine; pool: string | null; resetsAt: string | null }>,
+  ): Promise<boolean> {
     let detail: TaskDetail;
     try {
       detail = await this.deps.core.getTask(key);
-      stage = detail.stage;
     } catch (err) {
       this.console.error(`[reviewer] could not load ${key}: ${(err as Error).message}`);
       return false;
     }
+    const stage: Stage = detail.stage;
+    let engine: ReviewEngine;
+    let model = this.config.model;
+    let reasoningEffort: ReasoningEffort | undefined;
+    let members: ReviewerProfile[] | undefined;
+    let execProfile: ExecutionProfile | undefined;
+    let switchNote: string | null = null;
+    if (mode === 'feedback-eval') {
+      const role = this.roleProfile('feedbackEval', workspace, this.config.engine, this.config.model);
+      const choice = this.engineChoice(role.engine, role.model, role.reasoningEffort);
+      if (!choice) return false;
+      if (choice.engine !== role.engine) this.console.log(`[reviewer] ${key}: ${role.engine} disabled on the board; falling back to ${choice.engine} for ${mode}`);
+      ({ engine, model, reasoningEffort } = choice);
+    } else {
+      const list = this.reviewersFor(workspace);
+      const configured: ModelProfile[] = list
+        ? list.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.reasoningEffort ? { effort: p.reasoningEffort } : {}) }))
+        : [{ engine: this.config.engine, ...(this.config.model ? { model: this.config.model } : {}) }];
+      const choice = chooseModelForQuota({
+        role: 'review', configured, isReviewerList: !!list, engines: this.engineSettings, available: this.availableEngines(),
+        entries: this.quotaView?.entries ?? [], host: this.host,
+        fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
+        exclude: this.authorModelsFor(detail, workspace), now: this.deps.now(),
+      });
+      if (choice.kind === 'disabled') { this.warnNoEngine(); return false; }
+      this.warnedNoEngine = false;
+      if (choice.kind === 'wait') {
+        waits?.push({ taskKey: key, engine: choice.engine, pool: choice.pool, resetsAt: choice.resetsAt });
+        return false;
+      }
+      const fmt = (p: ModelProfile) => (p.model ? `${p.engine}/${p.model}` : `${p.engine} (default)`);
+      if (choice.profiles.length > 1) {
+        members = choice.profiles.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.effort ? { reasoningEffort: p.effort } : {}) }));
+        engine = members[0]!.engine;
+      } else {
+        const solo = choice.profiles[0]!;
+        ({ engine, model, effort: reasoningEffort } = solo);
+        if (list) {
+          const off = list.filter((p) => !this.engineSettings[p.engine].enabled).map((p) => p.engine);
+          if (off.length > 0) this.console.log(`[reviewer] ${key}: ${[...new Set(off)].join(', ')} disabled on the board; single-reviewer mode via ${engine}`);
+        } else if (choice.engineFallbackFrom && !choice.switchedFrom) {
+          this.console.log(`[reviewer] ${key}: ${choice.engineFallbackFrom} disabled on the board; falling back to ${engine} for ${mode}`);
+        }
+      }
+      const first = choice.profiles[0]!;
+      execProfile = {
+        engine: first.engine,
+        ...(first.model ? { model: first.model } : {}),
+        ...(choice.switchedFrom ? {
+          switchedFrom: { engine: choice.switchedFrom.profile.engine, ...(choice.switchedFrom.profile.model ? { model: choice.switchedFrom.profile.model } : {}) },
+          resetsAt: choice.switchedFrom.resetsAt,
+        } : {}),
+      };
+      if (choice.switchedFrom) {
+        switchNote = `Quota switch (review): ${fmt(first)} instead of ${fmt(choice.switchedFrom.profile)} — ${choice.switchedFrom.reason}${choice.switchedFrom.resetsAt ? ` (resets ${choice.switchedFrom.resetsAt})` : ''}`;
+      } else if (choice.skipped?.length) {
+        const out = choice.skipped[0]!;
+        switchNote = `Quota skip (review): continuing without ${fmt(out.profile)} — ${out.reason}${out.resetsAt ? ` (resets ${out.resetsAt})` : ''}`;
+      }
+    }
+    const deadlineMs = this.consensusEnabled() ? this.deps.now() + this.consensusLimits().totalMinutes * 60000 : undefined;
+    let prompt: string;
+    let round: ReviewRound | undefined;
+    let bound: ReviewRevision | undefined;
     const operation = mode === 'feedback-eval' ? 'reviewer:feedback-eval' : `reviewer:${stage}`;
-    const reserved = await this.reserveSession(key, operation, workspace);
+    const reserved = await this.reserveSession(key, operation, workspace, execProfile);
     if (reserved === 'busy') return false;
     if (reserved === null) {
       this.skipList(key);
@@ -685,12 +772,14 @@ export class Reviewer {
     if (round) {
       try { this.launchRoundMember(workspace, key, stage, attempt, { maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId }, round); }
       catch (err) { await this.burnAttempt(key, attempt, reservation.maxAttempts, `could not launch review: ${(err as Error).message}`, reservation.id, executionId); return false; }
+      if (switchNote) try { await this.deps.core.addComment(key, { actor: 'agent', body: switchNote, ...(executionId ? { executionId } : {}) }); } catch { /* best-effort */ }
       return true;
     }
     const label = `${workspace}#${key}-r${attempt}`;
     const fileBase = `${this.deps.logDir}/${key}-review-${attempt}`;
     try { this.launchSession({ workspace, key, stage, mode, attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, bound }); }
     catch (err) { await this.burnAttempt(key, attempt, reservation.maxAttempts, `could not launch ${mode}: ${(err as Error).message}`, reservation.id, executionId); return false; }
+    if (switchNote) try { await this.deps.core.addComment(key, { actor: 'agent', body: switchNote, ...(executionId ? { executionId } : {}) }); } catch { /* best-effort */ }
     this.console.log(`[reviewer] ${mode === 'feedback-eval' ? 'evaluating feedback on' : 'reviewing'} ${key} (${stage}) via ${engine} — ${label}, log ${fileBase}.log`);
     return true;
   }
@@ -765,7 +854,7 @@ export class Reviewer {
 
   /** null = the operation's budget is spent (skip-list); 'busy' = another supervisor's live
    *  execution owns the task, or it moved on since listTasks (try again on a later tick). */
-  private async reserveSession(key: string, operation: string, workspace: string): Promise<{ reservation: RetryReservation; executionId: string | null } | null | 'busy'> {
+  private async reserveSession(key: string, operation: string, workspace: string, profile?: ExecutionProfile): Promise<{ reservation: RetryReservation; executionId: string | null } | null | 'busy'> {
     if (this.deps.core.reserveExecution) {
       let execution: Execution | null;
       try {
@@ -776,6 +865,7 @@ export class Reviewer {
           // Mark it live before launch so the supervisor heartbeat can keep a slow/remote
           // pre-claim worker reservation alive; stale heartbeats are still reconciled after a crash.
           startImmediately: true,
+          ...(profile ? { profile } : {}),
         });
       } catch (err) {
         if (err instanceof InvalidTransitionError) return 'busy';
