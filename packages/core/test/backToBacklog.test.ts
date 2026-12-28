@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createCore, InvalidTransitionError } from '../src/index.js';
+import { createCore, intakeRevision, InvalidTransitionError, needsYou, type IntakeAssessmentV1 } from '../src/index.js';
 import { makeTestDb } from './helpers.js';
 import { createExecution } from '../src/repo/execution.js';
 import { expectedRevisionOf } from '../src/ops/approval.js';
@@ -242,5 +242,60 @@ describe('queued -> backlog (move back to Backlog)', () => {
     const untouchedKey = createQueued('Never claimed');
     core.updateStatus(untouchedKey, 'backlog', 'human');
     expect(core.updateTaskAsAgent(untouchedKey, { spec: 'refined' }, 'worker-1').spec).toBe('refined');
+  });
+
+  it('keeps a parked flagged task out of Needs you while preserving the queue gate, a never-queued one, and re-parking', () => {
+    const { core } = setup();
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'] });
+    const flag = (key: string, readiness = 0.4) => {
+      const t = core.getTask(key);
+      const assessment: IntakeAssessmentV1 = {
+        schema: 'intake/v1', status: 'assessed', taskKey: key, sourceRevision: intakeRevision(t),
+        attemptId: null, stage: t.stage, questionSet: 'intake-questions/v1',
+        provider: { name: 'fixture', model: 'fixture-v1' }, usage: { inputTokens: null, outputTokens: null },
+        assessedAt: TS, latencyMs: 1,
+        decisions: {
+          readiness: { probability: readiness, parts: { outcomeClear: readiness, scopeBounded: 0.9, verifiable: 0.9 } },
+          complexity: { value: 'medium', probabilities: { trivial: 0.02, small: 0.08, medium: 0.7, large: 0.15, architectural: 0.05 }, confidence: null },
+          risk: { value: 'low', probabilities: { low: 0.75, medium: 0.18, high: 0.06, critical: 0.01 }, confidence: null },
+        },
+      };
+      core.recordIntakeAssessment(key, assessment);
+    };
+
+    // 1. Never queued, flagged -> stays in Needs you as 'spec'
+    const neverQueued = core.createTask({ title: 'Never queued', spec: 'vague', acceptanceCriteria: 'a' });
+    flag(neverQueued.key, 0.4);
+
+    // 2. Queued, flagged, then parked -> no 'spec' card, gate still blocks queueing
+    const parked = core.createTask({ title: 'Parked once', spec: 'vague', acceptanceCriteria: 'a' });
+    core.updateStatus(parked.key, 'queued', 'human');
+    flag(parked.key, 0.4);
+    core.updateStatus(parked.key, 'backlog', 'human');
+
+    // 3. Parked, re-queued (parking gone), flagged, then parked again -> quiet again
+    const reparked = core.createTask({ title: 'Parked twice', spec: 'clear enough', acceptanceCriteria: 'a' });
+    core.updateStatus(reparked.key, 'queued', 'human');
+    core.updateStatus(reparked.key, 'backlog', 'human');
+    const afterFirstPark = core.listTasks().find((t) => t.key === reparked.key)?.parked;
+    core.updateStatus(reparked.key, 'queued', 'human');
+    const afterRequeue = core.listTasks().find((t) => t.key === reparked.key)?.parked;
+    flag(reparked.key, 0.4);
+    core.updateStatus(reparked.key, 'backlog', 'human');
+
+    const listed = core.listTasks();
+    expect(needsYou(listed).map((n) => `${n.task.key}:${n.kind}`)).toEqual([`${neverQueued.key}:spec`]);
+    expect(afterFirstPark).toBe(true);
+    expect(afterRequeue).toBe(false);
+
+    for (const key of [parked.key, reparked.key]) {
+      expect(listed.find((t) => t.key === key)?.parked).toBe(true);
+      expect(listed.find((t) => t.key === key)?.queueGate?.action).toBe('block');
+      expect(core.getTask(key).parked).toBe(true);
+      expect(core.getTask(key).queueGate?.action).toBe('block');
+      expect(() => core.queueWithIntakeAcknowledgment(key, {})).toThrow(/blocks queueing/);
+    }
+    expect(listed.find((t) => t.key === neverQueued.key)?.parked).toBe(false);
+    expect(core.getTask(neverQueued.key).parked).toBe(false);
   });
 });

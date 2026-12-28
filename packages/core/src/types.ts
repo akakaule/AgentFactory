@@ -421,6 +421,7 @@ export interface Task {
   delivery: DeliverySummary | null; // watcher-observed PR/pipeline state (migration #18); null when never in delivery
   intake?: IntakeSummary | null; // derived from intake/v1 markers; hidden when intake is off or not opted in
   queueGate?: IntakeQueueGate | null; // derived for backlog/cancelled tasks: whether Task Intelligence lets them be queued
+  parked?: boolean; // derived: in backlog and its last status change was queued -> backlog
   block?: BlockSummary | null; // derived for blocked tasks: the agent's block reason and, when it asked one, its decision/v1 question
   intakeHold?: { until: string } | null; // derived: queued implementation work waiting (≤ maxHoldMinutes) for its revision's intake assessment; unclaimable meanwhile
   failureTriage?: FailureTriageSummary | null; // derived likely cause of the current failure; null when none / archived / done

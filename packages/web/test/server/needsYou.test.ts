@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { openCore, openDb, runMigrations, createCore, formatBlockNote, recordSupervisorHeartbeat, type NeedKind, type Task } from '@agentfactory/core';
+import { openCore, openDb, runMigrations, createCore, formatBlockNote, intakeRevision, recordSupervisorHeartbeat, type IntakeAssessmentV1, type NeedKind, type Task } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 
 interface NeedsYouResponse {
@@ -86,5 +86,35 @@ describe('GET /api/needs-you', () => {
     const human = core.createApiToken({ label: 'herdr', userId }).token;
     const allowed = await tokenApp.request('/api/needs-you', { headers: { authorization: `Bearer ${human}` } });
     expect(allowed.status).toBe(200);
+  });
+
+  it('omits a parked flagged task while keeping a never-queued flagged task', async () => {
+    core.setIntakeSettings({ mode: 'advisory', workspaces: ['default'] });
+    const flag = (key: string) => {
+      const t = core.getTask(key);
+      const assessment: IntakeAssessmentV1 = {
+        schema: 'intake/v1', status: 'assessed', taskKey: key, sourceRevision: intakeRevision(t),
+        attemptId: null, stage: t.stage, questionSet: 'intake-questions/v1',
+        provider: { name: 'fixture', model: 'fixture-v1' }, usage: { inputTokens: null, outputTokens: null },
+        assessedAt: '2030-08-01T10:00:00.000Z', latencyMs: 1,
+        decisions: {
+          readiness: { probability: 0.4, parts: { outcomeClear: 0.4, scopeBounded: 0.9, verifiable: 0.9 } },
+          complexity: { value: 'medium', probabilities: { trivial: 0.02, small: 0.08, medium: 0.7, large: 0.15, architectural: 0.05 }, confidence: null },
+          risk: { value: 'low', probabilities: { low: 0.75, medium: 0.18, high: 0.06, critical: 0.01 }, confidence: null },
+        },
+      };
+      core.recordIntakeAssessment(key, assessment);
+    };
+
+    const neverQueued = core.createTask({ title: 'Never queued', spec: 'vague', acceptanceCriteria: 'a' });
+    flag(neverQueued.key);
+
+    const parked = core.createTask({ title: 'Parked flagged', spec: 'vague', acceptanceCriteria: 'a' });
+    core.updateStatus(parked.key, 'queued', 'human');
+    flag(parked.key);
+    core.updateStatus(parked.key, 'backlog', 'human');
+
+    const body = (await (await app.request('/api/needs-you')).json()) as NeedsYouResponse;
+    expect(body.items.map((i) => `${i.task.key}:${i.kind}`)).toEqual([`${neverQueued.key}:spec`]);
   });
 });
