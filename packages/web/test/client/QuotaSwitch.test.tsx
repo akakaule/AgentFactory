@@ -71,6 +71,30 @@ describe('TaskCard quota chips', () => {
     rerender(<TaskCard task={task({ status: 'in_review', quotaSwitch: sw })} onOpen={() => {}} />);
     expect(screen.getByText('Opus 5.6 instead of Gemini 4 Neon')).toBeInTheDocument();
   });
+
+  it('names same-model waits honestly and hides wait chips once a task leaves queued or has a live session in review', () => {
+    const sameModelWait: QuotaWait = {
+      host: 'pc1', taskKey: 'AF-10', role: 'review', engine: 'codex',
+      pool: 'same_model', resetsAt: null, freshUntil: '2099-01-01T00:00:00Z',
+    };
+    const workerWait: QuotaWait = {
+      host: 'pc1', taskKey: 'AF-10', role: 'worker', engine: 'codex',
+      pool: 'codex', resetsAt: '2026-12-28T10:39:00Z', freshUntil: '2099-01-01T00:00:00Z',
+    };
+    const live = { key: 'AF-10', startedAt: '2026-12-28T09:00:00Z', heartbeatAt: '2026-12-28T09:01:00Z', phase: 'working', stale: false } as unknown as Parameters<typeof TaskCard>[0]['liveAgent'];
+
+    const { rerender } = render(<TaskCard task={task({ status: 'in_review' })} onOpen={() => {}} quotaWait={sameModelWait} />);
+    expect(screen.getByText(/no other model than the author's/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Codex quota/i)).toBeNull();
+
+    // Cached worker wait must not show on an in_progress card (e.g. alongside "working")
+    rerender(<TaskCard task={task({ status: 'in_progress' })} onOpen={() => {}} quotaWait={workerWait} liveAgent={live} />);
+    expect(screen.queryByText(/Waits for/i)).toBeNull();
+
+    // Cached review wait must not show on an in_review card with a live session
+    rerender(<TaskCard task={task({ status: 'in_review' })} onOpen={() => {}} quotaWait={sameModelWait} liveAgent={live} />);
+    expect(screen.queryByText(/Review waits/i)).toBeNull();
+  });
 });
 
 describe('WorkspaceSettings — When quota runs out editor', () => {
@@ -110,5 +134,55 @@ describe('WorkspaceSettings — When quota runs out editor', () => {
     await user.click(screen.getAllByRole('button', { name: 'Codex' }).at(-1)!); // duplicate codex default
     expect(screen.getByRole('alert')).toHaveTextContent('Two fallbacks use the same engine and model.');
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+  });
+
+  it('keeps the fallback list uneditable until loaded, offers retry on load error, and never saves an unread list', async () => {
+    const user = userEvent.setup();
+    let resolveQuota!: (v: Awaited<ReturnType<typeof api.getQuota>>) => void;
+    vi.mocked(api.getQuota).mockReturnValueOnce(new Promise((r) => { resolveQuota = r; }));
+    const { unmount } = render(<WorkspaceSettings workspace={ws} workspaces={[ws]} taskCount={1} credential={undefined} onCheck={async () => {}} onSaved={() => {}} />);
+    await screen.findByText(/Agent models/);
+    expect(screen.queryByRole('button', { name: '+ Add fallback' })).toBeNull();
+    expect(screen.getByText(/Loading quota fallbacks/i)).toBeInTheDocument();
+    // Changing another workspace setting while quota is unread must NOT send setQuotaFallbacks
+    await user.type(screen.getByLabelText('Engineering policy'), 'strict');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenCalled());
+    expect(api.setQuotaFallbacks).not.toHaveBeenCalled();
+    resolveQuota({ engines: ['claude', 'codex'], alertAt: [80, 95], entries: [], fallbacks: { demo: [{ engine: 'codex' }] }, waits: [] });
+    unmount();
+
+    // Failed load says so and offers retry; retrying loads the list
+    vi.clearAllMocks();
+    vi.mocked(api.getQuota)
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ engines: ['claude', 'codex'], alertAt: [80, 95], entries: [], fallbacks: { demo: [{ engine: 'codex' }] }, waits: [] });
+    render(<WorkspaceSettings workspace={ws} workspaces={[ws]} taskCount={1} credential={undefined} onCheck={async () => {}} onSaved={() => {}} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/network down/i);
+    expect(screen.queryByRole('button', { name: '+ Add fallback' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: '+ Add fallback' })).toBeInTheDocument();
+    expect(screen.getByText('Fallback 1')).toBeInTheDocument();
+  });
+
+  it('locks fallback editing during a save and sends only setQuotaFallbacks when only fallbacks changed', async () => {
+    const user = userEvent.setup();
+    let resolveSave!: (v: { fallbacks: Record<string, { engine: 'claude' | 'codex' | 'antigravity'; model?: string }[]> }) => void;
+    vi.mocked(api.setQuotaFallbacks).mockReturnValueOnce(new Promise((r) => { resolveSave = r; }));
+    render(<WorkspaceSettings workspace={ws} workspaces={[ws]} taskCount={1} credential={undefined} onCheck={async () => {}} onSaved={() => {}} />);
+
+    const add = await screen.findByRole('button', { name: '+ Add fallback' });
+    await user.click(add);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    // While save is in flight, fallback controls are disabled
+    expect(screen.getByRole('button', { name: '+ Add fallback' })).toBeDisabled();
+    expect(screen.getByLabelText('Quota fallback 1 model')).toBeDisabled();
+    resolveSave({ fallbacks: { demo: [{ engine: 'codex' }] } });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
+
+    // Only setQuotaFallbacks was called — updateWorkspace was NOT called alongside it
+    expect(api.setQuotaFallbacks).toHaveBeenCalledTimes(1);
+    expect(api.updateWorkspace).not.toHaveBeenCalled();
   });
 });

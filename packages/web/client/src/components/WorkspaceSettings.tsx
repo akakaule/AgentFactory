@@ -120,7 +120,8 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
   const [profile, setProfile] = useState<ProfileDraft>(profileInitial);
   const [models, setModels] = useState<AgentModelsView | null>(null);
   const [modelDraft, setModelDraft] = useState<WorkspaceModelLayer | null>(null);
-  const [savedFallbacks, setSavedFallbacks] = useState<ModelProfile[]>([]);
+  const [savedFallbacks, setSavedFallbacks] = useState<ModelProfile[] | null>(null);
+  const [fallbacksErr, setFallbacksErr] = useState<string | null>(null);
   const [fallbackDraft, setFallbackDraft] = useState<ModelProfile[] | null>(null);
   const [intake, setIntake] = useState<IntakeSettings | null>(null);
   const [intakeError, setIntakeError] = useState<string | null>(null);
@@ -132,14 +133,18 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
   const [diagnosing, setDiagnosing] = useState(false);
   const [diagnoseErr, setDiagnoseErr] = useState<string | null>(null);
 
+  const loadFallbacks = () => {
+    setFallbacksErr(null);
+    api.getQuota?.().then((q) => setSavedFallbacks(q.fallbacks?.[name] ?? [])).catch((e: unknown) => setFallbacksErr(e instanceof Error ? e.message : 'Could not load fallbacks'));
+  };
   useEffect(() => { api.getAgentModels().then(setModels).catch(() => setModels(null)); }, []);
-  useEffect(() => { api.getQuota?.().then((q) => setSavedFallbacks(q.fallbacks?.[name] ?? [])).catch(() => {}); }, [name]);
+  useEffect(() => { loadFallbacks(); }, [name]);
   useEffect(() => { api.getIntakeSettings().then(setIntake).catch((e: Error) => setIntakeError(e.message)); }, []);
   useEffect(() => { if (initialSection) scrollTo(initialSection); }, [initialSection]);
 
   const savedModels = models?.settings.workspaces[name] ?? {};
   const modelsDirty = modelDraft !== null && JSON.stringify(modelDraft) !== JSON.stringify(savedModels);
-  const fallbacksDirty = fallbackDraft !== null && JSON.stringify(fallbackDraft) !== JSON.stringify(savedFallbacks);
+  const fallbacksDirty = savedFallbacks !== null && fallbackDraft !== null && JSON.stringify(fallbackDraft) !== JSON.stringify(savedFallbacks);
   const savedAutomation = intake ? toAutomationDraft(intake, name) : null;
   const shownAutomation = automation ?? savedAutomation;
   const automationDirty = automation !== null && savedAutomation !== null
@@ -196,7 +201,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
         setModels(await api.setAgentModels({ global: fresh.settings.global, workspaces: { ...fresh.settings.workspaces, [name]: modelDraft! } }));
         setModelDraft(null);
       }
-      if (fallbacksDirty && fallbackDraft) {
+      if (fallbacksDirty && savedFallbacks !== null && fallbackDraft) {
         const res = await api.setQuotaFallbacks(name, fallbackDraft);
         setSavedFallbacks(res.fallbacks[name] ?? []);
         setFallbackDraft(null);
@@ -206,6 +211,10 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
         setIntake(await api.setIntakeSettings(applyAutomation(fresh, name, automation)));
         setAutomation(null);
       }
+      const workspaceDirty = repoPath !== base.repoPath || pat.trim() !== '' || verifyCommand !== base.verifyCommand
+        || baseInstall !== base.baseInstall || policy !== base.policy || Object.keys(profileChanges).length > 0
+        || overridesDirty || adoDirty;
+      if (!workspaceDirty) { onSaved(); return; }
       await api.updateWorkspace(name, body);
       if (body.pat !== undefined) void check();
       setPat('');
@@ -400,7 +409,9 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
 
       <Section id="agents" title="Agents" help="Models and prompts for this workspace. Anything not overridden comes from the board's global settings.">
         <WorkerHostField workspace={workspace} draft={profile} onChange={setProfile} hosts={hosts} />
-        {models ? <WorkspaceAgentModels view={models} draft={modelDraft ?? savedModels} onChange={setModelDraft} fallbacks={fallbackDraft ?? savedFallbacks} onFallbacksChange={setFallbackDraft} /> : <div className="af-wsf-hint">Loading model settings…</div>}
+        {models ? <WorkspaceAgentModels view={models} draft={modelDraft ?? savedModels} onChange={setModelDraft}
+          fallbacks={savedFallbacks === null ? null : (fallbackDraft ?? savedFallbacks)} fallbacksError={fallbacksErr} fallbacksDisabled={saving}
+          onRetryFallbacks={loadFallbacks} onFallbacksChange={(next) => { if (!saving) setFallbackDraft(next); }} /> : <div className="af-wsf-hint">Loading model settings…</div>}
         <details className="af-wsp-prompts">
           <summary>Prompt overrides — {promptCount} of {AGENT_PROMPT_FIELDS.length} set · blank uses the global prompt</summary>
           {AGENT_PROMPT_FIELDS.map((f) => (

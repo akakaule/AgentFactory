@@ -9,11 +9,14 @@ const STEPS = 5; // spec, implementation, review, visualization, feedback evalua
 
 /** Workspace settings › Agents › models: per-role overrides of the board's global model settings. A
  *  review override is the WHOLE reviewer list (decision 5); ticking it copies the global list. */
-export function WorkspaceAgentModels({ view, draft, onChange, fallbacks, onFallbacksChange }: {
+export function WorkspaceAgentModels({ view, draft, onChange, fallbacks, fallbacksError, fallbacksDisabled, onRetryFallbacks, onFallbacksChange }: {
   view: AgentModelsView;
   draft: WorkspaceModelLayer;
   onChange: (next: WorkspaceModelLayer) => void;
-  fallbacks?: ModelProfile[] | undefined;
+  fallbacks?: ModelProfile[] | null | undefined;
+  fallbacksError?: string | null | undefined;
+  fallbacksDisabled?: boolean | undefined;
+  onRetryFallbacks?: (() => void) | undefined;
   onFallbacksChange?: ((next: ModelProfile[]) => void) | undefined;
 }) {
   const global = view.settings.global;
@@ -105,27 +108,35 @@ export function WorkspaceAgentModels({ view, draft, onChange, fallbacks, onFallb
             </div>
           )}
         </div>
-        {fallbacks && onFallbacksChange && (
+        {onFallbacksChange && (
           <div className="af-wsm-row">
             <div className="af-wsm-row-h">
               <strong>When quota runs out</strong>
-              <span className="af-wsm-uses">{fallbacks.length === 0 ? 'Empty — tasks wait until quota resets' : `${fallbacks.length} fallback ${fallbacks.length === 1 ? 'model' : 'models'}, tried in order`}</span>
+              <span className="af-wsm-uses">{!fallbacks ? '' : fallbacks.length === 0 ? 'Empty — tasks wait until quota resets' : `${fallbacks.length} fallback ${fallbacks.length === 1 ? 'model' : 'models'}, tried in order`}</span>
             </div>
-            {fallbacks.map((p, i) => (
-              <div key={i} className="af-mcard-reviewer">
-                <div className="af-mcard-reviewer-h">
-                  <span>Fallback {i + 1}</span>
-                  <span>
-                    <button type="button" className="af-mini" disabled={i === 0} aria-label={`Move fallback ${i + 1} up`} onClick={() => swapFb(i, i - 1)}>Up</button>{' '}
-                    <button type="button" className="af-mini" disabled={i === fallbacks.length - 1} aria-label={`Move fallback ${i + 1} down`} onClick={() => swapFb(i, i + 1)}>Down</button>{' '}
-                    <button type="button" className="af-mini danger" onClick={() => onFallbacksChange(fallbacks.filter((_, j) => j !== i))}>Remove</button>
-                  </span>
-                </div>
-                <ModelProfileEditor label={`Quota fallback ${i + 1}`} value={p} catalog={catalog} onChange={(next) => onFallbacksChange(fallbacks.map((r, j) => (j === i ? next : r)))} />
-              </div>
-            ))}
-            {fbErr && <div className="af-err" role="alert">{fbErr}</div>}
-            <div><button type="button" className="af-mini" disabled={fallbacks.length >= MAX_QUOTA_FALLBACKS} onClick={() => onFallbacksChange([...fallbacks, { engine: nextEngine(fallbacks.at(-1)?.engine ?? 'claude') }])}>+ Add fallback</button></div>
+            {fallbacks === null || fallbacks === undefined ? (
+              fallbacksError
+                ? <div className="af-err" role="alert">Could not load fallbacks: {fallbacksError} {onRetryFallbacks && <button type="button" className="af-mini" onClick={onRetryFallbacks}>Retry</button>}</div>
+                : <div className="af-wsf-hint">Loading quota fallbacks…</div>
+            ) : (
+              <fieldset disabled={fallbacksDisabled} style={{ border: 0, padding: 0, margin: 0 }}>
+                {fallbacks.map((p, i) => (
+                  <div key={i} className="af-mcard-reviewer">
+                    <div className="af-mcard-reviewer-h">
+                      <span>Fallback {i + 1}</span>
+                      <span>
+                        <button type="button" className="af-mini" disabled={fallbacksDisabled || i === 0} aria-label={`Move fallback ${i + 1} up`} onClick={() => swapFb(i, i - 1)}>Up</button>{' '}
+                        <button type="button" className="af-mini" disabled={fallbacksDisabled || i === fallbacks.length - 1} aria-label={`Move fallback ${i + 1} down`} onClick={() => swapFb(i, i + 1)}>Down</button>{' '}
+                        <button type="button" className="af-mini danger" disabled={fallbacksDisabled} onClick={() => onFallbacksChange(fallbacks.filter((_, j) => j !== i))}>Remove</button>
+                      </span>
+                    </div>
+                    <ModelProfileEditor label={`Quota fallback ${i + 1}`} value={p} catalog={catalog} onChange={(next) => onFallbacksChange(fallbacks.map((r, j) => (j === i ? next : r)))} />
+                  </div>
+                ))}
+                {fbErr && <div className="af-err" role="alert">{fbErr}</div>}
+                <div><button type="button" className="af-mini" disabled={fallbacksDisabled || fallbacks.length >= MAX_QUOTA_FALLBACKS} onClick={() => onFallbacksChange([...fallbacks, { engine: nextEngine(fallbacks.at(-1)?.engine ?? 'claude') }])}>+ Add fallback</button></div>
+              </fieldset>
+            )}
           </div>
         )}
         <details>

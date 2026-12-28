@@ -105,9 +105,16 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, quotaW
         {/* surfaces a supervisor failure (timeout/crash/denial/out-of-attempts) right on the card */}
         <FailureChip failure={task.failure} />
         <IntakeChip task={task} />
-        {quotaWait && (
-          <span className="af-intake-chip af-quota-wait" title={`${quotaWait.role === 'review' ? 'Review waits' : 'Waits'} on ${quotaWait.host} for ${ENGINE_LABEL[quotaWait.engine]} quota${quotaWait.resetsAt ? ` until ${shortDateTime(quotaWait.resetsAt)}` : ''}`}>
-            {quotaWait.role === 'review' ? 'Review waits' : 'Waits'} for {ENGINE_LABEL[quotaWait.engine]} quota{quotaWait.resetsAt ? ` · ${shortDateTime(quotaWait.resetsAt)}` : ''}
+        {quotaWait && ((quotaWait.role === 'worker' && task.status === 'queued') || (quotaWait.role === 'review' && task.status === 'in_review' && !liveAgent)) && (
+          <span
+            className="af-intake-chip af-quota-wait"
+            title={quotaWait.pool === 'same_model'
+              ? `Review waits on ${quotaWait.host}: no other model than the author's`
+              : `${quotaWait.role === 'review' ? 'Review waits' : 'Waits'} on ${quotaWait.host} for ${ENGINE_LABEL[quotaWait.engine]} quota${quotaWait.resetsAt ? ` until ${shortDateTime(quotaWait.resetsAt)}` : ''}`}
+          >
+            {quotaWait.pool === 'same_model'
+              ? `Review waits · no other model than the author's`
+              : `${quotaWait.role === 'review' ? 'Review waits' : 'Waits'} for ${ENGINE_LABEL[quotaWait.engine]} quota${quotaWait.resetsAt ? ` · ${shortDateTime(quotaWait.resetsAt)}` : ''}`}
           </span>
         )}
         {task.quotaSwitch && (
