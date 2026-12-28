@@ -95,6 +95,6 @@ export function changedCards(shown: readonly string[], now: readonly ReviewCard[
 export function cardsPhrase(cards: readonly ReviewCard[]): string {
   return ORDER.flatMap((kind) => {
     const n = cards.filter((c) => c.kind === kind).length;
-    return n === 0 ? [] : [`${n > 1 ? `${n} × ` : ''}${TITLES[kind][0]!.toLowerCase()}${TITLES[kind].slice(1)}`];
+    return n === 0 ? [] : [`${n > 1 ? `${n} × ` : ''}${TITLES[kind].replace(/^[A-Z](?=[a-z ])/, (c) => c.toLowerCase())}`];
   }).join(', ');
 }

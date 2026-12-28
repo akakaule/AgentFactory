@@ -4,7 +4,10 @@ export * from './types.js';
 export { INTAKE_MARKER, INTAKE_OVERRIDE_MARKER, INTAKE_CLAIM_MARKER, INTAKE_QUESTION_SET, INTAKE_POLICY_VERSION, INTAKE_MARKER_PREFIXES, isIntakeMarker, isIntakeAssessmentMarker, parseIntakeAssessment, parseIntakeComment, validateIntakeAssessment, buildIntakeComment, buildIntakeOverrideComment, intakeOverrideRevision, buildIntakeClaimComment, parseIntakeClaimComment, intakeRevision, normalizeIntakeText, evaluateIntakePolicy, intakeQueueGate, skipSpecDecision, type IntakeRevisionInput, type IntakeClaimContext } from './intake.js';
 export { defaultIntakeSettings, normalizeIntakeSettings, parseIntakeSettingsUpdate, intakeEnabledFor, INTAKE_SETTINGS_KEY } from './intakeSettings.js';
 export { reviewSubmissionFingerprint, candidateOutcome, consensusFindings, consensusSchema, consensusVoteSchema, consensusFindingSchema, criterionIdsSchema, VOTE_REASON_MAX, parseConsensusReview, type ReviewConsensus, type ConsensusCandidate, type ConsensusVote } from './reviewConsensus.js';
-export { NotFoundError, InvalidTransitionError, ValidationError } from './errors.js';
+export { NotFoundError, InvalidTransitionError, ValidationError, ReviewRefusedError, type RefusalCode } from './errors.js';
+export { changeAreas, type ChangeAreas, type ChangedFile } from './changeAreas.js';
+export type { ReviewCard, ReviewLine, ReviewLook } from './reviewCards.js';
+export type { ShownCards } from './ops/approval.js';
 export { getVersion, getCacheStamp } from './version.js';
 export { createTask } from './ops/createTask.js';
 export { importTask, type ImportTaskInput } from './ops/importTask.js';
@@ -151,7 +154,9 @@ import { getWorkspacePat } from './repo/workspaces.js';
 import { getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt } from './agentPrompts.js';
 import type { AgentPromptKey } from './agentPrompts.js';
 import { reviewPrReviewed } from './ops/reviewPrReviewed.js';
-import { reviewRequestChanges } from './ops/reviewRequestChanges.js';
+import { reviewRequestChanges, type RequestChangesInput } from './ops/reviewRequestChanges.js';
+import { lookAtReview, type ShownCards } from './ops/approval.js';
+import type { ChangeAreas } from './changeAreas.js';
 import { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
 import { analyticsRows } from './ops/analyticsRows.js';
 import { spendByDay } from './ops/spendByDay.js';
@@ -343,7 +348,9 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
      *  and pull the task back to queued to apply a warranted verdict (composed feedback for the worker). */
     addPrFeedback: (key: string, input: AddPrFeedbackInput) => addPrFeedback(db, key, input),
     applyFeedbackFix: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => applyFeedbackFix(db, key, actorUserId, nowIso, actorDelegate),
-    reviewApprove: (key: string, actorUserId: number | null = null, overrideReason?: string | null, expected?: ExpectedRevision | null, actorDelegate: string | null = null) => reviewApprove(db, key, nowIso, actorUserId, resolveOrigin, overrideReason ?? null, expected ?? null, actorDelegate),
+    reviewApprove: (key: string, actorUserId: number | null = null, overrideReason?: string | null, expected?: ExpectedRevision | null, actorDelegate: string | null = null, shown: ShownCards | null = null) => reviewApprove(db, key, nowIso, actorUserId, resolveOrigin, overrideReason ?? null, expected ?? null, actorDelegate, shown),
+    /** The cards of an implementation in review; `areas` is what its diff touches, null = not looked at. */
+    lookAtReview: (key: string, areas: ChangeAreas | null) => lookAtReview(db, key, areas),
     reviewMarkDone: (key: string, input: ReviewMarkDoneInput) => reviewMarkDone(db, key, input),
     observeRevision: (key: string, input: RevisionObservationInput) => observeRevision(db, key, input),
     /** The git adapter's approve-time refresh: observe the current implementation submission's
@@ -372,7 +379,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     completeDelivery: (key: string, note: string, expectedStateChangedAt?: string) => completeDelivery(db, key, note, expectedStateChangedAt),
     failDelivery: (key: string, input: { reason: DeliveryFailureReason; detail: string; body?: string | undefined; expectedStateChangedAt?: string | undefined }) => failDelivery(db, key, input),
     reviewPrReviewed: (key: string, input: { review?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null }) => reviewPrReviewed(db, key, input),
-    reviewRequestChanges: (key: string, input: { feedback: string; actorUserId?: number | null; actorDelegate?: string | null }) => reviewRequestChanges(db, key, input),
+    reviewRequestChanges: (key: string, input: RequestChangesInput) => reviewRequestChanges(db, key, input),
     answerBlock: (key: string, input: AnswerBlockInput) => answerBlock(db, key, input),
     analyticsRows: () => analyticsRows(db),
     spendByDay: (opts: { month?: string | undefined; workspace?: string | undefined } = {}) => spendByDay(db, opts),

@@ -3,12 +3,14 @@ import type { Actor, DeliveryProvider, ExpectedRevision, ReviewBrief, ReviewRevi
 import { NEXT_STAGE } from '../types.js';
 import { buildReviewBrief } from '../reviewBrief.js';
 import type { TaskRow } from '../repo/tasks.js';
-import { setStatus, setStage, aiReviewFor, submissionFor } from '../repo/tasks.js';
+import { setStatus, setStage, aiReviewFor, submissionFor, toDetail, findRowByKey } from '../repo/tasks.js';
 import { appendActivity } from '../repo/activity.js';
 import { upsertDelivery, deliveryRowFor, spentPrsFor } from '../repo/delivery.js';
 import { latestPrLinkUrl } from '../repo/links.js';
 import { assertTransition } from '../transitions.js';
-import { InvalidTransitionError, ValidationError } from '../errors.js';
+import { InvalidTransitionError, NotFoundError, ReviewRefusedError, ValidationError } from '../errors.js';
+import { reviewCards, changedCards, cardsPhrase, type ReviewCard, type ReviewLook } from '../reviewCards.js';
+import type { ChangeAreas } from '../changeAreas.js';
 import { resetRetryBudget as resetRetryBudgetRow } from '../repo/retry.js';
 
 const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : 'unknown');
@@ -17,6 +19,35 @@ const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7)
  *  row); null when none is tracked (historical tasks approve unnamed). */
 export function expectedRevisionOf(task: { submission?: { id: number; headSha: string | null } | null }): ExpectedRevision | null {
   return task.submission ? { submissionId: task.submission.id, headSha: task.submission.headSha } : null;
+}
+
+/** The cards a person had in front of them, and what the change touches now (read with git, so before
+ *  the transaction; null = not looked at). */
+export interface ShownCards { ids: readonly string[]; areas: ChangeAreas | null }
+
+/** Works the cards out again, inside the transaction that decides: one that was not shown refuses it. */
+export function assertShownCards(db: DB, row: TaskRow, shown: ShownCards, changed = false): ReviewCard[] {
+  const { cards } = reviewCards(toDetail(db, row), shown.areas);
+  if (changed || changedCards(shown.ids, cards).length > 0)
+    throw new ReviewRefusedError(`${row.key} changed since it was shown; look at the present state and decide again`, 'cards_changed', cards);
+  return cards;
+}
+
+export function lookAtReview(db: DB, key: string, areas: ChangeAreas | null): ReviewLook {
+  const row = findRowByKey(db, key);
+  if (!row) throw new NotFoundError(`task not found: ${key}`);
+  if (row.status !== 'in_review' || row.kind !== 'code' || row.stage !== 'implementation')
+    throw new ReviewRefusedError(`${key} is not an implementation in review`, 'not_in_review');
+  return reviewCards(toDetail(db, row), areas);
+}
+
+/** A decision names the submission it is for: refuse one that was replaced, or another commit. */
+export function assertNamedSubmission(row: TaskRow, sub: SubmissionSummary | null, expected: ExpectedRevision, what: string): void {
+  if (!sub) throw new InvalidTransitionError(`${row.key} has no recorded submission #${expected.submissionId} to decide on`);
+  if (expected.submissionId !== sub.id)
+    throw new ReviewRefusedError(`${what} names submission #${expected.submissionId}, but the current submission of ${row.key} is #${sub.id}; review the current submission first`, 'newer_submission');
+  if (expected.headSha != null && sub.headSha !== null && expected.headSha !== sub.headSha)
+    throw new ReviewRefusedError(`${what} names revision ${short(expected.headSha)}, but submission #${sub.id} is at ${short(sub.headSha)}`, 'newer_submission');
 }
 
 /**
@@ -29,16 +60,10 @@ export function expectedRevisionOf(task: { submission?: { id: number; headSha: s
  */
 export function assertApprovableRevision(db: DB, row: TaskRow, expected: ExpectedRevision | null, requireExpected = false): SubmissionSummary | null {
   const sub = submissionFor(db, row);
-  if (expected) {
-    if (!sub) throw new InvalidTransitionError(`${row.key} has no recorded submission #${expected.submissionId} to approve`);
-    if (expected.submissionId !== sub.id)
-      throw new InvalidTransitionError(`approval names submission #${expected.submissionId}, but the current submission of ${row.key} is #${sub.id}; review the current submission first`);
-    if (expected.headSha != null && sub.headSha !== null && expected.headSha !== sub.headSha)
-      throw new InvalidTransitionError(`approval names revision ${short(expected.headSha)}, but submission #${sub.id} is at ${short(sub.headSha)}`);
-  }
+  if (expected) assertNamedSubmission(row, sub, expected, 'approval');
   if (sub && sub.stage === 'implementation' && sub.freshness === 'stale') {
     const seen = sub.lastObservation;
-    throw new InvalidTransitionError(`${row.key} changed since submission #${sub.id} (${short(sub.headSha)}) was reviewed: the branch is now at ${short(seen?.headSha)} (observed via ${seen?.source ?? 'git'} at ${seen?.observedAt ?? 'an unknown time'}${seen?.error ? `; the latest refresh failed: ${seen.error}` : ''}); request changes so the new revision is submitted and reviewed`);
+    throw new ReviewRefusedError(`${row.key} changed since submission #${sub.id} (${short(sub.headSha)}) was reviewed: the branch is now at ${short(seen?.headSha)} (observed via ${seen?.source ?? 'git'} at ${seen?.observedAt ?? 'an unknown time'}${seen?.error ? `; the latest refresh failed: ${seen.error}` : ''}); request changes so the new revision is submitted and reviewed`, 'branch_moved');
   }
   // A human approval (the approve action or a raw status close — a board drag) is resolved against
   // whatever is current when it lands, so with a tracked submission it must say which one it
@@ -108,12 +133,12 @@ function openIssuesPhrase(brief: ReviewBrief): string {
  *
  * `note` rides the status_change body, prefixing the stage-advance trail
  * (e.g. 'auto-approved: clean AI review; stage description → implementation').
- * `overrideReason` is the human's why, recorded on the override comment; it is required when the
+ * `overrideReason` is the human's why, always recorded, with the `cards` it was given for; it is required when the
  * review brief has must-fix issues or open decisions (headline changes_needed / your_call).
  * `revision` is the submission the human approved (reviewApprove's revision gate); it rides the
  * implementation status_change note and the delivery row (approved head vs the PR head seen later).
  */
-export function applyApproval(db: DB, row: TaskRow, actor: Actor, ts: string, note?: string, actorUserId: number | null = null, delivery: DeliverySeed | null = null, overrideReason: string | null = null, revision: ReviewRevision | null = null, autoApproval: { reason: string } | null = null, actorDelegate: string | null = null): void {
+export function applyApproval(db: DB, row: TaskRow, actor: Actor, ts: string, note?: string, actorUserId: number | null = null, delivery: DeliverySeed | null = null, overrideReason: string | null = null, revision: ReviewRevision | null = null, autoApproval: { reason: string } | null = null, actorDelegate: string | null = null, cards: readonly ReviewCard[] = []): void {
   // Break-glass audit trail: approving while the *current* AI review has open findings
   // logs an override comment. Derived, no schema change; the override-rate KPI reads the
   // same condition from the activity log (findingsAtApproval). Pending/clean ⇒ no override.
@@ -124,10 +149,13 @@ export function applyApproval(db: DB, row: TaskRow, actor: Actor, ts: string, no
   const reason = overrideReason?.trim() || null;
   if (actor === 'human' && needsReason(row, brief) && reason === null)
     throw new ValidationError('approving over must-fix issues or open decisions needs a reason');
-  if (actor === 'human' && review && brief && (review.verdict === 'findings' || review.verdict === 'disputed')) {
+  if (actor === 'human' && cards.length > 0 && reason === null) throw new ValidationError('approving with something left to look at needs a reason');
+  const overridden = review && brief && (review.verdict === 'findings' || review.verdict === 'disputed') ? brief : null;
+  if (actor === 'human' && (overridden || reason !== null)) {
+    const over = cards.length > 0 ? cardsPhrase(cards) : overridden ? openIssuesPhrase(overridden) : null;
     appendActivity(db, {
       taskId: row.id, type: 'comment', actor: 'human',
-      body: `override: approved over ${openIssuesPhrase(brief)}${reason === null ? '' : `\n\nReason: ${reason}`}`,
+      body: `${overridden ? 'override: ' : ''}approved ${over === null ? 'with a reason' : `over ${over}`}${reason === null ? '' : `\n\nReason: ${reason}`}`,
       createdAt: ts, actorUserId, actorDelegate,
     });
   }
