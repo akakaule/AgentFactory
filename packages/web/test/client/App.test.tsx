@@ -11,6 +11,7 @@ const refused = vi.hoisted(() => ({ handler: () => {} }));
 // Mock must be at module level, hoisted by vitest
 vi.mock('../../client/src/api.js', () => ({
   api: {
+    getQuota: vi.fn().mockResolvedValue({ engines: [], alertAt: [80, 95], entries: [] }),
     listTasks: vi.fn().mockResolvedValue([]),
     getTask: vi.fn().mockResolvedValue({
       id: 1, key: 'AF-1', title: 'Test task', status: 'backlog', stage: 'implementation',

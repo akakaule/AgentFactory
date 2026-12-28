@@ -48,7 +48,7 @@ export type HttpCore = Pick<
   | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'recordBaseCheck' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
-  | 'getAgentModels' | 'reportAgentModelDefaults'
+  | 'getAgentModels' | 'reportAgentModelDefaults' | 'beginQuotaRead' | 'recordQuotaRead'
   | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'issueRevisionReadTicket'
   | 'listTasks' | 'getTask' | 'listWorkspaces' | 'getAttachment' | 'attachVisualization'
   | 'recordIntakeAssessment' | 'beginIntakeAssessment' | 'intakeRuntimeSettings'
@@ -199,6 +199,8 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
       if (executionId) headers['x-agentfactory-execution-id'] = executionId;
       return (await req('GET', `/api/agent/workspaces/${enc(workspace)}/git-auth`, undefined, headers)) as never;
     },
+    beginQuotaRead: async (host) => (await req('POST', '/api/agent/quota/begin', { host })) as never,
+    recordQuotaRead: async (input) => (await req('POST', '/api/agent/quota/record', input)) as never,
     getEngineSettings: async () => (await req('GET', '/api/agent/engines')) as never,
     getAgentModels: async () => (await req('GET', '/api/agent/agent-models')) as never,
     reportAgentModelDefaults: async (report) => { await req('POST', '/api/agent/agent-models/defaults', report); },

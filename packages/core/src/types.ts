@@ -433,8 +433,8 @@ export interface ActivityFeedRow {
   actorDelegate: string | null;
 }
 
-export type NotificationEventType = 'in_review' | 'failed' | 'skip_listed' | 'supervisor_down' | 'queue_empty' | 'blocked' | 'setup_needed' | 'delivery_wait' | 'delivery_stalled';
-export type AttentionReason = 'blocked' | 'review_ready' | 'attempts_exhausted' | 'setup_needed' | 'supervisor_unavailable' | 'delivery_stalled' | 'delivery_wait' | 'failed' | 'queue_empty';
+export type NotificationEventType = 'in_review' | 'failed' | 'skip_listed' | 'supervisor_down' | 'queue_empty' | 'blocked' | 'setup_needed' | 'delivery_wait' | 'delivery_stalled' | 'quota';
+export type AttentionReason = 'blocked' | 'review_ready' | 'attempts_exhausted' | 'setup_needed' | 'supervisor_unavailable' | 'delivery_stalled' | 'delivery_wait' | 'failed' | 'queue_empty' | 'quota';
 export type NotificationOutboxState = 'pending' | 'failed' | 'succeeded' | 'permanently_failed';
 
 export interface NotificationOccurrenceInput {
@@ -453,6 +453,8 @@ export interface CaptureNotificationsInput {
   destinations: string[];
   maxAttempts: number;
   occurrences: NotificationOccurrenceInput[];
+  /** What the caller remembers about these occurrences (app_kv), written in the same transaction. */
+  state?: { key: string; value: string };
   now?: string;
 }
 

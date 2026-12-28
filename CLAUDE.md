@@ -97,6 +97,16 @@ are USD per 1M input/cached/output tokens. The OTLP receiver (`web/server/routes
 that arrives without a cost (Codex) on ingest, for the live feed and `task_metric`; Claude's own `cost_usd`
 always wins, and nothing is re-priced retroactively. Nothing stored reads as the built-in defaults.
 
+### Provider quota
+
+A line under the header shows how much of each enabled provider's quota is used, per computer (`core/src/quota.ts`, `app_kv`
+`provider_quota`, outside `getVersion()`). Dispatcher and reviewer ask the providers' own programs in the background
+(`core/src/quotaReaders.ts`), without a model turn and without opening a sign-in or session file. The board hands out
+the reads (one at a time per computer, each engine every 10 minutes) and takes only the answer to the read under way. Only checked
+numbers, names and an error code are stored. A failed, old or since-reset figure reads `unknown`, never 0. An error of a
+child's stream must stay inside the reader: the crash guard would end every session. The two
+alert limits (default 80 and 95, Agents › Engines, human-only `PUT /api/quota/alerts`) drive the `quota` alert.
+
 ### Antigravity engine (`agy`)
 
 The third engine, `antigravity`, is Google Antigravity's CLI (Gemini 4 Neon/Carbon/Hydrogen). It is

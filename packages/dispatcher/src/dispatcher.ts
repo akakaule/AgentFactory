@@ -175,6 +175,7 @@ export class Dispatcher {
 
   /** Stop polling and kill any in-flight sessions. */
   stop(): void {
+    this.deps.quota?.stop();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -227,6 +228,7 @@ export class Dispatcher {
     await this.tailTranscripts(tickClaims);
     const served = await this.servedWorkspaces();
     await this.recordHeartbeat(served);
+    this.deps.quota?.tick();
     await this.reapStaleClaims(served);
     if (cleanupPass) await this.cleanupCancelledWorktrees(served);
     for (const workspace of served) await this.pollWorkspace(workspace);

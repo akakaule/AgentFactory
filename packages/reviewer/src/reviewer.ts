@@ -132,6 +132,7 @@ export class Reviewer {
   /** Stop polling and kill any in-flight reviews. */
   stop(): void {
     this.stopping = true;
+    this.deps.quota?.stop();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -175,6 +176,7 @@ export class Reviewer {
     await this.enforceTimeouts();
     const served = await this.servedWorkspaces();
     await this.recordHeartbeat(served);
+    this.deps.quota?.tick();
     const activeInReview = new Set<string>();
     for (const workspace of served) {
       const keys = await this.pollWorkspace(workspace);

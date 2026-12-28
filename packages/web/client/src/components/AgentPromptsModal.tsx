@@ -5,6 +5,7 @@ import { Modal } from './Modal.js';
 import { AGENT_PROMPT_FIELDS } from '../agentPromptMeta.js';
 import { AgentModelsPanel } from './AgentModelsPanel.js';
 import { ModelPricesPanel } from './ModelPricesPanel.js';
+import { QuotaLimits } from './QuotaStrip.js';
 
 const ENGINE_TOGGLES: ReadonlyArray<{ key: AgentEngine; label: string }> = [
   { key: 'claude', label: 'Claude enabled' },
@@ -95,6 +96,7 @@ export function AgentPromptsModal({ onClose }: { onClose: () => void }) {
           <span style={{ flexBasis: '100%', fontSize: '12px', color: 'var(--ink-3)' }}>
             Applies live. A stage configured for a disabled engine runs on the other one (with that engine's global args only); with both off, queued tasks wait.
           </span>
+          <QuotaLimits />
         </div>
         <div style={{ maxHeight: '64vh', overflowY: 'auto', paddingRight: '4px' }}>
           <AgentModelsPanel engines={engines} onClose={onClose} />

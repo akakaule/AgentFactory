@@ -1,4 +1,4 @@
-import type { Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand, GitAuth } from '@agentfactory/core';
+import type { QuotaTicket, Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand, GitAuth } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 /**
@@ -22,6 +22,8 @@ export interface ReviewerCore {
   resolveGitAuth?(workspace: string): Awaitable<GitAuth | null>;
   /** Board-wide engine availability, re-read every tick so an operator toggle applies live. */
   getEngineSettings(): Awaitable<EngineSettings>;
+  beginQuotaRead?(host: string | null): Awaitable<QuotaTicket | null>;
+  recordQuotaRead?(input: unknown): Awaitable<boolean>;
   /** Board per-role engine/model/effort (app_kv agent_models), re-read every tick. Optional: a
    *  core without it leaves the reviewer on its config file alone. */
   getAgentModels?(): Awaitable<AgentModels>;
@@ -77,6 +79,8 @@ export interface LogWriter {
 
 /** Everything the supervisor needs from the outside world — all injectable for tests. */
 export interface ReviewerDeps {
+  /** Asks the providers for their quota in the background (core's QuotaReader); absent in most tests. */
+  quota?: { tick(): void; stop(): void } | undefined;
   core: ReviewerCore;
   /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
   host?: string | null | undefined;

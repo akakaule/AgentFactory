@@ -8,7 +8,7 @@ vi.mock('../../client/src/views/AnalyticsView.js', () => { throw new Error('Fail
 
 it('shows a notice with a reload action for a view that cannot be loaded, and leaves the rest of the board working', async () => {
   globalThis.EventSource = vi.fn().mockImplementation(() => ({ addEventListener: vi.fn(), close: vi.fn() })) as unknown as typeof EventSource;
-  globalThis.fetch = vi.fn(async () => new Response('[]', { status: 200 })) as unknown as typeof fetch;
+  globalThis.fetch = vi.fn(async (url: string) => new Response(url === '/api/quota' ? '{"engines":[],"alertAt":[80,95],"entries":[]}' : '[]', { status: 200 })) as unknown as typeof fetch;
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const user = userEvent.setup();
   render(<App />);

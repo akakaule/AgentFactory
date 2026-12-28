@@ -271,6 +271,12 @@ const MIGRATIONS: Migration[] = [
     const has = (db.prepare("PRAGMA table_info('workspace')").all() as Array<{ name: string }>).some((c) => c.name === 'base_install_command');
     if (!has) db.exec(MIGRATION_45_SQL);
   },
+  // #46 — the 'quota' alert: its event type and reason join the lists attention_occurrence allows.
+  { fkOff: true, run: (db) => {
+    const events = "('in_review','failed','skip_listed','supervisor_down','queue_empty','blocked','setup_needed','delivery_wait','delivery_stalled')";
+    const reasons = "('blocked','review_ready','attempts_exhausted','setup_needed','supervisor_unavailable','delivery_stalled','delivery_wait','failed','queue_empty')";
+    for (const list of [events, reasons]) widenCheck(db, 'attention_occurrence', list, `${list.slice(0, -1)},'quota')`);
+  } },
 ];
 
 export function runMigrations(db: DB): void {

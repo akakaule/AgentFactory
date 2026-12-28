@@ -1,5 +1,5 @@
 import { parseFailureComment } from '@agentfactory/core';
-import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, NotificationOutboxEntry, NotificationEventType, SupervisorView, Task, Status } from '@agentfactory/core';
+import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, NotificationOutboxEntry, NotificationEventType, QuotaView, SupervisorView, Task, Status } from '@agentfactory/core';
 
 /**
  * The unattended-loop notifier. A poll loop in the always-on web process that derives "you're
@@ -18,11 +18,14 @@ export type NotifyEvent = NotificationEventType;
 /** How long a finished task stays in the notifier's scan (see durableTick). */
 const DONE_SETTLE_MS = 24 * 60 * 60_000;
 
-export const ALL_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'failed', 'skip_listed', 'supervisor_down', 'queue_empty', 'blocked', 'setup_needed', 'delivery_wait', 'delivery_stalled'];
+export const ALL_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'failed', 'skip_listed', 'supervisor_down', 'queue_empty', 'blocked', 'setup_needed', 'delivery_wait', 'delivery_stalled', 'quota'];
 /** Sensible default: the "needs a human" events, without the noisier transient-failure / queue-empty ones. */
-export const DEFAULT_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'skip_listed', 'supervisor_down', 'blocked', 'setup_needed', 'delivery_stalled'];
+export const DEFAULT_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'skip_listed', 'supervisor_down', 'blocked', 'setup_needed', 'delivery_stalled', 'quota'];
 
 const CURSOR_KEY = 'notify_cursor';
+/** The quota alerts that are on, each with the reset time of its window. */
+const QUOTA_ALERTS_KEY = 'notify_quota_alerts';
+type QuotaAlerts = Record<string, string | null>;
 const ACTIVITY_PAGE = 200;
 const MAX_NOTIFICATION_TEXT = 16384;
 
@@ -38,6 +41,7 @@ export interface NotifierCore {
   getKv(key: string): string | null;
   setKv(key: string, value: string): void;
   listSupervisors(): SupervisorView[];
+  getQuota?(): QuotaView;
   listTasks(opts?: { status?: Status | undefined; doneSince?: string | undefined }): Task[];
   /** Resolves a task an activity row names that the scoped listing left out (a long-done one). */
   getTask?(key: string): Task;
@@ -297,9 +301,12 @@ export class Notifier {
       // current-state observation after the drain then decides (doc-stage deferral included) whether to alert.
       occurrences.push(...current.filter(o => o.stateKey !== undefined && episodeStarts.has(o.stateKey)).map(o => ({ ...o, active: false })));
       if (drained) occurrences.push(...this.stateOccurrences(), ...current);
+      const quotaAlerts = this.quotaAlerts;
+      this.quotaAlerts = null; // if the write fails, the next round starts from what is stored
       await this.deps.core.captureNotifications!({
         sourceCursor: nextCursor, destinations: this.cfg.webhooks,
         maxAttempts: this.cfg.maxAttempts ?? 5, occurrences,
+        ...(quotaAlerts !== null && quotaAlerts !== this.deps.core.getKv(QUOTA_ALERTS_KEY) ? { state: { key: QUOTA_ALERTS_KEY, value: quotaAlerts } } : {}),
         now: new Date().toISOString(),
       });
       this.cursor = nextCursor;
@@ -326,7 +333,58 @@ export class Notifier {
         text: ':inbox_tray: the queue is empty — no work left to dispatch', active: empty,
       });
     }
+    if (this.cfg.events.has('quota')) out.push(...this.quotaOccurrences());
     return out;
+  }
+
+  private quotaAlerts: string | null = null;
+
+  /** One alert per computer, window and limit, for as long as the window runs; the higher limit takes over
+   *  from the lower one. Refused use has its own. An unknown figure neither starts nor ends an alert, but
+   *  a reset ends it, and so does a window or an engine that is gone. */
+  private quotaOccurrences(): CaptureNotificationsInput['occurrences'] {
+    const quota = this.deps.core.getQuota?.();
+    if (!quota) return [];
+    const before = this.storedQuotaAlerts();
+    const after: QuotaAlerts = {};
+    const out: CaptureNotificationsInput['occurrences'] = [];
+    const add = (stateKey: string, target: string, text: string, active: boolean): void => {
+      out.push({ key: stateKey, stateKey, eventType: 'quota', reason: 'quota', target, text, active });
+    };
+    const over = (resetsAt: string | null): boolean => resetsAt !== null && Date.parse(resetsAt) <= Date.now();
+    const [low, high] = quota.alertAt;
+    const held = (stateKey: string): boolean => quota.entries.some((e) => (stateKey === `quota-refused:${e.host}:${e.engine}`
+      ? e.state === 'unknown' || e.allowed === null
+      : e.state === 'unknown' && stateKey.startsWith(`quota:${e.host}:${e.engine}:`)));
+    for (const e of quota.entries.filter((q) => q.state === 'ok')) {
+      if (e.allowed === false) {
+        const key = `quota-refused:${e.host}:${e.engine}`;
+        after[key] = null;
+        add(key, e.engine, `:no_entry: *${e.engine[0]!.toUpperCase()}${e.engine.slice(1)} refuses included use* on ${e.host}.`, true);
+      }
+      for (const w of e.windows.filter((q) => q.usedPercent >= low)) {
+        const span = w.minutes % 1440 === 0 ? `${w.minutes / 1440}-day` : `${w.minutes / 60}-hour`;
+        const text = `:hourglass: *${e.engine}* quota on ${e.host}: ${Math.floor(w.usedPercent * 10) / 10}% of the ${span} limit used (${w.pool})${w.resetsAt ? `, resets ${w.resetsAt}` : ''}.`;
+        const key = `quota:${e.host}:${e.engine}:${w.pool}:${w.minutes}:${w.usedPercent >= high ? 'high' : 'low'}`;
+        const reset = before[key] ?? null;
+        // a provider may name the reset of one window a little differently each time, or not at all
+        const same = reset && w.resetsAt ? Math.abs(Date.parse(w.resetsAt) - Date.parse(reset)) < Math.min(60, w.minutes / 2) * 60_000 : !over(reset);
+        if (key in before && !same) add(key, e.engine, text, false);
+        add(key, e.engine, text, true);
+        after[key] = w.resetsAt ?? (same ? reset : null);
+      }
+    }
+    for (const [key, reset] of Object.entries(before)) {
+      if (key in after) continue;
+      if (held(key) && !over(reset)) after[key] = reset;
+      else add(key, key.split(':')[2]!, key, false); // closing sends no text
+    }
+    this.quotaAlerts = JSON.stringify(after);
+    return out;
+  }
+
+  private storedQuotaAlerts(): QuotaAlerts {
+    try { return JSON.parse(this.deps.core.getKv(QUOTA_ALERTS_KEY) ?? '{}') as QuotaAlerts; } catch { return {}; }
   }
 
   private async deliverOutbox(): Promise<void> {
@@ -381,7 +439,7 @@ export class Notifier {
     if (type === 'skip_listed') return 'attempts_exhausted';
     if (type === 'supervisor_down') return 'supervisor_unavailable';
     if (type === 'queue_empty') return 'queue_empty';
-    if (type === 'blocked' || type === 'setup_needed' || type === 'delivery_wait' || type === 'delivery_stalled') return type;
+    if (type === 'quota' || type === 'blocked' || type === 'setup_needed' || type === 'delivery_wait' || type === 'delivery_stalled') return type;
     return 'failed';
   }
 
