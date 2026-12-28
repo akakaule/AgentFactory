@@ -524,7 +524,8 @@ describe('App', () => {
       it('the link opens the decision, "Open in full" the panel, and the link stays', async () => {
         width(768); inReview(); link();
         await stack();
-        await userEvent.click(await screen.findByRole('button', { name: 'Open in full' }));
+        await screen.findByText('High risk');
+        await userEvent.click(screen.getByRole('button', { name: 'Open in full' }));
         await waitFor(() => expect(drawerKey()).toBe('AF-12'));
         expect(screen.queryByRole('dialog', { name: 'Decide on AF-12' })).toBeNull();
         expect(window.location.hash).toBe('#task=AF-12');
@@ -540,6 +541,30 @@ describe('App', () => {
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         expect(window.location.hash).toBe('');
         expect(vi.mocked(api.listTasks).mock.calls.length).toBeGreaterThan(reads);
+      });
+
+      it('a late answer to one task leaves the next one open', async () => {
+        let answer!: () => void;
+        vi.mocked(api.requestChanges).mockReturnValueOnce(new Promise((ok) => { answer = () => ok({} as never); }));
+        width(390); inReview(); link();
+        await stack();
+        await userEvent.click(await screen.findByRole('button', { name: 'Request changes' }));
+        await userEvent.type(screen.getByRole('textbox', { name: 'What should change?' }), 'Again');
+        await userEvent.click(screen.getByRole('button', { name: 'Send back' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+        inReview({ key: 'AF-13', title: 'Task AF-13', status: 'queued' });
+        act(() => { window.location.hash = '#task=AF-13'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
+        await waitFor(() => expect(drawerKey()).toBe('AF-13'));
+        await act(async () => answer());
+        expect(drawerKey()).toBe('AF-13');
+      });
+
+      it.each([['a spec', { stage: 'description' }, false], ['an implementation in review', {}, true]])('?task= with %s opens what fits', async (_what, over, decide) => {
+        width(390); inReview(over); vi.mocked(api.getLook).mockClear();
+        window.history.replaceState(null, '', '/?task=AF-12');
+        render(<App />);
+        if (decide) await stack(); else await waitFor(() => expect(drawerKey()).toBe('AF-12'));
+        expect(vi.mocked(api.getLook).mock.calls.length > 0).toBe(decide);
       });
 
       it.each([['a wide window', 769, {}], ['a spec', 390, { stage: 'description' }], ['a pull request of somebody else', 390, { kind: 'pr-review' }], ['a task that is not in review', 390, { status: 'queued' }]])(

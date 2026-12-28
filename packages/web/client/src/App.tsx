@@ -96,6 +96,8 @@ function writeTaskHash(key: string | null): void {
   window.history.replaceState(window.history.state, '', key ? `${pathname}${search}#task=${key}` : `${pathname}${search}`);
 }
 
+const queryTaskKey = () => new URLSearchParams(window.location.search).get('task');
+
 export function App() {
   const [view, setView] = useState<View>(() => (hashWorkspace() !== null ? 'workspaces' : 'board'));
   // the Workspaces page: which workspace it shows, the section to scroll to, and whether it is creating one
@@ -105,8 +107,10 @@ export function App() {
   const [wsDirty, setWsDirty] = useState(false);
   const [wsSwitchBlocked, setWsSwitchBlocked] = useState(false);
   const [rangeDays, setRangeDays] = useState<number | null>(7);
-  const [selectedKey, setSelectedKey] = useState<string | null>(() => new URLSearchParams(window.location.search).get('task'));
-  const [asDecision, setAsDecision] = useState(isPhone); // chosen when a task is opened, so it does not change under a person who is typing
+  // on a phone the task is read first (below), to know which of the two screens it opens
+  const [selectedKey, setSelectedKey] = useState<string | null>(() => (isPhone() ? null : queryTaskKey()));
+  const [signInHeld, setSignInHeld] = useState(false);
+  const [asDecision, setAsDecision] = useState(false); // chosen when a task is opened, so it does not change under a person who is typing
   const [creating, setCreating] = useState(false);
   const workerHosts = useWorkerHosts(creating);
   const [managingPrompts, setManagingPrompts] = useState(false); // global agent system-prompt editor
@@ -208,8 +212,8 @@ export function App() {
   // and a transient failure keeps it so a reload can.
   useEffect(() => {
     let generation = 0;
-    const follow = () => {
-      const key = hashTaskKey();
+    const follow = (linked?: string | null) => {
+      const key = hashTaskKey() ?? linked;
       const mine = ++generation;
       if (!key) return;
       api.getTask(key)
@@ -220,9 +224,10 @@ export function App() {
           if ((e as { status?: unknown }).status === 404) writeTaskHash(null);
         });
     };
-    follow();
-    window.addEventListener('hashchange', follow);
-    return () => { generation++; window.removeEventListener('hashchange', follow); };
+    const onHash = () => follow();
+    follow(isPhone() ? queryTaskKey() : null);
+    window.addEventListener('hashchange', onHash);
+    return () => { generation++; window.removeEventListener('hashchange', onHash); };
   }, []);
 
   // unsaved workspace settings hold the page: leaving or switching is refused until they are saved or discarded
@@ -392,7 +397,8 @@ export function App() {
           status={tasks.find((t) => t.key === selectedKey)?.status}
           onClose={closeTask}
           onFull={() => setAsDecision(false)}
-          onDecided={() => { closeTask(); refetch(); }}
+          onChanged={refetch}
+          onHoldSignIn={setSignInHeld}
         />
       )}
       {selectedKey && !asDecision && (
@@ -439,7 +445,7 @@ export function App() {
 
       {managingPrompts && <AgentPromptsModal onClose={() => setManagingPrompts(false)} />}
 
-      {authNeeded && <TokenGate reason={authReason} />}
+      {authNeeded && !signInHeld && <TokenGate reason={authReason} />}
     </div>
   );
 }

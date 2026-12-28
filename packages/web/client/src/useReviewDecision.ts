@@ -5,89 +5,114 @@ import { errorMessage } from './useQuery.js';
 import type { LookView } from './types.js';
 
 export type Decision = 'approve' | 'changes';
-/** What was typed and which form is open. On the device, because signing in again loads the page anew. */
-interface Draft { open: Decision | null; text: string }
+/** What was typed for each decision, and which form is open. On the device, because signing in again loads the page anew. */
+type Draft = { open: Decision | null } & Record<Decision, string>;
 
 const storageKey = (taskKey: string) => `af_decision:${taskKey}`;
 function readDraft(taskKey: string): Draft {
-  try { return { open: null, text: '', ...(JSON.parse(localStorage.getItem(storageKey(taskKey)) ?? '{}') as Partial<Draft>) }; } catch { return { open: null, text: '' }; }
+  const none: Draft = { open: null, approve: '', changes: '' };
+  try { return { ...none, ...(JSON.parse(localStorage.getItem(storageKey(taskKey)) ?? '{}') as Partial<Draft>) }; } catch { return none; }
 }
-function keepDraft(taskKey: string, draft: Draft | null): void {
-  try { if (draft?.text) localStorage.setItem(storageKey(taskKey), JSON.stringify(draft)); else localStorage.removeItem(storageKey(taskKey)); } catch { /* private mode */ }
+/** False when the device could not store it. */
+function storeDraft(taskKey: string, draft: Draft): boolean {
+  try {
+    if (draft.approve || draft.changes) localStorage.setItem(storageKey(taskKey), JSON.stringify(draft)); else localStorage.removeItem(storageKey(taskKey));
+    return true;
+  } catch { return !draft.approve && !draft.changes; }
 }
-
-const NOTICE: Record<string, string> = {
-  cards_changed: 'The facts changed. Nothing was decided. Look at what is new, then press again.',
-  newer_submission: 'A newer version was handed in; this is it. Nothing was decided. Check whether your text still fits.',
-  branch_moved: 'The branch moved after this version was handed in, so it cannot be approved and a reload does not help. Request changes, so that the present state is handed in.',
-};
 
 /**
- * One decision on what the board says about a task (GET look): loads it, sends the decision for
- * exactly what is shown, and turns every refusal into something to go on with. Nothing is sent twice
- * by itself, and typed text goes away only with a decision that was accepted.
+ * loading: the shown cards are being replaced. ready: they are certain, the only phase that can send.
+ * uncertain: the present state could not be loaded. ended: the task is no longer in review.
  */
-export function useReviewDecision(taskKey: string, { onFull, onDecided }: { onFull: () => void; onDecided: () => void }) {
+type Phase = 'loading' | 'ready' | 'sending' | 'uncertain' | 'ended';
+/** Why the last decision did not go through: what happened, and what to do once the present state is shown. */
+type Why = readonly [fact: string, next: string];
+
+const WHY: Record<string, Why> = {
+  cards_changed: ['The facts changed. Nothing was decided.', 'Look at what is new, then press again.'],
+  newer_submission: ['A newer version was handed in. Nothing was decided.', 'It is shown now: check whether your text still fits.'],
+  branch_moved: ['The branch moved after this version was handed in. Nothing was decided.', 'It cannot be approved and a reload does not help: request changes, so that the present state is handed in.'],
+};
+const NO_ANSWER: Why = ['No answer came, so it is not known whether your decision arrived.', 'It has not changed the task so far. Wait a moment before you send again.'];
+const facts = (l: LookView) => JSON.stringify([l.submission, l.cards.map((c) => c.id)]);
+
+/**
+ * One decision on what the board says about a task (GET look), for exactly what is shown. While a form is
+ * open the shown state is replaced only when the person asks for it or a decision was refused. Nothing is
+ * sent twice by itself, and typed text goes away only when that text was sent and accepted.
+ */
+export function useReviewDecision(taskKey: string, on: { onFull: () => void; onClose: () => void; onChanged: () => void }) {
   const [look, setLook] = useState<LookView | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
-  const [notice, setNotice] = useState<string | null>(null);
-  const [ended, setEnded] = useState(false);     // no longer in review
-  const [changed, setChanged] = useState(false); // newer facts wait until the person asks for them
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<Phase>('loading');
+  const [why, setWhy] = useState<Why | null>(null);
+  const [failure, setFailure] = useState('');
+  const [signedOut, setSignedOut] = useState(false);
+  const [changed, setChanged] = useState(false);
   const [draft, setDraft] = useState(() => readDraft(taskKey));
+  const [stored, setStored] = useState(true);
   const shown = useRef<LookView | null>(null);
+  const replace = useRef(true); // the next state that arrives is shown, also under an open form
+  const form = useRef(draft.open);
   const sending = useRef(false);
+  const alive = useRef(false);
   const generation = useRef(0);
-  const leave = useRef(onFull);
-  leave.current = onFull;
+  const events = useRef(on);
+  events.current = on;
 
-  const load = useCallback(async (hold = false) => {
+  const write = useCallback((next: Draft) => { form.current = next.open; setDraft(next); setStored(storeDraft(taskKey, next)); }, [taskKey]);
+  const load = useCallback(async () => {
     const mine = ++generation.current;
     try {
       const next = await api.getLook(taskKey);
       if (mine !== generation.current) return;
       const before = shown.current;
-      const news = before ? next.cards.filter((c) => !before.cards.some((b) => b.id === c.id)).map((c) => c.id) : [];
-      if (hold && before) {
-        setChanged(news.length > 0 || next.cards.length !== before.cards.length || next.submission?.id !== before.submission?.id);
-        return;
-      }
+      setPhase('ready'); setSignedOut(false);
+      if (before && form.current && !replace.current) { setChanged(facts(next) !== facts(before)); return; }
+      replace.current = false;
       shown.current = next;
-      setLook(next); setFresh(new Set(news)); setChanged(false);
-      if (!before) setNotice(null);
+      setLook(next); setChanged(false);
+      setFresh(new Set(before ? next.cards.filter((c) => !before.cards.some((b) => b.id === c.id)).map((c) => c.id) : []));
     } catch (err) {
       if (mine !== generation.current) return;
       const { status, code } = err as { status?: number; code?: string };
-      if (code !== 'not_in_review' && status !== 404) { if (!hold) setNotice(errorMessage(err, 'Could not load.')); }
-      else if (shown.current) setEnded(true);
-      else leave.current(); // not a task for this screen
+      const gone = code === 'not_in_review' || status === 404;
+      if (gone && !shown.current) { events.current.onFull(); return; } // not a task for this screen
+      setSignedOut(status === 401); setFailure(errorMessage(err, 'Unknown error')); setPhase(gone ? 'ended' : 'uncertain');
     }
   }, [taskKey]);
-  useEffect(() => { void load(); return () => { generation.current++; }; }, [load]);
-  useEventStream(() => { if (!sending.current) void load(draft.open !== null); });
+  const reload = useCallback(() => { replace.current = true; setPhase('loading'); void load(); }, [load]);
+  useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; generation.current++; }; }, [load]);
+  useEventStream(() => { if (!sending.current) void load(); });
 
-  const write = (next: Draft) => { setDraft(next); keepDraft(taskKey, next); };
   const send = async (decision: Decision) => {
-    const text = draft.open === decision ? draft.text.trim() : ''; // only what the open form shows
-    if (!look?.submission || sending.current) return;
+    if (!look?.submission || phase !== 'ready' || sending.current) return;
+    const text = draft.open === decision ? draft[decision].trim() : ''; // only what the open form shows
     const revision = { submissionId: look.submission.id, headSha: look.submission.headSha, cards: look.cards.map((c) => c.id) };
     sending.current = true; generation.current++;
-    setBusy(true); setNotice(null);
+    setPhase('sending'); setWhy(null);
     try {
       await (decision === 'approve' ? api.approve(taskKey, text || undefined, revision) : api.requestChanges(taskKey, text, revision));
-      keepDraft(taskKey, null);
-      onDecided();
+      const kept = readDraft(taskKey); // may be newer than what was sent, when this screen was left and opened again
+      if (text && kept[decision].trim() === text) storeDraft(taskKey, { ...kept, open: null, [decision]: '' });
+      if (alive.current) events.current.onClose();
+      events.current.onChanged();
     } catch (err) {
+      if (!alive.current) return;
       const { status, code } = err as { status?: number; code?: string };
-      if (code === 'not_in_review') setEnded(true);
-      else {
-        const unknown = status === undefined;
-        if (unknown || (code && NOTICE[code])) await load();
-        setNotice(unknown ? 'No answer came, so it is not known whether your decision arrived. Your text is kept. Wait a moment before you send again.'
-          : status === 401 ? 'Your sign-in has ended. Nothing was decided. Your text is kept: sign in and send it again.'
-          : (code && NOTICE[code]) || errorMessage(err, 'Could not send.'));
-      }
-    } finally { sending.current = false; setBusy(false); }
+      if (status === 401) { setSignedOut(true); setPhase('uncertain'); return; }
+      if (code === 'not_in_review') { setPhase('ended'); return; }
+      setWhy(status === undefined ? NO_ANSWER : (code && WHY[code]) || [errorMessage(err, 'Could not send.'), '']);
+      reload();
+    } finally { sending.current = false; }
   };
-  return { look, fresh, notice, ended, changed, busy, draft, write, send, reload: () => void load() };
+
+  const typed = draft.open !== null && draft[draft.open] !== '';
+  const alert = phase === 'ended' || phase === 'sending' ? null
+    : signedOut ? `Your sign-in has ended. Nothing was decided.${!typed ? '' : stored ? ' Your text is kept: sign in and send it again.' : ' Your text could not be stored on this device: copy it before you sign in.'}`
+    : phase === 'uncertain' ? `${why?.[0] ?? ''} The present state could not be loaded (${failure}).${look ? ' What you see may be old.' : ''}`.trim()
+    : why && (phase === 'loading' ? why[0] : why.join(' ').trim());
+  const open = (next: Decision | null) => { setWhy(null); write({ ...draft, open: next }); if (!next && changed) reload(); };
+  return { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type: (text: string) => { if (draft.open) write({ ...draft, [draft.open]: text }); }, send, reload };
 }

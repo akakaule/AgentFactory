@@ -21,7 +21,7 @@ const look = (over: Partial<LookView> = {}): LookView => ({
 });
 const refused = (over: object) => Object.assign(new Error('the server says no'), { status: 409, ...over });
 
-const calls = { onClose: vi.fn(), onFull: vi.fn(), onDecided: vi.fn() };
+const calls = { onClose: vi.fn(), onFull: vi.fn(), onChanged: vi.fn(), onHoldSignIn: vi.fn() };
 const show = () => render(<ReviewStack taskKey="AF-7" status="done" {...calls} />);
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 async function open(which: 'Approve anyway' | 'Request changes', text = '') {
@@ -57,7 +57,9 @@ describe('what the screen shows', () => {
 
   it('leads to the full view first, and only without cards straight to Approve', async () => {
     const { unmount } = show();
-    await userEvent.click(await screen.findByRole('button', { name: 'Open in full' }));
+    expect(button('Open in full')).toBeEnabled(); // also while the change is being read
+    await screen.findByText('High risk');
+    await userEvent.click(button('Open in full'));
     expect(calls.onFull).toHaveBeenCalled();
     expect(button('Open in full')).toHaveClass('af-btn-primary');
     unmount();
@@ -92,7 +94,8 @@ describe('deciding', () => {
     await userEvent.type(screen.getByRole('textbox', { name: /reason/i }), ' Tried it. ');
     await userEvent.click(button('Approve'));
     expect(api.approve).toHaveBeenCalledWith('AF-7', 'Tried it.', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
-    await waitFor(() => expect(calls.onDecided).toHaveBeenCalled());
+    await waitFor(() => expect(calls.onClose).toHaveBeenCalled());
+    expect(calls.onChanged).toHaveBeenCalled();
     expect(device.size).toBe(0);
   });
 
@@ -142,7 +145,7 @@ describe('deciding', () => {
     expect(screen.getByRole('textbox')).toHaveValue('Again');
   });
 
-  it('offers only request changes once the branch moved, with the text', async () => {
+  it('offers only request changes once the branch moved', async () => {
     vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'branch_moved' }));
     show();
     await open('Approve anyway', 'Fine');
@@ -150,8 +153,7 @@ describe('deciding', () => {
     await userEvent.click(button('Approve'));
     expect(await screen.findByRole('alert')).toHaveTextContent(/a reload does not help/i);
     expect(screen.queryByRole('button', { name: /^Approve/ })).toBeNull();
-    await open('Request changes');
-    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    await open('Request changes', 'Hand in the present state');
     expect(button('Send back')).toBeEnabled();
   });
 
@@ -192,12 +194,16 @@ describe('what a person typed', () => {
     expect(button('Approve')).toBeEnabled();
   });
 
-  it('survives Cancel, the other decision and leaving the screen', async () => {
+  it('belongs to its own decision, and survives Cancel and leaving the screen', async () => {
     const first = show();
-    await open('Approve anyway', 'half a thought');
+    await open('Request changes', 'Please fix the crash');
+    await userEvent.click(button('Cancel'));
+    await open('Approve anyway');
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(button('Approve')).toBeDisabled();
     await userEvent.click(button('Cancel'));
     await open('Request changes');
-    expect(screen.getByRole('textbox')).toHaveValue('half a thought');
+    expect(screen.getByRole('textbox')).toHaveValue('Please fix the crash');
     first.unmount();
     render(<ReviewStack taskKey="AF-8" status="in_review" {...calls} />);
     await open('Request changes');
@@ -212,6 +218,56 @@ describe('what a person typed', () => {
     await act(async () => bump.now());
     await userEvent.click(button('Approve'));
     expect(api.approve).toHaveBeenCalledWith('AF-7', undefined, { submissionId: 3, headSha: A, cards: [] });
+  });
+
+  it('is locked while it is sent, and only what was sent goes away', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    const first = show();
+    await open('Request changes', 'For later');
+    await userEvent.click(button('Cancel'));
+    await open('Approve anyway', 'Fine');
+    await userEvent.click(button('Approve'));
+    await userEvent.type(screen.getByRole('textbox'), ' and more');
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    await act(async () => answer());
+    first.unmount();
+    show();
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('For later');
+    await userEvent.click(button('Cancel'));
+    await open('Approve anyway');
+    expect(screen.getByRole('textbox')).toHaveValue('');
+  });
+
+  it('an answer after the screen was left closes nothing, and spares what was typed since', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    const first = show();
+    await open('Approve anyway', 'Fine');
+    await userEvent.click(button('Approve'));
+    first.unmount();
+    show();
+    await userEvent.type(await screen.findByRole('textbox'), ', but watch it');
+    await act(async () => answer());
+    expect(calls.onClose).not.toHaveBeenCalled();
+    expect(calls.onChanged).toHaveBeenCalledTimes(1);
+    expect([...device.values()].join()).toContain('Fine, but watch it');
+  });
+
+  it('says to copy it when the device cannot store it, and holds the sign-in until then', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full'); }, removeItem: () => {} });
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ status: 401 }));
+    show();
+    await open('Approve anyway', 'Fine');
+    expect(calls.onHoldSignIn).toHaveBeenLastCalledWith(true);
+    await userEvent.click(button('Approve'));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/copy it before you sign in/i);
+    expect(alert).not.toHaveTextContent(/is kept/);
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    await userEvent.click(button('Sign in'));
+    expect(calls.onHoldSignIn).toHaveBeenLastCalledWith(false);
   });
 
   it('is not disturbed: the cards stand still while the form is open', async () => {
@@ -249,5 +305,80 @@ describe('what a person typed', () => {
     vi.mocked(api.getLook).mockResolvedValue(look({ cards: [finding] }));
     await act(async () => bump.now());
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+});
+
+describe('when the cards are not certain', () => {
+  const B = 'b'.repeat(40);
+  const newer = look({ submission: { id: 4, headSha: B }, cards: [finding] });
+
+  it('an answer that was on its way when the form opened does not change what is decided', async () => {
+    show();
+    await screen.findByText('High risk');
+    let late!: () => void;
+    vi.mocked(api.getLook).mockReturnValueOnce(new Promise((ok) => { late = () => ok(newer); }));
+    act(() => bump.now());
+    await open('Approve anyway', 'Fine for this one');
+    await act(async () => late());
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByText('Something changed.')).toBeInTheDocument();
+    await userEvent.click(button('Approve'));
+    expect(vi.mocked(api.approve).mock.calls[0]![2]).toEqual({ submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('after a refusal nothing can be sent until the new state is there', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'newer_submission' }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('Request timed out'));
+    await userEvent.click(button('Approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/newer version.*could not be loaded/i);
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument(); // goes with the cards that are still shown
+    expect(button('Approve')).toBeDisabled();
+    let there!: () => void;
+    vi.mocked(api.getLook).mockReturnValueOnce(new Promise((ok) => { there = () => ok(newer); }));
+    await userEvent.click(button('Try again'));
+    expect(button('Approve')).toBeDisabled(); // still on its way
+    await act(async () => there());
+    expect(screen.getByText('bbbbbbb')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/newer version.*shown now/i);
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    expect(button('Approve')).toBeEnabled();
+  });
+
+  it('nothing can be sent after a failed look in the background either, until one succeeds', async () => {
+    show();
+    await screen.findByText('High risk');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not be loaded/i);
+    expect(button('Approve anyway')).toBeDisabled();
+    await act(async () => bump.now());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(button('Approve anyway')).toBeEnabled();
+  });
+
+  it('a new submission takes "no longer in review" away again', async () => {
+    show();
+    await screen.findByText('High risk');
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ code: 'not_in_review' }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent('no longer in review');
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('bbbbbbb')).toBeInTheDocument();
+    expect(button('Approve anyway')).toBeEnabled();
+  });
+
+  it('has the full view in reach without a card, and shows a kind it does not know', async () => {
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [] })).mockResolvedValue(look({ cards: [card('ci_failed', '7'.repeat(16), 'CI failed'), card('of_tomorrow', '8'.repeat(16), 'Something else')] }));
+    show();
+    await screen.findByRole('button', { name: 'Approve' });
+    expect(button('Open in full')).toBeEnabled();
+    await act(async () => bump.now());
+    const [ci, other] = screen.getAllByRole('listitem');
+    expect(ci).toHaveTextContent('Serious');
+    expect(other).toHaveTextContent('Check');
   });
 });

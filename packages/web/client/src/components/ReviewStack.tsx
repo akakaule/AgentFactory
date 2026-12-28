@@ -5,7 +5,7 @@ import { STATUS_LABELS } from '../status.js';
 import { useReviewDecision } from '../useReviewDecision.js';
 import type { LookView, Status } from '../types.js';
 
-const SERIOUS = new Set<string>(['branch_moved', 'must_fix', 'criterion_not_met', 'decision', 'more_findings', 'tests_failed', 'failure_note',
+const SERIOUS = new Set<string>(['branch_moved', 'must_fix', 'criterion_not_met', 'decision', 'more_findings', 'tests_failed', 'ci_failed', 'failure_note',
   'deletes_data', 'safeguard', 'high_risk']);
 
 /**
@@ -46,17 +46,27 @@ function Card({ card, isNew }: { card: LookView['cards'][number]; isNew: boolean
  * Deciding on an implementation from a phone: every reason to look carefully as a card, worst first,
  * what is fine as one line each, and the decision at the bottom, bound to exactly what is shown.
  */
-export function ReviewStack({ taskKey, status, onClose, onFull, onDecided }: {
-  taskKey: string; status: Status | undefined; onClose: () => void; onFull: () => void; onDecided: () => void;
+export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHoldSignIn }: {
+  taskKey: string; status: Status | undefined; onClose: () => void; onFull: () => void;
+  /** A decision was accepted; also called when this screen was left before the answer came. */
+  onChanged: () => void;
+  /** True while signing in, which loads the page anew, would lose text that the device could not store. */
+  onHoldSignIn: (hold: boolean) => void;
 }) {
-  const { look, fresh, notice, ended, changed, busy, draft, write, send, reload } = useReviewDecision(taskKey, { onFull, onDecided });
+  const { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type, send, reload } = useReviewDecision(taskKey, { onFull, onClose, onChanged });
   const area = useVisibleArea();
+  const hold = useRef(onHoldSignIn);
+  useEffect(() => { hold.current(!stored); }, [stored]);
+  useEffect(() => () => hold.current(false), []);
   const moved = look?.cards.some((c) => c.kind === 'branch_moved') ?? false;
   const form = look?.submission && !(draft.open === 'approve' && moved) ? draft.open : null;
   const approving = form === 'approve';
+  const ended = phase === 'ended';
+  const sure = phase === 'ready';
   const sha = look?.submission?.headSha?.slice(0, 7);
-  const alert = ended ? `This task is no longer in review${status && status !== 'in_review' ? ` (${STATUS_LABELS[status]})` : ''}.` : notice;
-  const full = <button className="af-btn-primary" onClick={onFull}>Open in full</button>;
+  const message = ended ? `This task is no longer in review${status && status !== 'in_review' ? ` (${STATUS_LABELS[status]})` : ''}.` : alert;
+  const direct = !!look?.submission && look.cards.length === 0; // nothing to look at: Approve comes first
+  const full = <button className={!look || direct || phase === 'uncertain' ? 'af-mini' : 'af-btn-primary'} onClick={onFull}>Open in full</button>;
 
   return (
     <Modal unstyled ariaLabel={`Decide on ${taskKey}`} overlayClassName="af-stk-overlay" className="af-stk" style={area} closeOnBackdropClick={false} onClose={onClose}>
@@ -66,7 +76,7 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onDecided }: {
         {sha && <span className="af-ny-fact mono">{sha}</span>}
       </header>
       <div className="af-stk-body">
-        {!look && !notice && <p role="status">Loading. Reading the change can take a few seconds.</p>}
+        {!look && phase === 'loading' && <p role="status">Loading. Reading the change can take a few seconds.</p>}
         {look && <>
           <h3>{look.cards.length ? `Needs a careful look: ${look.cards.length}` : 'Nothing needs a careful look'}</h3>
           <ul aria-label="Needs a careful look">{look.cards.map((c) => <Card key={c.id} card={c} isNew={fresh.has(c.id)} />)}</ul>
@@ -81,22 +91,26 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onDecided }: {
         </>}
       </div>
       <footer className="af-stk-foot">
-        {alert && <div role="alert" className="af-stk-note">{alert}</div>}
+        {message && <div role="alert" className="af-stk-note">{message}</div>}
         {changed && !ended && <div role="status" className="af-stk-note">Something changed. <button className="af-mini" onClick={reload}>Show what changed</button></div>}
+        {!stored && !signedOut && <div role="status" className="af-stk-note">This device cannot store your text. Copy it before you leave.</div>}
         {form && <>
           <label htmlFor="af-stk-text">{approving ? 'Your reason for approving' : 'What should change?'}</label>
-          <textarea id="af-stk-text" rows={3} autoFocus maxLength={approving ? 2000 : undefined} readOnly={ended} value={draft.text} onChange={(e) => write({ ...draft, text: e.target.value })} />
+          <textarea id="af-stk-text" rows={3} autoFocus maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => type(e.target.value)} />
         </>}
         <div className="af-stk-actions">
-          {ended ? full : !look ? notice && <button className="af-btn-primary" onClick={reload}>Try again</button>
-            : form ? <>
-              <button className="af-btn-primary" disabled={busy || !draft.text.trim()} onClick={() => void send(form)}>{busy ? 'Sending…' : approving ? 'Approve' : 'Send back'}</button>
-              <button className="af-mini" disabled={busy} onClick={() => write({ ...draft, open: null })}>Cancel</button>
-            </> : <>
-              {look.cards.length || !look.submission ? full : <button className="af-btn-primary" disabled={busy} onClick={() => void send('approve')}>Approve</button>}
-              {look.submission && <button className="af-mini" onClick={() => write({ ...draft, open: 'changes' })}>Request changes</button>}
-              {look.submission && look.cards.length > 0 && !moved && <button className="af-mini" onClick={() => write({ ...draft, open: 'approve' })}>Approve anyway</button>}
-            </>}
+          {phase === 'uncertain' && (signedOut && !stored
+            ? <button className="af-btn-primary" onClick={() => onHoldSignIn(false)}>Sign in</button>
+            : <button className="af-btn-primary" onClick={reload}>Try again</button>)}
+          {ended || !look ? full : form ? <>
+            <button className="af-btn-primary" disabled={!sure || !draft[form].trim()} onClick={() => void send(form)}>{phase === 'sending' ? 'Sending…' : approving ? 'Approve' : 'Send back'}</button>
+            <button className="af-mini" disabled={phase === 'sending'} onClick={() => open(null)}>Cancel</button>
+          </> : <>
+            {direct && <button className="af-btn-primary" disabled={!sure} onClick={() => void send('approve')}>Approve</button>}
+            {full}
+            {look.submission && <button className="af-mini" disabled={!sure} onClick={() => open('changes')}>Request changes</button>}
+            {look.submission && !direct && !moved && <button className="af-mini" disabled={!sure} onClick={() => open('approve')}>Approve anyway</button>}
+          </>}
         </div>
         {look?.submission && !ended && !form && <p>{moved ? 'Approve is not possible: the branch moved.' : `Your decision holds only for ${sha ?? 'this version'}. A newer one is refused.`}</p>}
       </footer>
