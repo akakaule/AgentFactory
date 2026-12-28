@@ -46,6 +46,16 @@ const earlyMark = (mark: string): string => `<!-- agentfactory:early-draft ${mar
 /** Ends the text of an early draft that the watcher closed; also how it recognises such a one later. */
 const cancelledLine = (key: string): string => `Closed by AgentFactory: task ${key} was cancelled. The branch is kept.`;
 
+/** Plain-word reason for an unreadable CI card — never leaks raw host bodies or URLs. */
+function plainHostError(err: unknown): string {
+  if (err instanceof ProviderHttpError) {
+    if (err.pauseUntilMs !== null || err.status === 429) return 'GitHub rate limit reached; try again later.';
+    if (err.status === 401 || err.status === 403) return 'The GitHub token does not have permission to read checks.';
+    if (err.status === 404) return 'GitHub could not find the pull request or commit.';
+  }
+  return 'GitHub is not reachable right now.';
+}
+
 /** HTTP statuses that mean "the credential is wrong", not "back off and retry" (see provider guards). */
 const AUTH_STATUSES = new Set([203, 401, 403]);
 /** Cooldown after consecutive 401/403 command-token evictions to prevent tight subprocess spawn loops. */
@@ -254,13 +264,19 @@ export class Watcher {
   private async earlyDrafts(served: ReadonlySet<string>): Promise<void> {
     const { core, console, now } = this.deps;
     for (const work of await core.listEarlyPrWork()) {
-      const backoffKey = `early:${work.key}`;
+      const backoffKey = work.action === 'watch' ? `early-ci:${work.key}` : `early:${work.key}`;
       if (!served.has(work.workspace) || (this.backoffUntil.get(backoffKey) ?? 0) > now()) continue;
       if (work.action === 'open' && !(this.workspaceProfiles.get(work.workspace)?.createPullRequests ?? this.config.createPullRequests)) continue;
       const remote = this.remoteFor(this.repoFor(work));
       if (remote?.provider !== 'github' || this.isScopePaused(this.pauseScopeFor(remote))) continue;
-      const cred = await this.credentialFor(work.workspace, 'github');
+      let cred: ReturnType<typeof resolveCredential>;
+      try { cred = await this.credentialFor(work.workspace, 'github'); }
+      catch (err) { console.error(`[watcher] ${work.key}: early draft credential failed:`, err); continue; }
       const provider = this.buildProvider('github', cred.token);
+      if (work.action === 'watch') {
+        await this.watchEarlyDraft(work, provider, remote, cred, backoffKey);
+        continue;
+      }
       try {
         await (work.action === 'open' ? this.openEarlyDraft(work, provider, remote) : this.closeEarlyDraft(work, provider, remote));
         this.backoffUntil.delete(backoffKey);
@@ -269,6 +285,42 @@ export class Watcher {
         if (err instanceof InvalidTransitionError) console.log(`[watcher] ${work.key}: the early draft no longer applies (${err.message})`);
         else this.noteFailure(backoffKey, err, cred, `${work.action === 'open' ? 'opening' : 'closing'} the early draft`, { scope: this.pauseScopeFor(remote), workspace: work.workspace });
       }
+    }
+  }
+
+  /** Read CI checks on our own open draft for the exact submitted commit. Never throws out of the tick. */
+  private async watchEarlyDraft(
+    work: Extract<EarlyPrWork, { action: 'watch' }>, provider: DeliveryProviderApi, remote: RemoteRef,
+    cred: { envVar: string; base: string }, backoffKey: string,
+  ): Promise<void> {
+    const { core } = this.deps;
+    if (!provider.readDraftChecks) return;
+    let ticket: Awaited<ReturnType<WatcherDeps['core']['issueSubmissionCheckTicket']>>;
+    try { ticket = await core.issueSubmissionCheckTicket(work.key, work.submissionId); }
+    catch (err) { this.deps.console.warn(`[watcher] ${work.key}: could not take a CI check ticket (${err instanceof Error ? err.message : String(err)})`); return; }
+    if (!ticket) return;
+    try {
+      const res = await provider.readDraftChecks(remote, work.prId, earlyMark(work.mark), work.headSha);
+      this.backoffUntil.delete(backoffKey);
+      this.backoffLevel.delete(backoffKey);
+      if (!res.owned) { await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left' }); return; }
+      if (res.headMismatch) {
+        await core.recordSubmissionChecks(work.key, { submissionId: work.submissionId, commitSha: res.headSha, state: 'not_run', suitesComplete: false, checks: [], ticket: ticket.ticket });
+        return;
+      }
+      const state = res.checks.some((c) => c.outcome === 'failed') ? 'failed'
+        : !res.suitesComplete || res.checks.some((c) => c.outcome === 'running') ? 'running'
+        : res.checks.some((c) => c.outcome === 'success') ? 'passed' : 'not_run';
+      await core.recordSubmissionChecks(work.key, { submissionId: work.submissionId, commitSha: res.headSha, state, suitesComplete: res.suitesComplete, checks: res.checks, ticket: ticket.ticket });
+    } catch (err) {
+      // Omit `workspace`: a missing checks:read scope on check-suites must not evict a working command token.
+      this.noteFailure(backoffKey, err, cred, 'reading early-draft CI checks', { scope: this.pauseScopeFor(remote) });
+      try {
+        await core.recordSubmissionChecks(work.key, {
+          submissionId: work.submissionId, commitSha: work.headSha, state: 'unreadable',
+          suitesComplete: false, checks: [], error: plainHostError(err), ticket: ticket.ticket,
+        });
+      } catch { /* best-effort card recording */ }
     }
   }
 

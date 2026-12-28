@@ -1,6 +1,6 @@
-import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
 /**
  * GitHub via REST with a token — deliberately not the `gh` CLI: a long-lived poller wants the
@@ -31,6 +31,18 @@ interface CheckRun {
   output?: { title?: string | null; summary?: string | null } | null; // the annotated failure text
 }
 interface CommitStatus { state: string; context: string; target_url: string | null; }
+interface CheckSuite {
+  status: string; conclusion: string | null; latest_check_runs_count?: number;
+  created_at?: string | null; updated_at?: string | null;
+  app?: { slug?: string | null; name?: string | null } | null;
+}
+
+const IDLE_APP_SUITE_MS = 10 * 60_000;
+const isIdleAppSuite = (s: CheckSuite, nowMs: number): boolean => {
+  if (s.status === 'completed' || (s.latest_check_runs_count ?? 0) > 0 || s.app?.slug === 'github-actions') return false;
+  const at = Date.parse(s.updated_at ?? s.created_at ?? '');
+  return Number.isFinite(at) && nowMs - at > IDLE_APP_SUITE_MS;
+};
 
 const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required']);
 const FAILING_STATUS_STATES = new Set(['failure', 'error']);
@@ -109,9 +121,13 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
     // Primary rate limit: remaining 0 + a reset epoch. Secondary/abuse: 429 or retry-after.
     const remaining = Number(res.headers['x-ratelimit-remaining'] ?? NaN);
     const reset = Number(res.headers['x-ratelimit-reset'] ?? NaN);
-    const retryAfter = Number(res.headers['retry-after'] ?? NaN);
-    if (res.status === 429 || ((res.status === 403 || res.status === 401) && remaining === 0)) {
-      const pause = Number.isFinite(retryAfter) ? now() + retryAfter * 1000 : Number.isFinite(reset) ? reset * 1000 : now() + 60_000;
+    const retryRaw = res.headers['retry-after'];
+    const retrySecs = retryRaw !== undefined ? Number(retryRaw) : NaN;
+    const retryMs = Number.isFinite(retrySecs) ? now() + retrySecs * 1000 : retryRaw ? Date.parse(retryRaw) : NaN;
+    const msg = typeof (res.body as { message?: unknown } | null)?.message === 'string' ? (res.body as { message: string }).message : '';
+    const secondary = res.status === 403 && (Number.isFinite(retryMs) || /secondary rate limit|rate limit exceeded|abuse detection/i.test(msg));
+    if (res.status === 429 || secondary || ((res.status === 403 || res.status === 401) && remaining === 0)) {
+      const pause = Number.isFinite(retryMs) ? retryMs : Number.isFinite(reset) ? reset * 1000 : now() + 60_000;
       throw new ProviderHttpError(`github ${res.status} for ${url}`, res.status, pause);
     }
     // Auth (not rate limit): a bad/missing token is 401; a token without repo read scope is 403
@@ -127,17 +143,19 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
   };
 
   const get = async (url: string): Promise<unknown> => guard(await fetchJson(url, { headers }), url).body;
-  // Every check-run page: a short page ends the list; capped so a runaway list can't eat the budget.
-  const getCheckRuns = async (repo: string, sha: string): Promise<CheckRun[]> => {
-    const runs: CheckRun[] = [];
+  // Every page up to CHECK_RUNS_MAX_PAGES; `complete` is true only when a short page ended the list.
+  const getPaged = async <T>(path: string, field: string): Promise<{ items: T[]; complete: boolean }> => {
+    const items: T[] = [];
     for (let page = 1; page <= CHECK_RUNS_MAX_PAGES; page++) {
-      const body = (await get(`${repo}/commits/${sha}/check-runs?per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`)) as { check_runs?: CheckRun[] };
-      const batch = body.check_runs ?? [];
-      runs.push(...batch);
-      if (batch.length < CHECK_RUNS_PER_PAGE) break;
+      const body = (await get(`${path}?per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`)) as Record<string, T[] | undefined>;
+      const batch = body[field] ?? [];
+      items.push(...batch);
+      if (batch.length < CHECK_RUNS_PER_PAGE) return { items, complete: true };
     }
-    return runs;
+    return { items, complete: false };
   };
+  const getCheckRuns = async (repo: string, sha: string): Promise<CheckRun[]> =>
+    (await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs')).items;
   const repoUrl = (remote: { owner: string; repo: string }): string =>
     `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 
@@ -247,6 +265,41 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       if (pr.state !== 'open' || pr.draft !== true || !pr.body?.includes(mark)) return false;
       await patchPr(url, { state: 'closed', body: `${pr.body}\n\n${line}` }, 'close');
       return true;
+    },
+
+    async readDraftChecks(remote, prId, mark, commitSha): Promise<DraftChecksResult> {
+      if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
+      const pr = (await get(prApiUrl(remote, prId))) as GitHubPr;
+      if (pr.state !== 'open' || pr.draft !== true || !pr.body?.includes(mark)) return { owned: false };
+      if (!pr.head?.sha || pr.head.sha.toLowerCase() !== commitSha.toLowerCase()) {
+        return { owned: true, headSha: pr.head?.sha ?? null, headMismatch: true };
+      }
+      const repo = repoUrl(remote);
+      const suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${commitSha}/check-suites`, 'check_suites');
+      const runsPage = await getPaged<CheckRun>(`${repo}/commits/${commitSha}/check-runs`, 'check_runs');
+      const statusesPage = await getPaged<CommitStatus>(`${repo}/commits/${commitSha}/status`, 'statuses');
+      const statuses = statusesPage.items.filter((s) => s.context !== LOCAL_CI_STATUS_CONTEXT);
+      const checks: SubmissionCheckItem[] = [
+        ...runsPage.items.map((r): SubmissionCheckItem => ({
+          name: r.name,
+          outcome: r.status !== 'completed' ? 'running'
+            : r.conclusion === 'success' ? 'success'
+            : r.conclusion === 'skipped' ? 'skipped'
+            : r.conclusion === 'neutral' || r.conclusion === 'stale' || r.conclusion === null ? 'neutral'
+            : 'failed',
+        })),
+        ...statuses.map((s): SubmissionCheckItem => ({
+          name: s.context,
+          outcome: s.state === 'success' ? 'success' : s.state === 'pending' ? 'running' : 'failed',
+        })),
+        ...suitesPage.items
+          .filter((s) => s.status === 'completed' && (s.latest_check_runs_count ?? 0) === 0 && s.conclusion !== null && (FAILING_CONCLUSIONS.has(s.conclusion) || s.conclusion === 'startup_failure'))
+          .map((s): SubmissionCheckItem => ({ name: s.app?.name || 'workflow', outcome: 'failed' })),
+      ];
+      const activeSuites = suitesPage.items.filter((s) => !isIdleAppSuite(s, now()));
+      const suitesComplete = activeSuites.length > 0 && suitesPage.complete && runsPage.complete && statusesPage.complete
+        && activeSuites.every((s) => s.status === 'completed') && checks.every((c) => c.outcome !== 'running');
+      return { owned: true, headSha: commitSha, suitesComplete, checks };
     },
 
     async mergePullRequest(remote, prId, { headSha, method }): Promise<MergeOutcome> {

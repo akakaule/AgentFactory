@@ -9,9 +9,12 @@ import { upsertDelivery, deliveryRowFor, spentPrsFor } from '../repo/delivery.js
 import { latestPrLinkUrl } from '../repo/links.js';
 import { assertTransition } from '../transitions.js';
 import { InvalidTransitionError, NotFoundError, ReviewRefusedError, ValidationError } from '../errors.js';
-import { reviewCards, changedCards, recordsDiffer, cardsPhrase, type ReviewCard, type ReviewLook } from '../reviewCards.js';
+import { reviewCards, changedCards, recordsDiffer, cardsPhrase, type CardFacts, type ReviewCard, type ReviewLook } from '../reviewCards.js';
 import type { ChangeAreas } from '../changeAreas.js';
 import { resetRetryBudget as resetRetryBudgetRow } from '../repo/retry.js';
+import { findWorkspaceByName } from '../repo/workspaces.js';
+import { parseRequiredChecks } from '../workspaceProfile.js';
+import { submissionChecksFor } from './submissionChecks.js';
 
 const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : 'unknown');
 
@@ -25,13 +28,20 @@ export function expectedRevisionOf(task: { submission?: { id: number; headSha: s
  *  the transaction; null = not looked at). */
 export interface ShownCards { ids: readonly string[]; areas: ChangeAreas | null }
 
+function cardFactsFor(db: DB, row: TaskRow): CardFacts {
+  const detail = toDetail(db, row);
+  const ws = findWorkspaceByName(db, row.workspace_name);
+  const submissionChecks = detail.submission ? submissionChecksFor(db, row.id, detail.submission.id) : null;
+  return { ...detail, submissionChecks, ciMode: ws?.ci_mode ?? null, requiredChecks: parseRequiredChecks(ws?.required_checks ?? null) };
+}
+
 /** Works the cards out again, inside the transaction that decides. With the diff (approve) one that was
  *  not shown refuses it. Without (request changes) only the cards from the board's records count, and
  *  there one that went away refuses it as well: it may be what the feedback is about. */
 export function assertShownCards(db: DB, row: TaskRow, shown: ShownCards, expected: ExpectedRevision | null, changed = false): ReviewCard[] {
   if (expected?.headSha === undefined) throw new ValidationError('a decision on cards names the submission and its commit');
   if (submissionFor(db, row)?.headSha !== expected.headSha) throw new ReviewRefusedError(`the decision names another commit than the submission of ${row.key}`, 'newer_submission');
-  const { cards } = reviewCards(toDetail(db, row), shown.areas);
+  const { cards } = reviewCards(cardFactsFor(db, row), shown.areas);
   if (changed || (shown.areas ? changedCards(shown.ids, cards).length > 0 : recordsDiffer(shown.ids, cards)))
     throw new ReviewRefusedError(`${row.key} changed since it was shown; look at the present state and decide again`, 'cards_changed', cards);
   return cards;
@@ -42,7 +52,7 @@ export function lookAtReview(db: DB, key: string, areas: ChangeAreas | null): Re
   if (!row) throw new NotFoundError(`task not found: ${key}`);
   if (row.status !== 'in_review' || row.kind !== 'code' || row.stage !== 'implementation')
     throw new ReviewRefusedError(`${key} is not an implementation in review`, 'not_in_review');
-  return reviewCards(toDetail(db, row), areas);
+  return reviewCards(cardFactsFor(db, row), areas);
 }
 
 /** A decision names the submission it is for: refuse one that was replaced, or another commit. */

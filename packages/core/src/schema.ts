@@ -655,3 +655,21 @@ CREATE TABLE IF NOT EXISTS task_early_pr (
 export const MIGRATION_48_SQL = `
 ALTER TABLE task_execution ADD COLUMN model_profile TEXT;
 `;
+
+// Migration #49 — pre-approval CI checks per submission (ops/submissionChecks.ts). Own ticket
+// counter; changed_at moves only when visible state or checks change and feeds getVersion().
+export const MIGRATION_49_SQL = `
+CREATE TABLE IF NOT EXISTS submission_checks (
+  submission_id        INTEGER PRIMARY KEY REFERENCES task_submission(id) ON DELETE CASCADE,
+  commit_sha           TEXT,
+  state                TEXT NOT NULL DEFAULT 'not_run' CHECK (state IN ('not_run','running','passed','failed','unreadable')),
+  suites_complete      INTEGER NOT NULL DEFAULT 0 CHECK (suites_complete IN (0,1)),
+  checks               TEXT NOT NULL DEFAULT '[]',
+  error                TEXT,
+  ticket_seq           INTEGER NOT NULL DEFAULT 0,
+  last_recorded_ticket INTEGER NOT NULL DEFAULT 0,
+  checked_at           TEXT,
+  changed_at           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_submission_checks_changed ON submission_checks(changed_at);
+`;
