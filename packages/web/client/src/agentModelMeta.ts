@@ -5,6 +5,7 @@ import type { AgentEngine, AgentModelDefaults, AgentModelLayer, Effort, EngineSe
 export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
 export const MAX_REVIEWERS = 4;
+export const MAX_QUOTA_FALLBACKS = 6;
 
 /** Mirrors core's AGENT_ENGINES order — also the order a switched-off engine falls back in. */
 export const AGENT_ENGINES: readonly AgentEngine[] = ['claude', 'codex', 'antigravity'];
@@ -62,11 +63,21 @@ export function describeProfile(p: ModelProfile | ReportedProfile, catalog: Read
 export const modelIdError = (model: string | undefined): string | null =>
   model === undefined || MODEL_ID_PATTERN.test(model) ? null : 'Use letters, digits and . _ : [ ] - only (max 80, starting with a letter or digit).';
 
-export function reviewerListError(list: ModelProfile[]): string | null {
-  if (list.length > MAX_REVIEWERS) return `At most ${MAX_REVIEWERS} reviewers: remove ${list.length - MAX_REVIEWERS}.`;
-  const keys = list.map((p) => `${p.engine}/${p.model ?? ''}`);
-  if (new Set(keys).size !== keys.length) return 'Two reviewers use the same engine and model.';
+export function reviewerListError(list: ModelProfile[], max = MAX_REVIEWERS, noun = 'reviewers'): string | null {
+  if (list.length > max) return `At most ${max} ${noun}: remove ${list.length - max}.`;
+  if (new Set(list.map((p) => `${p.engine}/${p.model ?? ''}`)).size !== list.length) return `Two ${noun} use the same engine and model.`;
   return list.map((p) => modelIdError(p.model)).find((e) => e !== null) ?? null;
+}
+
+export const fallbackListError = (list: ModelProfile[]): string | null => reviewerListError(list, MAX_QUOTA_FALLBACKS, 'fallbacks');
+
+/** Short human label for a model on a card chip (e.g. `claude-opus-5-6` -> `Opus 5.6`). */
+export function shortModelLabel(engine: AgentEngine, model?: string): string {
+  if (!model) return ENGINE_LABEL[engine];
+  const m = /^(?:claude-([a-z]+)-(\d+)-(\d+)|gemini-(\d+)-([a-z]+)|gpt-([\d.]+)-([a-z]+))$/i.exec(model);
+  if (!m) return model;
+  const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+  return m[1] ? `${cap(m[1])} ${m[2]}.${m[3]}` : m[4] ? `Gemini ${m[4]} ${cap(m[5]!)}` : `GPT-${m[6]} ${cap(m[7]!)}`;
 }
 
 export type FileDefault =

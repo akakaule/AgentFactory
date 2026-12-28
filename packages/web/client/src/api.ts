@@ -1,4 +1,4 @@
-import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView, QuotaView } from './types.js';
+import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelProfile, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView, QuotaView } from './types.js';
 import type { AnalyticsData, SpendMonth } from './metrics.js';
 
 export interface TaskDiff {
@@ -132,6 +132,7 @@ export const api = {
   setAgentModels: (doc: AgentModels) => req<AgentModelsView>('/api/agent-models', { method: 'PUT', body: JSON.stringify(doc) }),
   getQuota: () => req<QuotaView>('/api/quota'),
   setQuotaAlertAt: (alertAt: [number, number]) => req<{ alertAt: [number, number] }>('/api/quota/alerts', { method: 'PUT', body: JSON.stringify({ alertAt }) }),
+  setQuotaFallbacks: (workspace: string, fallbacks: ModelProfile[]) => req<{ fallbacks: Record<string, ModelProfile[]> }>('/api/quota/fallbacks', { method: 'PUT', body: JSON.stringify({ workspace, fallbacks }) }),
   getModelPrices: () => req<{ prices: ModelPrices }>('/api/model-prices'),
   // the WHOLE table: a save replaces it
   setModelPrices: (prices: ModelPrices) => req<{ prices: ModelPrices }>('/api/model-prices', { method: 'PUT', body: JSON.stringify(prices) }),
