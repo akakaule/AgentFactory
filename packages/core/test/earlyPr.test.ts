@@ -117,10 +117,10 @@ describe('one early draft per task', () => {
   it('is done once open: a new hand-in uses the same pull request', () => {
     const key = handIn();
     open(key);
-    expect(work()).toEqual([]);
+    expect(work()).toEqual([`watch ${key}`]);
     core.reviewRequestChanges(key, { feedback: 'again' });
     handInAgain(key, B);
-    expect(work()).toEqual([]);
+    expect(work()).toEqual([`watch ${key}`]);
   });
 
   it('opens none again when the branch belongs to somebody else\'s pull request', () => {
@@ -205,5 +205,5 @@ it('a database that already carries the table and the column migrates again with
   db.exec('PRAGMA user_version = 46');
   runMigrations(db);
   expect(core.listWorkspaces()[0]!.draftAtReview).toBe(true);
-  expect(work()).toEqual([]);
+  expect(work()).toEqual([`watch ${key}`]);
 });

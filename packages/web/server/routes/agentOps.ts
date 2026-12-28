@@ -56,6 +56,16 @@ const deliveryCheckFailedBody = z.object({ error: z.string().min(1).max(2000), e
 const readTicketBody = z.object({ submissionId: z.number().int().positive().optional() });
 const earlyPrReserveBody = z.object({ submissionId: z.number().int().positive() });
 const earlyPrRecordBody = z.object({ mark: z.string().min(1), state: z.enum(['open', 'closed', 'left']), prId: z.string().optional(), prUrl: z.string().optional() });
+const submissionCheckTicketBody = z.object({ submissionId: z.number().int().positive() });
+const submissionChecksRecordBody = z.object({
+  submissionId: z.number().int().positive(),
+  commitSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/i).nullable(),
+  state: z.enum(['not_run', 'running', 'passed', 'failed', 'unreadable']),
+  suitesComplete: z.boolean(),
+  checks: z.array(z.object({ name: z.string(), outcome: z.enum(['success', 'failed', 'running', 'skipped', 'neutral']) })),
+  error: z.string().max(500).nullable().optional(),
+  ticket: z.number().int().positive(),
+});
 const deliveryCompleteBody = z.object({ note: z.string(), expectedStateChangedAt: z.string().optional() });
 const deliveryFailBody = z.object({ reason: z.string().min(1), detail: z.string(), body: z.string().optional() }).passthrough();
 const retryReserveBody = z.object({ operation: z.string().min(1), maxAttempts: z.number().int().positive() });
@@ -389,11 +399,16 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
   r.post('/tasks/:key/delivery/fail', requireSupervisor, validated('json', deliveryFailBody), (c) =>
     c.json(core.failDelivery(c.req.param('key'), c.req.valid('json') as Parameters<Core['failDelivery']>[1])));
   // The draft PR opened while an implementation is in review: what to do, and what was done.
-  r.get('/early-prs', requireSupervisor, (c) => c.json(core.listEarlyPrWork()));
+  // Older watchers omit `?watch=1` and receive only open/close so they never misroute watch.
+  r.get('/early-prs', requireSupervisor, (c) => c.json(core.listEarlyPrWork({ includeWatch: c.req.query('watch') === '1' })));
   r.post('/tasks/:key/early-pr/reserve', requireSupervisor, validated('json', earlyPrReserveBody), (c) =>
     c.json(core.reserveEarlyPr(c.req.param('key'), c.req.valid('json').submissionId)));
   r.post('/tasks/:key/early-pr/record', requireSupervisor, validated('json', earlyPrRecordBody), (c) =>
     c.json(core.recordEarlyPr(c.req.param('key'), c.req.valid('json'))));
+  r.post('/tasks/:key/submission-checks/ticket', requireSupervisor, validated('json', submissionCheckTicketBody), (c) =>
+    c.json(core.issueSubmissionCheckTicket(c.req.param('key'), c.req.valid('json').submissionId)));
+  r.post('/tasks/:key/submission-checks/record', requireSupervisor, validated('json', submissionChecksRecordBody), (c) =>
+    c.json(core.recordSubmissionChecks(c.req.param('key'), c.req.valid('json'))));
 
   return r;
 }

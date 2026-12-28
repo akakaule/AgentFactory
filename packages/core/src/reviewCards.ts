@@ -4,18 +4,24 @@
  * from what its diff touches. A fact that is missing is a card too: not known is not fine.
  */
 import { createHash } from 'node:crypto';
-import type { TaskDetail } from './types.js';
+import type { CiMode, TaskDetail } from './types.js';
 import type { AreaKind, ChangeAreas } from './changeAreas.js';
 import { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA } from './acceptanceCriteria.js';
+import { evaluateSubmissionCi, type SubmissionChecksRecord } from './submissionCi.js';
 
-export type CardFacts = Pick<TaskDetail, 'submission' | 'aiReview' | 'reviewBrief' | 'evidence' | 'baseMark' | 'failure' | 'intake' | 'verifyCommand' | 'acceptanceCriteria'>;
+export type CardFacts = Pick<TaskDetail, 'submission' | 'aiReview' | 'reviewBrief' | 'evidence' | 'baseMark' | 'failure' | 'intake' | 'verifyCommand' | 'acceptanceCriteria'> & {
+  submissionChecks?: SubmissionChecksRecord | null | undefined;
+  ciMode?: CiMode | null | undefined;
+  requiredChecks?: readonly string[] | null | undefined;
+  nowMs?: number | undefined;
+};
 
 /** Every kind with its title, in the order in which the cards are shown. */
 const TITLES = {
-  branch_moved: 'The branch moved', must_fix: 'Must fix', criterion_not_met: 'Criterion not met', decision: 'Open decision', more_findings: 'More findings', tests_failed: 'Tests failed', failure_note: 'A run failed',
+  branch_moved: 'The branch moved', must_fix: 'Must fix', criterion_not_met: 'Criterion not met', decision: 'Open decision', more_findings: 'More findings', tests_failed: 'Tests failed', failure_note: 'A run failed', ci_failed: 'CI failed',
   deletes_data: 'Deletes data', safeguard: 'A safeguard was taken away', high_risk: 'High risk', database: 'Database', security: 'Sign-in or security', safeguard_changed: 'A safeguard was changed',
   claim_wrong: 'Claimed, but passes on base', claim_unproven: 'Claimed, not shown', no_ai_review: 'No AI review of this commit',
-  no_criteria: 'No list of criteria to check', tests_unknown: 'No test run on record for this commit', ci_unknown: 'CI: not run yet', risk_unknown: 'Risk: not assessed',
+  no_criteria: 'No list of criteria to check', tests_unknown: 'No test run on record for this commit', ci_running: 'CI running', ci_stale: 'CI: not read recently', ci_unreadable: 'CI could not be read', ci_unknown: 'CI: not run yet', risk_unknown: 'Risk: not assessed',
   branch_unchecked: 'Could not check whether the branch moved', big_change: 'Big change', undetermined: 'Could not be determined',
 } as const;
 export type CardKind = keyof typeof TITLES;
@@ -73,19 +79,44 @@ export function reviewCards(t: CardFacts, areas: ChangeAreas | null): ReviewLook
     line('Criteria', `${brief.criteria.length}, ${concerns ? `${concerns} with a concern` : 'no concern raised'}`);
   }
 
+  const ci = evaluateSubmissionCi({ submission: sub, record: t.submissionChecks, ciMode: t.ciMode, requiredChecks: t.requiredChecks, nowMs: t.nowMs });
   const runs = (t.evidence ?? []).filter((e) => e.source === 'runner' && e.state !== 'stale');
   const run = runs.filter((e) => e.exact).at(-1);
   if (run?.state === 'passed') line('Tests', `passed (system): ${run.label}`);
   else if (run) card('tests_failed', `${run.label}: ${run.state.replace('_', ' ')}${t.baseMark ? ` (${t.baseMark.text})` : ''}`);
+  else if (ci.state === 'passed' && ci.countsAsTests) line('Tests', `passed (CI): ${ci.checks.join(', ')}`);
   else {
     const earlier = runs.at(-1); // a failure that came with the submission, but not of its exact commit
-    card('tests_unknown', (t.verifyCommand ? 'The system has no run of the verify command on exactly this commit.' : 'This workspace has no verify command, so the system never runs the tests.')
-      + (earlier ? ` An earlier run ${earlier.state.replace('_', ' ')}: ${earlier.label} (${earlier.headSha && earlier.headSha !== sub?.headSha ? `at ${earlier.headSha.slice(0, 7)}` : 'not exactly this commit'})` : ''));
+    const noReq = ci.state === 'passed' ? ' No required checks listed.' : '';
+    const detail = (t.verifyCommand ? 'The system has no run of the verify command on exactly this commit.' : 'This workspace has no verify command, so the system never runs the tests.')
+      + noReq
+      + (earlier ? ` An earlier run ${earlier.state.replace('_', ' ')}: ${earlier.label} (${earlier.headSha && earlier.headSha !== sub?.headSha ? `at ${earlier.headSha.slice(0, 7)}` : 'not exactly this commit'})` : '');
+    // Hash without `noReq`, so CI turning from running into passed never changes tests_unknown's id.
+    card('tests_unknown', detail, !!t.verifyCommand, earlier?.state ?? null, earlier?.label ?? null, earlier?.headSha === sub?.headSha ? 'same' : earlier?.headSha ?? null);
   }
   if (t.failure) card('failure_note', t.failure.detail ?? t.failure.reason);
   if (t.baseMark?.kind === 'claimed_passes') card('claim_wrong', t.baseMark.text);
   if (t.baseMark?.kind === 'claimed') card('claim_unproven', t.baseMark.text);
-  card('ci_unknown', 'The board does not know a CI result for this commit before the approval.');
+  if (ci.state === 'passed') {
+    if (!ci.countsAsTests || run) line('CI', `passed: ${ci.checks.join(', ')}`);
+  } else if (ci.state === 'failed') {
+    card('ci_failed', `Failed checks: ${ci.checks.join(', ')}.`, ...ci.checks);
+  } else if (ci.state === 'running') {
+    card('ci_running', ci.checks.length ? `Still running: ${ci.checks.join(', ')}.` : 'CI checks have not finished yet.', 'running');
+  } else if (ci.state === 'stale') {
+    const when = ci.checkedAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
+    card('ci_stale', `CI: last read ${when}, not since.`, 'stale');
+  } else if (ci.state === 'unreadable') {
+    card('ci_unreadable', ci.error, lasting(ci.error));
+  } else if (ci.reason === 'head_mismatch') {
+    card('ci_unknown', `The draft pull request is at ${ci.recordedCommitSha!.slice(0, 7)}, not at the submitted commit ${sub!.headSha!.slice(0, 7)}.`, 'head_mismatch', ci.recordedCommitSha);
+  } else if (ci.reason === 'incomplete_required') {
+    card('ci_unknown', `Required checks did not pass: ${ci.checks.join(', ')}.`, 'incomplete_required', ...ci.checks);
+  } else if (ci.reason === 'only_non_passing') {
+    card('ci_unknown', `No check succeeded (${ci.checks.join(', ')}).`, 'only_non_passing', ...ci.checks);
+  } else {
+    card('ci_unknown', 'The board does not know a CI result for this commit before the approval.', 'none');
+  }
 
   const risk = t.intake?.state === 'current' && t.intake.assessment.status === 'assessed' ? t.intake.assessment.decisions.risk.value : null;
   if (risk === 'high' || risk === 'critical') card('high_risk', `Rated ${risk} from the text of the task.`);

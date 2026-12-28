@@ -44,8 +44,9 @@ function fakeHost() {
       }
       if (method === 'PATCH' && pr) { Object.assign(pr, body); return answer(200, view(pr)); }
       if (method === 'GET' && pr) return answer(200, view(pr));
+      if (url.includes('/check-suites')) return answer(200, { check_suites: [] });
       if (url.includes('/check-runs')) return answer(200, { check_runs: [] });
-      if (url.endsWith('/status')) return answer(200, { statuses: [] });
+      if (url.includes('/status')) return answer(200, { statuses: [] });
       throw new Error(`unrouted ${method} ${url}`);
     }) as FetchJson,
   };
@@ -309,7 +310,7 @@ describe('a cancelled task', () => {
     await w.tick();
     expect(pr.state).toBe('closed');
     expect(host.writes.filter((x) => x.startsWith('PATCH'))).toHaveLength(1);
-    expect(core.listEarlyPrWork()).toEqual([]);
+    expect(core.listEarlyPrWork().filter((x) => x.action !== 'watch')).toEqual([]);
   });
 
   it('does not close when the task was reopened after the list was read', async () => {
@@ -335,7 +336,7 @@ describe('a cancelled task', () => {
     expect(host.prs).toHaveLength(1);
     expect(pr.state).toBe('open');
     expect(host.writes).toHaveLength(writes);
-    expect(core.listEarlyPrWork()).toEqual([]);
+    expect(core.listEarlyPrWork().filter((x) => x.action !== 'watch')).toEqual([]);
   });
 
   const again = (key: string, sha: string) => {
@@ -367,6 +368,6 @@ describe('a cancelled task', () => {
     await w.tick();
     expect(host.prs).toHaveLength(1);
     expect(host.writes).toHaveLength(writes);
-    expect(core.listEarlyPrWork()).toEqual([]);
+    expect(core.listEarlyPrWork().filter((x) => x.action !== 'watch')).toEqual([]);
   });
 });

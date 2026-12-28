@@ -25,7 +25,7 @@ describe('getVersion query plan', () => {
     const src = readFileSync(new URL('../src/version.ts', import.meta.url), 'utf8');
     const sql = (/db\.prepare\(\s*`([\s\S]*?)`/.exec(src) ?? [])[1]!;
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join('\n');
-    for (const index of ['idx_task_updated', 'idx_activity_created', 'idx_metric_created', 'idx_task_visualization_updated', 'idx_attention_first_seen', 'idx_attention_resolved', 'idx_outbox_updated'])
+    for (const index of ['idx_task_updated', 'idx_activity_created', 'idx_metric_created', 'idx_task_visualization_updated', 'idx_attention_first_seen', 'idx_attention_resolved', 'idx_outbox_updated', 'idx_submission_checks_changed'])
       expect(plan).toContain(index);
   });
 });
