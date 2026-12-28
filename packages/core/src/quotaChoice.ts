@@ -15,6 +15,10 @@ export interface QuotaChoiceInput {
   host: string | null;
   fallbacks: readonly ModelProfile[];
   exclude: readonly ModelProfile[];
+  /** Models the other side switched INTO (not configured equal) — active profiles matching these are skipped/switched. */
+  switchedExclude?: readonly ModelProfile[] | undefined;
+  /** Effective default profile for an engine (e.g. from global CLI args) when engine-off selects it. */
+  engineDefault?: ((engine: AgentEngine) => ModelProfile) | undefined;
   now: number;
 }
 
@@ -49,11 +53,20 @@ export function normalizeModelId(model: string): string {
   return s;
 }
 
+const ENGINE_FAMILY: Record<AgentEngine, string> = { claude: 'claude', codex: 'gpt', antigravity: 'gemini' };
 const bareFamily = (norm: string): string | null => (/\d/.test(norm) ? null : norm.replace(/^(?:claude|openai|google)-/, ''));
+function familyOf(p: ModelProfile): string {
+  if (!p.model) return ENGINE_FAMILY[p.engine];
+  const n = normalizeModelId(p.model);
+  if (/(?:^|-)(?:claude|opus|sonnet|haiku|fable)(?:-|$)/.test(n)) return 'claude';
+  if (/(?:^|-)(?:gpt|o1|o3|o4|codex)(?:-|$)/.test(n)) return 'gpt';
+  if (/(?:^|-)gemini(?:-|$)/.test(n)) return 'gemini';
+  return ENGINE_FAMILY[p.engine];
+}
 
-/** Whether two profiles refer to the same model (effort ignored; an unset model matches within its engine; a bare family matches every version of that family). */
+/** Whether two profiles refer to the same model (effort ignored; an unset model matches its family across programs; a bare family matches every version of that family). */
 export function sameModel(a: ModelProfile, b: ModelProfile): boolean {
-  if (!a.model || !b.model) return a.engine === b.engine;
+  if (!a.model || !b.model) return a.engine === b.engine || familyOf(a) === familyOf(b);
   const na = normalizeModelId(a.model);
   const nb = normalizeModelId(b.model);
   if (na === nb) return true;
@@ -96,8 +109,10 @@ export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[
   const entry = entries.find((e) => e.engine === profile.engine && e.host.toLowerCase() === key);
   if (!entry || entry.state !== 'ok' || entry.readAt === null) return null;
   if (now - Date.parse(entry.readAt) >= STALE_MS) return null;
-  if (entry.freshUntil !== null && now >= Date.parse(entry.freshUntil)) return null;
-  if (entry.allowed === false) return { profile, pool: null, resetsAt: latestReset(entry.windows, now), reason: 'refused included use' };
+  if (entry.allowed === false) {
+    if (entry.freshUntil !== null && now >= Date.parse(entry.freshUntil)) return null;
+    return { profile, pool: null, resetsAt: latestReset(entry.windows, now), reason: 'refused included use' };
+  }
   const hits = entry.windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now) && poolApplies(profile.engine, profile.model, w.pool));
   if (hits.length === 0) return null;
   return { profile, pool: hits[0]!.pool, resetsAt: latestReset(hits, now), reason: `${hits[0]!.pool} 100% used` };
@@ -124,7 +139,7 @@ export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
     const resolved = resolveEngine(primary.engine, engines);
     if (!resolved) return { kind: 'disabled' };
     if (resolved !== primary.engine) {
-      active = [{ engine: resolved }];
+      active = [input.engineDefault?.(resolved) ?? { engine: resolved }];
       engineFallbackFrom = primary.engine;
     } else {
       active = [primary];
@@ -133,8 +148,10 @@ export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
 
   const usable: ModelProfile[] = [];
   const out: QuotaSkip[] = [];
+  const swEx = input.switchedExclude ?? [];
   for (const p of active) {
-    const blocked = quotaOutFor(p, entries, host, now);
+    const blocked = quotaOutFor(p, entries, host, now)
+      ?? (swEx.some((ex) => sameModel(p, ex)) ? { profile: p, pool: null, resetsAt: null, reason: 'same model as switched author' } : null);
     if (blocked) out.push(blocked);
     else usable.push(p);
   }

@@ -1,4 +1,4 @@
-import type { QuotaTicket, QuotaView, ExecutionProfile, EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
+import type { QuotaTicket, QuotaView, ExecutionProfile, EngineSettings, AgentModels, AgentModelDefaults, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
 import type { FolderGuardDeps } from './folderGuard.js';
 
@@ -38,6 +38,7 @@ export interface DispatcherCore {
   /** Board per-role engine/model/effort (app_kv agent_models), re-read every tick. Optional: a
    *  core without it leaves the dispatcher on its config file alone. */
   getAgentModels?(): Awaitable<AgentModels>;
+  getAgentModelDefaults?(): Awaitable<AgentModelDefaults>;
   /** Report this dispatcher's config-file model defaults so the board can show them. */
   reportAgentModelDefaults?(report: AgentModelDefaultsReport): Awaitable<void>;
   // claim recovery: the system release edge (crash/timeout reaper + stale-claim scan) — a

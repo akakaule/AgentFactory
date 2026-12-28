@@ -113,3 +113,11 @@ export const rejectService: MiddlewareHandler = async (c, next) => {
     throw new HTTPException(403, { res: Response.json({ message: 'this is a human action — service tokens use the /api/agent surface' }, { status: 403 }) });
   await next();
 };
+
+/** Person-only guard: rejects both service tokens and delegated agent tokens. */
+export const rejectServiceOrDelegate: MiddlewareHandler = async (c, next) => {
+  const p = principalOf(c);
+  if (p.kind === 'service' || (p.kind === 'user' && p.delegate !== null))
+    throw new HTTPException(403, { res: Response.json({ message: 'this setting may only be changed by a person' }, { status: 403 }) });
+  await next();
+};

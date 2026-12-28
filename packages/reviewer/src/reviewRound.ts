@@ -13,6 +13,8 @@ export interface ReviewRound {
   revision?: { headSha: string; baseSha: string };
   /** The submission the round reviews (and the head it diffed) — stamped on the posted verdict. */
   bound?: ReviewRevision;
+  /** Reviewers skipped because of provider quota (named honestly in the posted verdict). */
+  skipped?: Array<{ reviewer: string; reason: string }>;
 }
 
 /** Comments/telemetry do not supersede a submission; deliverable edits and result IDs do. */
@@ -76,9 +78,12 @@ export function combinedReview(round: ReviewRound): string {
   if (round.results.length !== round.members.length) throw new Error('review round incomplete');
   const reviewer = round.results.map((r) => r.reviewer).join(' + ');
   const findings = round.results.flatMap((r) => r.findings.map((f) => ({ ...f, title: `[${r.reviewer}] ${f.title}` })));
+  const summary = round.skipped?.length
+    ? `Completed reviewers: ${reviewer}. Skipped: ${round.skipped.map((s) => `${s.reviewer} (${s.reason})`).join(', ')}. Findings from each completed reviewer are retained.`
+    : 'All configured reviewers completed independently. Findings from each reviewer are retained.';
   return [
     `ai-review/v1 - ${findings.length ? `${findings.length} findings` : 'clean'} (${reviewer})`,
-    'All configured reviewers completed independently. Findings from each reviewer are retained.',
+    summary,
     '```json', JSON.stringify({ reviewer, verdict: findings.length ? 'findings' : 'clean', findings }), '```',
     ...round.results.map((r) => `\n### ${r.reviewer}\n${r.body}`),
   ].join('\n');

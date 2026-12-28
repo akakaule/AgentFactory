@@ -144,4 +144,112 @@ describe('reviewer preflight quota switching', () => {
     expect(calls2[0]!.req.command).toBe('codex.exe');
     r2.stop();
   });
+
+  it('excludes file-reported worker defaults on older tasks, and avoids self-reviewing a switched author', async () => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Legacy file default', 'implementation');
+    core.reportAgentModelDefaults({
+      supervisor: 'disp', kind: 'dispatcher',
+      roles: { stages: { description: { engine: 'claude', model: 'claude-sonnet-5-6' }, implementation: { engine: 'claude', model: 'claude-opus-5-6' } } },
+    });
+    core.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    exhaust(core, 'pc1', 'codex', 'codex');
+
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra' }),
+      { ...makeDeps(core, spawn, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r.tick();
+    expect(calls).toHaveLength(0);
+    expect(core.getQuota().waits).toMatchObject([{ taskKey: key, role: 'review' }]);
+    r.stop();
+
+    // worker switched into codex/gpt-6.3-astra (the reviewer's configured model) -> reviewer switches instead of reviewing itself
+    const core2 = makeCore();
+    const t2 = core2.createTask({ title: 'Switched collision', spec: 's', acceptanceCriteria: 'a', workspace: 'ws' });
+    core2.updateStatus(t2.key, 'queued', 'human');
+    const exec = core2.reserveExecution(t2.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'ws#AF-1', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: RESET },
+    })!;
+    core2.claimNextTask({ taskKey: t2.key, claimedBy: 'ws#AF-1-a1', executionId: exec.id });
+    core2.submitResult(t2.key, { summary: 'done', executionId: exec.id, links: [{ kind: 'branch', label: 'feature/af-1', url: 'https://example.test/b' }] });
+    core2.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    const { spawn: spawn2, calls: calls2 } = makeFakeSpawn();
+    const r2 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra' }),
+      { ...makeDeps(core2, spawn2, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r2.tick();
+    expect(calls2).toHaveLength(1);
+    expect(calls2[0]!.req.command).toBe('claude.exe');
+    expect(calls2[0]!.req.args).toContain('claude-sonnet-5-6');
+    r2.stop();
+  });
+
+  it('skips missing executables before reservation, refreshes quota between round members, and names skipped reviewers in the verdict', async () => {
+    // Point 1: missing codex executable in fallback list is skipped without burning an attempt
+    const core1 = makeCore();
+    core1.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    const k1 = seedInReview(core1, 'ws', 'Missing exe', 'implementation');
+    core1.setAgentModels({
+      global: {
+        stages: {
+          description: { engine: 'antigravity', model: 'gemini-4-neon' },
+          implementation: { engine: 'antigravity', model: 'gemini-4-neon' },
+        },
+      },
+      workspaces: {},
+    });
+    core1.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra' }, { engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    exhaust(core1, 'pc1', 'antigravity', 'Gemini Models');
+    const { spawn: s1, calls: c1 } = makeFakeSpawn();
+    const r1 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'antigravity', model: 'gemini-4-neon' }),
+      {
+        ...makeDeps(core1, s1, { now: () => NOW, console: makeFakeConsole() }),
+        host: 'pc1',
+        resolveEngine: (e) => { if (e === 'codex') throw new Error('codex missing'); return `${e}.exe`; },
+      },
+    );
+    await r1.tick();
+    expect(c1).toHaveLength(1);
+    expect(c1[0]!.req.command).toBe('claude.exe');
+    expect(core1.getRetryBudget(k1, 'reviewer:implementation')?.attemptsUsed).toBe(1);
+    r1.stop();
+
+    // Points 6 & 10: 3 reviewers, 1 out at start + 2nd runs out before its turn -> honest verdict names participants & skipped
+    const core2 = makeCore();
+    core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    const k2 = seedInReview(core2, 'ws', 'Honest round', 'implementation');
+    exhaust(core2, 'pc1', 'antigravity', 'Gemini Models');
+    const { spawn: s2, calls: c2 } = makeFakeSpawn();
+    const r2 = new Reviewer(
+      parseConfig({
+        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false },
+        reviewers: [
+          { engine: 'claude', model: 'claude-sonnet-5-6' },
+          { engine: 'codex', model: 'gpt-6.3-astra' },
+          { engine: 'antigravity', model: 'gemini-4-neon' },
+        ],
+      }),
+      { ...makeDeps(core2, s2, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r2.tick();
+    expect(c2).toHaveLength(1);
+    expect(c2[0]!.req.command).toBe('claude.exe');
+    // codex becomes exhausted while claude is reviewing
+    exhaust(core2, 'pc1', 'codex', 'codex');
+    c2[0]!.child.emitStdout(aiReviewBody(1, 'claude'));
+    await c2[0]!.child.exit(0);
+    // codex is NOT launched; verdict names claude and both skipped reviewers instead of claiming all completed
+    expect(c2).toHaveLength(1);
+    const revComment = core2.getTask(k2).activity.find((a) => a.body.startsWith('ai-review/v1'))?.body ?? '';
+    expect(revComment).not.toContain('All configured reviewers completed independently');
+    expect(revComment).toContain('Skipped:');
+    expect(revComment).toContain('antigravity/gemini-4-neon');
+    expect(revComment).toContain('codex/gpt-6.3-astra');
+    r2.stop();
+  });
 });

@@ -223,37 +223,57 @@ export function authorModelsForTask(db: DB, taskId: number): AuthorModelsSummary
   ).all(taskId) as Array<{ model_profile: string | null }>;
   const seen = new Set<string>();
   const models: ModelProfile[] = [];
+  const switched: ModelProfile[] = [];
   let hasUnknown = rows.length === 0;
   for (const r of rows) {
     const p = parseProfile(r.model_profile);
     if (!p) { hasUnknown = true; continue; }
+    const prof: ModelProfile = { engine: p.engine, ...(p.model ? { model: p.model } : {}) };
+    if (p.switchedFrom) switched.push(prof);
     const key = `${p.engine}|${p.model ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    models.push({ engine: p.engine, ...(p.model ? { model: p.model } : {}) });
+    models.push(prof);
   }
-  return { models, hasUnknown };
+  return { models, ...(switched.length > 0 ? { switched } : {}), hasUnknown };
 }
 
-/** Active quota-switch chip per task, from the latest non-cancelled execution (in review, falls back to the worker's switch if review did not switch). */
+/** Active quota-switch chip per task, from the latest started execution of the current submission (in review, falls back to the current submission's worker switch). */
 export function quotaSwitchByTaskIds(db: DB, rows: ReadonlyArray<{ id: number; status: Status; stage?: Stage }>): Map<number, QuotaSwitchSummary> {
   const out = new Map<number, QuotaSwitchSummary>();
   const active = rows.filter((r) => r.status === 'in_progress' || r.status === 'in_review');
   if (active.length === 0) return out;
   const infoById = new Map(active.map((r) => [r.id, r] as const));
+  const idsJson = JSON.stringify(active.map((r) => r.id));
+  const subByTask = new Map<number, { execution_id: string | null; created_at: string; exec_rowid: number | null }>();
+  for (const s of db.prepare(
+    `SELECT s.task_id, s.stage, s.execution_id, s.created_at, e.rowid AS exec_rowid
+       FROM task_submission s
+       LEFT JOIN task_execution e ON e.id = s.execution_id
+      WHERE s.task_id IN (SELECT value FROM json_each(?))
+      ORDER BY s.id DESC`,
+  ).all(idsJson) as Array<{ task_id: number; stage: Stage; execution_id: string | null; created_at: string; exec_rowid: number | null }>) {
+    const row = infoById.get(s.task_id);
+    if (row && (!row.stage || row.stage === s.stage) && !subByTask.has(s.task_id)) subByTask.set(s.task_id, s);
+  }
   const execs = db.prepare(
-    `SELECT task_id, stage, operation, model_profile FROM task_execution
-      WHERE task_id IN (SELECT value FROM json_each(?)) AND state != 'cancelled'
+    `SELECT rowid, id, task_id, stage, operation, state, reserved_at, model_profile FROM task_execution
+      WHERE task_id IN (SELECT value FROM json_each(?)) AND state IN ('running','succeeded') AND started_at IS NOT NULL
       ORDER BY reserved_at DESC, rowid DESC`,
-  ).all(JSON.stringify(active.map((r) => r.id))) as Array<{ task_id: number; stage: Stage; operation: string; model_profile: string | null }>;
+  ).all(idsJson) as Array<{ rowid: number; id: string; task_id: number; stage: Stage; operation: string; state: ExecutionState; reserved_at: string; model_profile: string | null }>;
   const seen = new Set<string>();
   for (const e of execs) {
     const row = infoById.get(e.task_id);
     if (!row || (row.stage && e.stage !== row.stage)) continue;
     const isWorker = e.operation.startsWith('dispatcher:') || e.operation.startsWith('worker:');
     const isReview = e.operation.startsWith('reviewer:') && e.operation !== 'reviewer:feedback-eval';
-    if (row.status === 'in_progress' && !isWorker) continue;
-    if (row.status === 'in_review' && !isReview && !isWorker) continue;
+    if (row.status === 'in_progress' && (!isWorker || e.state !== 'running')) continue;
+    if (row.status === 'in_review') {
+      if (!isReview && !isWorker) continue;
+      const sub = subByTask.get(e.task_id);
+      if (isWorker && sub?.execution_id && e.id !== sub.execution_id) continue;
+      if (isReview && sub && (e.reserved_at < sub.created_at || (sub.exec_rowid !== null && e.rowid <= sub.exec_rowid))) continue;
+    }
     const role: 'worker' | 'review' = isReview ? 'review' : 'worker';
     const key = `${e.task_id}:${role}`;
     if (seen.has(key)) continue;

@@ -13,6 +13,7 @@ import { AGENT_ENGINES, getEngineSettings, type AgentEngine } from './engineSett
 import { profileSchema, type ModelProfile } from './agentModels.js';
 import { listWorkspaces } from './ops/listWorkspaces.js';
 import { aiReviewFor } from './repo/tasks.js';
+import { EXECUTION_LEASE_MS } from './repo/execution.js';
 import { ValidationError } from './errors.js';
 import { sanitizeHost } from './host.js';
 import { nowIso } from './time.js';
@@ -45,6 +46,7 @@ export interface QuotaView {
 
 const KV_KEY = 'provider_quota';
 const SETTINGS_KEY = 'quota_settings';
+const FALLBACKS_KEY = 'quota_fallbacks';
 const WAITS_KEY = 'quota_waits';
 export const MAX_QUOTA_FALLBACKS = 6;
 export const QUOTA_READ_MINUTES = 10;
@@ -105,8 +107,14 @@ const hostKey = (host: string | null): string => sanitizeHost(host)?.toLowerCase
 /** A window that has been reset since it was read: its figure says nothing any more. */
 const outdated = (r: EngineRecord, now: number): boolean => !!r.reading?.windows.some((w) => w.resetsAt !== null && Date.parse(w.resetsAt) <= now);
 
-const freshUntil = (r: EngineRecord): number => (r.readAt === null || !r.reading ? 0
-  : Math.min(Date.parse(r.readAt) + STALE_MS, ...r.reading.windows.flatMap((w) => (w.resetsAt === null ? [] : [Date.parse(w.resetsAt)]))));
+const freshUntil = (r: EngineRecord, at: number): number => {
+  if (r.readAt === null || !r.reading) return 0;
+  const readLimit = Date.parse(r.readAt) + STALE_MS;
+  const live = r.reading.windows.filter((w) => w.resetsAt === null || Date.parse(w.resetsAt) > at);
+  if (live.length === 0) return r.reading.allowed === false ? readLimit : 0;
+  if (live.some((w) => w.resetsAt === null)) return readLimit;
+  return Math.min(readLimit, Math.max(...live.map((w) => Date.parse(w.resetsAt!))));
+};
 const underWay = (rec: HostRecord, at: number): boolean => !!rec.pending && at < Date.parse(rec.pending.at) + LEASE_MS;
 
 /** The next engine this computer should read, or null: nothing is due, or a read is under way there. */
@@ -158,6 +166,19 @@ function activeWaits(db: DB, doc: Doc, engines: readonly AgentEngine[], at: numb
   if (keys.length === 0) return [];
   for (const r of db.prepare('SELECT id, key, status FROM task WHERE archived_at IS NULL AND key IN (SELECT value FROM json_each(?))')
     .all(JSON.stringify(keys)) as Array<{ id: number; key: string; status: string }>) taskMap.set(r.key, { id: r.id, status: r.status });
+  const livePhases = new Set<string>();
+  const taskIds = [...taskMap.values()].map((t) => t.id);
+  if (taskIds.length > 0) {
+    const liveCutoff = new Date(at - EXECUTION_LEASE_MS).toISOString();
+    for (const e of db.prepare(
+      `SELECT task_id, operation FROM task_execution
+        WHERE state IN ('reserved','running') AND COALESCE(heartbeat_at, reserved_at) > ?
+          AND task_id IN (SELECT value FROM json_each(?))`,
+    ).all(liveCutoff, JSON.stringify(taskIds)) as Array<{ task_id: number; operation: string }>) {
+      if (e.operation.startsWith('dispatcher:') || e.operation.startsWith('worker:')) livePhases.add(`${e.task_id}:worker`);
+      if (e.operation.startsWith('reviewer:') && e.operation !== 'reviewer:feedback-eval') livePhases.add(`${e.task_id}:review`);
+    }
+  }
   const out: QuotaWait[] = [];
   for (const b of buckets) {
     const bucketAt = Date.parse(b.at);
@@ -167,13 +188,14 @@ function activeWaits(db: DB, doc: Doc, engines: readonly AgentEngine[], at: numb
       if (!engines.includes(w.engine)) continue;
       if (w.resetsAt !== null && Date.parse(w.resetsAt) <= at) continue;
       const r = rec?.engines[w.engine];
-      if (!r || r.error !== null || !r.reading) continue;
-      const reportUntil = freshUntil(r);
+      if (!r || r.error !== null || !r.reading || r.readAt === null) continue;
+      const reportUntil = Date.parse(r.readAt) + STALE_MS;
       if (at >= reportUntil) continue;
-      const stillOut = r.reading.allowed === false || r.reading.windows.some((win) => win.usedPercent >= 100 && (win.resetsAt === null || Date.parse(win.resetsAt) > at));
+      const stillOut = r.reading.allowed === false
+        || (w.pool !== null && r.reading.windows.some((win) => win.pool === w.pool && win.usedPercent >= 100 && (win.resetsAt === null || Date.parse(win.resetsAt) > at)));
       if (!stillOut) continue;
       const task = taskMap.get(w.taskKey);
-      if (!task) continue;
+      if (!task || livePhases.has(`${task.id}:${b.role}`)) continue;
       if (b.role === 'worker' && task.status !== 'queued') continue;
       if (b.role === 'review') {
         if (task.status !== 'in_review') continue;
@@ -197,7 +219,7 @@ export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
     engines.flatMap((engine): QuotaEntry[] => {
       const r = rec.engines[engine];
       if (!r || at - Date.parse(r.checkedAt) > FORGET_MS) return [];
-      const until = freshUntil(r);
+      const until = freshUntil(r, at);
       return [{ host, engine, state: r.error === null && at < until ? 'ok' : 'unknown', error: r.error, readAt: r.readAt,
         freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows: r.reading?.windows ?? [] }];
     }));
@@ -211,19 +233,15 @@ export function getQuotaAlertAt(db: DB): [number, number] {
 
 export function setQuotaAlertAt(db: DB, input: unknown): [number, number] {
   const { alertAt } = parse(z.object({ alertAt: alertAtSchema }).strict(), input);
-  return transaction(db, () => {
-    const cur = readJsonObject<SettingsDoc>(db, SETTINGS_KEY);
-    setKv(db, SETTINGS_KEY, JSON.stringify({ ...cur, alertAt }));
-    return alertAt;
-  });
+  setKv(db, SETTINGS_KEY, JSON.stringify({ alertAt }));
+  return alertAt;
 }
 
 export function getQuotaFallbacks(db: DB): Record<string, ModelProfile[]> {
-  const raw = readJsonObject<SettingsDoc>(db, SETTINGS_KEY).fallbacks;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const raw = readJsonObject<Record<string, unknown>>(db, FALLBACKS_KEY);
   const names = new Set(listWorkspaces(db).map((w) => w.name));
   const out: Record<string, ModelProfile[]> = {};
-  for (const [ws, list] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [ws, list] of Object.entries(raw)) {
     if (!names.has(ws)) continue;
     const r = fallbackListSchema.safeParse(list);
     if (r.success && r.data.length > 0) out[ws] = r.data as ModelProfile[];
@@ -236,11 +254,10 @@ export function setQuotaFallbacks(db: DB, input: unknown): Record<string, ModelP
   const names = new Set(listWorkspaces(db).map((w) => w.name));
   if (!names.has(workspace)) throw new ValidationError(`unknown workspace: ${workspace}`);
   return transaction(db, () => {
-    const cur = readJsonObject<SettingsDoc>(db, SETTINGS_KEY);
     const next = getQuotaFallbacks(db);
     if (fallbacks.length > 0) next[workspace] = fallbacks as ModelProfile[];
     else delete next[workspace];
-    setKv(db, SETTINGS_KEY, JSON.stringify({ ...cur, fallbacks: next }));
+    setKv(db, FALLBACKS_KEY, JSON.stringify(next));
     return next;
   });
 }

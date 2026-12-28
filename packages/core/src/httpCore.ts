@@ -48,7 +48,7 @@ export type HttpCore = Pick<
   | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'recordBaseCheck' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
-  | 'getAgentModels' | 'reportAgentModelDefaults' | 'beginQuotaRead' | 'recordQuotaRead' | 'getQuota' | 'setQuotaWaits'
+  | 'getAgentModels' | 'getAgentModelDefaults' | 'reportAgentModelDefaults' | 'beginQuotaRead' | 'recordQuotaRead' | 'getQuota' | 'setQuotaWaits'
   | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'issueRevisionReadTicket'
   | 'listEarlyPrWork' | 'reserveEarlyPr' | 'recordEarlyPr'
   | 'listTasks' | 'getTask' | 'listWorkspaces' | 'getAttachment' | 'attachVisualization'
@@ -206,6 +206,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     setQuotaWaits: async (input) => { await req('PUT', '/api/agent/quota/waits', input); },
     getEngineSettings: async () => (await req('GET', '/api/agent/engines')) as never,
     getAgentModels: async () => (await req('GET', '/api/agent/agent-models')) as never,
+    getAgentModelDefaults: async () => (await req('GET', '/api/agent/agent-models/defaults')) as never,
     reportAgentModelDefaults: async (report) => { await req('POST', '/api/agent/agent-models/defaults', report); },
     getWorkspacePat: async (workspace) =>
       ((await req('GET', `/api/agent/workspaces/${enc(workspace)}/pat`)) as { pat: string | null }).pat,

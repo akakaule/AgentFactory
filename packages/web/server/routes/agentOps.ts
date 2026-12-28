@@ -310,6 +310,7 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
 
   // Read-only for supervisors: the board (a human) decides which model each role runs with.
   r.get('/agent-models', (c) => c.json(core.getAgentModels()));
+  r.get('/agent-models/defaults', (c) => c.json(core.getAgentModelDefaults()));
   // A supervisor's config-file defaults, shown on the board next to unset roles. Informational,
   // so a plain service token is enough; core validates the shape.
   r.post('/agent-models/defaults', async (c) => {

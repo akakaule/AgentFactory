@@ -319,6 +319,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       ciMode: 'required',
       createPullRequests: true,
       publishVerificationStatus: true,
+      draftAtReview: true,
     });
 
     // Passing explicit undefined must NOT wipe any existing column.
@@ -334,6 +335,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       ciMode: undefined,
       createPullRequests: undefined,
       publishVerificationStatus: undefined,
+      draftAtReview: undefined,
     }, '2026-06-01T00:00:00.000Z');
 
     const after = listWorkspaces(db).find((w) => w.name === 'repo-u')!;
@@ -347,6 +349,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       ciMode: 'required',
       createPullRequests: true,
       publishVerificationStatus: true,
+      draftAtReview: true,
     });
     expect(getWorkspacePat(db, 'repo-u')).toBe('secret-pat');
 
@@ -360,6 +363,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       ciMode: null,
       createPullRequests: null,
       publishVerificationStatus: null,
+      draftAtReview: null,
     }, '2026-06-02T00:00:00.000Z');
 
     const cleared = listWorkspaces(db).find((w) => w.name === 'repo-u')!;
@@ -372,6 +376,7 @@ describe('workspace ADO work-item import settings (migration #27)', () => {
       ciMode: null,
       createPullRequests: null,
       publishVerificationStatus: null,
+      draftAtReview: null,
     });
   });
 });

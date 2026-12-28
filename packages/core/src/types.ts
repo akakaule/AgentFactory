@@ -37,6 +37,8 @@ export interface QuotaSwitchSummary {
 }
 export interface AuthorModelsSummary {
   models: ModelProfile[];
+  /** Models a worker switched INTO because of quota (not intentionally configured equal). */
+  switched?: ModelProfile[];
   /** True when a worker execution has no stored model (older build) or none ran yet. */
   hasUnknown: boolean;
 }

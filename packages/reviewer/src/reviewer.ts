@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
-import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
+import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, AgentModelDefaults, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
 import { formatReviewRevision, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type OtelSession } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota } from '@agentfactory/core';
+import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota, quotaOutFor } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
 import { collectReview, combinedReview, reviewFingerprint, validateReview, type ReviewRound } from './reviewRound.js';
@@ -98,6 +98,7 @@ export class Reviewer {
   private engineSettings: EngineSettings = defaultEngineSettings();
   /** Board per-role model settings, read once per tick (empty = the config file decides). */
   private agentModels: AgentModels = emptyAgentModels();
+  private modelDefaults: AgentModelDefaults = {};
   private quotaView: QuotaView | null = null;
   private warnedQuotaRead = false;
   private warnedQuotaWaits = false;
@@ -212,6 +213,9 @@ export class Reviewer {
     } catch (err) {
       this.console.warn(`[reviewer] could not read agent model settings; keeping previous: ${(err as Error).message}`);
     }
+    if (this.deps.core.getAgentModelDefaults) {
+      try { this.modelDefaults = await this.deps.core.getAgentModelDefaults(); } catch { /* older board */ }
+    }
   }
 
   /** Tell the board what this config file sets per role (shown next to unset roles). Sent on the
@@ -270,20 +274,25 @@ export class Reviewer {
   }
 
   private availableEngines(): ReadonlySet<ReviewEngine> {
-    const out = new Set<ReviewEngine>(['codex', 'claude']);
-    if (this.deps.agyRunner && this.deps.writeFile) {
-      try { this.resolveCommand('antigravity'); out.add('antigravity'); } catch { /* not installed */ }
+    const out = new Set<ReviewEngine>();
+    for (const e of ['codex', 'claude', 'antigravity'] as const) {
+      if (e === 'antigravity' && (!this.deps.agyRunner || !this.deps.writeFile)) continue;
+      try { this.resolveCommand(e); out.add(e); } catch { /* not installed */ }
     }
     return out;
   }
 
-  /** Author models to exclude from review fallbacks; older tasks without stored models exclude every stage's configured worker model. */
+  /** Author models to exclude from review fallbacks; older tasks without stored models exclude effective configured worker models (board -> file -> default) of every stage. */
   private authorModelsFor(detail: TaskDetail, workspace: string): ModelProfile[] {
     const list: ModelProfile[] = [...(detail.authorModels?.models ?? [])];
     if (!detail.authorModels || detail.authorModels.hasUnknown) {
+      const dispatchers = Object.values(this.modelDefaults).filter((d) => d.kind === 'dispatcher');
       for (const s of ['description', 'plan', 'implementation'] as const) {
-        const p = resolveAgentModel(this.agentModels, s, workspace);
-        if (p) list.push(p);
+        const board = resolveAgentModel(this.agentModels, s, workspace);
+        if (board) { list.push(board); continue; }
+        const file = dispatchers.flatMap((d) => (d.roles.stages?.[s] ? [d.roles.stages[s]!] : []));
+        if (file.length > 0) list.push(...file.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}) })));
+        else list.push({ engine: 'claude' });
       }
     }
     return list;
@@ -652,6 +661,7 @@ export class Reviewer {
     let members: ReviewerProfile[] | undefined;
     let execProfile: ExecutionProfile | undefined;
     let switchNote: string | null = null;
+    let skippedReviewers: Array<{ reviewer: string; reason: string }> | undefined;
     if (mode === 'feedback-eval') {
       const role = this.roleProfile('feedbackEval', workspace, this.config.engine, this.config.model);
       const choice = this.engineChoice(role.engine, role.model, role.reasoningEffort);
@@ -659,6 +669,7 @@ export class Reviewer {
       if (choice.engine !== role.engine) this.console.log(`[reviewer] ${key}: ${role.engine} disabled on the board; falling back to ${choice.engine} for ${mode}`);
       ({ engine, model, reasoningEffort } = choice);
     } else {
+      await this.refreshQuota();
       const list = this.reviewersFor(workspace);
       const configured: ModelProfile[] = list
         ? list.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.reasoningEffort ? { effort: p.reasoningEffort } : {}) }))
@@ -667,7 +678,9 @@ export class Reviewer {
         role: 'review', configured, isReviewerList: !!list, engines: this.engineSettings, available: this.availableEngines(),
         entries: this.quotaView?.entries ?? [], host: this.host,
         fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
-        exclude: this.authorModelsFor(detail, workspace), now: this.deps.now(),
+        exclude: this.authorModelsFor(detail, workspace),
+        switchedExclude: detail.authorModels?.switched,
+        now: this.deps.now(),
       });
       if (choice.kind === 'disabled') { this.warnNoEngine(); return false; }
       this.warnedNoEngine = false;
@@ -701,6 +714,7 @@ export class Reviewer {
       if (choice.switchedFrom) {
         switchNote = `Quota switch (review): ${fmt(first)} instead of ${fmt(choice.switchedFrom.profile)} — ${choice.switchedFrom.reason}${choice.switchedFrom.resetsAt ? ` (resets ${choice.switchedFrom.resetsAt})` : ''}`;
       } else if (choice.skipped?.length) {
+        skippedReviewers = choice.skipped.map((s) => ({ reviewer: fmt(s.profile), reason: s.reason }));
         const out = choice.skipped[0]!;
         switchNote = `Quota skip (review): continuing without ${fmt(out.profile)} — ${out.reason}${out.resetsAt ? ` (resets ${out.resetsAt})` : ''}`;
       }
@@ -761,6 +775,7 @@ export class Reviewer {
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
           ...(revision ? { revision } : {}),
           ...(bound ? { bound } : {}),
+          ...(skippedReviewers ? { skipped: skippedReviewers } : {}),
         };
       }
     } catch (err) {
@@ -1117,8 +1132,18 @@ export class Reviewer {
         if (session.round.consensus) collectBallot(session.round.consensus, verdict);
         else collectReview(session.round, verdict);
         if (session.round.results.length < session.round.members.length) {
-          this.launchRoundMember(session.workspace, session.key, session.stage, session.attempt, { maxAttempts: session.maxAttempts, reservationId: session.reservationId, executionId: session.executionId }, session.round);
-          return;
+          await this.refreshQuota();
+          while (session.round.results.length < session.round.members.length) {
+            const next = session.round.members[session.round.results.length]!;
+            const out = quotaOutFor({ engine: next.profile.engine, ...(next.profile.model ? { model: next.profile.model } : {}) }, this.quotaView?.entries ?? [], this.host, this.deps.now());
+            if (!out) break;
+            session.round.members.splice(session.round.results.length, 1);
+            (session.round.skipped ??= []).push({ reviewer: `${next.profile.engine}${next.profile.model ? `/${next.profile.model}` : ''}`, reason: out.reason });
+          }
+          if (session.round.results.length < session.round.members.length) {
+            this.launchRoundMember(session.workspace, session.key, session.stage, session.attempt, { maxAttempts: session.maxAttempts, reservationId: session.reservationId, executionId: session.executionId }, session.round);
+            return;
+          }
         }
         if (session.round.deadlineMs !== undefined) {
           session.round.consensus ??= createConsensus(session.round.results);
