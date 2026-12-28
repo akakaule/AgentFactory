@@ -346,16 +346,19 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
 
   it('leaves the folder alone at the end when something is in it that we did not put there', async () => {
     base({ 'check.js': CHECK, 'code.txt': '0' });
-    f.core.updateWorkspace('test', { baseInstallCommand: `node -e "require('fs').writeFileSync('../notes.txt','keep')"` });
+    // The install command writes down the folder it ran in, so the test removes exactly that one.
+    const made = join(f.worktree, '..', '..', 'made.txt');
+    f.core.updateWorkspace('test', { baseInstallCommand: `node -e "const fs=require('fs'),dir=require('path').dirname(process.cwd());fs.writeFileSync('${made.replaceAll('\\', '/')}',dir);fs.writeFileSync('../notes.txt','keep')"` });
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       await f.verify(VERIFY);
-      const [left] = leftovers();
-      expect(left && readFileSync(join(tmpdir(), left, 'notes.txt'), 'utf8')).toBe('keep');
-      expect(log.mock.calls.filter(([line]) => String(line).endsWith(left!))).toHaveLength(1);
+      const left = readFileSync(made, 'utf8');
+      expect(readFileSync(join(left, 'notes.txt'), 'utf8')).toBe('keep');
+      expect(log.mock.calls.filter(([line]) => String(line).endsWith(left))).toHaveLength(1);
     } finally {
       log.mockRestore();
-      for (const name of leftovers()) rmSync(join(tmpdir(), name), { recursive: true, force: true });
+      if (existsSync(made)) rmSync(readFileSync(made, 'utf8'), { recursive: true, force: true });
+      rmSync(made, { force: true });
       git(f.worktree, 'worktree', 'prune');
     }
   });
