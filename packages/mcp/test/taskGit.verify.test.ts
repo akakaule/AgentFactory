@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import type { Core, GitAuth, RecordBaseCheckInput, RecordVerificationInput } from '@agentfactory/core';
@@ -320,6 +321,45 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
     }
   });
 
+  it('a word like "test" is no path, also when the branch adds a folder of that name', async () => {
+    base({ 'package.json': JSON.stringify({ scripts: { test: 'node check.js' } }), 'check.js': CHECK, 'code.txt': '1' });
+    mkdirSync(join(f.worktree, 'test'));
+    writeFileSync(join(f.worktree, 'test', 'new.js'), '');
+    commit('new test folder');
+    expect((await f.verify('npm test')).body.verification.base).toMatchObject({ outcome: 'failed', exitCode: 1 });
+  });
+
+  it('a failing test whose name says "missing script" is a failure', async () => {
+    base({ 'check.js': `console.log('x handles a missing script\\nMissing script: is reported'); ${CHECK}`, 'code.txt': '1' });
+    expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ outcome: 'failed', exitCode: 1 });
+  });
+
+  it('does not take over a result from another kind of computer', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '1' });
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+    Object.defineProperty(process, 'arch', { ...arch, value: 'other' });
+    try { await f.verify(VERIFY); } finally { Object.defineProperty(process, 'arch', arch); }
+    await f.verify(VERIFY);
+    expect(f.baseRecord).toHaveBeenCalledTimes(2);
+    expect(recorded(f.record).base!.setup).toEqual([`${process.platform}-${process.arch}`, 'out/']);
+  });
+
+  it('leaves the folder alone at the end when something is in it that we did not put there', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '0' });
+    f.core.updateWorkspace('test', { baseInstallCommand: `node -e "require('fs').writeFileSync('../notes.txt','keep')"` });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await f.verify(VERIFY);
+      const [left] = leftovers();
+      expect(left && readFileSync(join(tmpdir(), left, 'notes.txt'), 'utf8')).toBe('keep');
+      expect(log.mock.calls.filter(([line]) => String(line).endsWith(left!))).toHaveLength(1);
+    } finally {
+      log.mockRestore();
+      for (const name of leftovers()) rmSync(join(tmpdir(), name), { recursive: true, force: true });
+      git(f.worktree, 'worktree', 'prune');
+    }
+  });
+
   it.each([['127'], ['126']])('exit code %s on the base is "could not be run"', async (code) => {
     base({ 'check.js': CHECK, 'code.txt': code });
     expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ outcome: 'not_run', exitCode: Number(code) });
@@ -448,6 +488,20 @@ describe('task_git verify on the base', { timeout: 180_000 }, () => {
     expect(res.isError).not.toBe(true);
     expect(body.verification).toMatchObject({ status: 'failed', baseError: 'HTTP 500' });
     expect(f.core.latestVerification('AF-1', f.executionId)).toMatchObject({ status: 'failed', base: { outcome: null } });
+  });
+});
+
+describe('makeOwnedDir', () => {
+  it('makes a folder only this user can open', () => {
+    const mkdir = vi.spyOn(fs, 'mkdirSync');
+    syncBuiltinESMExports();
+    try {
+      const dir = makeOwnedDir('af-base-0-');
+      const mode = statSync(dir).mode & 0o777;
+      rmSync(dir, { recursive: true });
+      expect(mkdir).toHaveBeenCalledWith(dir, { mode: 0o700 });
+      if (process.platform !== 'win32') expect(mode).toBe(0o700);
+    } finally { mkdir.mockRestore(); syncBuiltinESMExports(); }
   });
 });
 

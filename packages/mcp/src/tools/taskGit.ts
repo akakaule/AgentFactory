@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, realpathSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, readdirSync, renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -10,7 +10,7 @@ import type { McpCore } from '../types.js';
 import { localizeRepo, taskGitEnabled, type ServerOptions } from '../server.js';
 import { mergeBaseWithDefault, resolveDefaultBranchName } from '../git.js';
 import { toToolError } from '../errors.js';
-import { BASE_DIR_PREFIX, makeOwnedDir, removeAbandoned, runOnBase, setupOf, type BaseRun } from '../baseCheck.js';
+import { BASE_DIR_PREFIX, makeOwnedDir, removeAbandoned, removeOwned, runOnBase, setupOf, type BaseRun } from '../baseCheck.js';
 import { runVerifyCommand, VERIFY_TIMEOUT_MS } from '../verify.js';
 
 const exec = promisify(execFile);
@@ -128,8 +128,7 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
           return await use(dir);
         } finally {
           // Node removes a link without following it; git then only forgets the folder that is gone.
-          try { rmSync(tmpBase, { recursive: true, force: true }); } catch { /* best-effort */ }
-          try { await git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* best-effort */ }
+          if (removeOwned(tmpBase)) try { await git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* best-effort */ }
         }
       };
       const mergeHead = async (): Promise<string | null> => {
@@ -271,7 +270,7 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
             const stored = await core.recordVerification(task.key, { executionId, command, status: run.status, exitCode: run.exitCode,
               headBefore, headAfter, cleanBefore, cleanAfter, log: run.log, truncated: run.truncated,
               startedAt: run.startedAt, finishedAt: run.finishedAt,
-              ...(baseSha ? { base: { sha: baseSha, installCommand, setup } } : {}) });
+              ...(baseSha ? { base: { sha: baseSha, installCommand, setup: [`${process.platform}-${process.arch}`, ...setup] } } : {}) });
             const verification: Record<string, unknown> = { id: stored.id, status: run.status, exitCode: run.exitCode, truncated: run.truncated,
               headBefore, headAfter, cleanBefore, cleanAfter, logTail: run.log.slice(-4000) };
             result = { verification };

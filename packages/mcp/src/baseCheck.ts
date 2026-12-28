@@ -11,8 +11,8 @@ export type BaseRun = Pick<RecordBaseCheckInput, 'outcome' | 'log'> & { reason: 
 export const BASE_DIR_PREFIX = 'af-base-';
 export const INSTALL_TIMEOUT_MS = 15 * 60_000;
 const MARKER = 'agentfactory-base.json';
-// The runner has no such script, or Node did not find the file it was started with.
-const NOT_STARTED = /missing script|code: 'MODULE_NOT_FOUND',\s*requireStack: \[\]/i;
+// npm, pnpm or bun say at the start of a line that there is no such script, or Node did not find the file it was started with.
+const NOT_STARTED = /^(?:npm (?:error|ERR!) missing script: |\s*\[?ERR_PNPM_NO_SCRIPT\b|error: Script not found ")|code: 'MODULE_NOT_FOUND',\s*requireStack: \[\]/im;
 
 /** What the branch run in `worktree` had or made that a new checkout lacks: every git-ignored file or
  *  folder, and packages in a parent folder, which Node finds from the worktree but not from temp. */
@@ -46,7 +46,9 @@ export async function runOnBase(o: Omit<VerifyRunOptions, 'cwd'> & { dir: string
     const [inBase, inHead] = [await has(o.baseSha), await has(o.headSha)];
     return paths.filter((path) => inHead.has(path) && !inBase.has(path));
   };
-  const words = o.command.split(/[\s"'`&|;<>()=]+/).map((w) => posix.normalize(w.replaceAll('\\', '/')).replace(/\/$/, ''));
+  // Only a word with a `/` or a file ending is a path: the `test` of `npm test` is not the folder `test`.
+  const words = o.command.split(/[\s"'`&|;<>()=]+/).map((w) => w.replaceAll('\\', '/')).filter((w) => /\/|\.[^./]+$/.test(w))
+    .map((w) => posix.normalize(w).replace(/\/$/, ''));
   const added = await onlyInHead(words.filter((w) => /^[^-/.:][^:]*$|^\.[^./:]/.test(w)));
   if (added.length) return notRun(`the verify command needs what the base does not have: ${added.join(', ')}`);
 
@@ -71,14 +73,15 @@ export async function runOnBase(o: Omit<VerifyRunOptions, 'cwd'> & { dir: string
 export function makeOwnedDir(prefix: string): string {
   const id = randomBytes(6).toString('hex');
   const path = join(realpathSync.native(tmpdir()), prefix + id);
-  mkdirSync(path);
+  mkdirSync(path, { mode: 0o700 }); // a private checkout is not for other users of the computer
   writeFileSync(join(path, MARKER), JSON.stringify({ path, id }));
   return path;
 }
 
 /** Whether `path` is a real folder with our marker for exactly this path, and holds only what we put there. */
-function isOwned(path: string, id: string): boolean {
+function isOwned(path: string): boolean {
   try {
+    const id = path.slice(-12);
     return lstatSync(path).isDirectory() && realpathSync.native(path) === path && lstatSync(join(path, MARKER)).isFile()
       && readFileSync(join(path, MARKER), 'utf8') === JSON.stringify({ path, id })
       && readdirSync(path).every((entry) => entry === MARKER || (entry === 'tree' && lstatSync(join(path, entry)).isDirectory()));
@@ -86,18 +89,24 @@ function isOwned(path: string, id: string): boolean {
 }
 
 const named = new Set<string>();
-/** Remove base folders of ours whose process is gone, which a crash leaves behind. Anything else stays. */
+/** Delete `path` when it is ours. Anything else stays, is named once in the log, and gives false. */
+export function removeOwned(path: string): boolean {
+  if (isOwned(path)) {
+    try { rmSync(path, { recursive: true, force: true }); } catch { /* best-effort */ }
+    return true;
+  }
+  if (!named.has(path)) console.error(`[agentfactory] left alone, not known as our own folder: ${path}`);
+  named.add(path);
+  return false;
+}
+
+/** Remove base folders of ours whose process is gone, which a crash leaves behind. */
 export function removeAbandoned(): void {
   const temp = realpathSync.native(tmpdir());
   for (const name of readdirSync(temp).filter((n) => n.startsWith(BASE_DIR_PREFIX))) {
     const path = join(temp, name);
-    const [, pid, id] = /^af-base-(\d+)-([0-9a-f]{12})$/.exec(name) ?? [];
+    const pid = /^af-base-(\d+)-[0-9a-f]{12}$/.exec(name)?.[1];
     try { if (pid) { process.kill(Number(pid), 0); continue; } } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
-    if (id && isOwned(path, id)) {
-      try { rmSync(path, { recursive: true, force: true }); } catch { /* best-effort */ }
-    } else if (!named.has(path)) {
-      named.add(path);
-      console.error(`[agentfactory] left alone, not known as our base folder: ${path}`);
-    }
+    removeOwned(path);
   }
 }
