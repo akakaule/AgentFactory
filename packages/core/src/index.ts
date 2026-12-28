@@ -36,7 +36,7 @@ export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, bu
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
 export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
 export { MAX_QUOTA_FALLBACKS, type QuotaError, type QuotaWindow, type QuotaResult, type QuotaTicket, type QuotaEntry, type QuotaWait, type QuotaView } from './quota.js';
-export { chooseModelForQuota, normalizeModelId, sameModel, quotaOutFor, type QuotaChoiceInput, type QuotaChoice, type QuotaSkip } from './quotaChoice.js';
+export { chooseModelForQuota, normalizeModelId, sameModel, quotaOutFor, isResolvedExecutable, formatModelProfile, toExecutionProfile, quotaSwitchNote, type QuotaChoiceInput, type QuotaChoice, type QuotaSkip } from './quotaChoice.js';
 export { QuotaReader, type QuotaReaderDeps } from './quotaReaders.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
 export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';

@@ -2,6 +2,7 @@ import { resolveEngine, type AgentEngine, type EngineSettings } from './engineSe
 import type { ModelProfile } from './agentModels.js';
 import { sanitizeHost } from './host.js';
 import type { QuotaEntry, QuotaWindow } from './quota.js';
+import type { ExecutionProfile } from './types.js';
 
 const STALE_MS = 30 * 60_000;
 
@@ -22,29 +23,22 @@ export interface QuotaChoiceInput {
   now: number;
 }
 
-export interface QuotaSkip {
-  profile: ModelProfile;
-  pool: string | null;
-  resetsAt: string | null;
-  reason: string;
-}
+export interface QuotaSkip { profile: ModelProfile; pool: string | null; resetsAt: string | null; reason: string }
 
 export type QuotaChoice =
-  | {
-      kind: 'run';
-      profiles: ModelProfile[];
-      switchedFrom?: QuotaSkip | undefined;
-      skipped?: QuotaSkip[] | undefined;
-      engineFallbackFrom?: AgentEngine | undefined;
-    }
-  | {
-      kind: 'wait';
-      engine: AgentEngine;
-      pool: string | null;
-      resetsAt: string | null;
-      reason: string;
-    }
+  | { kind: 'run'; profiles: ModelProfile[]; switchedFrom?: QuotaSkip | undefined; skipped?: QuotaSkip[] | undefined; engineFallbackFrom?: AgentEngine | undefined }
+  | { kind: 'wait'; engine: AgentEngine; pool: string | null; resetsAt: string | null; reason: string }
   | { kind: 'disabled' };
+
+export const formatModelProfile = (p: ModelProfile): string => (p.model ? `${p.engine}/${p.model}` : `${p.engine} (default)`);
+
+export const toExecutionProfile = (p: ModelProfile, switchedFrom?: QuotaSkip): ExecutionProfile => ({
+  engine: p.engine, ...(p.model ? { model: p.model } : {}),
+  ...(switchedFrom ? { switchedFrom: { engine: switchedFrom.profile.engine, ...(switchedFrom.profile.model ? { model: switchedFrom.profile.model } : {}) }, resetsAt: switchedFrom.resetsAt } : {}),
+});
+
+export const quotaSwitchNote = (role: 'worker' | 'review', to: ModelProfile, skip: QuotaSkip): string =>
+  `Quota switch (${role}): ${formatModelProfile(to)} instead of ${formatModelProfile(skip.profile)} — ${skip.reason}${skip.resetsAt ? ` (resets ${skip.resetsAt})` : ''}`;
 
 /** Canonical model name across providers, ignoring effort, context tags and release dates. */
 export function normalizeModelId(model: string): string {
@@ -64,8 +58,12 @@ function familyOf(p: ModelProfile): string {
   return ENGINE_FAMILY[p.engine];
 }
 
-/** Whether two profiles refer to the same model (effort ignored; an unset model matches its family across programs; a bare family matches every version of that family). */
+/** True when a command resolution actually found an executable rather than falling back to a bare shim name. */
+export const isResolvedExecutable = (command: string): boolean => !/^(?:claude|codex|agy)(?:\.(?:cmd|bat))?$/i.test(command.trim());
+
+/** Whether two profiles refer to the same model (effort ignored; unset Antigravity matches any model; unset claude/codex matches its family across programs; a bare family matches every version). */
 export function sameModel(a: ModelProfile, b: ModelProfile): boolean {
+  if ((a.engine === 'antigravity' && !a.model) || (b.engine === 'antigravity' && !b.model)) return true;
   if (!a.model || !b.model) return a.engine === b.engine || familyOf(a) === familyOf(b);
   const na = normalizeModelId(a.model);
   const nb = normalizeModelId(b.model);
@@ -155,28 +153,9 @@ export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
     if (blocked) out.push(blocked);
     else usable.push(p);
   }
-  if (usable.length > 0) {
-    return {
-      kind: 'run',
-      profiles: usable,
-      ...(out.length > 0 ? { skipped: out } : {}),
-      ...(engineFallbackFrom ? { engineFallbackFrom } : {}),
-    };
-  }
-
+  if (usable.length > 0) return { kind: 'run', profiles: usable, ...(out.length > 0 ? { skipped: out } : {}), ...(engineFallbackFrom ? { engineFallbackFrom } : {}) };
   const trigger = out[0]!;
-  const chosen = fallbacks.find((cand) =>
-    engineUsable(cand.engine)
-    && quotaOutFor(cand, entries, host, now) === null
-    && !exclude.some((ex) => sameModel(cand, ex)),
-  );
-  if (chosen) {
-    return {
-      kind: 'run',
-      profiles: [chosen],
-      switchedFrom: trigger,
-      ...(engineFallbackFrom ? { engineFallbackFrom } : {}),
-    };
-  }
+  const chosen = fallbacks.find((cand) => engineUsable(cand.engine) && quotaOutFor(cand, entries, host, now) === null && !exclude.some((ex) => sameModel(cand, ex)));
+  if (chosen) return { kind: 'run', profiles: [chosen], switchedFrom: trigger, ...(engineFallbackFrom ? { engineFallbackFrom } : {}) };
   return { kind: 'wait', engine: trigger.profile.engine, pool: trigger.pool, resetsAt: trigger.resetsAt, reason: trigger.reason };
 }

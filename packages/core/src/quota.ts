@@ -187,13 +187,17 @@ function activeWaits(db: DB, doc: Doc, engines: readonly AgentEngine[], at: numb
     for (const w of b.waits) {
       if (!engines.includes(w.engine)) continue;
       if (w.resetsAt !== null && Date.parse(w.resetsAt) <= at) continue;
-      const r = rec?.engines[w.engine];
-      if (!r || r.error !== null || !r.reading || r.readAt === null) continue;
-      const reportUntil = Date.parse(r.readAt) + STALE_MS;
-      if (at >= reportUntil) continue;
-      const stillOut = r.reading.allowed === false
-        || (w.pool !== null && r.reading.windows.some((win) => win.pool === w.pool && win.usedPercent >= 100 && (win.resetsAt === null || Date.parse(win.resetsAt) > at)));
-      if (!stillOut) continue;
+      const sameModelWait = b.role === 'review' && w.pool === 'same_model';
+      let reportUntil = bucketAt + STALE_MS;
+      if (!sameModelWait) {
+        const r = rec?.engines[w.engine];
+        if (!r || r.error !== null || !r.reading || r.readAt === null) continue;
+        reportUntil = Date.parse(r.readAt) + STALE_MS;
+        if (at >= reportUntil) continue;
+        const stillOut = r.reading.allowed === false
+          || (w.pool !== null && r.reading.windows.some((win) => win.pool === w.pool && win.usedPercent >= 100 && (win.resetsAt === null || Date.parse(win.resetsAt) > at)));
+        if (!stillOut) continue;
+      }
       const task = taskMap.get(w.taskKey);
       if (!task || livePhases.has(`${task.id}:${b.role}`)) continue;
       if (b.role === 'worker' && task.status !== 'queued') continue;
@@ -220,8 +224,10 @@ export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
       const r = rec.engines[engine];
       if (!r || at - Date.parse(r.checkedAt) > FORGET_MS) return [];
       const until = freshUntil(r, at);
-      return [{ host, engine, state: r.error === null && at < until ? 'ok' : 'unknown', error: r.error, readAt: r.readAt,
-        freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows: r.reading?.windows ?? [] }];
+      const ok = r.error === null && at < until;
+      const windows = r.reading ? (ok ? r.reading.windows.filter((w) => w.resetsAt === null || Date.parse(w.resetsAt) > at) : r.reading.windows) : [];
+      return [{ host, engine, state: ok ? 'ok' : 'unknown', error: r.error, readAt: r.readAt,
+        freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows }];
     }));
   return { engines, alertAt: getQuotaAlertAt(db), entries, fallbacks: getQuotaFallbacks(db), waits: activeWaits(db, doc, engines, at) };
 }

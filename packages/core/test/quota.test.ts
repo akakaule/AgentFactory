@@ -275,12 +275,14 @@ describe('provider quota', () => {
     expect(core.getTask(t.key).quotaSwitch).toMatchObject({ role: 'review', engine: 'codex' });
     core.settleRetry(rev1.id, { state: 'succeeded' });
     core.reviewRequestChanges(t.key, { feedback: 'revise' });
-    // a failed switched worker launch does not display a switch chip
+    // a failed switched worker launch that never claimed is NOT counted as an author or switch chip
     const failExec = core.reserveExecution(t.key, {
       operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
       profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: at(60)() },
     })!;
     core.settleRetry(failExec.id, { state: 'failed', reason: 'spawn failed' });
+    expect(core.getTask(t.key).authorModels?.models.some((m) => m.engine === 'codex')).toBe(false);
+    expect(core.getTask(t.key).authorModels?.switched?.some((m) => m.engine === 'codex')).toBe(false);
     // next worker runs normally and submits submission 2 -> neither old review switch nor failed worker switch appears
     const normExec = core.reserveExecution(t.key, {
       operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,

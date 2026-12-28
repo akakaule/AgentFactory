@@ -238,6 +238,24 @@ describe('dispatcher preflight quota switching', () => {
     expect(fake3.calls).toHaveLength(0); // Fable is 100% out and no fallback -> waits!
     d3.stop();
 
+    // Point 1: bare unresolved command names (codex.cmd / codex) are treated as missing on Windows & Linux
+    const coreBare = makeCore();
+    coreBare.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    coreBare.setAgentModels({ global: { stages: { implementation: { engine: 'antigravity', model: 'gemini-4-neon' } }, reviewers: [{ engine: 'claude', model: 'claude-opus-5-6' }] }, workspaces: {} });
+    seedQueuedStage(coreBare, 'ws', 'Task bare', 'implementation');
+    coreBare.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra' }, { engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    exhaust(coreBare, 'pc1', 'antigravity', 'Gemini Models');
+    const fakeBare = makeFakeSpawn();
+    const dBare = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'] }), {
+      ...makeDeps(coreBare, fakeBare.spawn, { now: () => NOW }),
+      host: 'pc1',
+      resolveCodex: () => ({ command: 'codex.cmd', args: [] }),
+    });
+    await dBare.tick();
+    expect(fakeBare.calls).toHaveLength(1);
+    expect(fakeBare.calls[0]!.req.command).toBe('claude.exe');
+    dBare.stop();
+
     // Point 6: newer 100% reading mid-tick stops task 2 from launching on the exhausted engine
     const core4 = makeCore();
     core4.setAgentModels({ global: { stages: { implementation: { engine: 'claude', model: 'claude-opus-5-6' } }, reviewers: [{ engine: 'codex' }] }, workspaces: {} });
