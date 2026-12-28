@@ -302,6 +302,15 @@ describe('chooseModelForQuota table', () => {
       },
       (res) => expect(res).toEqual({ kind: 'disabled' }),
     ],
+    [
+      'a reset 5h window does not make a still-full weekly window unknown',
+      {
+        configured: [GEMINI],
+        entries: [entry('antigravity', [win('Gemini Models', 40, iso(-5), 300), win('Gemini Models', 100, iso(120), 10080)], { freshUntil: iso(-5) })],
+        fallbacks: [OPUS],
+      },
+      (res) => expect(res).toMatchObject({ kind: 'run', profiles: [OPUS], switchedFrom: { profile: GEMINI, resetsAt: iso(120) } }),
+    ],
   ];
 
   it.each(rows)('%s', (_name, input, check) => {

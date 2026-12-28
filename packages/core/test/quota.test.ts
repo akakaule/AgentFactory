@@ -126,6 +126,58 @@ describe('provider quota', () => {
     expect(setQuotaFallbacks(db, { workspace: 'default', fallbacks: [] })).toEqual({});
   });
 
+  it('stores fallbacks in their own app_kv key so an older board saving alertAt cannot erase them', () => {
+    const db = makeTestDb();
+    setQuotaFallbacks(db, { workspace: 'default', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra' }] });
+    // simulate an older board overwriting quota_settings with { alertAt } only
+    setKv(db, 'quota_settings', JSON.stringify({ alertAt: [70, 90] }));
+    expect(getQuotaFallbacks(db)).toEqual({ default: [{ engine: 'codex', model: 'gpt-6.3-astra' }] });
+  });
+
+  it('evaluates each window reset independently and checks waits against their own pool and live executions', () => {
+    const db = onlyClaude();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Pool wait', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+
+    // 5h window resets at +5m while weekly stays 100% until +120m -> entry stays ok at +6m
+    beginQuotaRead(db, 'pc1', at(0));
+    recordQuotaRead(db, {
+      host: 'pc1', engine: 'claude', ticket: 1,
+      result: {
+        allowed: null,
+        windows: [
+          { pool: 'all models', minutes: 300, usedPercent: 20, resetsAt: at(5)() },
+          { pool: 'Sonnet only', minutes: 10080, usedPercent: 100, resetsAt: at(120)() },
+          { pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: at(120)() },
+        ],
+      },
+    }, at(0));
+    expect(getQuota(db, at(6)).entries[0]!.state).toBe('ok');
+
+    // wait for Sonnet only disappears when Sonnet drops to 1% even though Opus is still 100%
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'Sonnet only', resetsAt: at(120)() }] }, at(6));
+    expect(getQuota(db, at(7)).waits).toHaveLength(1);
+    beginQuotaRead(db, 'pc1', at(10));
+    recordQuotaRead(db, {
+      host: 'pc1', engine: 'claude', ticket: 2,
+      result: {
+        allowed: null,
+        windows: [
+          { pool: 'Sonnet only', minutes: 10080, usedPercent: 1, resetsAt: at(120)() },
+          { pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: at(120)() },
+        ],
+      },
+    }, at(10));
+    expect(getQuota(db, at(11)).waits).toEqual([]);
+
+    // a wait is hidden while another host has a live execution on that task
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'Opus only', resetsAt: at(120)() }] }, at(11));
+    expect(getQuota(db, at(12)).waits).toHaveLength(1);
+    core.reserveExecution(t.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true });
+    expect(getQuota(db, at(12)).waits).toEqual([]);
+  });
+
   it('records waits without touching task.updated_at and drops them when their cause ends', () => {
     const db = onlyClaude();
     const core = createCore(db);

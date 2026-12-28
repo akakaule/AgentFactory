@@ -96,8 +96,10 @@ export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[
   const entry = entries.find((e) => e.engine === profile.engine && e.host.toLowerCase() === key);
   if (!entry || entry.state !== 'ok' || entry.readAt === null) return null;
   if (now - Date.parse(entry.readAt) >= STALE_MS) return null;
-  if (entry.freshUntil !== null && now >= Date.parse(entry.freshUntil)) return null;
-  if (entry.allowed === false) return { profile, pool: null, resetsAt: latestReset(entry.windows, now), reason: 'refused included use' };
+  if (entry.allowed === false) {
+    if (entry.freshUntil !== null && now >= Date.parse(entry.freshUntil)) return null;
+    return { profile, pool: null, resetsAt: latestReset(entry.windows, now), reason: 'refused included use' };
+  }
   const hits = entry.windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now) && poolApplies(profile.engine, profile.model, w.pool));
   if (hits.length === 0) return null;
   return { profile, pool: hits[0]!.pool, resetsAt: latestReset(hits, now), reason: `${hits[0]!.pool} 100% used` };
