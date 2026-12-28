@@ -233,3 +233,5 @@ a.af-mini { display: inline-flex; align-items: center; text-decoration: none; }
 .af-quota-row.high .bar i { background: var(--st-blocked); }
 .af-quota-limits { flex-basis: 100%; font-size: 12.5px; }
 .af-quota-limits input { width: 58px; margin: 0 6px; }
+.af-intake-chip.af-quota-wait { border-color: color-mix(in srgb, var(--st-blocked) 45%, transparent); color: var(--st-blocked); }
+.af-chip.af-quota-switch { border-color: color-mix(in srgb, var(--active) 45%, transparent); color: var(--active-2); }

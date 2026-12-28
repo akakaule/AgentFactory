@@ -1,6 +1,6 @@
 import type { AgentModelsView, ModelProfile, ReportedProfile, WorkspaceModelLayer } from '../types.js';
 import {
-  MAX_REVIEWERS, ROLE_LABEL, describeProfile, fileDefault, getRole, modelIdError, nextEngine, reviewerListError, toProfile, withRole,
+  MAX_QUOTA_FALLBACKS, MAX_REVIEWERS, ROLE_LABEL, describeProfile, fallbackListError, fileDefault, getRole, modelIdError, nextEngine, reviewerListError, toProfile, withRole,
   type ProfileRole,
 } from '../agentModelMeta.js';
 import { ModelProfileEditor } from './ModelProfileEditor.js';
@@ -9,10 +9,12 @@ const STEPS = 5; // spec, implementation, review, visualization, feedback evalua
 
 /** Workspace settings › Agents › models: per-role overrides of the board's global model settings. A
  *  review override is the WHOLE reviewer list (decision 5); ticking it copies the global list. */
-export function WorkspaceAgentModels({ view, draft, onChange }: {
+export function WorkspaceAgentModels({ view, draft, onChange, fallbacks, onFallbacksChange }: {
   view: AgentModelsView;
   draft: WorkspaceModelLayer;
   onChange: (next: WorkspaceModelLayer) => void;
+  fallbacks?: ModelProfile[] | undefined;
+  onFallbacksChange?: ((next: ModelProfile[]) => void) | undefined;
 }) {
   const global = view.settings.global;
   const catalog = view.catalog;
@@ -60,6 +62,8 @@ export function WorkspaceAgentModels({ view, draft, onChange }: {
   const reviewers = draft.reviewers;
   const inhR = inheritedReviewers();
   const listErr = reviewers ? reviewerListError(reviewers) : null;
+  const fbErr = fallbacks ? fallbackListError(fallbacks) : null;
+  const swapFb = (i: number, j: number) => onFallbacksChange?.(fallbacks!.map((x, k) => (k === i ? fallbacks![j]! : k === j ? fallbacks![i]! : x)));
   const setReviewers = (list: ModelProfile[] | undefined) => {
     const next = { ...draft };
     if (list) next.reviewers = list; else delete next.reviewers;
@@ -101,6 +105,29 @@ export function WorkspaceAgentModels({ view, draft, onChange }: {
             </div>
           )}
         </div>
+        {fallbacks && onFallbacksChange && (
+          <div className="af-wsm-row">
+            <div className="af-wsm-row-h">
+              <strong>When quota runs out</strong>
+              <span className="af-wsm-uses">{fallbacks.length === 0 ? 'Empty — tasks wait until quota resets' : `${fallbacks.length} fallback ${fallbacks.length === 1 ? 'model' : 'models'}, tried in order`}</span>
+            </div>
+            {fallbacks.map((p, i) => (
+              <div key={i} className="af-mcard-reviewer">
+                <div className="af-mcard-reviewer-h">
+                  <span>Fallback {i + 1}</span>
+                  <span>
+                    <button type="button" className="af-mini" disabled={i === 0} aria-label={`Move fallback ${i + 1} up`} onClick={() => swapFb(i, i - 1)}>Up</button>{' '}
+                    <button type="button" className="af-mini" disabled={i === fallbacks.length - 1} aria-label={`Move fallback ${i + 1} down`} onClick={() => swapFb(i, i + 1)}>Down</button>{' '}
+                    <button type="button" className="af-mini danger" onClick={() => onFallbacksChange(fallbacks.filter((_, j) => j !== i))}>Remove</button>
+                  </span>
+                </div>
+                <ModelProfileEditor label={`Quota fallback ${i + 1}`} value={p} catalog={catalog} onChange={(next) => onFallbacksChange(fallbacks.map((r, j) => (j === i ? next : r)))} />
+              </div>
+            ))}
+            {fbErr && <div className="af-err" role="alert">{fbErr}</div>}
+            <div><button type="button" className="af-mini" disabled={fallbacks.length >= MAX_QUOTA_FALLBACKS} onClick={() => onFallbacksChange([...fallbacks, { engine: nextEngine(fallbacks.at(-1)?.engine ?? 'claude') }])}>+ Add fallback</button></div>
+          </div>
+        )}
         <details>
           <summary style={{ fontSize: '12px', color: 'var(--ink-3)', cursor: 'pointer', padding: '6px 0' }}>Other agents</summary>
           {profileRow('visualization')}
@@ -112,7 +139,9 @@ export function WorkspaceAgentModels({ view, draft, onChange }: {
 }
 
 /** Whether a workspace draft can be saved (model ids and the reviewer list are valid). */
-export function workspaceModelsValid(draft: WorkspaceModelLayer): boolean {
+export function workspaceModelsValid(draft: WorkspaceModelLayer, fallbacks?: ModelProfile[] | null): boolean {
   const profiles = [draft.stages?.description, draft.stages?.implementation, draft.visualization, draft.feedbackEval];
-  return profiles.every((p) => modelIdError(p?.model) === null) && (!draft.reviewers || reviewerListError(draft.reviewers) === null);
+  return profiles.every((p) => modelIdError(p?.model) === null)
+    && (!draft.reviewers || reviewerListError(draft.reviewers) === null)
+    && (!fallbacks || fallbackListError(fallbacks) === null);
 }

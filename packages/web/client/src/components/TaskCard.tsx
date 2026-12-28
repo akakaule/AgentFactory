@@ -1,7 +1,8 @@
 import type { DragEvent } from 'react';
-import type { AgentSessionView, ReviewCriterionRow, Task } from '../types.js';
+import type { AgentSessionView, QuotaWait, ReviewCriterionRow, Task } from '../types.js';
 import { STATUS_COLORS, STAGE_LABELS, STAGE_COLORS } from '../status.js';
-import { shortTime, timeAgo } from '../time.js';
+import { shortDateTime, shortTime, timeAgo } from '../time.js';
+import { ENGINE_LABEL, shortModelLabel } from '../agentModelMeta.js';
 import { ALIVE_MS, elapsed } from '../liveFormat.js';
 import { taskBranch } from '../branch.js';
 import { AiReviewChip } from './AiReviewChip.js';
@@ -20,6 +21,7 @@ interface Props {
   showWorkspace?: boolean | undefined;
   wsHue?: string | undefined;
   liveAgent?: AgentSessionView | undefined;
+  quotaWait?: QuotaWait | undefined;
   dragging?: boolean | undefined;
   onDragStart?: ((e: DragEvent, key: string) => void) | undefined;
   onDragEnd?: (() => void) | undefined;
@@ -43,7 +45,7 @@ function ActorChip({ task }: { task: Task }) {
   );
 }
 
-export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, dragging, onDragStart, onDragEnd }: Props) {
+export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, quotaWait, dragging, onDragStart, onDragEnd }: Props) {
   const now = Date.now();
   const liveAlive = liveAgent ? now - new Date(liveAgent.heartbeatAt).getTime() < ALIVE_MS : false;
   return (
@@ -103,6 +105,16 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, draggi
         {/* surfaces a supervisor failure (timeout/crash/denial/out-of-attempts) right on the card */}
         <FailureChip failure={task.failure} />
         <IntakeChip task={task} />
+        {quotaWait && (
+          <span className="af-intake-chip af-quota-wait" title={`${quotaWait.role === 'review' ? 'Review waits' : 'Waits'} on ${quotaWait.host} for ${ENGINE_LABEL[quotaWait.engine]} quota${quotaWait.resetsAt ? ` until ${shortDateTime(quotaWait.resetsAt)}` : ''}`}>
+            {quotaWait.role === 'review' ? 'Review waits' : 'Waits'} for {ENGINE_LABEL[quotaWait.engine]} quota{quotaWait.resetsAt ? ` · ${shortDateTime(quotaWait.resetsAt)}` : ''}
+          </span>
+        )}
+        {task.quotaSwitch && (
+          <span className="af-chip af-quota-switch" title={`Quota switch (${task.quotaSwitch.role})${task.quotaSwitch.resetsAt ? ` · resets ${shortDateTime(task.quotaSwitch.resetsAt)}` : ''}`}>
+            {shortModelLabel(task.quotaSwitch.engine, task.quotaSwitch.model)} instead of {shortModelLabel(task.quotaSwitch.fromEngine, task.quotaSwitch.fromModel)}
+          </span>
+        )}
         {task.status === 'in_review' && <span className="af-tag review">{I.check({})}Needs review</span>}
         {task.status === 'in_review' && <AiReviewChip brief={task.reviewBrief} />}
         {task.baseMark && CARD_MARKS.has(task.baseMark.kind) && (
