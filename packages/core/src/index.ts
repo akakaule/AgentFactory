@@ -201,7 +201,7 @@ export interface CoreOptions {
   /** Give this process's connection a larger page cache (see openDb). Read by openCore only. */
   largeCache?: boolean | undefined;
   /** Injectable approve-time head observation (tests pass a fake; production runs `git ls-remote`). */
-  resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null) => Promise<RemoteHead>) | undefined;
+  resolveRemoteHead?: ((repoPath: string, branch: string, auth: GitAuth | null, opts?: { timeoutMs?: number }) => Promise<RemoteHead>) | undefined;
   /** Injectable credential probe (tests pass a fake; production runs `git ls-remote` — probeCredential.ts). */
   probeCredential?: ((auth: GitAuth) => Promise<CredentialCheck>) | undefined;
 }
@@ -356,14 +356,14 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
      *  branch head on origin (outside any transaction) and record it — a later push then reads
      *  stale, an unreachable origin reads unknown. No-op for doc stages / unresolved revisions.
      *  It takes a read ticket before reading, like every reader: the one that started last wins. */
-    refreshRevision: async (key: string): Promise<SubmissionSummary | null> => {
+    refreshRevision: async (key: string, opts: { timeoutMs?: number } = {}): Promise<SubmissionSummary | null> => {
       const task = getTask(db, key);
       const sub = task.submission ?? null;
       if (!sub || sub.stage !== 'implementation' || sub.headSha === null || task.branch === null) return sub;
       const ticket = issueRevisionReadTicket(db, key, sub.id);
       if (!ticket) return getTask(db, key).submission ?? null;
       const readStartedAt = nowIso();
-      const head = await resolveRemoteHead(task.repoPath, task.branch, resolveGitAuth(db, task.workspace, { env: process.env, resolveOrigin }));
+      const head = await resolveRemoteHead(task.repoPath, task.branch, resolveGitAuth(db, task.workspace, { env: process.env, resolveOrigin }), opts);
       return observeRevision(db, key, { submissionId: sub.id, headSha: head.headSha, source: 'git', error: head.error, readTicket: ticket.ticket, readStartedAt });
     },
     /** A read ticket for the task's current submission: the watcher takes one before each provider poll. */

@@ -24,6 +24,11 @@ describe('changeAreas', () => {
     ['a guard taken away', 'src/routes.ts', ["-  r.get('/x', rejectService, (c) => x(c));", "+  r.get('/x', (c) => x(c));"], ['safeguard']],
     ['a condition taken away', 'src/store.ts', ["-  db.prepare('SELECT * FROM t WHERE id = ?');", "+  db.prepare('SELECT * FROM t');"], ['safeguard']],
     ['deleted rows', 'src/store.ts', ["+  db.exec('DELETE FROM task WHERE id = 1');"], ['deletes_data']],
+    ['a guard that was edited', 'src/a.ts', ['-  assertOwner(task);', '+  assertOwner(task, user);'], ['safeguard_changed']],
+    ['a condition that was edited', 'src/a.ts', ["-  get('x WHERE a = 1 AND b = 2');", "+  get('x WHERE a = 1');"], ['safeguard_changed']],
+    ['a guard replaced by another one', 'src/a.ts', ['-  assertOwner(task);', '+  assertOpen(task);'], ['safeguard']],
+    ['two guards made one', 'src/a.ts', ['-  assertOwner(a);', '-  assertOwner(b);', '+  assertOwner(c);'], ['safeguard', 'safeguard_changed']],
+    ['one of two guards in a line gone', 'src/a.ts', ['-  if (canEdit(a)) assertOwner(b);', '+  assertOwner(b);'], ['safeguard']],
     ['deleted files', 'src/clean.ts', ['+  unlinkSync(path);'], ['deletes_data']],
     ['a word that ends like a delete', 'src/ask.ts', ['+  confirm(question);'], []],
     ['a comment about a delete', 'src/store.ts', ['+  // never DELETE FROM task here'], []],
@@ -40,6 +45,24 @@ describe('changeAreas', () => {
   it('does not count a guard that only moved, also into another file', () => {
     expect(kinds(file('src/a.ts', ['-  assertOwner(task);']) + file('src/b.ts', ['+    assertOwner(task);']))).toEqual([]);
     expect(kinds(file('src/a.ts', ['-  assertOwner(task);', '-  assertOwner(task);', '+    assertOwner(task);']))).toEqual(['safeguard']);
+  });
+
+  it('knows an edited guard only within its own place in the file', () => {
+    const far = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +0,0 @@\n-  assertOwner(a);\n@@ -90,0 +89 @@\n+  assertOwner(b);\n';
+    expect(kinds(far)).toEqual(['safeguard']);
+  });
+
+  it('a guard cannot have moved into a document or a test', () => {
+    for (const path of ['docs/guide.md', 'src/a.test.ts'])
+      expect(kinds(file('src/a.ts', ['-  assertOwner(task);']) + file(path, ['+  assertOwner(task);']))).toEqual(['safeguard']);
+  });
+
+  it('judges a renamed file by both paths', () => {
+    const rename = (from: string, to: string, body = '') => `diff --git a/${from} b/${to}\nsimilarity index 90%\nrename from ${from}\nrename to ${to}\n${body}`;
+    expect(changeAreas(rename('.github/workflows/ci.yml', 'ci.yml')).areas).toMatchObject([{ kind: 'security', places: [{ path: '.github/workflows/ci.yml → ci.yml' }] }]);
+    const hunk = '--- a/x\n+++ b/y\n@@ -1 +1 @@\n-  assertOwner(task);\n+  x();\n';
+    expect(kinds(rename('src/a.ts', 'test/a.ts', hunk.replace('a/x', 'a/src/a.ts').replace('b/y', 'b/test/a.ts')))).toEqual(['safeguard']);
+    expect(kinds(rename('test/a.ts', 'test/b.ts', hunk.replace('a/x', 'a/test/a.ts').replace('b/y', 'b/test/b.ts')))).toEqual([]);
   });
 
   it('gives no area for tests and documents, but lists them', () => {
@@ -63,7 +86,7 @@ describe('changeAreas', () => {
     const gone = 'diff --git a/src/my file.ts b/src/my file.ts\ndeleted file mode 100644\nindex 1..0\n--- a/src/my file.ts\t\n+++ /dev/null\n@@ -1 +0,0 @@\n--- a/not a header\n';
     const r = changeAreas(renamed + gone);
     expect(r.files).toMatchObject([{ path: 'src/newLogin.ts', added: 0, removed: 0 }, { path: 'src/my file.ts', added: 0, removed: 1 }]);
-    expect(r.areas).toMatchObject([{ kind: 'security', places: [{ path: 'src/newLogin.ts' }] }]);
+    expect(r.areas).toMatchObject([{ kind: 'security', places: [{ path: 'src/old.ts → src/newLogin.ts' }] }]);
     expect(r.undetermined).toEqual([]);
   });
 

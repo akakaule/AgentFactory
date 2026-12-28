@@ -43,7 +43,7 @@ describe('approving what was shown', () => {
     review(t);
     expect(cards(t.key).map((c) => c.kind)).toEqual(['tests_unknown', 'ci_unknown', 'risk_unknown']);
     expect(approve(t, ids(t.key), 'Tried it by hand.').status).toBe('done');
-    expect(notes(t.key)).toEqual(['approved over no test run on record, CI: not run yet, risk: not assessed\n\nReason: Tried it by hand.']);
+    expect(notes(t.key)).toEqual(['approved over no test run on record for this commit, CI: not run yet, risk: not assessed\n\nReason: Tried it by hand.']);
   });
 
   it('needs a reason while there are cards', () => {
@@ -63,7 +63,7 @@ describe('approving what was shown', () => {
     expect(core.getTask(t.key).status).toBe('in_review');
     expect(notes(t.key)).toEqual([]);
     approve(t, err.cards!.map((c) => c.id), 'Known, fixed next.');
-    expect(notes(t.key)[0]).toMatch(/^override: approved over must fix, no test run on record, .*\n\nReason: Known, fixed next\.$/);
+    expect(notes(t.key)[0]).toMatch(/^override: approved over must fix, no test run on record for this commit, .*\n\nReason: Known, fixed next\.$/);
   });
 
   it('is refused with the cards when only a comment arrived while the origin was read', () => {
@@ -134,6 +134,37 @@ describe('requesting changes for what was shown', () => {
     const err = refusal(() => core.reviewRequestChanges(t.key, { feedback: 'hand it in again', expected, shown }));
     expect(err).toMatchObject({ code: 'cards_changed', cards: [{ kind: 'branch_moved' }, ...Array.from({ length: err.cards!.length - 1 }, () => ({}))] });
     expect(core.reviewRequestChanges(t.key, { feedback: 'hand it in again', expected, shown: ids(t.key) }).status).toBe('queued');
+  });
+
+  it('needs the submission and its commit, both exact, once cards are sent', () => {
+    const t = handIn();
+    const shown = ids(t.key);
+    const ask = (expected: object | null) => () => core.reviewRequestChanges(t.key, { feedback: 'x', shown, expected: expected as never });
+    expect(ask(null)).toThrow(ValidationError);
+    expect(ask({ submissionId: t.submissionId })).toThrow(ValidationError);
+    expect(refusal(ask({ submissionId: t.submissionId, headSha: B })).code).toBe('newer_submission');
+    expect(refusal(ask({ submissionId: t.submissionId, headSha: null })).code).toBe('newer_submission');
+    expect(core.getTask(t.key).status).toBe('in_review');
+    expect(ask({ submissionId: t.submissionId, headSha: A })().status).toBe('queued');
+  });
+
+  it('is refused when a card it was given for went away, which an approval is not', () => {
+    const t = handIn();
+    const expected = { submissionId: t.submissionId, headSha: A };
+    review(t, [{ title: 'Race', severity: 'error' }]);
+    const shown = ids(t.key);
+    review(t);
+    const err = refusal(() => core.reviewRequestChanges(t.key, { feedback: 'fix the race', expected, shown }));
+    expect(err).toMatchObject({ code: 'cards_changed', cards: cards(t.key) });
+    expect(approve(t, shown, 'Tried it.').status).toBe('done');
+  });
+
+  it('takes the cards about the diff along without comparing them', () => {
+    const t = handIn();
+    const areas = changeAreas('diff --git a/a.sql b/a.sql\n--- a/a.sql\n+++ b/a.sql\n@@ -1 +1 @@\n+DROP TABLE x\n');
+    const shown = core.lookAtReview(t.key, areas).cards.map((c) => c.id);
+    expect(shown.length).toBe(ids(t.key).length + 2);
+    expect(core.reviewRequestChanges(t.key, { feedback: 'x', expected: { submissionId: t.submissionId, headSha: A }, shown }).status).toBe('queued');
   });
 
   it('works as before when no submission is named', () => {

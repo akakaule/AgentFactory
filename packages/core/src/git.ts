@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { NotFoundError, ValidationError } from './errors.js';
 import { gitAuthEnv, type GitAuth } from './gitAuth.js';
-
-const execFileAsync = promisify(execFile);
+import { killProcessTree } from './supervisorRuntime.js';
 
 /** Environment/repo problems the human must fix (mapped to 422), as opposed to bad input. */
 export class GitError extends Error { name = 'GitError'; }
@@ -45,7 +43,7 @@ export function refFromLabel(label: string): string | null {
 const MAX_DIFF_BYTES = 32 * 1024 * 1024;
 
 interface RunGitOptions {
-  /** Kill git after this many ms (result: `timedOut`). Unset = no limit, as for local-only calls. */
+  /** End git and everything it started after this many ms (result: `timedOut`). Unset = no limit, as for local-only calls. */
   timeoutMs?: number;
   /** Extra environment, e.g. to forbid credential prompts on a network call. */
   env?: Record<string, string>;
@@ -57,24 +55,29 @@ const REMOTE_HEAD_TIMEOUT_MS = 15_000;
 /** A fetch moves objects, so it gets longer than ls-remote — but never forever. */
 const FETCH_TIMEOUT_MS = 120_000;
 
-async function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}): Promise<{ ok: boolean; stdout: string; timedOut?: boolean; stderr?: string }> {
-  try {
-    const { stdout } = await execFileAsync('git', args, {
-      cwd: repoPath,
-      encoding: 'utf8',
-      maxBuffer: MAX_DIFF_BYTES,
-      windowsHide: true,
+function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}): Promise<{ ok: boolean; stdout: string; timedOut?: boolean; stderr?: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, {
+      cwd: repoPath, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      detached: opts.timeoutMs !== undefined && process.platform !== 'win32', // its own process group, which killProcessTree ends
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...opts.env },
-      ...(opts.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
     });
-    return { ok: true, stdout };
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { killed?: boolean; stderr?: unknown };
+    const out: Buffer[] = [], err: Buffer[] = [];
+    let size = 0;
+    const end = (settle: () => void) => { clearTimeout(timer); settle(); };
+    const stop = (settle: () => void) => { killProcessTree(child, 'SIGKILL'); child.stdout.destroy(); child.stderr.destroy(); end(settle); };
+    const timer = opts.timeoutMs === undefined ? undefined
+      : setTimeout(() => stop(() => resolve({ ok: false, stdout: '', timedOut: true })), opts.timeoutMs);
+    const collect = (into: Buffer[]) => (chunk: Buffer) => {
+      if ((size += chunk.length) > MAX_DIFF_BYTES) stop(() => reject(new GitError('diff too large to display')));
+      else into.push(chunk);
+    };
+    child.stdout.on('data', collect(out));
+    child.stderr.on('data', collect(err));
     // existsSync(repoPath) ran before any spawn, so ENOENT can only mean the binary.
-    if (e.code === 'ENOENT') throw new GitError('git executable not found');
-    if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new GitError('diff too large to display');
-    return { ok: false, stdout: '', ...(opts.timeoutMs !== undefined && e.killed ? { timedOut: true } : {}), ...(typeof e.stderr === 'string' ? { stderr: e.stderr } : {}) };
-  }
+    child.on('error', (e: NodeJS.ErrnoException) => end(() => (e.code === 'ENOENT' ? reject(new GitError('git executable not found')) : resolve({ ok: false, stdout: '', stderr: e.message }))));
+    child.on('close', (code) => end(() => resolve(code === 0 ? { ok: true, stdout: Buffer.concat(out).toString('utf8') } : { ok: false, stdout: '', stderr: Buffer.concat(err).toString('utf8') })));
+  });
 }
 
 export async function resolveBaseRef(repoPath: string): Promise<string> {

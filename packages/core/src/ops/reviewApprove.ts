@@ -46,7 +46,7 @@ export function reviewApprove(
       throw new InvalidTransitionError(`task changed while resolving its delivery: ${key}`);
     const ts = now();
     const approved = assertApprovableRevision(db, current, expected, true);
-    const cards = shown ? assertShownCards(db, current, shown, changed) : [];
+    const cards = shown ? assertShownCards(db, current, shown, expected, changed) : [];
     auditUnknownFreshness(db, current, approved, ts, actorUserId, actorDelegate);
     applyApproval(db, current, 'human', ts, undefined, actorUserId, delivery, overrideReason,
       approved ? { submissionId: approved.id, headSha: approved.headSha } : null, null, actorDelegate, cards);

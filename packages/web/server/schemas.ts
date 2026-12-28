@@ -72,7 +72,7 @@ export const reassignBody = z.object({ agentSessionId: z.number().int().positive
 const shownFields = {
   submissionId: z.number().int().positive().optional(),
   headSha: FullSha.nullable().optional(),
-  cards: z.array(z.string().regex(/^[0-9a-f]{16}$/, 'a card id has 16 hex digits')).max(500).optional(),
+  cards: z.array(z.string().regex(/^(?:diff-)?[0-9a-f]{16}$/, 'not the id of a card')).max(100).optional(),
 };
 export const feedbackBody = z.object({ feedback: z.string().min(1), ...shownFields });
 /** Answer a blocked task: a decision/v1 option id, free text, or both (core requires one). */

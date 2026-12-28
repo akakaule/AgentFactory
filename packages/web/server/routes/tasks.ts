@@ -15,6 +15,8 @@ import { actorUserIdOf, actorDelegateOf, actorOf, rejectService } from '../auth.
 // is tens of KB). Bounds a runaway/abusive upload without rejecting a legitimately rich page.
 const MAX_VISUALIZATION_BYTES = 4 * 1024 * 1024;
 
+const APPROVE_MS = 17_000; // for reading the change and the branch head together: the browser waits 20 s
+
 const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /** The revision a visualization depicts, from its upload headers (the body is the raw HTML). */
@@ -371,9 +373,12 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   r.post('/:key/approve', rejectService, validated('json', approveBody), async (c) => {
     const key = c.req.param('key');
     const { reason, submissionId, headSha, cards } = c.req.valid('json');
-    const [areas] = await Promise.all([cards ? readChange(core.getTask(key)) : null, core.refreshRevision(key)]);
+    // The change first (at most 10 of the seconds), the branch head last: a push meanwhile must be seen.
+    const deadline = Date.now() + APPROVE_MS;
+    const areas = cards ? await readChange(core.getTask(key)) : null;
+    await core.refreshRevision(key, cards ? { timeoutMs: Math.max(1, deadline - Date.now()) } : {});
     return c.json(core.reviewApprove(key, actorUserIdOf(c), reason ?? null, submissionId === undefined ? null : { submissionId, headSha }, actorDelegateOf(c),
-      cards ? { ids: cards, areas } : null));
+      areas && cards ? { ids: cards, areas } : null));
   });
 
   // Deliberate human break-glass close for a stale implementation review (e.g. merged externally).

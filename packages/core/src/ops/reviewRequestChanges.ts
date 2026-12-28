@@ -30,7 +30,7 @@ export function reviewRequestChanges(db: DB, key: string, input: RequestChangesI
       throw new ValidationError('a pr-review task has no implementation to send back — there is no "request changes" for a PR review');
     // a moved branch is no obstacle here: sending the task back is what helps
     if (input.expected) assertNamedSubmission(row, submissionFor(db, row), input.expected, 'the request');
-    if (input.shown) assertShownCards(db, row, { ids: input.shown, areas: null });
+    if (input.shown) assertShownCards(db, row, { ids: input.shown, areas: null }, input.expected ?? null);
     const ts = now();
     advanceRetryBudget(db, row.id, `dispatcher:${row.stage}`, ts, 'requested changes');
     setStatus(db, row.id, 'queued', ts);

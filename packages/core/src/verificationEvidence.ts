@@ -27,8 +27,9 @@ export function verificationEvidence(task: EvidenceSource): EvidenceItem[] {
   const runner = task.verifications.map((v): EvidenceItem => {
     const bound = current !== null && v.submissionId === current.id;
     const state: EvidenceState = bound && (v.validForRevision === true || v.status !== 'passed') ? v.status : 'stale';
+    const exact = bound && current.headSha !== null && v.headBefore === current.headSha && v.headAfter === current.headSha && v.cleanBefore === true && v.cleanAfter === true;
     return {
-      source: 'runner', state,
+      source: 'runner', state, ...(exact ? { exact } : {}),
       headSha: v.headAfter ?? v.headBefore ?? (bound ? current.headSha : null),
       at: v.finishedAt, label: v.command,
     };

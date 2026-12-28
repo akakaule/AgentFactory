@@ -3,9 +3,9 @@
  * It points a person at places that deserve a careful look. It can miss some, so an empty result
  * means "no matching patterns found", never "nothing there".
  */
-export type AreaKind = 'deletes_data' | 'safeguard' | 'database' | 'security';
+export type AreaKind = 'deletes_data' | 'safeguard' | 'safeguard_changed' | 'database' | 'security';
 export interface AreaPlace { path: string; line: string | null } // null = the file itself is the reason
-/** `strong` (safeguard only): the same place also deletes or updates data. */
+/** `strong` (the safeguards only): the same place also deletes or updates data. */
 export interface ChangeArea { kind: AreaKind; count: number; places: AreaPlace[]; strong: boolean }
 export interface ChangedFile { path: string; added: number; removed: number; test: boolean; generated: boolean }
 export interface ChangeAreas {
@@ -32,6 +32,8 @@ const DELETES = /\bDELETE\s+FROM\b|\bDROP\s+(?:TABLE|COLUMN)\b|\bTRUNCATE\b|dele
 const deletes = (line: string) => DELETES.test(line) || (/\bRemove-Item\b/i.test(line) && /-Recurse\b/i.test(line)); // two tests: one pattern would be slow on a hostile line
 const UPDATES = /\bDELETE\s+FROM\b|\bUPDATE\s+\w+\s+SET\b/i;
 const GUARD = /\brejectService\b|\brequireSupervisor\b|\[Authorize\b|\bassert[A-Z]\w*\(|\bcan[A-Z]\w*\(|\bWHERE\b/;
+/** The guards of a line by name, each as often as it is there. */
+const guardsIn = (line: string) => line.match(new RegExp(GUARD, 'g')) ?? [];
 const ROUTE = /\b(?:r|app|router)\.(?:post|put|patch|delete)\(\s*['"`]\/|\[Http(?:Post|Put|Patch|Delete)\b|\bMap(?:Post|Put|Patch|Delete)\(/;
 const PROGRAM = /['"](?:node:)?child_process['"]|\bProcess\.Start\(|\bsubprocess\b/;
 const COMMENT = /^\s*(?:\/\/|\/?\*(?!.*\*\/\s*\S)|#(?!!)|--\s|<!--|$)/; // a closed comment with code after it is code
@@ -64,7 +66,7 @@ function extensionOf(path: string): string {
 }
 
 interface Hunk { added: string[]; removed: string[] }
-interface DiffFile { path: string; hunks: Hunk[]; binary: boolean; top: string[] } // top: the new file's first lines, when the diff shows them
+interface DiffFile { path: string; from: string | null; hunks: Hunk[]; binary: boolean; top: string[] } // top: the new file's first lines, when the diff shows them
 
 /** Header lines are only read before a file's first hunk: inside one, content may look like them. */
 function parseDiff(diff: string): DiffFile[] {
@@ -75,7 +77,7 @@ function parseDiff(diff: string): DiffFile[] {
   const name = (raw: string) => raw.replace(/\t$/, '').replace(/^"(.*)"$/, '$1').replace(/^[ab]\//, '');
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git ')) {
-      files.push(file = { path: /^a\/(.*) b\/\1$/.exec(line.slice(11))?.[1] ?? '', hunks: [], binary: false, top: [] });
+      files.push(file = { path: /^a\/(.*) b\/\1$/.exec(line.slice(11))?.[1] ?? '', from: null, hunks: [], binary: false, top: [] });
       hunk = null;
     } else if (!file) continue;
     else if (line.startsWith('@@')) {
@@ -89,7 +91,8 @@ function parseDiff(diff: string): DiffFile[] {
       }
     } else if (line.startsWith('+++ ') || line.startsWith('--- ')) {
       if (!line.endsWith('/dev/null')) file.path = name(line.slice(4));
-    } else if (line.startsWith('rename to ')) file.path = name(line.slice(10));
+    } else if (line.startsWith('rename from ')) file.from = name(line.slice(12));
+    else if (line.startsWith('rename to ')) file.path = name(line.slice(10));
     else if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) file.binary = true;
   }
   return files;
@@ -108,24 +111,28 @@ export function changeAreas(diff: string): ChangeAreas {
   };
   // a guard that is taken out here and put in unchanged somewhere else has only moved
   const addedGuards = new Map<string, number>();
+  const paths = (f: DiffFile) => (f.from === null ? [f.path] : [f.from, f.path]); // a renamed file is judged by both
+  const isTest = (f: DiffFile) => paths(f).every((p) => TEST.test(p));
+  const isDocument = (f: DiffFile) => paths(f).every((p) => /\.md$/i.test(p));
   for (const f of parsed) for (const h of f.hunks) for (const line of h.added)
-    if (!TEST.test(f.path) && GUARD.test(line)) addedGuards.set(line.trim(), (addedGuards.get(line.trim()) ?? 0) + 1);
+    if (!TEST.test(f.path) && !/\.md$/i.test(f.path) && GUARD.test(line)) addedGuards.set(line.trim(), (addedGuards.get(line.trim()) ?? 0) + 1);
 
   let size = 0;
   const files = parsed.map((f): ChangedFile => {
     const { path, hunks } = f;
-    const test = TEST.test(path);
+    const test = isTest(f);
+    const renamed = paths(f).join(' → ');
     const generated = GENERATED.test(path) || f.top.some((l) => COMMENT.test(l) && GENERATED_NOTE.test(l));
     const file = { path, test, generated, added: hunks.reduce((n, h) => n + h.added.length, 0), removed: hunks.reduce((n, h) => n + h.removed.length, 0) };
     if (!test && !generated) size += file.added + file.removed;
     const extension = extensionOf(path);
     if (f.binary ? !IMAGE_OR_FONT.has(extension) : !KNOWN.has(extension)) undetermined.push(path || 'a file without a readable name');
-    if (test || path.toLowerCase().endsWith('.md')) return file;
+    if (test || isDocument(f)) return file;
 
     const code = hunks.map((h) => ({ added: h.added.filter((l) => !COMMENT.test(l)), removed: h.removed.filter((l) => !COMMENT.test(l)) }));
     if (hunks.length === 0 || code.some((h) => h.added.length + h.removed.length > 0)) {
-      if (databasePath(path)) add('database', path, null);
-      if (securityPath(path)) add('security', path, null);
+      if (paths(f).some(databasePath)) add('database', renamed, null);
+      if (paths(f).some(securityPath)) add('security', renamed, null);
     }
     for (const h of code) {
       for (const line of h.added) {
@@ -134,16 +141,19 @@ export function changeAreas(diff: string): ChangeAreas {
         if (ROUTE.test(line) || PROGRAM.test(line)) add('security', path, line);
       }
       const strong = h.added.some((l) => deletes(l) || UPDATES.test(l));
+      const stay = h.added.flatMap(guardsIn); // the same guard in an added line of the same place: edited, not gone
       for (const line of h.removed) {
-        if (!GUARD.test(line)) continue;
+        const guards = guardsIn(line);
+        if (!guards.length) continue;
         const moved = addedGuards.get(line.trim()) ?? 0;
         if (moved > 0) addedGuards.set(line.trim(), moved - 1);
-        else add('safeguard', path, line, strong);
+        const kept = guards.filter((g) => { const at = stay.indexOf(g); if (at >= 0) stay.splice(at, 1); return at >= 0; });
+        if (moved === 0) add(kept.length === guards.length ? 'safeguard_changed' : 'safeguard', path, line, strong);
       }
     }
     return file;
   });
-  const order: AreaKind[] = ['deletes_data', 'safeguard', 'database', 'security'];
+  const order: AreaKind[] = ['deletes_data', 'safeguard', 'safeguard_changed', 'database', 'security'];
   return {
     areas: order.flatMap((k) => areas.get(k) ?? []), files: files.slice(0, MAX_FILES), fileCount: files.length, size,
     undetermined: undetermined.length > MAX_PLACES ? [...undetermined.slice(0, MAX_PLACES), `${undetermined.length - MAX_PLACES} more files`] : undetermined,

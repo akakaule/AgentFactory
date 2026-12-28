@@ -14,7 +14,7 @@ const review = (items: Partial<AiReviewFinding>[] = [], over: Partial<AiReviewSu
   binding: 'current', revision: { submissionId: 3, headSha: A }, ...over,
 });
 const intake = (risk: string, state = 'current') => ({ state, assessment: { status: 'assessed', decisions: { risk: { value: risk } } }, policy: null, overridden: false }) as never;
-const run = (state: EvidenceState, at = '2030-01-01') => ({ source: 'runner' as const, state, headSha: A, at, label: 'npm test' });
+const run = (state: EvidenceState, at = '2030-01-01') => ({ source: 'runner' as const, state, headSha: A, at, label: 'npm test', exact: true });
 
 /** A task with nothing to look at but CI, which the board does not know before the approval. */
 function facts(over: Partial<CardFacts> = {}, areas: ChangeAreas | null = none, aiReview: AiReviewSummary | null = review()) {
@@ -65,7 +65,7 @@ describe('reviewCards', () => {
   it('makes one card of each must-fix finding and open decision; smaller ones are one line', () => {
     const r = facts({}, none, review([{ title: 'AC1 two claims win', detail: 'Both write.' }, { title: 'Slow', severity: 'warning' }]));
     expect(r.cards[0]).toMatchObject({ kind: 'must_fix', title: 'Must fix', detail: 'AC1 two claims win: Both write.' });
-    expect(kinds(r)).toEqual(['must_fix']);
+    expect(kinds(r)).toEqual(['must_fix', 'criterion_not_met']); // the title names AC1
     expect(line(r, 'AI review')).toBe('1 minor finding (codex)');
     expect(line(r, 'Criteria')).toBe('2, 1 with a concern');
   });
@@ -99,6 +99,42 @@ describe('reviewCards', () => {
     expect(cardsPhrase(r.cards.slice(0, 2).concat(r.cards[0]!))).toBe('2 × must fix, tests failed');
   });
 
+  it('names each criterion that is not met', () => {
+    const r = facts({}, none, review([{ title: 'Two lines', criteria: ['AC2'] }, { title: 'Slow', severity: 'warning', criteria: ['AC1'] }]));
+    expect(kinds(r)).toEqual(['must_fix', 'criterion_not_met']);
+    expect(r.cards[1]).toMatchObject({ title: 'Criterion not met', detail: 'AC2: Logs — one line' });
+    expect(line(r, 'Criteria')).toBe('2, 2 with a concern');
+  });
+
+  it('counts a run only when it was of exactly the submitted commit, and mentions an earlier failure', () => {
+    const { exact: _, ...earlier } = { ...run('failed'), headSha: B };
+    const r = facts({ evidence: [earlier] });
+    expect(kinds(r)).toEqual(['tests_unknown']);
+    expect(r.cards[0]).toMatchObject({ title: 'No test run on record for this commit' });
+    expect(r.cards[0]!.detail).toContain('An earlier run failed: npm test (at bbbbbbb)');
+    const { exact: __, ...dirty } = run('failed');
+    expect(facts({ evidence: [dirty] }).cards[0]!.detail).toContain('An earlier run failed: npm test (not exactly this commit)');
+    expect(kinds(facts({ evidence: [earlier, run('passed')] }))).toEqual([]);
+    expect(kinds(facts({ evidence: [run('failed'), { ...earlier, at: '2031-01-01' }] }))).toEqual(['tests_failed']);
+  });
+
+  it('does not say that a review names no commit when only the branch moved', () => {
+    const submission = { id: 3, headSha: A, freshness: 'stale', lastObservation: { headSha: B } } as never;
+    const moved = facts({ submission }, none, review([{ title: 'Race' }], { verdict: 'pending', binding: 'stale' }));
+    expect(kinds(moved)).toEqual(['branch_moved', 'must_fix']);
+    expect(moved.cards[1]!.detail).toBe('Race');
+    const other = facts({ submission }, none, review([], { verdict: 'pending', binding: 'stale', revision: { submissionId: 3, headSha: B } }));
+    expect(kinds(other)).toEqual(['branch_moved', 'no_ai_review']);
+  });
+
+  it('stays within what both actions accept, however much a review says', () => {
+    const items = Array.from({ length: 700 }, (_, i) => ({ title: `Finding ${i}` }));
+    const r = facts({}, none, review(items));
+    expect(r.cards.length).toBeLessThanOrEqual(100);
+    expect(r.cards.find((c) => c.kind === 'more_findings')!.detail).toContain('650 more');
+    expect(changedCards(r.cards.map((c) => c.id), facts({}, null, review(items)).cards)).toEqual([]);
+  });
+
   it('leaves the change out when it was not asked for', () => { expect(line(facts({}, null), 'Areas')).toBeUndefined(); });
 });
 
@@ -118,6 +154,13 @@ describe('what counts as the same card', () => {
     expect(changedCards(ids(shown), again.cards).map((c) => c.detail)).toEqual(['Leak']);
     const sameWords = facts({}, none, review([{ title: 'Race' }], { reviewId: 8 }));
     expect(changedCards(ids(shown), sameWords.cards)).toHaveLength(1);
+  });
+
+  it('another reason why the branch could not be checked does, another time or number does not', () => {
+    const card = (error: string) => facts({ submission: { id: 3, headSha: A, freshness: 'unknown', lastObservation: { error } } as never }).cards.find((c) => c.kind === 'branch_unchecked')!.id;
+    expect(card('origin timed out')).not.toBe(card('branch x is not on origin'));
+    expect(card('HTTP 401')).not.toBe(card('HTTP 502'));
+    expect(card('timed out after 1503 ms at 2030-01-01T10:00:00.123Z (request 9f3a7c21)')).toBe(card('timed out after 98 ms at 2031-02-03T11:22:33Z (request 1b2c3d4e5f)'));
   });
 
   it('a card that went away does not, a new one does', () => {
