@@ -266,5 +266,28 @@ describe('provider quota', () => {
     core.submitResult(t.key, { summary: 'done', executionId: exec.id });
     expect(core.getTask(t.key).quotaSwitch).toEqual(detail.quotaSwitch);
     expect(core.listTasks()[0]!.quotaSwitch).toEqual(detail.quotaSwitch);
+
+    // a switched review on submission 1 shows while submission 1 is current, then disappears after resubmission (submission 2)
+    const rev1 = core.reserveExecution(t.key, {
+      operation: 'reviewer:implementation', maxAttempts: 2, owner: 'default#reviewer', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-sonnet-5-6' }, resetsAt: at(60)() },
+    })!;
+    expect(core.getTask(t.key).quotaSwitch).toMatchObject({ role: 'review', engine: 'codex' });
+    core.settleRetry(rev1.id, { state: 'succeeded' });
+    core.reviewRequestChanges(t.key, { feedback: 'revise' });
+    // a failed switched worker launch does not display a switch chip
+    const failExec = core.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: at(60)() },
+    })!;
+    core.settleRetry(failExec.id, { state: 'failed', reason: 'spawn failed' });
+    // next worker runs normally and submits submission 2 -> neither old review switch nor failed worker switch appears
+    const normExec = core.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
+      profile: { engine: 'antigravity', model: 'gemini-4-neon' },
+    })!;
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a2', executionId: normExec.id });
+    core.submitResult(t.key, { summary: 'v2', executionId: normExec.id });
+    expect(core.getTask(t.key).quotaSwitch).toBeNull();
   });
 });

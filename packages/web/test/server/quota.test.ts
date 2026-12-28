@@ -39,12 +39,14 @@ describe('quota routes', () => {
     const service = core.createApiToken({ label: 'dispatcher', isService: true, isSupervisor: true }).token;
     const user = core.createUser({ email: 'a@b.test', displayName: 'A' });
     const human = core.createApiToken({ label: 'ui', userId: user.id }).token;
+    const delegate = core.createApiToken({ label: 'agent-for-a', userId: user.id, delegate: true }).token;
     const http = createHttpCore('http://board', service, { fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch });
 
     const putFb = (tok: string, payload: unknown) => app.request('/api/quota/fallbacks', {
       method: 'PUT', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(payload),
     });
     expect((await putFb(service, { workspace: 'default', fallbacks: [{ engine: 'codex' }] })).status).toBe(403);
+    expect((await putFb(delegate, { workspace: 'default', fallbacks: [{ engine: 'codex' }] })).status).toBe(403);
     expect((await putFb(human, { workspace: 'default', fallbacks: [{ engine: 'codex', model: 'bad id' }] })).status).toBe(400);
     expect((await putFb(human, { workspace: 'default', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra', effort: 'high' }] })).status).toBe(200);
 
