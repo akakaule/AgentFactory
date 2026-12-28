@@ -2,6 +2,8 @@ import type { DecisionRequest } from './decision.js';
 import type { AgentPrompts } from './agentPrompts.js';
 import type { ReviewConsensus } from './reviewConsensus.js';
 import type { AdoSyncSettings, AdoSyncSettingsInput } from './adoSync.js';
+import type { AgentEngine } from './engineSettings.js';
+import type { ModelProfile } from './agentModels.js';
 
 export type Status = 'backlog' | 'queued' | 'in_progress' | 'in_review' | 'delivering' | 'done' | 'blocked' | 'cancelled';
 export type Actor = 'human' | 'agent';
@@ -19,11 +21,33 @@ export const COORDINATED_RESTART = 'coordinated restart required: rebuild, then 
 export type RetryOperation = string;
 export type RetryAttemptState = 'reserved' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type ExecutionState = RetryAttemptState;
+export interface ExecutionProfile {
+  engine: AgentEngine;
+  model?: string | undefined;
+  switchedFrom?: { engine: AgentEngine; model?: string | undefined } | undefined;
+  resetsAt?: string | null | undefined;
+}
+export interface QuotaSwitchSummary {
+  engine: AgentEngine;
+  model?: string | undefined;
+  fromEngine: AgentEngine;
+  fromModel?: string | undefined;
+  role: 'worker' | 'review';
+  resetsAt: string | null;
+}
+export interface AuthorModelsSummary {
+  models: ModelProfile[];
+  /** Models a worker switched INTO because of quota (not intentionally configured equal). */
+  switched?: ModelProfile[];
+  /** True when a worker execution has no stored model (older build) or none ran yet. */
+  hasUnknown: boolean;
+}
 export interface Execution {
   id: string; taskKey: string; stage: Stage; operation: RetryOperation;
   generation: number; attempt: number; maxAttempts: number; owner: string | null;
   state: ExecutionState; reservedAt: string; startedAt: string | null;
   heartbeatAt: string | null; retryAfterAt: string | null; terminalReason: string | null;
+  profile?: ExecutionProfile | null;
 }
 export interface RetryBudget {
   taskKey: string; operation: RetryOperation; generation: number;
@@ -409,6 +433,7 @@ export interface Task {
   targetHost?: string | null; // the task's own worker host (#43); null = follow the workspace default
   workerHost?: string | null; // derived: the host its workers must run on (task, else workspace); null = any
   hostHold?: HostHold | null; // derived for queued tasks with a workerHost: whether a dispatcher there can take it
+  quotaSwitch?: QuotaSwitchSummary | null; // derived: active execution switched model due to quota
   createdAt: string; updatedAt: string;
 }
 export const ACTIVITY_ROLES = ['worker', 'review', 'feedback', 'watcher', 'dispatcher', 'intake'] as const;
@@ -637,6 +662,8 @@ export interface TaskDetail extends Task {
   // runner runs, worker `verify:` reports and provider checks in one list (verificationEvidence).
   // Always set by the board; optional so older servers' payloads still type.
   evidence?: EvidenceItem[];
+  // worker models recorded on this task's executions (for cross-model review exclusion).
+  authorModels?: AuthorModelsSummary;
 }
 
 export type EvidenceSourceKind = 'runner' | 'reported' | 'provider';

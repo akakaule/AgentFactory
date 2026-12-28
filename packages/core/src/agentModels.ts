@@ -82,7 +82,7 @@ const DEFAULTS_KV_KEY = 'agent_model_defaults';
 const MAX_DEFAULT_REPORTS = 50;
 
 const modelId = z.string().regex(MODEL_ID_PATTERN, 'model id may only use letters, digits and . _ : [ ] - (max 80, starting alphanumeric)');
-const profileSchema = z.object({
+export const profileSchema = z.object({
   engine: z.enum(AGENT_ENGINES),
   model: modelId.optional(),
   effort: z.enum(EFFORTS).optional(),
@@ -264,7 +264,7 @@ export function profileFromArgs(engine: AgentEngine, globalArgs: readonly string
     const next = all[i + 1];
     const keep = (n: number): void => { if (i >= stageFrom) extra.push(...all.slice(i, i + n)); };
     const eq = a.indexOf('=');
-    const flag = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    const flag = (a.startsWith('--') || a.startsWith('-c=')) && eq > 0 ? a.slice(0, eq) : a;
     const inline = flag !== a ? a.slice(eq + 1) : undefined;
     const value = inline ?? next;
     const width = inline !== undefined ? 1 : 2;
@@ -274,13 +274,29 @@ export function profileFromArgs(engine: AgentEngine, globalArgs: readonly string
     } else if (engine === 'codex' && (flag === '-m' || flag === '--model') && value !== undefined) {
       model = value;
       i += width - 1;
-    } else if (engine === 'codex' && (a === '-c' || a === '--config') && next !== undefined) {
-      const m = /^\s*(model|model_reasoning_effort)\s*=\s*(.+?)\s*$/.exec(next);
+    } else if (engine === 'codex' && (flag === '-c' || flag === '--config') && value !== undefined) {
+      const m = /^\s*(model|model_reasoning_effort)\s*=\s*(.+?)\s*$/.exec(value);
       if (m?.[1] === 'model') model = unquote(m[2]!);
       else if (m) effort = unquote(m[2]!);
-      else keep(2);
-      i += 1;
+      else keep(width);
+      i += width - 1;
     } else keep(1);
   }
   return { engine, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(extra.length ? { extraArgs: extra } : {}) };
+}
+
+/** Drop model and effort flags from an engine's global args when a board profile or quota fallback overrides them. */
+export function stripModelArgs(engine: AgentEngine, args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!, next = args[i + 1], eq = a.indexOf('=');
+    const flag = (a.startsWith('--') || a.startsWith('-c=')) && eq > 0 ? a.slice(0, eq) : a;
+    const val = flag !== a ? a.slice(eq + 1) : next;
+    const width = flag !== a ? 1 : 2;
+    if ((engine === 'claude' || engine === 'antigravity') && (flag === '--model' || flag === '--effort')) { i += width - 1; continue; }
+    if (engine === 'codex' && (flag === '-m' || flag === '--model')) { i += width - 1; continue; }
+    if (engine === 'codex' && (flag === '-c' || flag === '--config') && val !== undefined && /^\s*(model|model_reasoning_effort)\s*=/.test(val)) { i += width - 1; continue; }
+    out.push(a);
+  }
+  return out;
 }

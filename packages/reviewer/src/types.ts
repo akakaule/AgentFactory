@@ -1,4 +1,4 @@
-import type { QuotaTicket, Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand, GitAuth } from '@agentfactory/core';
+import type { QuotaTicket, QuotaView, ExecutionProfile, Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaults, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand, GitAuth } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 /**
@@ -24,15 +24,18 @@ export interface ReviewerCore {
   getEngineSettings(): Awaitable<EngineSettings>;
   beginQuotaRead?(host: string | null): Awaitable<QuotaTicket | null>;
   recordQuotaRead?(input: unknown): Awaitable<boolean>;
+  getQuota?(): Awaitable<QuotaView>;
+  setQuotaWaits?(input: unknown): Awaitable<void>;
   /** Board per-role engine/model/effort (app_kv agent_models), re-read every tick. Optional: a
    *  core without it leaves the reviewer on its config file alone. */
   getAgentModels?(): Awaitable<AgentModels>;
+  getAgentModelDefaults?(): Awaitable<AgentModelDefaults>;
   /** Report this reviewer's config-file model defaults so the board can show them. */
   reportAgentModelDefaults?(report: AgentModelDefaultsReport): Awaitable<void>;
   addComment(key: string, input: { actor: Actor; body: string; executionId?: string | undefined }): Awaitable<Activity>;
   /** Records a session's usage (Antigravity: read from the runner's ACP result; it exports no OTel). */
   addTaskMetrics?(key: string, input: AddTaskMetricsInput): Awaitable<unknown>;
-  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined }): Awaitable<Execution | null>;
+  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined; profile?: ExecutionProfile | null | undefined }): Awaitable<Execution | null>;
   touchExecution?(id: string): Awaitable<boolean>;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): Awaitable<RetryReservation | null>;
   reconcileAbandonedRetryReservations?(graceMs: number): Awaitable<number>;

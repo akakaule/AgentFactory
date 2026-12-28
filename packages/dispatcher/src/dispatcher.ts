@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, ModelProfile, ReportedRoles } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, modelProfileArgs, profileFromArgs } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, AgentModelDefaults, ModelProfile, ReportedRoles, QuotaView, QuotaSkip } from '@agentfactory/core';
+import { defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, chooseModelForQuota, isResolvedExecutable, toExecutionProfile, quotaSwitchNote } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
 import type { DispatcherDeps, SpawnedChild, LogWriter, RetryReservationLike, ExecutionLike } from './types.js';
@@ -117,6 +117,10 @@ export class Dispatcher {
   private engineSettings: EngineSettings = defaultEngineSettings();
   /** Board per-role model settings, read once per tick (empty = the config file decides). */
   private agentModels: AgentModels = emptyAgentModels();
+  private modelDefaults: AgentModelDefaults = {};
+  private quotaView: QuotaView | null = null;
+  private warnedQuotaRead = false;
+  private warnedQuotaWaits = false;
   private reportedDefaults = false;
 
   private warnedNoEngine = false;
@@ -217,6 +221,7 @@ export class Dispatcher {
     await Promise.all([...this.settling]);
     await this.refreshEngineSettings();
     await this.refreshAgentModels();
+    await this.refreshQuota();
     await this.reportModelDefaults();
     await this.reconcileAbandonedReservations();
     await this.drainPendingReaps();
@@ -253,6 +258,9 @@ export class Dispatcher {
     } catch (err) {
       this.console.warn(`[dispatcher] could not read agent model settings; keeping previous: ${(err as Error).message}`);
     }
+    if (this.deps.core.getAgentModelDefaults) {
+      try { this.modelDefaults = await this.deps.core.getAgentModelDefaults(); } catch { /* older board */ }
+    }
   }
 
   /** Tell the board what this config file sets per stage (shown next to unset roles). Sent on the
@@ -273,16 +281,62 @@ export class Dispatcher {
     }
   }
 
-  /**
-   * The engine a stage runs on right now for this workspace: the board profile's engine (workspace
-   * override → board global) or else the config file's, then the enable switches — configured →
-   * other enabled engine → null (nothing may run). `profile` is set when the board decides.
-   */
-  private engineFor(stage: Stage, workspace: string): { engine: WorkerEngine; configured: WorkerEngine; profile: ModelProfile | null } | null {
-    const profile = resolveAgentModel(this.agentModels, stage, workspace);
-    const configured = profile?.engine ?? this.config.stageEngines?.[stage] ?? 'claude';
-    const engine = resolveEngine(configured, this.engineSettings);
-    return engine ? { engine, configured, profile } : null;
+  /** Provider quota & fallback lists, read once per tick. On error, quota reads unknown so work never stops. */
+  private async refreshQuota(): Promise<void> {
+    if (!this.deps.core.getQuota) return;
+    try { this.quotaView = await this.deps.core.getQuota(); this.warnedQuotaRead = false; } catch (err) {
+      this.quotaView = null;
+      if (!this.warnedQuotaRead) { this.warnedQuotaRead = true; this.console.warn(`[dispatcher] could not read quota; treating as unknown: ${(err as Error).message}`); }
+    }
+  }
+
+  /** Effective configured reviewers for exclusion: board -> reported reviewer file defaults -> default (codex). */
+  private effectiveReviewers(workspace: string): ModelProfile[] {
+    const board = resolveReviewers<ModelProfile>(this.agentModels, workspace);
+    if (board?.length) return board;
+    const file = Object.values(this.modelDefaults).filter((d) => d.kind === 'reviewer').flatMap((d) => d.roles.reviewers ?? [])
+      .map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}) }));
+    return file.length > 0 ? file : [{ engine: 'codex' }];
+  }
+
+  private availableEngines(): ReadonlySet<WorkerEngine> {
+    const out = new Set<WorkerEngine>();
+    try { if (isResolvedExecutable(this.resolveCommand().command)) out.add('claude'); } catch { /* not installed */ }
+    try { if (isResolvedExecutable(this.deps.resolveCodex().command)) out.add('codex'); } catch { /* not installed */ }
+    if (this.deps.resolveAgy && this.deps.agyRunner) try { if (isResolvedExecutable(this.deps.resolveAgy())) out.add('antigravity'); } catch { /* not installed */ }
+    return out;
+  }
+
+  /** Resolve engine, model, effort and CLI args ONCE before reservation: engine-off rule first, then quota + fallbacks. */
+  private resolveLaunch(stage: Stage, workspace: string):
+    | { kind: 'run'; engine: WorkerEngine; profile: ModelProfile; globalArgs: string[]; stageArgs: string[]; switchedFrom?: QuotaSkip | undefined; engineFallbackFrom?: WorkerEngine | undefined }
+    | { kind: 'wait'; engine: WorkerEngine; pool: string | null; resetsAt: string | null; reason: string }
+    | { kind: 'disabled' } {
+    const board = resolveAgentModel(this.agentModels, stage, workspace);
+    const fileEngine = this.config.stageEngines?.[stage] ?? 'claude';
+    const fileToProfile = (engine: WorkerEngine, stageArgs: readonly string[]): ModelProfile => {
+      const p = profileFromArgs(engine, this.engineGlobalArgs(engine), stageArgs);
+      return { engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort as NonNullable<ModelProfile['effort']> } : {}) };
+    };
+    const configured = board ?? fileToProfile(fileEngine, this.config.stageArgs?.[stage] ?? []);
+    const choice = chooseModelForQuota({
+      role: 'worker', configured: [configured], engines: this.engineSettings, available: this.availableEngines(),
+      entries: this.quotaView?.entries ?? [], host: this.host, fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
+      exclude: this.effectiveReviewers(workspace), engineDefault: (e) => fileToProfile(e, []), now: this.deps.now(),
+    });
+    if (choice.kind !== 'run') return choice;
+    const chosen = choice.profiles[0]!;
+    const override = Boolean(choice.switchedFrom || (!choice.engineFallbackFrom && board));
+    const globalArgs = override ? stripModelArgs(chosen.engine, this.engineGlobalArgs(chosen.engine)) : this.engineGlobalArgs(chosen.engine);
+    const stageArgs = choice.switchedFrom ? modelProfileArgs(chosen) : choice.engineFallbackFrom ? [] : board ? modelProfileArgs(board) : (this.config.stageArgs?.[stage] ?? []);
+    return { kind: 'run', engine: chosen.engine, profile: chosen, globalArgs, stageArgs, switchedFrom: choice.switchedFrom, engineFallbackFrom: choice.engineFallbackFrom };
+  }
+
+  private async syncQuotaWaits(workspace: string, waits: Array<{ taskKey: string; engine: WorkerEngine; pool: string | null; resetsAt: string | null }>): Promise<void> {
+    if (!this.deps.core.setQuotaWaits) return;
+    try { await this.deps.core.setQuotaWaits({ host: this.host ?? '', role: 'worker', workspace, waits }); this.warnedQuotaWaits = false; } catch (err) {
+      if (!this.warnedQuotaWaits) { this.warnedQuotaWaits = true; this.console.warn(`[dispatcher] could not report quota waits: ${(err as Error).message}`); }
+    }
   }
 
   private async reconcileAbandonedReservations(): Promise<void> {
@@ -727,6 +781,7 @@ export class Dispatcher {
     const slots = this.config.maxConcurrent - this.runningCount(workspace);
     if (slots <= 0) return;
     let spawned = 0;
+    const waits: Array<{ taskKey: string; engine: WorkerEngine; pool: string | null; resetsAt: string | null }> = [];
     for (const task of queued) {
       if (spawned >= slots) break;
       if (task.delivery?.prState === 'merged') {
@@ -759,7 +814,9 @@ export class Dispatcher {
       this.warnedHost.delete(task.key);
       if (this.skipped.has(task.key)) continue;
       if (this.hasRunningFor(task.key)) continue; // already spawned this cycle / not yet claimed
-      if (!this.engineFor(task.stage, workspace)) {
+      await this.refreshQuota();
+      const launch = this.resolveLaunch(task.stage, workspace);
+      if (launch.kind === 'disabled') {
         // Every engine is switched off on the board: leave the task queued and untouched (no
         // attempt burned) until an operator re-enables one.
         if (!this.warnedNoEngine) this.console.warn('[dispatcher] all agent engines are disabled on the board; leaving queued tasks untouched');
@@ -767,14 +824,19 @@ export class Dispatcher {
         continue;
       }
       this.warnedNoEngine = false;
+      if (launch.kind === 'wait') {
+        waits.push({ taskKey: task.key, engine: launch.engine, pool: launch.pool, resetsAt: launch.resetsAt });
+        continue;
+      }
       if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, () => this.tryGetTask(task.key)))) continue;
+      const execProfile = toExecutionProfile(launch.profile, launch.switchedFrom);
       let reservation: LaunchReservation | null;
       if (this.deps.core.reserveExecution) {
         let execution: ExecutionLike | null;
         try {
           execution = await this.deps.core.reserveExecution(task.key, {
             operation: `dispatcher:${task.stage}`, maxAttempts: this.config.maxAttempts,
-            owner: `${workspace}#${task.key}`, startImmediately: true, host: this.host ?? null,
+            owner: `${workspace}#${task.key}`, startImmediately: true, host: this.host ?? null, profile: execProfile,
           });
         } catch (err) {
           // Another supervisor's live execution owns the task, or it left the queue since
@@ -792,14 +854,19 @@ export class Dispatcher {
         continue;
       }
       try {
-        const launched = await this.spawnSession(workspace, task.key, task.stage, reservation);
-        if (launched === true) spawned += 1;
-        else if (launched === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
+        const launched = await this.spawnSession(workspace, task.key, task.stage, reservation, launch);
+        if (launched === true) {
+          spawned += 1;
+          if (launch.switchedFrom) {
+            try { await this.deps.core.addComment(task.key, { actor: 'agent', body: quotaSwitchNote('worker', launch.profile, launch.switchedFrom), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) }); } catch { /* best-effort */ }
+          }
+        } else if (launched === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
       } catch (err) {
         await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: `spawn failed: ${(err as Error).message}` });
         throw err;
       }
     }
+    await this.syncQuotaWaits(workspace, waits);
   }
 
   /**
@@ -880,11 +947,6 @@ export class Dispatcher {
     }
   }
 
-  /** Global claudeArgs plus any per-stage args (stage args last, so a stage `--model` wins). */
-  private stageClaudeArgs(stageArgs: string[]): string[] {
-    return [...this.config.claudeArgs, ...stageArgs];
-  }
-
   /** An engine's global args from the config file (each engine only ever sees its own). */
   private engineGlobalArgs(engine: WorkerEngine): string[] {
     return engine === 'codex' ? (this.config.codexArgs ?? [])
@@ -892,8 +954,11 @@ export class Dispatcher {
       : this.config.claudeArgs;
   }
 
-  /** Spawn one session; false = the workspace can't be launched (no slot consumed, reservation refunded); 'failed' = a launch failure that spent the attempt. */
-  private async spawnSession(workspace: string, key: string, stage: Stage, reservation: LaunchReservation): Promise<boolean | 'failed'> {
+  /** Spawn one session using the pre-resolved launch plan; false = workspace cannot be launched; 'failed' = launch failure spending the attempt. */
+  private async spawnSession(
+    workspace: string, key: string, stage: Stage, reservation: LaunchReservation,
+    launch: { engine: WorkerEngine; globalArgs: string[]; stageArgs: string[]; engineFallbackFrom?: WorkerEngine | undefined },
+  ): Promise<boolean | 'failed'> {
     const attempt = reservation.attempt;
     const cwd = await this.repoPath(workspace);
     if (!cwd) {
@@ -901,18 +966,8 @@ export class Dispatcher {
       return false;
     }
     const identitySuffix = reservation.executionId ? `-${reservation.executionId.slice(0, 8)}` : '';
-    // Keep the established worker label stable for claim reconciliation and activity analytics.
-    // The execution fence and the per-run file suffix provide uniqueness without changing the
-    // label contract consumed by existing workers.
-    const choice = this.engineFor(stage, workspace);
-    if (!choice) return false; // toggled off between the poll and the spawn
-    const { engine, configured, profile } = choice;
-    // The model/effort args for the CONFIGURED engine: the board profile's flags when the board sets
-    // this stage (the file's stageArgs then stay out — they express the model the board now owns,
-    // and both would send two --model flags), else the file's stageArgs. Either would be gibberish
-    // to the fallback engine, which therefore runs on its global args only.
-    const stageArgs = engine !== configured ? [] : profile ? modelProfileArgs(profile) : (this.config.stageArgs?.[stage] ?? []);
-    if (engine !== configured) this.console.log(`[dispatcher] ${key}: ${configured} is disabled on the board; falling back to ${engine} for ${stage}`);
+    const { engine, globalArgs, stageArgs } = launch;
+    if (launch.engineFallbackFrom) this.console.log(`[dispatcher] ${key}: ${launch.engineFallbackFrom} is disabled on the board; falling back to ${engine} for ${stage}`);
     const codexCommand = engine === 'codex' ? this.deps.resolveCodex() : null;
     let agy: string | null = null;
     if (engine === 'antigravity') {
@@ -1003,20 +1058,20 @@ export class Dispatcher {
         this.deps.writeMcp(agyConfigPath, JSON.stringify(buildAgyRunnerConfig({
           agy, cwd, mcp: this.deps.mcp, mcpEnvKeys: Object.keys(mcpEnv),
           permissionMode: this.config.antigravityPermissionMode ?? this.config.permissionMode,
-          profileArgs: [...(this.config.antigravityArgs ?? []), ...stageArgs],
+          profileArgs: [...globalArgs, ...stageArgs],
         }), null, 2));
         tempConfigPaths.push(agyConfigPath);
       }
       const args = agy !== null ? [...this.deps.agyRunner!.args, '--config', agyConfigPath] : engine === 'codex' ? buildCodexArgs({
         mcp: this.deps.mcp, mcpEnv, permissionMode: this.config.codexPermissionMode ?? this.config.permissionMode,
-        codexArgs: [...(this.config.codexArgs ?? []), ...stageArgs],
+        codexArgs: [...globalArgs, ...stageArgs],
         otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
         shellEnvKeys,
       }) : buildSpawnArgs({
         prompt: this.prompt,
         permissionMode: this.config.permissionMode,
         mcpConfigPath,
-        claudeArgs: this.stageClaudeArgs(stageArgs),
+        claudeArgs: [...globalArgs, ...stageArgs],
         sessionId,
         appendSystemPrompt: systemPrompt,
       });

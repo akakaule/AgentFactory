@@ -17,8 +17,10 @@ function level(used: number, [low, high]: [number, number]): Level {
 }
 
 /** The fullest window of an engine over every computer with a current figure; null when none has one. */
-function fullest(entries: QuotaEntry[]): { used: number; out: boolean; window: QuotaWindow } | null {
-  const all = entries.filter((e) => e.state === 'ok').flatMap((e) => e.windows.map((window) => ({ used: e.allowed === false ? 100 : window.usedPercent, out: e.allowed === false, window })));
+function fullest(entries: QuotaEntry[]): { used: number; out: boolean; window: QuotaWindow | null } | null {
+  const all = entries.filter((e) => e.state === 'ok').flatMap((e) =>
+    e.allowed === false ? [{ used: 100, out: true, window: e.windows[0] ?? null }] : e.windows.map((window) => ({ used: window.usedPercent, out: false, window })),
+  );
   return all.sort((a, b) => b.used - a.used)[0] ?? null;
 }
 
@@ -48,7 +50,7 @@ export function QuotaStrip() {
           const top = fullest(data.entries.filter((e) => e.engine === engine));
           return (
             <span key={engine} className={`af-quota-item ${top ? level(top.used, data.alertAt) : 'unknown'}`}>
-              <span className="nm">{NAMES[engine]}</span> <b>{!top ? 'unknown' : top.out ? 'refused' : top.used > 0 && top.used < 1 ? '<1%' : `${Math.floor(top.used)}%`}</b>{top && <span className="nm"> {span(top.window.minutes)}</span>}
+              <span className="nm">{NAMES[engine]}</span> <b>{!top ? 'unknown' : top.out ? 'refused' : top.used > 0 && top.used < 1 ? '<1%' : `${Math.floor(top.used)}%`}</b>{top?.window && <span className="nm"> {span(top.window.minutes)}</span>}
             </span>
           );
         })}
