@@ -31,6 +31,31 @@ describe('provider quota', () => {
     expect(getQuota(db, at(3)).entries[0]!.windows[0]!.usedPercent).toBe(40);
   });
 
+  it('takes an answer only for the engine that was asked, and only while the read may still run', () => {
+    const db = makeTestDb();
+    beginQuotaRead(db, 'one', at(0));
+    expect(recordQuotaRead(db, { host: 'one', engine: 'codex', ticket: 1, result: reading(1) }, at(0))).toBe(false);
+    expect(recordQuotaRead(db, { host: 'one', engine: 'claude', ticket: 1, result: reading(1) }, at(60))).toBe(false);
+    expect(getQuota(db, at(60)).entries).toEqual([]);
+  });
+
+  it('counts the age of a figure from the start of its read, and says until when it holds', () => {
+    const db = onlyClaude();
+    beginQuotaRead(db, 'one', at(0));
+    recordQuotaRead(db, { host: 'one', engine: 'claude', ticket: 1, result: reading(1) }, at(1));
+    expect(getQuota(db, at(1)).entries[0]).toMatchObject({ readAt: at(0)(), freshUntil: at(30)() });
+    beginQuotaRead(db, 'one', at(10));
+    recordQuotaRead(db, { host: 'one', engine: 'claude', ticket: 2, result: reading(1, at(20)()) }, at(10));
+    expect(getQuota(db, at(11)).entries[0]).toMatchObject({ state: 'ok', freshUntil: at(20)() });
+  });
+
+  it('takes one computer for one, however its name is written', () => {
+    const db = onlyClaude();
+    beginQuotaRead(db, 'Desk', at(0));
+    expect(beginQuotaRead(db, 'DESK', at(0))).toBeNull();
+    expect(recordQuotaRead(db, { host: 'desk', engine: 'claude', ticket: 1, result: reading(1) }, at(0))).toBe(true);
+  });
+
   it('reads unknown after a failure, but keeps the last figure with its time', () => {
     const db = onlyClaude();
     beginQuotaRead(db, 'one', at(0));
@@ -50,8 +75,8 @@ describe('provider quota', () => {
     expect(beginQuotaRead(db, 'one', at(4))).toBeNull();
     expect(beginQuotaRead(db, 'one', at(5))).toEqual({ engine: 'claude', ticket: 2 });
     recordQuotaRead(db, { host: 'one', engine: 'claude', ticket: 2, result: reading(1) }, at(5));
-    expect(getQuota(db, at(35)).entries[0]!.state).toBe('ok');
-    expect(getQuota(db, at(36)).entries[0]!.state).toBe('unknown');
+    expect(getQuota(db, at(34)).entries[0]!.state).toBe('ok');
+    expect(getQuota(db, at(35)).entries[0]!.state).toBe('unknown');
   });
 
   it('refuses everything but checked fields', () => {

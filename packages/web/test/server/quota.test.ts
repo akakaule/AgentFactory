@@ -1,10 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createHttpCore, openCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { Notifier, type NotifyEvent } from '../../server/notifier.js';
 
-const reading = (usedPercent: number, allowed: boolean | null = null) =>
-  ({ windows: [{ pool: 'all models', minutes: 10080, usedPercent, resetsAt: '2099-01-01T08:00:00.000Z' }], allowed });
+const RESET = '2099-01-01T08:00:00.000Z';
+const reading = (usedPercent: number, allowed: boolean | null = null, resetsAt: string | null = RESET) =>
+  ({ windows: [{ pool: 'all models', minutes: 10080, usedPercent, resetsAt }], allowed });
 
 describe('quota routes', () => {
   it('takes a reading from a supervisor over HTTP and shows it on the board', async () => {
@@ -63,7 +64,7 @@ describe('quota alerts', () => {
     expect(sent[0]).toContain('*claude* quota on one: 80% of the 7-day limit used (all models), resets 2099-01-01T08:00:00.000Z.');
     await read(reading(96));
     expect(sent).toHaveLength(2);
-    expect(open()).toEqual(['quota:one:claude:all models:10080:high']);
+    expect(open()).toEqual([`quota:one:claude:all models:10080:high:${RESET}`]);
     await read(reading(1));
     expect(open()).toEqual([]);
     await read(reading(81));
@@ -78,17 +79,49 @@ describe('quota alerts', () => {
     expect(open()).toHaveLength(1);
   });
 
-  it('alerts when the provider says that included use is over, whatever the percentage', async () => {
-    const { sent, read } = setup();
-    await read(reading(40, false));
-    expect(sent).toEqual([expect.stringContaining('100%')]);
+  it('gives refused use an alert of its own and keeps the real percentages', async () => {
+    const { sent, read, open } = setup();
+    await read(reading(33, false));
+    expect(sent).toEqual([expect.stringContaining('*Claude refuses included use* on one')]);
+    expect(sent[0]).not.toContain('%');
+    await read(reading(85, false));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('85% of the 7-day limit');
+    await read(reading(33, null)); // it no longer says
+    expect(open()).toEqual(['quota:one:claude:refused']);
+    await read(reading(33, true));
+    expect(open()).toEqual([]);
+  });
+
+  it('starts a new alert for a new window that is already over the limit, but not for a reset time that moves a little', async () => {
+    const { sent, read, open } = setup();
+    await read(reading(96));
+    await read(reading(97, null, '2099-01-01T08:01:00.000Z'));
+    await read(reading(97, null, null));
+    expect(sent).toHaveLength(1);
+    await read(reading(98, null, '2099-01-08T08:00:00.000Z'));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('resets 2099-01-08');
+    expect(open()).toEqual(['quota:one:claude:all models:10080:high:2099-01-08T08:00:00.000Z']);
+  });
+
+  it('ends an alert when its window was reset, even while the figure is unknown', async () => {
+    const { read, open, notifier } = setup();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    try {
+      await read(reading(96, null, new Date(Date.now() + 60_000).toISOString()));
+      expect(open()).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 61_000);
+      await notifier.tick();
+      expect(open()).toEqual([]);
+    } finally { vi.useRealTimers(); }
   });
 
   it('ends the alert of a window that is gone and of an engine that was switched off', async () => {
     const { core, read, open, notifier } = setup();
     await read(reading(96));
     await read({ windows: [{ pool: 'Fable', minutes: 10080, usedPercent: 97, resetsAt: null }], allowed: null });
-    expect(open()).toEqual(['quota:one:claude:Fable:10080:high']);
+    expect(open()).toEqual(['quota:one:claude:Fable:10080:high:']);
     core.setEngineSettings({ claude: { enabled: false } });
     await notifier.tick();
     expect(open()).toEqual([]);

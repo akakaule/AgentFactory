@@ -332,30 +332,37 @@ export class Notifier {
     return out;
   }
 
-  /** One alert per computer, window and limit; the higher limit takes over from the lower one. An unknown
-   *  figure neither starts nor ends an alert, but a window or an engine that is gone does end its own. */
+  /** One alert per computer, window and limit, for as long as the window runs; the higher limit takes over
+   *  from the lower one. Refused use has its own. An unknown figure neither starts nor ends an alert, but
+   *  a reset ends it, and so does a window or an engine that is gone. */
   private quotaOccurrences(): CaptureNotificationsInput['occurrences'] {
     const quota = this.deps.core.getQuota?.();
     if (!quota) return [];
+    const open = (this.deps.core.listOpenAttention?.().occurrences ?? []).filter((o) => o.eventType === 'quota' && o.stateKey);
     const out: CaptureNotificationsInput['occurrences'] = [];
     const add = (stateKey: string, target: string, text: string, active: boolean): void => {
       out.push({ key: stateKey, stateKey, eventType: 'quota', reason: 'quota', target, text, active });
     };
+    const resetOf = (stateKey: string): number => Date.parse(/:(\d{4}-[^Z]+Z)$/.exec(stateKey)?.[1] ?? '');
     const [low, high] = quota.alertAt;
-    for (const e of quota.entries.filter((q) => q.state === 'ok')) {
-      for (const w of e.windows) {
-        const used = e.allowed === false ? 100 : w.usedPercent;
+    const unknown: string[] = [];
+    for (const e of quota.entries) {
+      const key = `quota:${e.host}:${e.engine}:`;
+      if (e.state === 'unknown') { unknown.push(key); continue; }
+      if (e.allowed === null) unknown.push(`${key}refused`);
+      if (e.allowed === false) add(`${key}refused`, e.engine, `:no_entry: *${e.engine[0]!.toUpperCase()}${e.engine.slice(1)} refuses included use* on ${e.host}.`, true);
+      for (const w of e.windows.filter((q) => q.usedPercent >= low)) {
         const span = w.minutes % 1440 === 0 ? `${w.minutes / 1440}-day` : `${w.minutes / 60}-hour`;
-        const text = `:hourglass: *${e.engine}* quota on ${e.host}: ${used}% of the ${span} limit used (${w.pool})${w.resetsAt ? `, resets ${w.resetsAt}` : ''}.`;
-        const key = `quota:${e.host}:${e.engine}:${w.pool}:${w.minutes}`;
-        add(`${key}:low`, e.engine, text, used >= low && used < high);
-        add(`${key}:high`, e.engine, text, used >= high);
+        const text = `:hourglass: *${e.engine}* quota on ${e.host}: ${w.usedPercent}% of the ${span} limit used (${w.pool})${w.resetsAt ? `, resets ${w.resetsAt}` : ''}.`;
+        const limit = `${key}${w.pool}:${w.minutes}:${w.usedPercent >= high ? 'high' : 'low'}:`;
+        // the same window, although a provider may name its reset a little differently each time, or not at all
+        const same = open.find((o) => o.stateKey!.startsWith(limit) && !(Math.abs(resetOf(o.stateKey!) - Date.parse(w.resetsAt ?? '')) > 3_600_000));
+        add(same?.stateKey ?? `${limit}${w.resetsAt ?? ''}`, e.engine, text, true);
       }
     }
-    const unknown = quota.entries.filter((q) => q.state === 'unknown').map((q) => `quota:${q.host}:${q.engine}:`);
-    for (const o of this.deps.core.listOpenAttention?.().occurrences ?? []) {
-      if (o.eventType !== 'quota' || !o.stateKey || out.some((n) => n.stateKey === o.stateKey) || unknown.some((p) => o.stateKey!.startsWith(p))) continue;
-      add(o.stateKey, o.target, o.text, false);
+    for (const o of open) {
+      const held = unknown.some((p) => o.stateKey!.startsWith(p)) && !(resetOf(o.stateKey!) <= Date.now());
+      if (!held && !out.some((n) => n.stateKey === o.stateKey)) add(o.stateKey!, o.target, o.text, false);
     }
     return out;
   }

@@ -1,4 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,8 +44,16 @@ describe('Claude usage text', () => {
     ['a reset that cannot be read', WEEK.replace('9am', 'soon')],
     ['a reset in the past', WEEK.replace('Jan 1, 2027', 'Dec 1, 2026')],
     ['a reset further off than the window is long', WEEK.replace('Jan 1, 2027', 'Jan 20, 2027')],
+    ['a day that the month does not have', WEEK.replace('Jan 1, 2027', 'Dec 32, 2026')],
+    ['a pool it does not know and nothing else', 'Current week (my secret project): 5% used'],
+    ['more behind the figure', `${WEEK} and more`],
     ['a time zone that does not exist', WEEK.replace('Europe/Berlin', 'Mars/Base')],
   ])('is unknown for %s', (_name, text) => { expect(read(text)).toBeNull(); });
+
+  it('reads only the part above the list of sessions, and only pools that are a plain model name', () => {
+    const r = read(`${WEEK}\nCurrent week (Project Zephyr): 85% used\n\nWhat's contributing to your usage?\n\nCurrent session (Zephyr): 85% used\nCurrent session: 60% used\nCurrent month: 5% used`);
+    expect(r?.windows.map((w) => [w.pool, w.minutes])).toEqual([['all models', 10080]]);
+  });
 
   const WARNING = 'Warning: this sign-in ends between 2027-02-01 and 2027-02-04. Run claude auth login before then.';
   it('is not disturbed by a warning about the sign-in, before the answer or inside it', () => {
@@ -69,6 +79,10 @@ describe('Antigravity usage', () => {
     ]);
   });
 
+  it.each([[0.8, 20], [0.9999, 0.1], [0.2, 80], [0.05, 95], [0.20001, 79.9], [1e-12, 99.9], [0, 100], [1, 0]])('%d remaining is %d used', (remaining_fraction, used) => {
+    expect(parseAgyUsage(agy([{ window: 'weekly', remaining_fraction }]))?.windows[0]!.usedPercent).toBe(used);
+  });
+
   it('is unknown for a missing figure or a window it does not know', () => {
     expect(parseAgyUsage(agy([{ window: 'weekly' }]))).toBeNull();
     expect(parseAgyUsage(agy([{ window: 'monthly', remaining_fraction: 1 }]))).toBeNull();
@@ -81,6 +95,13 @@ describe('Codex limits', () => {
   it('reads every limit and whether included use is allowed', () => {
     expect(parseCodexLimits({ ordinaryUsageAllowed: false, rateLimits: { primary }, rateLimitsByLimitId: { codex: { primary, secondary: null } } }))
       .toEqual({ allowed: false, windows: [{ pool: 'codex', minutes: 10080, usedPercent: 20, resetsAt: '2027-01-04T06:03:21.000Z' }] });
+  });
+
+  it('is unknown when the two places that name a limit contradict each other', () => {
+    const top = { limitId: 'codex', primary: { ...primary, usedPercent: 98 }, secondary: null };
+    expect(parseCodexLimits({ rateLimits: top, rateLimitsByLimitId: { codex: { primary: { ...primary, usedPercent: 0 } } } })).toBeNull();
+    expect(parseCodexLimits({ rateLimits: top, rateLimitsByLimitId: { codex: { primary: { ...primary, usedPercent: 98 } } } })?.windows).toHaveLength(1);
+    expect(parseCodexLimits({ rateLimits: top, rateLimitsByLimitId: { other: { primary } } })?.windows.map((w) => [w.pool, w.usedPercent])).toEqual([['codex', 98], ['other', 20]]);
   });
 
   it('is unknown without a window length', () => {
@@ -134,9 +155,21 @@ describe('asking the programs', () => {
   const HANG = `import { spawn } from 'node:child_process';
     const kid = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); log(kid.pid); setInterval(() => {}, 1000);`;
 
+  const kidPid = (): number => { const pid = logged()[0]; expect(pid).toEqual(expect.any(Number)); return pid as number; };
+
+  it.each(['stdin', 'stdout', 'stderr'] as const)('keeps an error of the program\'s %s away from the supervisor', async (name) => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, kill: () => true });
+    const result = reader(() => ({ command: 'fake', args: [] }), { spawn: (() => child) as never }).read('codex');
+    child[name].emit('error', new Error('EPIPE')); // throws here when nobody listens, and in a supervisor that ends every session
+    child.exitCode = 1;
+    child.emit('close', 1);
+    expect(await result).toEqual({ error: 'failed' });
+    child[name].emit('error', new Error('late')); // also after the answer
+  });
+
   it('ends the whole process tree when the time is up', async () => {
     expect(await reader(fake(HANG), { timeoutMs: 3000 }).read('claude')).toEqual({ error: 'timeout' });
-    await vi.waitFor(() => expect(isPidAlive(logged()[0] as number)).toBe(false), { timeout: 10_000 });
+    await vi.waitFor(() => expect(isPidAlive(kidPid())).toBe(false), { timeout: 10_000 });
   }, 30_000);
 
   it('ends a running read at shutdown and reports nothing', async () => {
@@ -145,7 +178,7 @@ describe('asking the programs', () => {
     r.tick();
     await vi.waitFor(() => expect(logged()).toHaveLength(1), { timeout: 10_000 });
     r.stop();
-    await vi.waitFor(() => expect(isPidAlive(logged()[0] as number)).toBe(false), { timeout: 10_000 });
+    await vi.waitFor(() => expect(isPidAlive(kidPid())).toBe(false), { timeout: 10_000 });
     expect(recordQuotaRead).not.toHaveBeenCalled();
   }, 30_000);
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QuotaLimits, QuotaStrip } from '../../client/src/components/QuotaStrip.js';
 import type { QuotaEntry, QuotaView } from '../../client/src/types.js';
@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({ getQuota: vi.fn(), setQuotaAlertAt: vi.fn() }));
 vi.mock('../../client/src/api.js', () => ({ api }));
 
 const entry = (over: Partial<QuotaEntry> & { used?: number } = {}): QuotaEntry => ({
-  host: 'desk', engine: 'claude', state: 'ok', error: null, readAt: new Date().toISOString(), allowed: null,
+  host: 'desk', engine: 'claude', state: 'ok', error: null, readAt: new Date().toISOString(), freshUntil: '2099-01-01T00:00:00.000Z', allowed: null,
   windows: [{ pool: 'all models', minutes: 10080, usedPercent: over.used ?? 7, resetsAt: '2099-01-01T08:00:00.000Z' }], ...over,
 });
 const show = (entries: QuotaEntry[], over: Partial<QuotaView> = {}) => { api.getQuota.mockResolvedValue({ engines: ['claude', 'codex', 'antigravity'], alertAt: [80, 95], entries, ...over }); };
@@ -32,12 +32,33 @@ describe('QuotaStrip', () => {
     expect((await item('Claude')).textContent).toContain('99%');
   });
 
-  it('shows the fullest computer, and used up when the provider says so', async () => {
+  it('shows the fullest computer, and refused when the provider says so', async () => {
     show([entry(), entry({ host: 'server', used: 60 }), entry({ engine: 'codex', allowed: false, used: 10 })]);
     render(<QuotaStrip />);
     expect((await item('Claude')).textContent).toContain('60%');
-    expect((await item('Codex')).textContent).toContain('used up');
+    expect((await item('Codex')).textContent).toContain('refused');
     expect((await item('Codex')).className).toContain(' high');
+  });
+
+  it('turns to unknown by itself when the figure runs out and the board cannot be reached', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      show([entry({ allowed: false, freshUntil: new Date(Date.now() + 60_000).toISOString() })], { engines: ['claude'] });
+      render(<QuotaStrip />);
+      expect((await item('Claude')).textContent).toContain('refused');
+      api.getQuota.mockRejectedValue(new Error('offline'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(80_000); });
+      expect((await item('Claude')).textContent).toBe('Claude unknown');
+      await act(async () => { screen.getByRole('button', { name: 'Provider quota' }).click(); });
+      expect(screen.getByText(/^desk · unknown: no current figure/)).toBeInTheDocument();
+      expect(screen.queryByText(/refuses included use/)).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('never shows a little use as none', async () => {
+    show([entry({ used: 0.1 })], { engines: ['claude'] });
+    render(<QuotaStrip />);
+    expect((await item('Claude')).textContent).toContain('<1%');
   });
 
   it('opens the details per computer, with why a figure is unknown, and closes on Escape', async () => {

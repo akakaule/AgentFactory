@@ -2,8 +2,8 @@
  * How much of each provider's quota is used (app_kv, JSON; no migration, outside getVersion()).
  * A supervisor asks the providers' own programs on its computer (quotaReaders.ts), so a figure belongs
  * to that computer: the board may be signed in to another account. The board hands out the reads. That
- * keeps one read at a time per computer, however many supervisors run there, and a read ticket orders
- * the answers, so a late one never replaces a newer one. Only checked numbers, names and an error code
+ * keeps one read at a time per computer, however many supervisors run there, and only the answer to the
+ * read under way is taken, so a late one never replaces a newer one. Only checked numbers, names and an error code
  * are stored, never a program's output. A figure nobody can vouch for reads `unknown`, never 0.
  */
 import { z } from 'zod';
@@ -26,7 +26,9 @@ export interface QuotaTicket { engine: AgentEngine; ticket: number }
 export interface QuotaEntry {
   host: string; engine: AgentEngine; state: 'ok' | 'unknown'; error: QuotaError | null;
   /** When the figure was read; the last known one stays visible while the state is `unknown`. */
-  readAt: string | null; allowed: boolean | null; windows: QuotaWindow[];
+  readAt: string | null;
+  /** The figure holds until then: it is old, or one of its windows is reset. */
+  freshUntil: string | null; allowed: boolean | null; windows: QuotaWindow[];
 }
 export interface QuotaView { engines: AgentEngine[]; alertAt: [number, number]; entries: QuotaEntry[] }
 
@@ -56,8 +58,9 @@ const recordSchema = z.object({
 const alertAtSchema = z.tuple([z.number().int().min(1).max(100), z.number().int().min(1).max(100)])
   .refine(([low, high]) => low < high, 'the first limit must be below the second');
 
-interface EngineRecord { ticket: number; checkedAt: string; error: QuotaError | null; readAt: string | null; reading: QuotaReading | null }
-interface HostRecord { issued: number; busyUntil: string | null; engines: Partial<Record<AgentEngine, EngineRecord>> }
+/** Both times are the start of the read: what the provider says may be as old as that. */
+interface EngineRecord { checkedAt: string; error: QuotaError | null; readAt: string | null; reading: QuotaReading | null }
+interface HostRecord { issued: number; pending: (QuotaTicket & { at: string }) | null; engines: Partial<Record<AgentEngine, EngineRecord>> }
 type Doc = Record<string, HostRecord>;
 
 function readDoc(db: DB): Doc {
@@ -67,17 +70,21 @@ function readDoc(db: DB): Doc {
   } catch { return {}; }
 }
 
-const hostKey = (host: string | null): string => sanitizeHost(host) ?? 'unnamed';
+const hostKey = (host: string | null): string => sanitizeHost(host)?.toLowerCase() ?? 'unnamed';
 /** A window that has been reset since it was read: its figure says nothing any more. */
 const outdated = (r: EngineRecord, now: number): boolean => !!r.reading?.windows.some((w) => w.resetsAt !== null && Date.parse(w.resetsAt) <= now);
+
+const freshUntil = (r: EngineRecord): number => (r.readAt === null || !r.reading ? 0
+  : Math.min(Date.parse(r.readAt) + STALE_MS, ...r.reading.windows.flatMap((w) => (w.resetsAt === null ? [] : [Date.parse(w.resetsAt)]))));
+const underWay = (rec: HostRecord, at: number): boolean => !!rec.pending && at < Date.parse(rec.pending.at) + LEASE_MS;
 
 /** The next engine this computer should read, or null: nothing is due, or a read is under way there. */
 export function beginQuotaRead(db: DB, host: string | null, now: () => string = nowIso): QuotaTicket | null {
   return transaction(db, () => {
     const at = Date.parse(now());
     const doc = readDoc(db);
-    const rec = doc[hostKey(host)] ??= { issued: 0, busyUntil: null, engines: {} };
-    if (rec.busyUntil !== null && Date.parse(rec.busyUntil) > at) return null;
+    const rec = doc[hostKey(host)] ??= { issued: 0, pending: null, engines: {} };
+    if (underWay(rec, at)) return null;
     const settings = getEngineSettings(db);
     const due = AGENT_ENGINES.find((e) => {
       const r = rec.engines[e];
@@ -87,25 +94,26 @@ export function beginQuotaRead(db: DB, host: string | null, now: () => string = 
     });
     if (!due) return null;
     rec.issued += 1;
-    rec.busyUntil = new Date(at + LEASE_MS).toISOString();
+    const ticket: QuotaTicket = { engine: due, ticket: rec.issued };
+    rec.pending = { ...ticket, at: new Date(at).toISOString() };
     setKv(db, KV_KEY, JSON.stringify(doc));
-    return { engine: due, ticket: rec.issued };
+    return ticket;
   });
 }
 
-/** Store a read's answer. False: the ticket was never issued, or a later read has answered already. */
+/** Store a read's answer. False: it is not the read under way, or it took too long. */
 export function recordQuotaRead(db: DB, input: unknown, now: () => string = nowIso): boolean {
   const { host, engine, ticket, result } = parse(recordSchema, input);
   return transaction(db, () => {
     const doc = readDoc(db);
     const rec = doc[hostKey(host)];
-    const prev = rec?.engines[engine];
-    if (!rec || ticket > rec.issued || ticket <= (prev?.ticket ?? 0)) return false;
-    const at = now();
+    if (!rec?.pending || rec.pending.ticket !== ticket || rec.pending.engine !== engine || !underWay(rec, Date.parse(now()))) return false;
+    const at = rec.pending.at;
+    const prev = rec.engines[engine];
     rec.engines[engine] = 'error' in result
-      ? { ticket, checkedAt: at, error: result.error, readAt: prev?.readAt ?? null, reading: prev?.reading ?? null }
-      : { ticket, checkedAt: at, error: null, readAt: at, reading: result };
-    if (ticket === rec.issued) rec.busyUntil = null;
+      ? { checkedAt: at, error: result.error, readAt: prev?.readAt ?? null, reading: prev?.reading ?? null }
+      : { checkedAt: at, error: null, readAt: at, reading: result };
+    rec.pending = null;
     setKv(db, KV_KEY, JSON.stringify(doc));
     return true;
   });
@@ -120,9 +128,9 @@ export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
     engines.flatMap((engine): QuotaEntry[] => {
       const r = rec.engines[engine];
       if (!r || at - Date.parse(r.checkedAt) > FORGET_MS) return [];
-      const known = r.error === null && r.reading !== null && at - Date.parse(r.checkedAt) <= STALE_MS && !outdated(r, at);
-      return [{ host, engine, state: known ? 'ok' : 'unknown', error: r.error, readAt: r.readAt,
-        allowed: r.reading?.allowed ?? null, windows: r.reading?.windows ?? [] }];
+      const until = freshUntil(r);
+      return [{ host, engine, state: r.error === null && at < until ? 'ok' : 'unknown', error: r.error, readAt: r.readAt,
+        freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows: r.reading?.windows ?? [] }];
     }));
   return { engines, alertAt: getQuotaAlertAt(db), entries };
 }

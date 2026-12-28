@@ -26,7 +26,11 @@ function fullest(entries: QuotaEntry[]): { used: number; out: boolean; window: Q
 export function QuotaStrip() {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const { data } = usePolledQuery<QuotaView | null>(useCallback(() => api.getQuota(), []), null, 30_000);
+  const { data: last } = usePolledQuery<QuotaView | null>(useCallback(() => api.getQuota(), []), null, 30_000);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(t); }, []);
+  // a figure also runs out while the board cannot be reached
+  const data = last && { ...last, entries: last.entries.map((e): QuotaEntry => (e.freshUntil !== null && now < Date.parse(e.freshUntil) ? e : { ...e, state: 'unknown' })) };
   useEffect(() => {
     if (!open) return;
     const close = (e: Event) => {
@@ -44,7 +48,7 @@ export function QuotaStrip() {
           const top = fullest(data.entries.filter((e) => e.engine === engine));
           return (
             <span key={engine} className={`af-quota-item ${top ? level(top.used, data.alertAt) : 'unknown'}`}>
-              <span className="nm">{NAMES[engine]}</span> <b>{!top ? 'unknown' : top.out ? 'used up' : `${Math.floor(top.used)}%`}</b>{top && <span className="nm"> {span(top.window.minutes)}</span>}
+              <span className="nm">{NAMES[engine]}</span> <b>{!top ? 'unknown' : top.out ? 'refused' : top.used > 0 && top.used < 1 ? '<1%' : `${Math.floor(top.used)}%`}</b>{top && <span className="nm"> {span(top.window.minutes)}</span>}
             </span>
           );
         })}
@@ -60,7 +64,7 @@ export function QuotaStrip() {
                 {entries.map((e) => (
                   <div key={e.host} className={e.state === 'ok' ? '' : 'old'}>
                     <p>{e.host} · {e.state === 'ok' ? `read ${timeAgo(e.readAt!)}` : `unknown: ${e.error ? WHY[e.error] : 'no current figure'}${e.readAt ? `. Last figure, ${timeAgo(e.readAt)}:` : ''}`}</p>
-                    {e.allowed === false && <p className="high">The provider says that the included use is used up.</p>}
+                    {e.state === 'ok' && e.allowed === false && <p className="high">The provider refuses included use at the moment.</p>}
                     {e.windows.map((w) => (
                       <div key={`${w.pool}|${w.minutes}`} className={`af-quota-row ${e.state === 'ok' ? level(w.usedPercent, data.alertAt) : 'unknown'}`}>
                         <span>{w.pool} · {span(w.minutes)}</span>

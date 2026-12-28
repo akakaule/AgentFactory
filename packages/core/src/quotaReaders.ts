@@ -45,12 +45,13 @@ function claudeReset(text: string, now: number): string | null {
     const instant = (shift: number): number => {
       const wall = Date.UTC(year ? Number(year) : today.getUTCFullYear() + (month === null ? 0 : shift), month ?? today.getUTCMonth(),
         day ? Number(day) : today.getUTCDate() + shift, (Number(hour12) % 12) + (half === 'pm' ? 12 : 0), Number(minute ?? 0));
+      if (day && new Date(wall).getUTCDate() !== Number(day)) throw new RangeError('no such day');
       const guess = wall - (wallClock(wall, zone!) - wall);
       return guess - (wallClock(guess, zone!) - wall);
     };
     const at = instant(0);
     return new Date(at > now || year ? at : instant(1)).toISOString();
-  } catch { return null; } // not a time zone
+  } catch { return null; } // no such day or time zone
 }
 
 const claudeSchema = z.object({ type: z.literal('result'), is_error: z.literal(false), num_turns: z.literal(0), result: z.string() });
@@ -59,7 +60,11 @@ export function parseClaudeUsage(raw: string, now: number = Date.now()): QuotaRe
   const r = claudeSchema.safeParse(json(raw.slice(Math.max(0, raw.search(/^\{/m))))); // a warning may come first
   if (!r.success) return null;
   const windows: QuotaWindow[] = [];
-  for (const line of r.data.result.split(/\r?\n/).filter((l) => /^Current\b/.test(l))) {
+  // below this heading come the names of sessions, projects and plugins
+  const above = r.data.result.split(/^What.s contributing to your usage\?/m)[0]!;
+  for (const line of above.split(/\r?\n/).filter((l) => /^Current\b/.test(l))) {
+    const pool = /^Current \w+ \(([^)]*)\):/.exec(line)?.[1];
+    if (pool !== undefined && !/^(all models|[A-Z][a-z]{1,19})$/.test(pool)) continue; // not the name of a model
     const m = /^Current (session|week)(?: \(([^)]+)\))?: (\d{1,3})% used(?: · day \d of 7)?(?: · resets (.+))?$/.exec(line);
     if (!m) return null;
     const minutes = m[1] === 'week' ? 7 * DAY : 5 * 60;
@@ -79,26 +84,32 @@ const agySchema = z.object({
   })) }) }),
 });
 
+/** To one decimal, rounded down (toFixed first: 1 - 0.8 is a little less than 0.2); 0 and 100 only when exact. */
+const usedOf = (remaining: number): number => (remaining === 0 || remaining === 1 ? (1 - remaining) * 100
+  : Math.min(99.9, Math.max(0.1, Math.floor(Number(((1 - remaining) * 1000).toFixed(6))) / 10)));
+
 export function parseAgyUsage(raw: string): QuotaReading | null {
   const r = agySchema.safeParse(json(raw));
   if (!r.success) return null;
   return checked(r.data.command.data.groups.flatMap((g) => g.buckets.map((b) => ({
-    // rounded down, so only a quota that is really gone reads 100
-    pool: g.name, minutes: b.window === 'weekly' ? 7 * DAY : 5 * 60, usedPercent: Math.floor((1 - b.remaining_fraction) * 1000) / 10, resetsAt: b.reset_time ?? null,
+    pool: g.name, minutes: b.window === 'weekly' ? 7 * DAY : 5 * 60, usedPercent: usedOf(b.remaining_fraction), resetsAt: b.reset_time ?? null,
   }))));
 }
 
-const codexWindow = z.object({ usedPercent: z.number(), windowDurationMins: z.number(), resetsAt: z.number().positive().max(1e11).nullable() }).nullish();
+const codexWindow = z.object({ usedPercent: z.number(), windowDurationMins: z.number(), resetsAt: z.number().positive().max(1e11).nullable() }).nullish().transform((w) => w ?? null);
 const codexLimit = z.object({ primary: codexWindow, secondary: codexWindow });
 const codexSchema = z.object({
-  ordinaryUsageAllowed: z.boolean().nullish(), rateLimits: codexLimit, rateLimitsByLimitId: z.record(codexLimit).nullish(),
+  ordinaryUsageAllowed: z.boolean().nullish(), rateLimits: codexLimit.extend({ limitId: z.string().nullish() }), rateLimitsByLimitId: z.record(codexLimit).nullish(),
 });
 
 export function parseCodexLimits(result: unknown): QuotaReading | null {
   const r = codexSchema.safeParse(result);
   if (!r.success) return null;
-  const limits = Object.entries(r.data.rateLimitsByLimitId ?? { codex: r.data.rateLimits });
-  return checked(limits.flatMap(([pool, l]) => [l.primary, l.secondary].flatMap((w) => (w ? [{
+  const { limitId, ...top } = r.data.rateLimits;
+  const byId = r.data.rateLimitsByLimitId ?? {};
+  const same = byId[limitId ?? 'codex'];
+  if (same && JSON.stringify(same) !== JSON.stringify(top)) return null; // one limit, two figures
+  return checked(Object.entries({ [limitId ?? 'codex']: top, ...byId }).flatMap(([pool, l]) => [l.primary, l.secondary].flatMap((w) => (w ? [{
     pool, minutes: w.windowDurationMins, usedPercent: w.usedPercent, resetsAt: w.resetsAt === null ? null : new Date(w.resetsAt * 1000).toISOString(),
   }] : []))), r.data.ordinaryUsageAllowed ?? null);
 }
@@ -123,6 +134,7 @@ export interface QuotaReaderDeps {
   env: NodeJS.ProcessEnv;
   warn(message: string): void;
   timeoutMs?: number;
+  spawn?: typeof spawn;
 }
 
 /** Reads one engine at a time in the background; `tick` never waits and never throws. */
@@ -162,11 +174,12 @@ export class QuotaReader {
     finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* an empty folder in temp */ } }
   }
 
+  /** Nothing in here may throw into the event loop: a supervisor ends every session on an uncaught error. */
   private ask(engine: AgentEngine, cmd: ResolvedCommand, cwd: string): Promise<QuotaResult> {
     const shim = /\.(cmd|bat)$/i.test(cmd.command) && process.platform === 'win32';
     const direct = shim ? resolveNpmCmdShim(cmd.command) : cmd;
     const args = [...(direct?.args ?? cmd.args), ...ARGS[engine]];
-    const child = spawn(direct?.command ?? process.env['ComSpec'] ?? 'cmd.exe', direct ? args : buildCmdExeArgs(cmd.command, args), {
+    const child: ChildProcess = (this.deps.spawn ?? spawn)(direct?.command ?? process.env['ComSpec'] ?? 'cmd.exe', direct ? args : buildCmdExeArgs(cmd.command, args), {
       cwd, env: this.deps.env, windowsHide: true, detached: process.platform !== 'win32', windowsVerbatimArguments: !direct, stdio: ['pipe', 'pipe', 'ignore'],
     });
     this.child = child;
@@ -177,13 +190,13 @@ export class QuotaReader {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        child.stdin.end();
+        child.stdin?.end();
         if (child.exitCode === null && child.signalCode === null) killProcessTree(child, 'SIGKILL');
         this.child = null;
         resolve(result);
       };
       const timer = setTimeout(() => finish({ error: 'timeout' }), this.deps.timeoutMs ?? TIMEOUT_MS);
-      const send = (msg: object): void => { child.stdin.write(`${JSON.stringify(msg)}\n`); };
+      const send = (msg: object): void => { child.stdin?.write(`${JSON.stringify(msg)}\n`); };
       const onLine = (line: string): void => {
         const msg = json(line) as { id?: unknown; method?: unknown; result?: unknown } | null;
         if (typeof msg !== 'object' || msg === null || msg.method !== undefined) return; // notifications
@@ -191,8 +204,10 @@ export class QuotaReader {
         else if (msg.id === 1 || msg.id === 2) finish(msg.result ? parseCodexLimits(msg.result) ?? { error: 'unrecognized' } : { error: 'failed' });
       };
       child.on('error', (err: NodeJS.ErrnoException) => finish({ error: err.code === 'ENOENT' ? 'not_installed' : 'failed' }));
-      child.stdin.on('error', () => { /* the exit says it */ });
-      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      child.stdin?.on('error', () => { /* the exit says it */ });
+      child.stderr?.on('error', () => { /* not read */ });
+      child.stdout?.on('error', () => finish({ error: 'failed' }));
+      child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
         out += chunk;
         if (out.length > MAX_OUTPUT) { finish({ error: 'too_large' }); return; }
         if (engine !== 'codex') return;
@@ -204,7 +219,7 @@ export class QuotaReader {
       });
       child.on('close', (code) => finish(code !== 0 || engine === 'codex' ? { error: 'failed' }
         : (engine === 'claude' ? parseClaudeUsage(out) : parseAgyUsage(out)) ?? { error: 'unrecognized' }));
-      if (engine === 'codex') send(CODEX_HELLO); else child.stdin.end();
+      if (engine === 'codex') send(CODEX_HELLO); else child.stdin?.end();
     });
   }
 }
