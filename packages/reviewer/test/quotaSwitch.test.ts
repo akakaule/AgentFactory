@@ -144,4 +144,47 @@ describe('reviewer preflight quota switching', () => {
     expect(calls2[0]!.req.command).toBe('codex.exe');
     r2.stop();
   });
+
+  it('excludes file-reported worker defaults on older tasks, and avoids self-reviewing a switched author', async () => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Legacy file default', 'implementation');
+    core.reportAgentModelDefaults({
+      supervisor: 'disp', kind: 'dispatcher',
+      roles: { stages: { description: { engine: 'claude', model: 'claude-sonnet-5-6' }, implementation: { engine: 'claude', model: 'claude-opus-5-6' } } },
+    });
+    core.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    exhaust(core, 'pc1', 'codex', 'codex');
+
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra' }),
+      { ...makeDeps(core, spawn, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r.tick();
+    expect(calls).toHaveLength(0);
+    expect(core.getQuota().waits).toMatchObject([{ taskKey: key, role: 'review' }]);
+    r.stop();
+
+    // worker switched into codex/gpt-6.3-astra (the reviewer's configured model) -> reviewer switches instead of reviewing itself
+    const core2 = makeCore();
+    const t2 = core2.createTask({ title: 'Switched collision', spec: 's', acceptanceCriteria: 'a', workspace: 'ws' });
+    core2.updateStatus(t2.key, 'queued', 'human');
+    const exec = core2.reserveExecution(t2.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'ws#AF-1', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: RESET },
+    })!;
+    core2.claimNextTask({ taskKey: t2.key, claimedBy: 'ws#AF-1-a1', executionId: exec.id });
+    core2.submitResult(t2.key, { summary: 'done', executionId: exec.id, links: [{ kind: 'branch', label: 'feature/af-1', url: 'https://example.test/b' }] });
+    core2.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    const { spawn: spawn2, calls: calls2 } = makeFakeSpawn();
+    const r2 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra' }),
+      { ...makeDeps(core2, spawn2, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r2.tick();
+    expect(calls2).toHaveLength(1);
+    expect(calls2[0]!.req.command).toBe('claude.exe');
+    expect(calls2[0]!.req.args).toContain('claude-sonnet-5-6');
+    r2.stop();
+  });
 });

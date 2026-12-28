@@ -257,7 +257,7 @@ describe('provider quota', () => {
     core.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a1', executionId: exec.id });
     for (let i = 0; i < 60; i++) core.addComment(t.key, { actor: 'agent', body: `note ${i}`, executionId: exec.id });
     const detail = core.getTask(t.key);
-    expect(detail.authorModels).toEqual({ models: [{ engine: 'claude', model: 'claude-opus-5-6' }], hasUnknown: false });
+    expect(detail.authorModels).toMatchObject({ models: [{ engine: 'claude', model: 'claude-opus-5-6' }], hasUnknown: false });
     expect(detail.quotaSwitch).toEqual({
       engine: 'claude', model: 'claude-opus-5-6', fromEngine: 'antigravity', fromModel: 'gemini-4-neon', role: 'worker', resetsAt: at(60)(),
     });

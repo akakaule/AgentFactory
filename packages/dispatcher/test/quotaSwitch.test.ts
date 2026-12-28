@@ -57,7 +57,11 @@ describe('dispatcher preflight quota switching', () => {
     const exec = core.getCurrentExecution(key)!;
     core.claimNextTask({ taskKey: key, claimedBy: 'ws#AF-1-a1', executionId: exec.id });
     const detail = core.getTask(key);
-    expect(detail.authorModels).toEqual({ models: [{ engine: 'codex', model: 'gpt-6.3-astra' }], hasUnknown: false });
+    expect(detail.authorModels).toEqual({
+      models: [{ engine: 'codex', model: 'gpt-6.3-astra' }],
+      switched: [{ engine: 'codex', model: 'gpt-6.3-astra' }],
+      hasUnknown: false,
+    });
     expect(detail.quotaSwitch).toMatchObject({
       engine: 'codex', model: 'gpt-6.3-astra', fromEngine: 'antigravity', fromModel: 'gemini-4-neon', role: 'worker', resetsAt: RESET,
     });
@@ -132,7 +136,13 @@ describe('dispatcher preflight quota switching', () => {
     // fallback list puts antigravity first, but this dispatcher has no agy wired -> skips to codex
     const core2 = makeCore();
     core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
-    core2.setAgentModels({ global: { stages: { implementation: { engine: 'claude', model: 'claude-opus-5-6' } } }, workspaces: {} });
+    core2.setAgentModels({
+      global: {
+        stages: { implementation: { engine: 'claude', model: 'claude-opus-5-6' } },
+        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }],
+      },
+      workspaces: {},
+    });
     seedQueuedStage(core2, 'ws', 'Skip unavailable agy', 'implementation');
     core2.setQuotaFallbacks({
       workspace: 'ws',
@@ -151,5 +161,27 @@ describe('dispatcher preflight quota switching', () => {
     expect(fake2.calls[0]!.req.args).toContain('gpt-6.2-sol');
     expect(fake2.calls[0]!.req.args.join(' ')).toContain('model_reasoning_effort="low"');
     d2.stop();
+  });
+
+  it('excludes file-reported and default reviewers when no board reviewers are configured', async () => {
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    core.setAgentModels({ global: { stages: { implementation: { engine: 'antigravity', model: 'gemini-4-neon' } } }, workspaces: {} });
+    core.reportAgentModelDefaults({ supervisor: 'rev', kind: 'reviewer', roles: { reviewers: [{ engine: 'codex', model: 'gpt-6.3-astra' }] } });
+    seedQueuedStage(core, 'ws', 'Exclude file reviewer', 'implementation');
+    core.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra' }, { engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    exhaust(core, 'pc1', 'antigravity', 'Gemini Models');
+
+    const fake = makeFakeSpawn();
+    const d = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'] }), {
+      ...makeDeps(core, fake.spawn, { now: () => NOW }),
+      host: 'pc1',
+      resolveCodex: () => ({ command: 'codex.exe', args: [] }),
+    });
+    await d.tick();
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.req.command).toBe('claude.exe');
+    expect(fake.calls[0]!.req.args).toContain('claude-sonnet-5-6');
+    d.stop();
   });
 });

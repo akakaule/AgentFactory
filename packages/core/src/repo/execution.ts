@@ -223,16 +223,19 @@ export function authorModelsForTask(db: DB, taskId: number): AuthorModelsSummary
   ).all(taskId) as Array<{ model_profile: string | null }>;
   const seen = new Set<string>();
   const models: ModelProfile[] = [];
+  const switched: ModelProfile[] = [];
   let hasUnknown = rows.length === 0;
   for (const r of rows) {
     const p = parseProfile(r.model_profile);
     if (!p) { hasUnknown = true; continue; }
+    const prof: ModelProfile = { engine: p.engine, ...(p.model ? { model: p.model } : {}) };
+    if (p.switchedFrom) switched.push(prof);
     const key = `${p.engine}|${p.model ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    models.push({ engine: p.engine, ...(p.model ? { model: p.model } : {}) });
+    models.push(prof);
   }
-  return { models, hasUnknown };
+  return { models, ...(switched.length > 0 ? { switched } : {}), hasUnknown };
 }
 
 /** Active quota-switch chip per task, from the latest started execution of the current submission (in review, falls back to the current submission's worker switch). */

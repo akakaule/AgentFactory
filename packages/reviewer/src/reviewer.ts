@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
-import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
+import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, AgentModelDefaults, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
 import { formatReviewRevision, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type OtelSession } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
@@ -98,6 +98,7 @@ export class Reviewer {
   private engineSettings: EngineSettings = defaultEngineSettings();
   /** Board per-role model settings, read once per tick (empty = the config file decides). */
   private agentModels: AgentModels = emptyAgentModels();
+  private modelDefaults: AgentModelDefaults = {};
   private quotaView: QuotaView | null = null;
   private warnedQuotaRead = false;
   private warnedQuotaWaits = false;
@@ -212,6 +213,9 @@ export class Reviewer {
     } catch (err) {
       this.console.warn(`[reviewer] could not read agent model settings; keeping previous: ${(err as Error).message}`);
     }
+    if (this.deps.core.getAgentModelDefaults) {
+      try { this.modelDefaults = await this.deps.core.getAgentModelDefaults(); } catch { /* older board */ }
+    }
   }
 
   /** Tell the board what this config file sets per role (shown next to unset roles). Sent on the
@@ -277,13 +281,17 @@ export class Reviewer {
     return out;
   }
 
-  /** Author models to exclude from review fallbacks; older tasks without stored models exclude every stage's configured worker model. */
+  /** Author models to exclude from review fallbacks; older tasks without stored models exclude effective configured worker models (board -> file -> default) of every stage. */
   private authorModelsFor(detail: TaskDetail, workspace: string): ModelProfile[] {
     const list: ModelProfile[] = [...(detail.authorModels?.models ?? [])];
     if (!detail.authorModels || detail.authorModels.hasUnknown) {
+      const dispatchers = Object.values(this.modelDefaults).filter((d) => d.kind === 'dispatcher');
       for (const s of ['description', 'plan', 'implementation'] as const) {
-        const p = resolveAgentModel(this.agentModels, s, workspace);
-        if (p) list.push(p);
+        const board = resolveAgentModel(this.agentModels, s, workspace);
+        if (board) { list.push(board); continue; }
+        const file = dispatchers.flatMap((d) => (d.roles.stages?.[s] ? [d.roles.stages[s]!] : []));
+        if (file.length > 0) list.push(...file.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}) })));
+        else list.push({ engine: 'claude' });
       }
     }
     return list;
@@ -667,7 +675,9 @@ export class Reviewer {
         role: 'review', configured, isReviewerList: !!list, engines: this.engineSettings, available: this.availableEngines(),
         entries: this.quotaView?.entries ?? [], host: this.host,
         fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
-        exclude: this.authorModelsFor(detail, workspace), now: this.deps.now(),
+        exclude: this.authorModelsFor(detail, workspace),
+        switchedExclude: detail.authorModels?.switched,
+        now: this.deps.now(),
       });
       if (choice.kind === 'disabled') { this.warnNoEngine(); return false; }
       this.warnedNoEngine = false;

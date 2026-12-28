@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, ModelProfile, ReportedRoles, QuotaView, QuotaSkip, ExecutionProfile } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, AgentModelDefaults, ModelProfile, ReportedRoles, QuotaView, QuotaSkip, ExecutionProfile } from '@agentfactory/core';
 import { defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, chooseModelForQuota } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
@@ -117,6 +117,7 @@ export class Dispatcher {
   private engineSettings: EngineSettings = defaultEngineSettings();
   /** Board per-role model settings, read once per tick (empty = the config file decides). */
   private agentModels: AgentModels = emptyAgentModels();
+  private modelDefaults: AgentModelDefaults = {};
   private quotaView: QuotaView | null = null;
   private warnedQuotaRead = false;
   private warnedQuotaWaits = false;
@@ -257,6 +258,9 @@ export class Dispatcher {
     } catch (err) {
       this.console.warn(`[dispatcher] could not read agent model settings; keeping previous: ${(err as Error).message}`);
     }
+    if (this.deps.core.getAgentModelDefaults) {
+      try { this.modelDefaults = await this.deps.core.getAgentModelDefaults(); } catch { /* older board */ }
+    }
   }
 
   /** Tell the board what this config file sets per stage (shown next to unset roles). Sent on the
@@ -292,6 +296,17 @@ export class Dispatcher {
     }
   }
 
+  /** Effective configured reviewers for exclusion: board -> reported reviewer file defaults -> default (codex). */
+  private effectiveReviewers(workspace: string): ModelProfile[] {
+    const board = resolveReviewers<ModelProfile>(this.agentModels, workspace);
+    if (board && board.length > 0) return board;
+    const file = Object.values(this.modelDefaults)
+      .filter((d) => d.kind === 'reviewer')
+      .flatMap((d) => d.roles.reviewers ?? [])
+      .map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}) }));
+    return file.length > 0 ? file : [{ engine: 'codex' }];
+  }
+
   private availableEngines(): ReadonlySet<WorkerEngine> {
     const out = new Set<WorkerEngine>(['claude', 'codex']);
     if (this.deps.resolveAgy && this.deps.agyRunner) {
@@ -324,7 +339,7 @@ export class Dispatcher {
       entries: this.quotaView?.entries ?? [],
       host: this.host,
       fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
-      exclude: resolveReviewers<ModelProfile>(this.agentModels, workspace) ?? [],
+      exclude: this.effectiveReviewers(workspace),
       now: this.deps.now(),
     });
     if (choice.kind !== 'run') return choice;

@@ -65,7 +65,7 @@ describe('quota routes', () => {
       profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: RESET },
     });
     expect(exec?.profile).toMatchObject({ engine: 'codex', model: 'gpt-6.3-astra' });
-    expect((await http.getTask(t.key)).authorModels).toEqual({ models: [{ engine: 'codex', model: 'gpt-6.3-astra' }], hasUnknown: false });
+    expect((await http.getTask(t.key)).authorModels).toMatchObject({ models: [{ engine: 'codex', model: 'gpt-6.3-astra' }], hasUnknown: false });
   });
 });
 

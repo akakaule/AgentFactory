@@ -72,6 +72,9 @@ describe('normalizeModelId and sameModel', () => {
     ['bare family name opus matches versioned claude-opus-5-6', { engine: 'claude', model: 'opus' }, OPUS, true],
     ['bare family name sonnet matches across programs', { engine: 'claude', model: 'sonnet' }, { engine: 'antigravity', model: 'claude-sonnet-5-6-high' }, true],
     ['bare family name opus does not match sonnet', { engine: 'claude', model: 'opus' }, SONNET, false],
+    ['unset claude matches Claude model on Antigravity', { engine: 'claude' }, AGY_OPUS, true],
+    ['unset codex matches GPT model on Antigravity', { engine: 'codex' }, { engine: 'antigravity', model: 'gpt-6.3-astra' }, true],
+    ['unset claude does not match Gemini on Antigravity', { engine: 'claude' }, GEMINI, false],
   ])('%s', (_name, a, b, expected) => {
     expect(sameModel(a, b)).toBe(expected);
   });
