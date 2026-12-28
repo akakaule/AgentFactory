@@ -282,6 +282,13 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
     return c.json({ ok: true });
   });
 
+  // Provider quota as this supervisor's computer sees it. Core checks every field.
+  r.post('/quota/begin', async (c) => {
+    const { host } = (await body(c) ?? {}) as { host?: unknown };
+    return c.json(core.beginQuotaRead(typeof host === 'string' ? host : null));
+  });
+  r.post('/quota/record', async (c) => c.json(core.recordQuotaRead(await body(c))));
+
   r.get('/live-agents', (c) => c.json(core.listLiveAgents()));
 
   // Read-only for agents/supervisors: the board (a human) decides which engines may run.

@@ -1,4 +1,4 @@
-import type { EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
+import type { QuotaTicket, EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
 import type { FolderGuardDeps } from './folderGuard.js';
 
@@ -31,6 +31,8 @@ export interface DispatcherCore {
   resolveAgentPrompt(key: AgentPromptKey, workspace: string): Awaitable<string>;
   /** Board-wide engine availability, re-read every tick so an operator toggle applies live. */
   getEngineSettings(): Awaitable<EngineSettings>;
+  beginQuotaRead?(host: string | null): Awaitable<QuotaTicket | null>;
+  recordQuotaRead?(input: unknown): Awaitable<boolean>;
   /** Board per-role engine/model/effort (app_kv agent_models), re-read every tick. Optional: a
    *  core without it leaves the dispatcher on its config file alone. */
   getAgentModels?(): Awaitable<AgentModels>;
@@ -108,6 +110,8 @@ export interface McpServerSpec {
 
 /** Everything the supervisor needs from the outside world — all injectable for tests. */
 export interface DispatcherDeps {
+  /** Asks the providers for their quota in the background (core's QuotaReader); absent in most tests. */
+  quota?: { tick(): void; stop(): void } | undefined;
   core: DispatcherCore;
   /** The machine this supervisor runs on, shown on the board. Default: resolveHost() (AGENTFACTORY_HOST, else the OS hostname). */
   host?: string | null | undefined;

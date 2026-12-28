@@ -35,6 +35,8 @@ export { buildVersion, versionLabel, buildMismatchNote, normalizeVersion, resolv
 export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, buildInboundWiql, htmlToText, adoIdFromTitle, ADO_IMPORT_MARKER, type AdoSyncSettings, type AdoSyncSettingsInput } from './adoSync.js';
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
 export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
+export { type QuotaError, type QuotaWindow, type QuotaResult, type QuotaTicket, type QuotaEntry, type QuotaView } from './quota.js';
+export { QuotaReader, type QuotaReaderDeps } from './quotaReaders.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
 export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
 export { isPrFeedbackMarker, parsePrFeedbackComment, buildPrFeedbackComment, isFeedbackEvalMarker, parseFeedbackEvalComment, buildFeedbackEvalComment, FEEDBACK_DISPOSITIONS, type FeedbackDisposition, type ParsedPrFeedback, type ParsedFeedbackEval } from './prFeedback.js';
@@ -175,6 +177,7 @@ import { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideI
 import { getEngineSettings, setEngineSettings } from './engineSettings.js';
 import { getAgentModels, setAgentModels, getAgentModelDefaults, reportAgentModelDefaults } from './agentModels.js';
 import { getModelPrices, setModelPrices } from './modelPrices.js';
+import { beginQuotaRead, recordQuotaRead, getQuota, setQuotaAlertAt } from './quota.js';
 import { getDisplayCurrency, setDisplayCurrency } from './displayCurrency.js';
 import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
@@ -297,6 +300,11 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     reportAgentModelDefaults: (report: unknown) => { reportAgentModelDefaults(db, report); },
     /** Board-editable USD-per-1M-token prices; the OTLP receiver prices Codex usage with them. */
     getModelPrices: () => getModelPrices(db),
+    /** Provider quota: a supervisor asks for the next read of its computer, then reports the answer. */
+    beginQuotaRead: (host: string | null) => beginQuotaRead(db, host),
+    recordQuotaRead: (input: unknown) => recordQuotaRead(db, input),
+    getQuota: () => getQuota(db),
+    setQuotaAlertAt: (input: unknown) => setQuotaAlertAt(db, input),
     /** Latest OTel usage rows (newest first) — the live Telemetry feed restores these on a restart. */
     recentTokenMetrics: (limit: number) => recentTokenMetrics(db, limit),
     setModelPrices: (prices: unknown) => setModelPrices(db, prices),

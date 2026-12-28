@@ -8,6 +8,7 @@ import { agentPromptRoutes } from './routes/agentPrompts.js';
 import { engineRoutes } from './routes/engines.js';
 import { agentModelRoutes } from './routes/agentModels.js';
 import { modelPriceRoutes } from './routes/modelPrices.js';
+import { quotaRoutes } from './routes/quota.js';
 import { displayCurrencyRoutes } from './routes/displayCurrency.js';
 import { analyticsRoutes } from './routes/analytics.js';
 import { attachmentRoutes } from './routes/attachments.js';
@@ -76,6 +77,7 @@ export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: Auth
   app.route('/api/attention', attentionRoutes(core));
   app.route('/api/needs-you', needsYouRoutes(core));
   app.route('/api/credential-health', credentialRoutes(core));
+  app.route('/api/quota', quotaRoutes(core));
   app.route('/api/intake', intakeRoutes(core));
   app.route('/api/intake-settings', intakeRoutes(core));
   app.route('/v1', otelRoutes(core, telemetry)); // OTLP/HTTP logs receiver → task_metric + live feed (POST /v1/logs)

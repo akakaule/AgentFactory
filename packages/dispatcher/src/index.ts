@@ -5,9 +5,9 @@ import { createWriteStream, mkdirSync, readFileSync, writeFileSync, chmodSync, r
 import { resolve, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs } from '@agentfactory/core';
+import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, resolveHost, QuotaReader } from '@agentfactory/core';
 import { loadConfig } from './config.js';
-import { Dispatcher } from './dispatcher.js';
+import { Dispatcher, sanitizeWorkerBaseEnv } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
 import { resolveCodexCommand } from './codex.js';
 import { encodeProjectDir } from './transcript.js';
@@ -223,6 +223,15 @@ const deps: DispatcherDeps = {
   readFile: readTranscript,
 };
 
+deps.quota = new QuotaReader({
+  core, host: resolveHost(), env: sanitizeWorkerBaseEnv(process.env, config.board),
+  resolve: (engine) => {
+    if (engine === 'codex') return deps.resolveCodex();
+    const found = engine === 'antigravity' ? deps.resolveAgy!() : deps.resolveClaude();
+    return typeof found === 'string' ? { command: found, args: [] } : found;
+  },
+  warn: (m) => console.warn(`[dispatcher] ${m}`),
+});
 const dispatcher = new Dispatcher(config, deps);
 
 const wsDesc = config.workspaces
