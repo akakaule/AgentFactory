@@ -58,7 +58,7 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     const submissionId = core.getTask(t.key).submission!.id;
     const { mark } = await http.reserveEarlyPr(t.key, submissionId);
     await http.recordEarlyPr(t.key, { mark, state: 'open', prId: '#43', prUrl: 'https://github.com/acme/widgets/pull/43' });
-    expect(await http.listEarlyPrWork()).toEqual([]);
+    expect(await http.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'watch', key: t.key, submissionId })]);
     await expect(http.reserveEarlyPr(t.key, submissionId)).rejects.toBeInstanceOf(InvalidTransitionError);
 
     const plain = client(false);
@@ -195,6 +195,46 @@ describe('createHttpCore ⇄ buildApp contract', () => {
       method: 'POST', headers: { authorization: `Bearer ${plain}`, 'content-type': 'application/json' }, body: '{}',
     });
     expect(res.status).toBe(403);
+  });
+
+  it('early-prs hides watch work from older watchers without ?watch=1, and submission checks round-trip over HTTP (supervisor-gated)', async () => {
+    const A = 'a'.repeat(40);
+    const ghCore = openCore(':memory:', { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+    ghCore.updateWorkspace('default', { draftAtReview: true, requiredChecks: ['ci'] });
+    const app = buildApp(ghCore, { auth: { mode: 'token' } });
+    const sup = ghCore.createApiToken({ label: 'watcher', isService: true, isSupervisor: true }).token;
+    const plain = ghCore.createApiToken({ label: 'worker', isService: true }).token;
+    const ghHttp = createHttpCore('http://board', sup, { fetchImpl: (u, i) => Promise.resolve(app.request(String(u), i)) });
+
+    const task = ghCore.createTask({ title: 'CI over HTTP', spec: 's', acceptanceCriteria: 'a' });
+    ghCore.updateStatus(task.key, 'queued', 'human');
+    ghCore.claimNextTask({ claimedBy: 'w' });
+    const sub = ghCore.submitResult(task.key, { summary: 'done', revision: { headSha: A, source: 'origin' } }).submission!;
+    const r = await ghHttp.reserveEarlyPr(task.key, sub.id);
+    await ghHttp.recordEarlyPr(task.key, { mark: r.mark, state: 'open', prId: '#41', prUrl: 'https://github.com/acme/widgets/pull/41' });
+
+    // Older watcher omits ?watch=1 -> receives no watch work
+    const oldRes = await app.request('http://board/api/agent/early-prs', { headers: { authorization: `Bearer ${sup}` } });
+    expect(await oldRes.json()).toEqual([]);
+
+    // Newer watcher (httpCore sends ?watch=1) -> receives watch work
+    expect(await ghHttp.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'watch', key: task.key, submissionId: sub.id, headSha: A })]);
+
+    // Supervisor-gated
+    const denied = await app.request(`http://board/api/agent/tasks/${task.key}/submission-checks/ticket`, {
+      method: 'POST', headers: { authorization: `Bearer ${plain}`, 'content-type': 'application/json' }, body: JSON.stringify({ submissionId: sub.id }),
+    });
+    expect(denied.status).toBe(403);
+
+    // Round-trip ticket + record
+    const ticket = await ghHttp.issueSubmissionCheckTicket(task.key, sub.id);
+    expect(ticket).toEqual({ submissionId: sub.id, ticket: 1 });
+    expect(await ghHttp.recordSubmissionChecks(task.key, {
+      submissionId: sub.id, commitSha: A, state: 'passed', suitesComplete: true,
+      checks: [{ name: 'ci', outcome: 'success' }], ticket: ticket!.ticket,
+    })).toEqual({ recorded: true, changed: true });
+    expect(ghCore.lookAtReview(task.key, null).lines).toContainEqual({ label: 'Tests', text: 'passed (CI): ci' });
+    ghCore.close();
   });
 
   it('reads round-trip: listTasks filters, getTask, listWorkspaces', async () => {

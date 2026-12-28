@@ -10,6 +10,7 @@ import { InvalidTransitionError, NotFoundError } from '../errors.js';
 import { parseRemoteUrl } from '../remote.js';
 import { nowIso } from '../time.js';
 import { transaction } from '../transaction.js';
+import { isChecksRecheckDue } from './submissionChecks.js';
 
 /**
  * The draft pull request the watcher opens while an implementation is still in review, so that CI
@@ -29,7 +30,8 @@ interface EarlyPrRow { task_id: number; mark: string; state: EarlyPrState; submi
 /** One thing the watcher has to do on the host for a task. */
 export type EarlyPrWork = { key: string; workspace: string; repoPath: string; branch: string } & (
   | { action: 'open'; submissionId: number }
-  | { action: 'close'; mark: string; prId: string | null; prUrl: string | null; spentPrs: string[] });
+  | { action: 'close'; mark: string; prId: string | null; prUrl: string | null; spentPrs: string[] }
+  | { action: 'watch'; submissionId: number; headSha: string; mark: string; prId: string; prUrl: string });
 
 /** `mark` goes into the pull request's text; `spentPrs` already completed the task once (it was reopened since). */
 export interface EarlyPrReservation { mark: string; branch: string; spentPrs: string[] }
@@ -61,14 +63,35 @@ function openableSubmission(db: DB, task: TaskRow): SubmissionRow | null {
 const onGitHub = (resolveOrigin: ResolveOrigin, repoPath: string): boolean =>
   parseRemoteUrl(resolveOrigin(repoPath) ?? '')?.provider === 'github';
 
-/** What the watcher has to open or close. A close is due after a cancel only, whatever the setting says by then. */
-export function listEarlyPrWork(db: DB, resolveOrigin: ResolveOrigin): EarlyPrWork[] {
+/** Our open early draft on a task in review, when a CI check read is due for its current submission. */
+function watchableDraft(db: DB, task: TaskRow, nowMs: number): { submissionId: number; headSha: string; mark: string; prId: string; prUrl: string } | null {
+  const ws = findWorkspaceByName(db, task.workspace_name);
+  if (ws?.ci_mode === 'none') return null;
+  if (task.archived_at || task.kind !== 'code' || task.stage !== 'implementation' || task.status !== 'in_review' || !task.branch) return null;
+  if (deliveryRowFor(db, task.id)) return null;
+  const row = rowFor(db, task.id);
+  if (row?.state !== 'open' || !row.pr_id || !row.pr_url) return null;
+  if (isSpentPr(spentPrsFor(db, task.id, task.status), { id: row.pr_id, url: row.pr_url })) return null;
+  const s = latestSubmissionFor(db, task.id, 'implementation');
+  if (!s?.head_sha || s.revision_source !== 'origin' || freshnessOf(s, task) === 'stale') return null;
+  if (!isChecksRecheckDue(db, s.id, s.head_sha, nowMs)) return null;
+  return { submissionId: s.id, headSha: s.head_sha, mark: row.mark, prId: row.pr_id, prUrl: row.pr_url };
+}
+
+/** What the watcher has to open, close, or watch for CI. A close is due after a cancel only. */
+export function listEarlyPrWork(db: DB, resolveOrigin: ResolveOrigin, opts: { includeWatch?: boolean; now?: () => string } = {}): EarlyPrWork[] {
+  const includeWatch = opts.includeWatch ?? true;
+  const nowMs = Date.parse((opts.now ?? nowIso)());
   const keys = db.prepare(`
     SELECT t.key FROM task t JOIN workspace w ON w.id = t.workspace_id LEFT JOIN task_early_pr e ON e.task_id = t.id
-     WHERE (t.status = 'in_review' AND w.draft_at_review = 1)
+     WHERE (t.status = 'in_review' AND (w.draft_at_review = 1 OR e.state = 'open'))
         OR (t.status = 'cancelled' AND e.state IN ('opening','open'))
      ORDER BY t.id`).all() as Array<{ key: string }>;
   const github = new Map<string, boolean>();
+  const isGitHub = (repoPath: string): boolean => {
+    if (!github.has(repoPath)) github.set(repoPath, onGitHub(resolveOrigin, repoPath));
+    return github.get(repoPath)!;
+  };
   const work: EarlyPrWork[] = [];
   for (const { key } of keys) {
     const task = findRowByKey(db, key);
@@ -80,9 +103,13 @@ export function listEarlyPrWork(db: DB, resolveOrigin: ResolveOrigin): EarlyPrWo
       continue;
     }
     const s = openableSubmission(db, task);
-    if (!s) continue;
-    if (!github.has(at.repoPath)) github.set(at.repoPath, onGitHub(resolveOrigin, at.repoPath));
-    if (github.get(at.repoPath)) work.push({ ...at, branch: task.branch!, action: 'open', submissionId: s.id });
+    if (s) {
+      if (isGitHub(at.repoPath)) work.push({ ...at, branch: task.branch!, action: 'open', submissionId: s.id });
+      continue;
+    }
+    if (!includeWatch) continue;
+    const w = watchableDraft(db, task, nowMs);
+    if (w && isGitHub(at.repoPath)) work.push({ ...at, branch: task.branch!, action: 'watch', ...w });
   }
   return work;
 }
@@ -123,8 +150,13 @@ export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, no
     // two watchers may close the same draft: the slower one finds it closed and must not say it was left,
     // because a task whose draft was left gets no new one after it is reopened
     if (row.state === 'closed' && input.state === 'left') throw new InvalidTransitionError(`the early draft of ${key} is already closed`);
+    const ts = now();
     db.prepare('UPDATE task_early_pr SET state = ?, pr_id = COALESCE(?, pr_id), pr_url = COALESCE(?, pr_url), updated_at = ? WHERE task_id = ?')
-      .run(input.state, input.prId ?? null, input.prUrl ?? null, now(), task.id);
+      .run(input.state, input.prId ?? null, input.prUrl ?? null, ts, task.id);
+    // Leaving an open draft hides any stored pre-approval CI result: bump changed_at so SSE refreshes.
+    if (row.state === 'open' && input.state === 'left') {
+      db.prepare('UPDATE submission_checks SET changed_at = ? WHERE submission_id IN (SELECT id FROM task_submission WHERE task_id = ?) AND checked_at IS NOT NULL').run(ts, task.id);
+    }
     return { recorded: true };
   });
 }

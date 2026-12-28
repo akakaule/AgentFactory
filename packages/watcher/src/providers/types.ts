@@ -1,4 +1,4 @@
-import type { RemoteRef, DeliveryChecksState, DeliveryChecksTarget, DeliveryFailingCheck } from '@agentfactory/core';
+import type { RemoteRef, DeliveryChecksState, DeliveryChecksTarget, DeliveryFailingCheck, SubmissionCheckItem } from '@agentfactory/core';
 
 /** What one provider poll observed about a task's PR. */
 export interface PrObservation {
@@ -39,6 +39,11 @@ export interface CommitStatusInput {
   description: string;
   targetUrl?: string | null | undefined;
 }
+
+export type DraftChecksResult =
+  | { owned: false }
+  | { owned: true; headSha: string | null; headMismatch: true }
+  | { owned: true; headSha: string; headMismatch?: false; suitesComplete: boolean; checks: SubmissionCheckItem[] };
 
 export interface DeliveryProviderApi {
   key: 'github' | 'azdo';
@@ -88,6 +93,8 @@ export interface DeliveryProviderApi {
    * whose text holds `mark`. Optional: only GitHub gets early drafts.
    */
   closeDraft?(remote: RemoteRef, prId: string, mark: string, line: string): Promise<boolean>;
+  /** Read checks for the exact submitted commit on an open draft carrying `mark`. Writes nothing. */
+  readDraftChecks?(remote: RemoteRef, prId: string, mark: string, commitSha: string): Promise<DraftChecksResult>;
   /** The longest PR description the host accepts. */
   readonly maxBodyLength: number;
 }
