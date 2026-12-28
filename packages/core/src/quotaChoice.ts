@@ -1,0 +1,158 @@
+import { resolveEngine, type AgentEngine, type EngineSettings } from './engineSettings.js';
+import type { ModelProfile } from './agentModels.js';
+import { sanitizeHost } from './host.js';
+import type { QuotaEntry, QuotaWindow } from './quota.js';
+
+const STALE_MS = 30 * 60_000;
+
+export interface QuotaChoiceInput {
+  role: 'worker' | 'review';
+  configured: readonly ModelProfile[];
+  isReviewerList?: boolean | undefined;
+  engines: EngineSettings;
+  available?: ReadonlySet<AgentEngine> | undefined;
+  entries: readonly QuotaEntry[];
+  host: string | null;
+  fallbacks: readonly ModelProfile[];
+  exclude: readonly ModelProfile[];
+  now: number;
+}
+
+export interface QuotaSkip {
+  profile: ModelProfile;
+  pool: string | null;
+  resetsAt: string | null;
+  reason: string;
+}
+
+export type QuotaChoice =
+  | {
+      kind: 'run';
+      profiles: ModelProfile[];
+      switchedFrom?: QuotaSkip | undefined;
+      skipped?: QuotaSkip[] | undefined;
+      engineFallbackFrom?: AgentEngine | undefined;
+    }
+  | {
+      kind: 'wait';
+      engine: AgentEngine;
+      pool: string | null;
+      resetsAt: string | null;
+      reason: string;
+    }
+  | { kind: 'disabled' };
+
+/** Canonical model name across providers, ignoring effort, context tags and release dates. */
+export function normalizeModelId(model: string): string {
+  let s = model.trim().toLowerCase().replace(/^[a-z0-9._-]+\//, '').replace(/\[\d+[km]\]$/i, '').replace(/[_.]+/g, '-').replace(/-\d{8}$/, '');
+  while (/-(?:minimal|low|medium|high|xhigh|max|thinking)$/.test(s)) s = s.replace(/-(?:minimal|low|medium|high|xhigh|max|thinking)$/, '');
+  return s;
+}
+
+/** Whether two profiles refer to the same model (effort ignored; an unset model matches within its engine). */
+export function sameModel(a: ModelProfile, b: ModelProfile): boolean {
+  if (!a.model || !b.model) return a.engine === b.engine;
+  return normalizeModelId(a.model) === normalizeModelId(b.model);
+}
+
+function poolApplies(engine: AgentEngine, model: string | undefined, pool: string): boolean {
+  const p = pool.trim().toLowerCase();
+  const m = model ? normalizeModelId(model) : null;
+  if (engine === 'claude') {
+    if (p === 'all models' || p === 'all') return true;
+    const family = p.replace(/\s+only$/, '');
+    return m !== null && m.includes(family);
+  }
+  if (engine === 'antigravity') {
+    const isGemini = m === null || m.includes('gemini');
+    if (p.includes('gemini')) return isGemini;
+    if (/(?:^|[\s/.-])(?:3p|claude|gpt|third|partner|other)(?:$|[\s/.-])/.test(p)) return !isGemini;
+    return true;
+  }
+  if (p === 'codex' || p === 'all' || p === 'all models') return true;
+  return m === null || m.includes(p);
+}
+
+function latestReset(windows: readonly QuotaWindow[], now: number): string | null {
+  let best: number | null = null;
+  for (const w of windows) {
+    if (w.resetsAt === null) continue;
+    const t = Date.parse(w.resetsAt);
+    if (t > now && (best === null || t > best)) best = t;
+  }
+  return best === null ? null : new Date(best).toISOString();
+}
+
+/** Whether `profile` is out of quota on `host` at `now`; null when usable or unknown (unknown never blocks). */
+export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[], host: string | null, now: number): QuotaSkip | null {
+  const key = sanitizeHost(host)?.toLowerCase() ?? 'unnamed';
+  const entry = entries.find((e) => e.engine === profile.engine && e.host.toLowerCase() === key);
+  if (!entry || entry.state !== 'ok' || entry.readAt === null) return null;
+  if (now - Date.parse(entry.readAt) >= STALE_MS) return null;
+  if (entry.freshUntil !== null && now >= Date.parse(entry.freshUntil)) return null;
+  if (entry.allowed === false) return { profile, pool: null, resetsAt: latestReset(entry.windows, now), reason: 'refused included use' };
+  const hits = entry.windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now) && poolApplies(profile.engine, profile.model, w.pool));
+  if (hits.length === 0) return null;
+  return { profile, pool: hits[0]!.pool, resetsAt: latestReset(hits, now), reason: `${hits[0]!.pool} 100% used` };
+}
+
+/**
+ * Decide which model profile(s) to launch before reserving an execution.
+ * Applies today's engine-off rule first, then this computer's fresh quota, then the workspace fallback list
+ * while avoiding the other side's model (configured equal pairs are left alone).
+ */
+export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
+  const { configured, isReviewerList, engines, available, entries, host, fallbacks, exclude, now } = input;
+  const engineOn = (e: AgentEngine): boolean => engines[e]?.enabled === true;
+  const engineUsable = (e: AgentEngine): boolean => engineOn(e) && (!available || available.has(e));
+
+  let active: ModelProfile[];
+  let engineFallbackFrom: AgentEngine | undefined;
+  if (isReviewerList) {
+    active = configured.filter((p) => engineOn(p.engine));
+    if (active.length === 0) return { kind: 'disabled' };
+  } else {
+    const primary = configured[0];
+    if (!primary) return { kind: 'disabled' };
+    const resolved = resolveEngine(primary.engine, engines);
+    if (!resolved) return { kind: 'disabled' };
+    if (resolved !== primary.engine) {
+      active = [{ engine: resolved }];
+      engineFallbackFrom = primary.engine;
+    } else {
+      active = [primary];
+    }
+  }
+
+  const usable: ModelProfile[] = [];
+  const out: QuotaSkip[] = [];
+  for (const p of active) {
+    const blocked = quotaOutFor(p, entries, host, now);
+    if (blocked) out.push(blocked);
+    else usable.push(p);
+  }
+  if (usable.length > 0) {
+    return {
+      kind: 'run',
+      profiles: usable,
+      ...(out.length > 0 ? { skipped: out } : {}),
+      ...(engineFallbackFrom ? { engineFallbackFrom } : {}),
+    };
+  }
+
+  const trigger = out[0]!;
+  const chosen = fallbacks.find((cand) =>
+    engineUsable(cand.engine)
+    && quotaOutFor(cand, entries, host, now) === null
+    && !exclude.some((ex) => sameModel(cand, ex)),
+  );
+  if (chosen) {
+    return {
+      kind: 'run',
+      profiles: [chosen],
+      switchedFrom: trigger,
+      ...(engineFallbackFrom ? { engineFallbackFrom } : {}),
+    };
+  }
+  return { kind: 'wait', engine: trigger.profile.engine, pool: trigger.pool, resetsAt: trigger.resetsAt, reason: trigger.reason };
+}
