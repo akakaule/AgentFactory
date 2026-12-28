@@ -216,13 +216,19 @@ a.af-mini { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* Provider quota: a line of its own, because the header has no room left; details open below it */
 .af-quota { position: relative; z-index: 5; flex: none; display: flex; justify-content: flex-end; padding: 4px 20px; border-bottom: 1px solid var(--line-soft); }
-.af-quota-btn { display: flex; gap: 12px; height: 22px; align-items: center; padding: 0; border: 0; background: none; cursor: pointer; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+.af-quota-btn { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 12px; min-height: 22px; align-items: center; padding: 0; border: 0; background: none; cursor: pointer; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .af-quota .nm { color: var(--ink-3); }
 .af-quota-btn b, .af-quota-row b { color: var(--ink); }
-.af-quota .low b { color: var(--active-2); }
-.af-quota .high b, .af-quota p.high { color: var(--st-blocked); }
+.af-quota .low b, .af-quota p.low, .af-login.low { color: var(--active-2); }
+.af-quota .high b, .af-quota p.high, .af-login.high { color: var(--st-blocked); }
+.af-login-short { display: none; }
+@media (max-width: 600px) {
+  .af-quota { padding: 4px 12px; }
+  .af-login-full { display: none; }
+  .af-login-short { display: inline; }
+}
 .af-quota .unknown b { color: var(--ink-3); font-weight: 500; }
-.af-quota-pop { position: absolute; right: 12px; top: 30px; width: min(460px, 92vw); padding: 4px 14px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px #0008; font-size: 12px; color: var(--ink-2); }
+.af-quota-pop { position: absolute; right: 12px; top: calc(100% + 2px); width: min(460px, 92vw); padding: 4px 14px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px #0008; font-size: 12px; color: var(--ink-2); }
 .af-quota-pop h4 { margin: 10px 0 2px; color: var(--ink); font-size: 13px; }
 .af-quota-pop p { margin: 2px 0 4px; }
 .af-quota-pop .old .bar { opacity: .4; }

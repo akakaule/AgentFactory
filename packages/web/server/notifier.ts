@@ -353,9 +353,27 @@ export class Notifier {
     };
     const over = (resetsAt: string | null): boolean => resetsAt !== null && Date.parse(resetsAt) <= Date.now();
     const [low, high] = quota.alertAt;
+    const DAY = 24 * 60 * 60_000;
+    const now = Date.now();
     const held = (stateKey: string): boolean => quota.entries.some((e) => (stateKey === `quota-refused:${e.host}:${e.engine}`
       ? e.state === 'unknown' || e.allowed === null
+      : stateKey.startsWith(`quota-login:${e.host}:${e.engine}:`) ? !e.loginExpiresAt
       : e.state === 'unknown' && stateKey.startsWith(`quota:${e.host}:${e.engine}:`)));
+    for (const e of quota.entries) {
+      if (!e.loginExpiresAt) continue;
+      const ms = Date.parse(e.loginExpiresAt) - now;
+      const tier = ms <= 0 ? 'ended' : ms <= 2 * DAY ? '2d' : ms <= 7 * DAY ? '7d' : null;
+      if (!tier) continue;
+      const name = `${e.engine[0]!.toUpperCase()}${e.engine.slice(1)}`;
+      const key = `quota-login:${e.host}:${e.engine}:${tier}`;
+      const days = Math.floor(ms / DAY);
+      const text = tier === 'ended'
+        ? `:no_entry: *${name}* sign-in on ${e.host} has ended (${e.loginExpiresAt}).`
+        : `:key: *${name}* sign-in on ${e.host} ends ${days < 1 ? 'within 24 hours' : `in ${days} ${days === 1 ? 'day' : 'days'}`} (${e.loginExpiresAt}).`;
+      if (key in before && before[key] !== e.loginExpiresAt) add(key, e.engine, text, false);
+      add(key, e.engine, text, true);
+      after[key] = e.loginExpiresAt;
+    }
     for (const e of quota.entries.filter((q) => q.state === 'ok')) {
       if (e.allowed === false) {
         const key = `quota-refused:${e.host}:${e.engine}`;
@@ -376,7 +394,7 @@ export class Notifier {
     }
     for (const [key, reset] of Object.entries(before)) {
       if (key in after) continue;
-      if (held(key) && !over(reset)) after[key] = reset;
+      if (held(key) && (key.startsWith('quota-login:') || !over(reset))) after[key] = reset;
       else add(key, key.split(':')[2]!, key, false); // closing sends no text
     }
     this.quotaAlerts = JSON.stringify(after);

@@ -11,6 +11,26 @@ const WHY: Record<NonNullable<QuotaEntry['error']>, string> = {
 };
 const span = (minutes: number): string => (minutes === 10080 ? 'week' : minutes % 1440 === 0 ? `${minutes / 1440} days` : minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`);
 type Level = 'ok' | 'low' | 'high' | 'unknown';
+const DAY_MS = 24 * 60 * 60_000;
+const hhmm = (d: Date): string => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+const dayStart = (d: Date): number => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+function loginInfo(expiresAt: string | null | undefined, now: number): { level: 'low' | 'high'; full: string; short: string; panel: string } | null {
+  if (!expiresAt) return null;
+  const endMs = Date.parse(expiresAt);
+  if (!Number.isFinite(endMs) || endMs - now > 7 * DAY_MS) return null;
+  if (endMs <= now) return { level: 'high', full: 'sign-in ended', short: 'sign-in ended', panel: `Sign-in ended (${shortDateTime(expiresAt)})` };
+  const end = new Date(endMs);
+  const days = Math.max(0, Math.round((dayStart(end) - dayStart(new Date(now))) / DAY_MS));
+  const when = days === 0 ? `today at ${hhmm(end)}` : days === 1 ? 'tomorrow' : `in ${days} days`;
+  const short = days === 0 ? `sign-in ${hhmm(end)}` : days === 1 ? 'sign-in tomorrow' : `sign-in ${days}d`;
+  return { level: endMs - now <= 2 * DAY_MS ? 'high' : 'low', full: `sign-in ends ${when}`, short, panel: `Sign-in ends ${when} (${shortDateTime(expiresAt)})` };
+}
+
+function soonestLogin(entries: QuotaEntry[], now: number) {
+  const first = entries.filter((e) => e.loginExpiresAt).sort((a, b) => Date.parse(a.loginExpiresAt!) - Date.parse(b.loginExpiresAt!))[0];
+  return loginInfo(first?.loginExpiresAt, now);
+}
 
 function level(used: number, [low, high]: [number, number]): Level {
   return used >= high ? 'high' : used >= low ? 'low' : 'ok';
@@ -31,7 +51,12 @@ export function useQuota(active = true): QuotaView | null {
   useEffect(() => { if (!active) return; const t = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(t); }, [active]);
   return last && {
     ...last,
-    entries: last.entries.map((e): QuotaEntry => (e.freshUntil !== null && now < Date.parse(e.freshUntil) ? e : { ...e, state: 'unknown' })),
+    entries: last.entries.map((e): QuotaEntry => {
+      const ok = e.freshUntil !== null && now < Date.parse(e.freshUntil);
+      const exp = e.loginExpiresAt ?? null;
+      const loginOk = exp !== null && (Date.parse(exp) <= now || (e.loginFreshUntil ? now < Date.parse(e.loginFreshUntil) : ok));
+      return { ...e, state: ok ? e.state : 'unknown', loginExpiresAt: loginOk ? exp : null };
+    }),
     waits: (last.waits ?? []).filter((w) => now < Date.parse(w.freshUntil)),
   };
 }
@@ -52,14 +77,18 @@ export function QuotaStrip({ data: propData }: { data?: QuotaView | null | undef
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close); };
   }, [open]);
   if (!data || data.engines.length === 0) return null;
+  const now = Date.now();
   return (
     <div className="af-quota" ref={root}>
       <button className="af-quota-btn" aria-expanded={open} aria-label="Provider quota" onClick={() => setOpen(!open)}>
         {data.engines.map((engine) => {
-          const top = fullest(data.entries.filter((e) => e.engine === engine));
+          const entries = data.entries.filter((e) => e.engine === engine);
+          const top = fullest(entries);
+          const login = soonestLogin(entries, now);
           return (
             <span key={engine} className={`af-quota-item ${top ? level(top.used, data.alertAt) : 'unknown'}`}>
               <span className="nm">{NAMES[engine]}</span> <b>{!top ? 'unknown' : top.out ? 'refused' : top.used > 0 && top.used < 1 ? '<1%' : `${Math.floor(top.used)}%`}</b>{top?.window && <span className="nm"> {span(top.window.minutes)}</span>}
+              {login && <span className={`af-login ${login.level}`}> · <span className="af-login-full">{login.full}</span><span className="af-login-short" aria-hidden="true">{login.short}</span></span>}
             </span>
           );
         })}
@@ -72,10 +101,13 @@ export function QuotaStrip({ data: propData }: { data?: QuotaView | null | undef
               <section key={engine}>
                 <h4>{NAMES[engine]}</h4>
                 {entries.length === 0 && <p>Unknown: no supervisor has read it yet.</p>}
-                {entries.map((e) => (
+                {entries.map((e) => {
+                  const login = loginInfo(e.loginExpiresAt, now);
+                  return (
                   <div key={e.host} className={e.state === 'ok' ? '' : 'old'}>
                     <p>{e.host} · {e.state === 'ok' ? `read ${timeAgo(e.readAt!)}` : `unknown: ${e.error ? WHY[e.error] : 'no current figure'}${e.readAt ? `. Last figure, ${timeAgo(e.readAt)}:` : ''}`}</p>
                     {e.state === 'ok' && e.allowed === false && <p className="high">The provider refuses included use at the moment.</p>}
+                    {login && <p className={login.level}>{login.panel}</p>}
                     {e.windows.map((w) => (
                       <div key={`${w.pool}|${w.minutes}`} className={`af-quota-row ${e.state === 'ok' ? level(w.usedPercent, data.alertAt) : 'unknown'}`}>
                         <span>{w.pool} · {span(w.minutes)}</span>
@@ -85,7 +117,8 @@ export function QuotaStrip({ data: propData }: { data?: QuotaView | null | undef
                       </div>
                     ))}
                   </div>
-                ))}
+                  );
+                })}
               </section>
             );
           })}

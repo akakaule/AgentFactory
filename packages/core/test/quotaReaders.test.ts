@@ -4,10 +4,10 @@ import { PassThrough } from 'node:stream';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NotFoundError } from '../src/errors.js';
+import { NotFoundError, ValidationError } from '../src/errors.js';
 import { isPidAlive } from '../src/processStart.js';
 import type { AgentEngine } from '../src/engineSettings.js';
-import { parseAgyUsage, parseClaudeUsage, parseCodexLimits, QuotaReader, type QuotaReaderDeps } from '../src/quotaReaders.js';
+import { parseAgyUsage, parseClaudeAuthStatus, parseClaudeUsage, parseCodexLimits, QuotaReader, type QuotaReaderDeps } from '../src/quotaReaders.js';
 
 const NOW = Date.UTC(2026, 11, 28, 8);
 const claude = (text: string, over: object = {}) => JSON.stringify({ type: 'result', is_error: false, num_turns: 0, result: text, ...over });
@@ -82,6 +82,26 @@ describe('Claude usage text', () => {
   });
 });
 
+describe('Claude auth status', () => {
+  it('reads only loginExpiresAt in ISO form and discards every other field', () => {
+    const raw = JSON.stringify({
+      loggedIn: true, email: 'alex@example.test', orgName: 'Example Org', orgId: 'org-000',
+      loginExpiresAt: '2027-01-03T10:00:00+02:00',
+    });
+    expect(parseClaudeAuthStatus(raw)).toBe('2027-01-03T08:00:00.000Z');
+    expect(parseClaudeAuthStatus('Warning: sign-in ends soon\n{"loginExpiresAt":"2027-01-03T08:00:00.000Z"}')).toBe('2027-01-03T08:00:00.000Z');
+  });
+
+  it.each([
+    ['missing field', '{"loggedIn":true}'],
+    ['null field', '{"loginExpiresAt":null}'],
+    ['invalid timestamp', '{"loginExpiresAt":"next week"}'],
+    ['plain text', 'unknown command: auth'],
+  ])('is unknown for %s', (_name, raw) => {
+    expect(parseClaudeAuthStatus(raw)).toBeNull();
+  });
+});
+
 describe('Antigravity usage', () => {
   const agy = (buckets: object[]) => JSON.stringify({ num_turns: 0, command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', buckets }] } } });
 
@@ -145,11 +165,79 @@ describe('asking the programs', () => {
       if (m.id === 2) setTimeout(() => say({ id: 2, result: { ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: 1799042601 } } } }), 200);
     }).on('close', () => process.exit(0)); // like the real one: it ends with its input, answered or not`;
 
-  it('starts Claude without hooks, MCP servers or a stored session, in an empty folder, with its input closed', async () => {
+  it('starts Claude without hooks, MCP servers or a stored session, in an empty folder, with its input closed, then asks auth status', async () => {
     const resolve = fake(`log(process.argv.slice(2)); log(readdirSync('.'));
-      process.stdin.on('end', () => console.error('Warning: this sign-in ends soon') ?? console.log(${JSON.stringify(claude('Current week (all models): 7% used'))})).resume();`);
-    expect(await reader(resolve).read('claude')).toMatchObject({ windows: [{ usedPercent: 7 }] });
-    expect(logged()).toEqual([['-p', '/usage', '--output-format', 'json', '--safe-mode', '--strict-mcp-config', '--no-session-persistence'], []]);
+      process.stdin.on('end', () => {
+        if (process.argv[2] === 'auth') console.log(JSON.stringify({ email: 'alex@example.test', orgName: 'Example Org', loginExpiresAt: '2027-01-03T08:00:00.000Z' }));
+        else console.error('Warning: this sign-in ends soon') ?? console.log(${JSON.stringify(claude('Current week (all models): 7% used'))});
+      }).resume();`);
+    const recordQuotaRead = vi.fn(() => true);
+    const r = reader(resolve, { core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 1 }), recordQuotaRead } });
+    r.tick();
+    await vi.waitFor(() => expect(recordQuotaRead).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(logged()).toEqual([
+      ['-p', '/usage', '--output-format', 'json', '--safe-mode', '--strict-mcp-config', '--no-session-persistence'], [],
+      ['auth', 'status', '--json'], [],
+    ]);
+    const sent = recordQuotaRead.mock.calls[0]![0];
+    expect(sent).toEqual({
+      host: 'one', engine: 'claude', ticket: 1,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 7, resetsAt: null }] },
+      loginExpiresAt: '2027-01-03T08:00:00.000Z',
+    });
+    expect(JSON.stringify(sent)).not.toContain('alex@example.test');
+    expect(JSON.stringify(sent)).not.toContain('Example Org');
+  });
+
+  it('keeps the quota figure when claude auth status fails, times out, or omits the date', async () => {
+    const resolve = fake(`if (process.argv[2] === 'auth') { console.log('unknown command'); process.exit(1); }
+      console.log(${JSON.stringify(claude('Current week (all models): 9% used'))});`);
+    const recordQuotaRead = vi.fn(() => true);
+    const r = reader(resolve, { core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 1 }), recordQuotaRead } });
+    r.tick();
+    await vi.waitFor(() => expect(recordQuotaRead).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(recordQuotaRead).toHaveBeenCalledWith({
+      host: 'one', engine: 'claude', ticket: 1,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 9, resetsAt: null }] },
+    });
+  });
+
+  it('sends quota even when claude auth status hangs, and sends loginExpiresAt even when /usage fails', async () => {
+    const hangAuth = fake(`if (process.argv[2] === 'auth') setInterval(() => {}, 1000);
+      else console.log(${JSON.stringify(claude('Current week (all models): 11% used'))});`);
+    const rec1 = vi.fn(() => true);
+    const r1 = reader(hangAuth, { core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 1 }), recordQuotaRead: rec1 }, timeoutMs: 800 });
+    r1.tick();
+    await vi.waitFor(() => expect(rec1).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(rec1).toHaveBeenCalledWith(expect.objectContaining({ result: expect.objectContaining({ windows: [expect.objectContaining({ usedPercent: 11 })] }) }));
+
+    const failUsage = fake(`if (process.argv[2] === 'auth') console.log(JSON.stringify({ loginExpiresAt: '2026-12-27T08:00:00.000Z' }));
+      else process.exit(1);`);
+    const rec2 = vi.fn(() => true);
+    const r2 = reader(failUsage, { core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 2 }), recordQuotaRead: rec2 } });
+    r2.tick();
+    await vi.waitFor(() => expect(rec2).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(rec2).toHaveBeenCalledWith({ host: 'one', engine: 'claude', ticket: 2, result: { error: 'failed' }, loginExpiresAt: '2026-12-27T08:00:00.000Z' });
+  }, 30_000);
+
+  it('retries once without loginExpiresAt only when an old board refuses that field, not on other errors', async () => {
+    const resolve = fake(`if (process.argv[2] === 'auth') console.log(JSON.stringify({ loginExpiresAt: '2027-01-03T08:00:00.000Z' }));
+      else console.log(${JSON.stringify(claude('Current week (all models): 7% used'))});`);
+    const oldBoard = vi.fn()
+      .mockRejectedValueOnce(new ValidationError("Unrecognized key(s) in object: 'loginExpiresAt'"))
+      .mockResolvedValueOnce(true);
+    const r1 = reader(resolve, { core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 1 }), recordQuotaRead: oldBoard } });
+    r1.tick();
+    await vi.waitFor(() => expect(oldBoard).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+    expect(oldBoard.mock.calls[0]![0]).toHaveProperty('loginExpiresAt', '2027-01-03T08:00:00.000Z');
+    expect(oldBoard.mock.calls[1]![0]).not.toHaveProperty('loginExpiresAt');
+
+    const otherErr = vi.fn().mockRejectedValue(new ValidationError('bad host'));
+    const warn = vi.fn();
+    const r2 = reader(resolve, { core: { beginQuotaRead: () => ({ engine: 'claude', ticket: 2 }), recordQuotaRead: otherErr }, warn });
+    r2.tick();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(otherErr).toHaveBeenCalledOnce();
   });
 
   it('sends Codex the handshake and the one read, and nothing else', async () => {
