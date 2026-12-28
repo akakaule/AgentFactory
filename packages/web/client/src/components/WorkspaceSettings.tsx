@@ -205,16 +205,13 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
         const res = await api.setQuotaFallbacks(name, fallbackDraft);
         setSavedFallbacks(res.fallbacks[name] ?? []);
         setFallbackDraft(null);
+        if (changes.length === 1) { onSaved(); return; }
       }
       if (automationDirty && automation) {
         const fresh = await api.getIntakeSettings();
         setIntake(await api.setIntakeSettings(applyAutomation(fresh, name, automation)));
         setAutomation(null);
       }
-      const workspaceDirty = repoPath !== base.repoPath || pat.trim() !== '' || verifyCommand !== base.verifyCommand
-        || baseInstall !== base.baseInstall || policy !== base.policy || Object.keys(profileChanges).length > 0
-        || overridesDirty || adoDirty;
-      if (!workspaceDirty) { onSaved(); return; }
       await api.updateWorkspace(name, body);
       if (body.pat !== undefined) void check();
       setPat('');
