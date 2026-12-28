@@ -61,6 +61,7 @@ export interface Workspace {
   // per-workspace engineering discipline (migration #12); null = unset, behaves as before.
   policy: string | null;        // free-text standards injected into the claim payload + reviewer prompt
   verifyCommand: string | null; // command the implementation stage must run and pass before handoff
+  baseInstallCommand: string | null; // run before the verify command, only in the separate folder that tests the base commit (#45)
   // Whether a git PAT is stored for this workspace (migration #19). The raw credential is SECRET
   // and never serialized — only this boolean is exposed. Set/clear it via UpdateWorkspaceInput.pat.
   hasPat: boolean;
@@ -399,6 +400,7 @@ export interface Task {
   // list rows: the identity of an in-review task's current submission (what a review-closing drag
   // approves); null for historical tasks and outside in_review. TaskDetail carries the full summary.
   submission?: { id: number; headSha: string | null } | null;
+  baseMark?: BaseMark | null; // derived: what is known about a failing check on the submission's base; list rows only in review, without the logs
   costUsd?: number | null; // list rows: summed reported cost; null when nothing priced was reported
   credentialHold?: boolean; // list rows: queued implementation work held because the workspace's git credential is failing
   targetHost?: string | null; // the task's own worker host (#43); null = follow the workspace default
@@ -612,6 +614,7 @@ export interface TaskDetail extends Task {
   // the claimed task's workspace discipline (migration #12), carried into the claim payload + reviewer
   policy: string | null;        // free-text engineering standards the work must satisfy
   verifyCommand: string | null; // command the implementation/harden stage must run and pass before handoff
+  baseInstallCommand?: string | null; // see Workspace; absent from an older server
   // change visualization (migration #16): a self-contained HTML overview attached during review.
   // hasVisualization gates the drawer button; the HTML itself is fetched on demand from
   // GET /api/tasks/:key/visualization (kept off TaskDetail — it's tens of KB).
@@ -659,6 +662,7 @@ export interface CreateWorkspaceInput { name: string; repoPath: string; }
 // repoPath is a defining field: a string re-points the workspace; it is never null.
 export interface UpdateWorkspaceInput {
   repoPath?: string | undefined; policy?: string | null | undefined; verifyCommand?: string | null | undefined; pat?: string | null | undefined;
+  baseInstallCommand?: string | null | undefined; // null or blank clears it
   // the full override set (only keys to override; a blank/omitted key inherits the global default);
   // replaces the stored map. Present-but-empty ({}) clears all overrides.
   promptOverrides?: Record<string, string> | undefined;
@@ -694,6 +698,21 @@ export interface SubmitResultInput {
   criteria?: CriterionClaim[] | undefined;   // implementation: the agent's claim per acceptance criterion
   revision?: SubmissionRevisionInput | undefined; // implementation: the pushed head/base SHA, resolved at the git boundary
 }
+export const BASE_OUTCOMES = ['failed', 'passed', 'not_run'] as const;
+export type BaseOutcome = (typeof BASE_OUTCOMES)[number];
+/** The same command on the task's base commit, for a failed run; outcome null = not known (yet).
+ *  'not_run' = nothing was shown: a setup, time or start problem, named in `reason`. */
+export interface BaseCheck {
+  sha: string; installCommand: string | null; outcome: BaseOutcome | null; reason: string | null; exitCode: number | null; log: string | null;
+}
+export interface RecordBaseCheckInput {
+  executionId: string; verificationId: number; outcome: BaseOutcome; reason?: string | null; exitCode?: number | null; log: string;
+}
+/** What a submission shows, or only claims, about a failure being older than its change. */
+export interface BaseMark {
+  kind: 'fails' | 'passes' | 'claimed' | 'claimed_passes' | 'not_run' | 'not_checked';
+  text: string; reason: string | null; runLog?: string; baseLog?: string; // the end of both logs, on the task detail
+}
 export const VERIFICATION_STATUSES = ['passed', 'failed', 'errored', 'timed_out'] as const;
 export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
 /** A verify-command run the runner captured for one task execution (migration #33). */
@@ -706,6 +725,7 @@ export interface Verification {
   submissionId: number | null;
   /** Whether the run proves the bound submission's exact commit; null until bound. */
   validForRevision: boolean | null;
+  base: BaseCheck | null;
 }
 export interface RecordVerificationInput {
   executionId: string; command: string; status: VerificationStatus;
@@ -713,6 +733,8 @@ export interface RecordVerificationInput {
   cleanBefore?: boolean | null; cleanAfter?: boolean | null; log: string; truncated: boolean;
   /** Default to the board's clock when the runner does not report them. */
   startedAt?: string; finishedAt?: string;
+  /** What a base run would test. The answer's `base` carries a result already known for it. */
+  base?: { sha: string; installCommand: string | null };
 }
 export interface AddTaskMetricsInput {
   model?: string; tokensIn?: number; tokensOut?: number; costUsd?: number; reportedBy?: string; executionId?: string;

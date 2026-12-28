@@ -106,11 +106,12 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
 
   // baselines: what is saved; drafts: what the form shows
   const [base, setBase] = useState(() => ({
-    repoPath: workspace.repoPath, policy: workspace.policy ?? '', verifyCommand: workspace.verifyCommand ?? '', overrides: overridesOf(po),
+    repoPath: workspace.repoPath, policy: workspace.policy ?? '', verifyCommand: workspace.verifyCommand ?? '', baseInstall: workspace.baseInstallCommand ?? '', overrides: overridesOf(po),
   }));
   const [repoPath, setRepoPath] = useState(base.repoPath);
   const [policy, setPolicy] = useState(base.policy);
   const [verifyCommand, setVerifyCommand] = useState(base.verifyCommand);
+  const [baseInstall, setBaseInstall] = useState(base.baseInstall);
   const [overrides, setOverrides] = useState<Record<string, string>>(base.overrides);
   const [pat, setPat] = useState('');
   const [adoInitial, setAdoInitial] = useState<AdoSyncDraft>(() => toDraft(workspace.adoSync));
@@ -147,6 +148,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
   if (repoPath !== base.repoPath) changes.push('Repo path');
   if (pat.trim() !== '') changes.push('Git PAT');
   if (verifyCommand !== base.verifyCommand) changes.push('Verify command');
+  if (baseInstall !== base.baseInstall) changes.push('Install command for the base run');
   if (policy !== base.policy) changes.push('Engineering policy');
   for (const k of Object.keys(profileChanges) as (keyof ProfilePatch)[]) changes.push(PROFILE_FIELD_LABEL[k]);
   if (modelsDirty) changes.push('Agent models');
@@ -164,7 +166,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
   };
 
   const discard = () => {
-    setRepoPath(base.repoPath); setPolicy(base.policy); setVerifyCommand(base.verifyCommand); setOverrides(base.overrides);
+    setRepoPath(base.repoPath); setPolicy(base.policy); setVerifyCommand(base.verifyCommand); setBaseInstall(base.baseInstall); setOverrides(base.overrides);
     setPat(''); setAdo(adoInitial); setProfile(profileInitial); setModelDraft(null); setAutomation(null); setErr(null);
   };
 
@@ -172,6 +174,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
     setSaving(true);
     setErr(null);
     const body: Parameters<typeof api.updateWorkspace>[1] = { policy, verifyCommand };
+    if (baseInstall !== base.baseInstall) body.baseInstallCommand = baseInstall;
     if (repoPath.trim() !== '') body.repoPath = repoPath.trim();
     if (pat.trim() !== '') body.pat = pat.trim();
     if (overridesDirty) {
@@ -197,7 +200,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
       if (body.pat !== undefined) void check();
       setPat('');
       const savedOverrides = overridesOf(Object.fromEntries(Object.entries(overrides).map(([k, v]) => [k, v.trim()])));
-      setBase({ repoPath: body.repoPath ?? base.repoPath, policy, verifyCommand, overrides: savedOverrides });
+      setBase({ repoPath: body.repoPath ?? base.repoPath, policy, verifyCommand, baseInstall, overrides: savedOverrides });
       setRepoPath(body.repoPath ?? base.repoPath);
       setOverrides(savedOverrides);
       const savedProfile = normalizeProfileDraft(profile);
@@ -359,6 +362,14 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
             onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
             placeholder="e.g. dagger --progress=plain call ci or npm test && npm run build" />
           <div className="af-wsf-hint">Must pass in the task worktree before an implementation is submitted. One command line.</div>
+        </div>
+        <div className="af-wsf">
+          <div className="af-wsf-head">
+            <label htmlFor={`ws-${workspace.id}-base-install`} className="af-wsf-label">Install command for the base run</label>
+            <SourceBadge kind={workspace.baseInstallCommand ? 'set' : 'unset'} />
+          </div>
+          <input id={`ws-${workspace.id}-base-install`} className="mono" value={baseInstall} onChange={(e) => setBaseInstall(e.target.value)} placeholder="e.g. npm ci" />
+          <div className="af-wsf-hint">When the verify command fails, it is tried on the base commit in a new, empty folder. This command runs there first. Leave it empty when the verify command installs what it needs.</div>
         </div>
         <div className="af-wsf">
           <div className="af-wsf-head">

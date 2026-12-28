@@ -9,8 +9,9 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { clearLinkResidue, gitAuthConfigPairs, isDaggerCommand } from '@agentfactory/core';
 import type { McpCore } from '../types.js';
 import { localizeRepo, taskGitEnabled, type ServerOptions } from '../server.js';
-import { resolveDefaultBranchName } from '../git.js';
+import { mergeBaseWithDefault, resolveDefaultBranchName } from '../git.js';
 import { toToolError } from '../errors.js';
+import { BASE_DIR_PREFIX, removeAbandoned, runOnBase, setupOf, type BaseRun } from '../baseCheck.js';
 import { runVerifyCommand, VERIFY_TIMEOUT_MS } from '../verify.js';
 
 const exec = promisify(execFile);
@@ -26,7 +27,7 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
   server.registerTool('task_git', {
     title: 'Task Git lifecycle',
     description: 'Perform the required Git writes for this server\'s assigned implementation task. ' +
-      'Use prepare before coding, commit with a Conventional Commit message, verify to run the workspace verify command and record its result, push after tests pass, ' +
+      'Use prepare before coding, commit with a Conventional Commit message, verify to run the workspace verify command and record its result (a failure is also tried on the base commit), push after tests pass, ' +
       'then cleanup after publishing. Use status/diff/log to inspect work, merge_default to merge origin default, continue_merge after resolving conflicts, and abort_merge to cancel a merge in progress. ' +
       'Cleanup refuses dirty or unpublished work. No force push or branch reset is supported.',
     inputSchema: {
@@ -117,6 +118,18 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
             !samePath(await git(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']), common) ||
             await git(worktree, ['branch', '--show-current']) !== branch) {
           throw new Error('Task worktree does not match the assigned repository and branch.');
+        }
+      };
+      /** `use` a new detached checkout of `sha` in the temp folder, removed afterwards. */
+      const withCheckout = async <T>(prefix: string, sha: string, use: (dir: string) => Promise<T>): Promise<T> => {
+        const tmpBase = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+        const dir = join(tmpBase, 'tree');
+        try {
+          await git(repo, ['worktree', 'add', '--detach', dir, sha]);
+          return await use(dir);
+        } finally {
+          try { await git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* best-effort */ }
+          try { rmSync(tmpBase, { recursive: true, force: true }); } catch { /* best-effort */ }
         }
       };
       const mergeHead = async (): Promise<string | null> => {
@@ -235,37 +248,48 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
           // Run containerized Dagger verification from a fresh detached worktree at `headBefore`
           // when the worktree is clean, so gitignored host files or concurrent edits cannot alter
           // the tree Dagger tests.
-          let verifyCwd = worktree;
-          let snapshotDir: string | null = null;
-          if (isDaggerCommand(command) && cleanBefore) {
-            const tmpBase = realpathSync.native(mkdtempSync(join(tmpdir(), `af-dagger-${task.key}-`)));
-            snapshotDir = join(tmpBase, 'tree');
-            await git(repo, ['worktree', 'add', '--detach', snapshotDir, headBefore]);
-            verifyCwd = snapshotDir;
-          }
-          let run: Awaited<ReturnType<typeof runVerifyCommand>>;
+          const snapshot = isDaggerCommand(command) && cleanBefore;
+          const setup = snapshot ? [] : await setupOf(git, worktree).catch(() => null); // unknown setup = no base run
+          const timeoutMs = opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS;
+          const started = Date.now();
+          const runOptions = { command, env: verifyEnvForCommand(verifyEnv, command), timeoutMs, secrets: verifySecrets(auth?.configValue, env) };
           let snapshotClean = true;
-          try {
-            run = await runVerifyCommand({ command, cwd: verifyCwd, env: verifyEnvForCommand(verifyEnv, command),
-              timeoutMs: opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS, secrets: verifySecrets(auth?.configValue, env) });
-            if (snapshotDir !== null) {
-              snapshotClean = !await git(snapshotDir, ['status', '--porcelain', '--untracked-files=all']);
-            }
-          } finally {
-            if (snapshotDir !== null) {
-              const tmpBase = resolve(snapshotDir, '..');
-              try { await git(repo, ['worktree', 'remove', '--force', snapshotDir]); } catch { /* best-effort */ }
-              try { rmSync(tmpBase, { recursive: true, force: true }); } catch { /* best-effort */ }
-            }
-          }
+          const run = !snapshot ? await runVerifyCommand({ ...runOptions, cwd: worktree })
+            : await withCheckout(`af-dagger-${task.key}-`, headBefore, async (dir) => {
+              const r = await runVerifyCommand({ ...runOptions, cwd: dir });
+              snapshotClean = !await git(dir, ['status', '--porcelain', '--untracked-files=all']);
+              return r;
+            });
+          const took = Date.now() - started;
           const headAfter = await git(worktree, ['rev-parse', 'HEAD']);
           const cleanAfter = (await clean()) && snapshotClean;
+          // Only a failure of a commit can be older than the branch: not one of a dirty or moved tree.
+          const baseSha = run.status === 'failed' && setup && cleanBefore && cleanAfter && headBefore === headAfter
+            ? await mergeBaseWithDefault(repo, headAfter) : null;
+          const installCommand = task.baseInstallCommand?.trim() || null;
           try {
             const stored = await core.recordVerification(task.key, { executionId, command, status: run.status, exitCode: run.exitCode,
               headBefore, headAfter, cleanBefore, cleanAfter, log: run.log, truncated: run.truncated,
-              startedAt: run.startedAt, finishedAt: run.finishedAt });
-            result = { verification: { id: stored.id, status: run.status, exitCode: run.exitCode, truncated: run.truncated,
-              headBefore, headAfter, cleanBefore, cleanAfter, logTail: run.log.slice(-4000) } };
+              startedAt: run.startedAt, finishedAt: run.finishedAt,
+              ...(baseSha ? { base: { sha: baseSha, installCommand } } : {}) });
+            const verification: Record<string, unknown> = { id: stored.id, status: run.status, exitCode: run.exitCode, truncated: run.truncated,
+              headBefore, headAfter, cleanBefore, cleanAfter, logTail: run.log.slice(-4000) };
+            result = { verification };
+            // The branch result is stored; nothing below may lose it. An old board answers without `base`.
+            if (stored.base) verification.base = stored.base;
+            if (baseSha && setup && stored.base?.outcome === null) {
+              try {
+                removeAbandoned();
+                const deadline = started + timeoutMs;
+                const base: BaseRun = deadline - Date.now() < took
+                  ? { outcome: 'not_run', reason: 'not enough time left in this call', exitCode: null, log: '' }
+                  : await withCheckout(`${BASE_DIR_PREFIX}${process.pid}-`, baseSha, (dir) =>
+                    runOnBase({ ...runOptions, dir, installCommand, deadline, setup, git, baseSha, headSha: headAfter }));
+                verification.base = (await core.recordBaseCheck(task.key, { executionId, verificationId: stored.id, ...base })).base;
+              } catch (err) {
+                verification.baseError = redact(err instanceof Error ? err.message : String(err));
+              }
+            }
           } catch (err) {
             // The run happened but nothing stands for it on the board: report that, not a pass.
             return { isError: true as const, content: [{ type: 'text' as const, text: JSON.stringify({ action, branch, worktree, ok: false,

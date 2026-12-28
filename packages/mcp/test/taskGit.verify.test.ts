@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
-import type { Core, GitAuth, RecordVerificationInput } from '@agentfactory/core';
+import type { Core, GitAuth, RecordBaseCheckInput, RecordVerificationInput } from '@agentfactory/core';
 import { makeClient, textOf } from './harness.js';
 import { StreamRedactor } from '../src/verify.js';
 import { sanitizeVerifyEnv, verifyEnvForCommand, verifySecrets } from '../src/tools/taskGit.js';
@@ -31,7 +31,8 @@ async function fixture(verifyTimeoutMs?: number) {
   git(repo, 'remote', 'add', 'origin', origin);
   git(repo, 'push', '-u', 'origin', 'main');
   const record = vi.fn<(key: string, input: RecordVerificationInput) => void>();
-  const state: { reject: Error | null } = { reject: null };
+  const baseRecord = vi.fn<(key: string, input: RecordBaseCheckInput) => void>();
+  const state: { reject: Error | null; rejectBase: Error | null; oldBoard: boolean } = { reject: null, rejectBase: null, oldBoard: false };
   const { core, client } = await makeClient(
     { defaultWorkspace: 'test', taskKey: 'AF-1', stage: 'implementation', workerLabel: 'worker',
       ...(verifyTimeoutMs !== undefined ? { verifyTimeoutMs } : {}) },
@@ -41,7 +42,14 @@ async function fixture(verifyTimeoutMs?: number) {
       recordVerification: async (key: string, input: RecordVerificationInput) => {
         record(key, input);
         if (state.reject) throw state.reject;
-        return real.recordVerification(key, input);
+        const stored = real.recordVerification(key, input);
+        if (state.oldBoard) delete (stored as { base?: unknown }).base;
+        return stored;
+      },
+      recordBaseCheck: async (key: string, input: RecordBaseCheckInput) => {
+        baseRecord(key, input);
+        if (state.rejectBase) throw state.rejectBase;
+        return real.recordBaseCheck(key, input);
       },
     }),
   );
@@ -62,7 +70,7 @@ async function fixture(verifyTimeoutMs?: number) {
     if (dirname(repo) !== realpathSync(tmpdir()) || !basename(repo).startsWith('af-task-verify-') || realpathSync(repo) !== repo) throw new Error('Unexpected temporary fixture path');
     rmSync(repo, { recursive: true, force: true });
   };
-  return { core, state, worktree: join(repo, '.worktrees', task.key), verify, record, dispose, executionId: claim.executionId as string };
+  return { core, state, worktree: join(repo, '.worktrees', task.key), verify, record, baseRecord, dispose, executionId: claim.executionId as string };
 }
 
 const recorded = (record: Fixture['record']): RecordVerificationInput => {
@@ -214,6 +222,175 @@ describe('task_git verify timeout', { timeout: 180_000 }, () => {
       const input = recorded(f.record);
       expect(input.status).toBe('timed_out');
       expect(Date.parse(input.finishedAt!) - Date.parse(input.startedAt!)).toBeLessThan(4500);
+    } finally { await f.dispose(); }
+  });
+});
+
+/** Whether a failing verify command fails on the task's base commit too. `check.js` is the thing
+ *  checked: it exits with the code in code.txt, so a commit decides its own result. */
+describe('task_git verify on the base', { timeout: 180_000 }, () => {
+  let f: Fixture;
+  const VERIFY = 'node check.js';
+  const commit = (message: string) => { git(f.worktree, 'add', '--all'); git(f.worktree, 'commit', '-m', message); };
+  const leftovers = () => readdirSync(tmpdir()).filter((n) => n.startsWith(`af-base-${process.pid}-`));
+  /** A fresh base commit on main with `files`, and the branch one failing commit ahead of it. */
+  const base = (files: Record<string, string>) => {
+    git(f.worktree, 'clean', '-ffdx');
+    writeFileSync(join(f.worktree, '.gitignore'), '');
+    for (const [name, text] of Object.entries(files)) { mkdirSync(dirname(join(f.worktree, name)), { recursive: true }); writeFileSync(join(f.worktree, name), text); }
+    writeFileSync(join(f.worktree, 'n.txt'), String(Math.random()));
+    commit('base');
+    git(f.worktree, 'push', 'origin', 'HEAD:main');
+    git(f.worktree, 'fetch', 'origin');
+    const sha = git(f.worktree, 'rev-parse', 'HEAD');
+    writeFileSync(join(f.worktree, 'code.txt'), '1');
+    writeFileSync(join(f.worktree, 'branch.txt'), sha);
+    commit('branch');
+    return sha;
+  };
+  const CHECK = `const fs = require('fs'); console.log('cwd=' + process.cwd()); process.exit(Number(fs.readFileSync('code.txt', 'utf8')));`;
+  // One repository for all cases: every case starts from its own new base commit in a cleaned folder.
+  beforeAll(async () => { f = await fixture(); }, 180_000);
+  afterAll(async () => { await f?.dispose(); });
+  beforeEach(() => { f.baseRecord.mockClear(); Object.assign(f.state, { rejectBase: null, oldBoard: false }); f.core.updateWorkspace('test', { baseInstallCommand: null }); });
+  afterEach(() => {
+    rmSync(join(f.worktree, '..', '..', 'node_modules'), { recursive: true, force: true });
+    expect(leftovers()).toEqual([]);
+  });
+
+  it('shows that the base passes, from a separate folder, and leaves the task folder alone', async () => {
+    const sha = base({ 'check.js': CHECK, 'code.txt': '0' });
+    const head = git(f.worktree, 'rev-parse', 'HEAD');
+    const { body } = await f.verify(VERIFY);
+    expect(body.verification).toMatchObject({ status: 'failed', base: { sha, outcome: 'passed', exitCode: 0 } });
+    expect(body.verification.base.log).not.toContain(f.worktree);
+    expect(git(f.worktree, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(f.worktree, 'status', '--porcelain')).toBe('');
+    expect(git(f.worktree, 'worktree', 'list')).not.toContain('af-base-');
+  });
+
+  it('shows that the base fails too, runs it once, and reuses the result', async () => {
+    const sha = base({ 'check.js': CHECK, 'code.txt': '3' });
+    expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ sha, outcome: 'failed', exitCode: 3 });
+    expect(f.baseRecord).toHaveBeenCalledTimes(1);
+    expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ sha, outcome: 'failed', exitCode: 3 });
+    expect(f.baseRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('a base folder without something the branch run had is "could not be run", never "fails too"', async () => {
+    base({ '.gitignore': 'node_modules/\n.npm-cache/\n', 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '1' });
+    mkdirSync(join(f.worktree, 'node_modules', 'dep'), { recursive: true });
+    writeFileSync(join(f.worktree, 'node_modules', 'dep', 'index.js'), '');
+    mkdirSync(join(f.worktree, '.npm-cache'));
+    writeFileSync(join(f.worktree, '.npm-cache', 'x'), '');
+    const { body } = await f.verify(VERIFY);
+    expect(body.verification.base).toMatchObject({ outcome: 'not_run' });
+    expect(body.verification.base.reason).toContain('node_modules/');
+    expect(body.verification.base.reason).not.toContain('.npm-cache');
+  });
+
+  it('packages the branch run found in a parent folder count as missing setup', async () => {
+    base({ 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '1' });
+    const parent = join(f.worktree, '..', '..', 'node_modules', 'dep');
+    mkdirSync(parent, { recursive: true });
+    writeFileSync(join(parent, 'index.js'), '');
+    expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ outcome: 'not_run' });
+  });
+
+  it('an ignored folder of a package that only the branch has does not count as missing', async () => {
+    base({ '.gitignore': 'dist/\n', 'check.js': CHECK, 'code.txt': '1' });
+    mkdirSync(join(f.worktree, 'packages', 'new', 'dist'), { recursive: true });
+    writeFileSync(join(f.worktree, 'packages', 'new', 'dist', 'o.js'), '');
+    writeFileSync(join(f.worktree, 'packages', 'new', 'package.json'), '{}');
+    commit('new package');
+    expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ outcome: 'failed' });
+  });
+
+  it('runs the install command first, only on the base, with secrets redacted and stripped', async () => {
+    const install = `node -e "require('fs').mkdirSync('node_modules/dep',{recursive:true});require('fs').writeFileSync('node_modules/dep/index.js','console.log(String(process.env.AGENTFACTORY_TOKEN)+String.fromCharCode(32)+[112,97,116].map(c=>String.fromCharCode(c)).join(String())+String(-123))')"`;
+    base({ '.gitignore': 'node_modules/\n', 'check.js': `require('dep'); ${CHECK}`, 'code.txt': '4' });
+    mkdirSync(join(f.worktree, 'node_modules', 'dep'), { recursive: true });
+    writeFileSync(join(f.worktree, 'node_modules', 'dep', 'index.js'), '');
+    f.core.updateWorkspace('test', { baseInstallCommand: install });
+    vi.stubEnv('AGENTFACTORY_TOKEN', 'af-board-secret-999');
+    try {
+      const { body } = await f.verify(VERIFY);
+      expect(body.verification.base).toMatchObject({ outcome: 'failed', exitCode: 4 });
+      expect(body.verification.base.log).toContain('undefined [redacted]');
+      expect(git(f.worktree, 'status', '--porcelain')).toBe('');
+      expect(recorded(f.record).base).toMatchObject({ installCommand: install });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each([['node -e "process.exit(7)"', 'exit code 7'], ['no-such-installer-xyz', 'could not be started']])(
+    'a failed install (%s) is "could not be run"', async (install, reason) => {
+      base({ 'check.js': CHECK, 'code.txt': '1' });
+      f.core.updateWorkspace('test', { baseInstallCommand: install });
+      const { body } = await f.verify(VERIFY);
+      expect(body.verification.base).toMatchObject({ outcome: 'not_run' });
+      expect(body.verification.base.reason).toContain('install command');
+      expect(body.verification.base.reason).toContain(reason);
+    });
+
+  it('takes the merged main commit as base after main was merged in', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '0' });
+    const repo = join(f.worktree, '..', '..');
+    git(repo, 'fetch', 'origin');
+    git(repo, 'checkout', '--detach', 'origin/main');
+    writeFileSync(join(repo, 'main.txt'), 'x');
+    git(repo, 'add', 'main.txt');
+    git(repo, 'commit', '-m', 'main moves on');
+    git(repo, 'push', 'origin', 'HEAD:main');
+    const merged = git(repo, 'rev-parse', 'HEAD');
+    git(f.worktree, 'merge', '--no-edit', merged);
+    expect((await f.verify(VERIFY)).body.verification.base).toMatchObject({ sha: merged, outcome: 'passed' });
+  });
+
+  it('does not run the base for a pass, a command that cannot start, or a dirty tree', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '0' });
+    await f.verify('node -e "0"');
+    await f.verify('does-not-exist-xyz');
+    writeFileSync(join(f.worktree, 'dirty.txt'), 'x');
+    expect((await f.verify(VERIFY)).body.verification.status).toBe('failed');
+    expect(f.baseRecord).not.toHaveBeenCalled();
+  });
+
+  it('does not run the base against a board that does not know base results', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '0' });
+    f.state.oldBoard = true;
+    const { body } = await f.verify(VERIFY);
+    expect(body).toMatchObject({ ok: true, verification: { status: 'failed' } });
+    expect(f.baseRecord).not.toHaveBeenCalled();
+  });
+
+  it('keeps the branch result when storing the base result fails', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '0' });
+    f.state.rejectBase = new Error('HTTP 500');
+    const { res, body } = await f.verify(VERIFY);
+    expect(res.isError).not.toBe(true);
+    expect(body.verification).toMatchObject({ status: 'failed', baseError: 'HTTP 500' });
+    expect(f.core.latestVerification('AF-1', f.executionId)).toMatchObject({ status: 'failed', base: { outcome: null } });
+  });
+
+  it('removes the folder a crashed run left behind, not one of a living process', async () => {
+    base({ 'check.js': CHECK, 'code.txt': '0' });
+    const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+    const left = mkdtempSync(join(tmpdir(), `af-base-${dead}-`));
+    const live = mkdtempSync(join(tmpdir(), `af-base-${process.ppid}-`));
+    try {
+      await f.verify(VERIFY);
+      expect([existsSync(left), existsSync(live)]).toEqual([false, true]);
+    } finally { rmSync(live, { recursive: true, force: true }); }
+  });
+});
+
+describe('task_git verify on the base, out of time', { timeout: 180_000 }, () => {
+  it('does not start a base run that cannot finish in the time left', async () => {
+    const f = await fixture(6000);
+    try {
+      const { body } = await f.verify('node -e "setTimeout(()=>process.exit(1),3500)"');
+      expect(body.verification).toMatchObject({ status: 'failed', base: { outcome: 'not_run' } });
+      expect(body.verification.base.reason).toContain('not enough time left');
     } finally { await f.dispose(); }
   });
 });

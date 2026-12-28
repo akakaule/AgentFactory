@@ -59,7 +59,7 @@ describe('buildProtocol path hygiene', () => {
 describe('buildProtocol stage shapes', () => {
   it('description stage: no branch, no worktree, no git commands, doc-submit finish', () => {
     const p = buildProtocol({ stage: 'description', repoPath: 'c:\\Git\\App', key: 'AF-2' });
-    expect(p.version).toBe(12);
+    expect(p.version).toBe(13);
     expect(p.stage).toBe('description');
     expect(p.setup).toEqual([]);
     expect('branch' in p).toBe(false);
@@ -73,7 +73,7 @@ describe('buildProtocol stage shapes', () => {
 
   it('plan stage: read-only repo reference (forward slashes), plan-submit finish', () => {
     const p = buildProtocol({ stage: 'plan', repoPath: 'c:\\Git\\App', key: 'AF-3' });
-    expect(p.version).toBe(12);
+    expect(p.version).toBe(13);
     expect(p.stage).toBe('plan');
     expect(p.setup).toEqual([]);
     const finish = p.finish.join('\n');
@@ -112,7 +112,7 @@ describe('buildProtocol stage shapes', () => {
       stage: 'implementation', repoPath: 'c:/Git/App', key: 'AF-4',
       branch: 'feature/AF-4-w', branchCreated: true,
     });
-    expect(p.version).toBe(12);
+    expect(p.version).toBe(13);
     expect(p.stage).toBe('implementation');
     expect(p.branch).toBe('feature/AF-4-w');
     expect(p.worktree).toBe('c:/Git/App/.worktrees/AF-4');
@@ -281,8 +281,8 @@ describe('buildProtocol v10 managed-git verify', () => {
   });
 
   it('PROTOCOL_VERSION is 12', () => {
-    expect(PROTOCOL_VERSION).toBe(12);
-    expect(impl(true).version).toBe(12);
+    expect(PROTOCOL_VERSION).toBe(13);
+    expect(impl(true).version).toBe(13);
   });
 
   it('v11: every stage tells the worker how to ask a human decision', () => {
@@ -299,6 +299,10 @@ describe('buildProtocol v10 managed-git verify', () => {
     expect(verifyIdx).toBeGreaterThanOrEqual(0);
     expect(verifyIdx).toBeLessThan(steps.indexOf('action: "push"'));
     expect(steps.indexOf('action: "commit"')).toBeLessThan(verifyIdx);
+  });
+
+  it.each([true, false])('says when a failure may be called older than the change (managed Git: %s)', (managedGit) => {
+    expect(impl(managedGit).finish.join('\n')).toContain('Say that a failure is older than your change only when it was shown on the base commit.');
   });
 
   it('managed git is not asked to report a verification outcome', () => {

@@ -7,7 +7,7 @@ import { linksFor } from './links.js';
 import { RESERVED_BY_OTHER_SQL, reservedByOtherParams } from './execution.js';
 import { attachmentsMeta } from './attachments.js';
 import { visualizationMetaFor } from './visualizations.js';
-import { verificationsFor } from './verifications.js';
+import { baseMarks, verificationsFor } from './verifications.js';
 import { verificationEvidence } from '../verificationEvidence.js';
 import { latestSubmissionFor, latestSubmissionsByTaskIds, submissionsByIds, reviewBindingFromRows, toSubmissionSummary, type DocContent, type SubmissionRow } from './submissions.js';
 import { deriveTaskMetrics } from '../metrics.js';
@@ -31,7 +31,7 @@ export interface TaskRow {
   id: number; key: string; title: string; spec: string; acceptance_criteria: string;
   status: Status; stage: Stage; kind: TaskKind; result_summary: string | null; stakeholder_summary: string | null; seq: number; created_at: string; updated_at: string;
   workspace_id: number; workspace_name: string; workspace_repo_path: string;
-  workspace_policy: string | null; workspace_verify_command: string | null;
+  workspace_policy: string | null; workspace_verify_command: string | null; workspace_base_install_command: string | null;
   claimed_by: string | null; claimed_at: string | null; branch: string | null; plan: string | null;
   target_host: string | null; workspace_target_host: string | null; // worker host: the task's own, its workspace's default (#43)
   archived_at: string | null;
@@ -43,7 +43,7 @@ export interface TaskRow {
 // so all task SELECTs go through this JOIN
 const SELECT_TASK =
   `SELECT task.*, w.name AS workspace_name, w.repo_path AS workspace_repo_path,
-          w.policy AS workspace_policy, w.verify_command AS workspace_verify_command, w.target_host AS workspace_target_host,
+          w.policy AS workspace_policy, w.verify_command AS workspace_verify_command, w.base_install_command AS workspace_base_install_command, w.target_host AS workspace_target_host,
           (SELECT COUNT(*)
            FROM task_dependency dependency
            JOIN task prerequisite ON prerequisite.id = dependency.depends_on_task_id
@@ -60,7 +60,7 @@ const SELECT_TASK_LIST =
           task.target_host, task.archived_at,
           NULL AS original_spec, NULL AS original_acceptance_criteria,
           w.name AS workspace_name, w.repo_path AS workspace_repo_path,
-          NULL AS workspace_policy, NULL AS workspace_verify_command, w.target_host AS workspace_target_host,
+          NULL AS workspace_policy, NULL AS workspace_verify_command, NULL AS workspace_base_install_command, w.target_host AS workspace_target_host,
           (SELECT COUNT(*)
            FROM task_dependency dependency
            JOIN task prerequisite ON prerequisite.id = dependency.depends_on_task_id
@@ -409,6 +409,8 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
     evidence: verificationEvidence({
       submission, verifications: verificationsFor(db, r.id, r.key), activity: verifyReportsFor(db, r.id), delivery,
     }),
+    baseMark: submission && r.stage === 'implementation'
+      ? baseMarks(db, [{ taskId: r.id, submissionId: submission.id, summary: r.result_summary }]).get(r.id) ?? null : null,
     repoPath: r.workspace_repo_path,
     branch: r.branch,
     plan: r.plan,
@@ -416,6 +418,7 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
     originalAcceptanceCriteria: r.original_acceptance_criteria,
     policy: r.workspace_policy,
     verifyCommand: r.workspace_verify_command,
+    baseInstallCommand: r.workspace_base_install_command,
     activity,
     criteriaClaims: criteriaClaimsFor(db, r.id),
     links: linksFor(db, r.id),
@@ -544,10 +547,15 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   }
   const failingCredentials = failingCredentialWorkspaces(db);
   const hostHolds = hostHoldsByRows(db, rows);
+  const marks = baseMarks(db, rows.flatMap((r) => {
+    const sub = r.status === 'in_review' && r.stage === 'implementation' ? latestSubmissions.get(`${r.id}:${r.stage}`) : undefined;
+    return sub ? [{ taskId: r.id, submissionId: sub.id, summary: r.result_summary }] : [];
+  }));
   // the brief (every issue with full evidence) is built for the cards that show it: tasks in review
   return rows.map((r) => {
     const latestSub = r.status === 'in_review' ? latestSubmissions.get(`${r.id}:${r.stage}`) : undefined;
-    return { ...toTask(r), aiReview: reviews.get(r.id) ?? null,
+    const mark = marks.get(r.id);
+    return { ...toTask(r), aiReview: reviews.get(r.id) ?? null, baseMark: mark ? { kind: mark.kind, text: mark.text, reason: mark.reason } : null,
       reviewBrief: r.status === 'in_review' ? buildReviewBrief(reviews.get(r.id) ?? null, r.acceptance_criteria, r.stage) : null, failure: failures.get(r.id) ?? null, failureTriage: triage.get(r.id) ?? null, delivery: deliveries.get(r.id) ?? null, intake: intakes.get(r.id) ?? null, intakeHold: holds.get(r.id) ?? null, block: blocks.get(r.id) ?? null,
       queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
       submission: latestSub ? { id: latestSub.id, headSha: latestSub.head_sha } : null, costUsd: costs.get(r.id) ?? null,

@@ -17,5 +17,5 @@ export type McpCore = AwaitableSlice<
   Core,
   | 'claimNextTask' | 'submitResult' | 'createTask' | 'updateTaskAsAgent'
   | 'getTask' | 'listTasks' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'reportProgress'
-  | 'addTaskMetrics' | 'recordVerification' | 'resolveGitAuth' | 'getAttachment'
+  | 'addTaskMetrics' | 'recordVerification' | 'recordBaseCheck' | 'resolveGitAuth' | 'getAttachment'
 >;
