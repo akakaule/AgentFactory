@@ -68,7 +68,7 @@ export function useReviewDecision(taskKey: string, { onFull, onDecided }: { onFu
 
   const write = (next: Draft) => { setDraft(next); keepDraft(taskKey, next); };
   const send = async (decision: Decision) => {
-    const text = draft.text.trim();
+    const text = draft.open === decision ? draft.text.trim() : ''; // only what the open form shows
     if (!look?.submission || sending.current) return;
     const revision = { submissionId: look.submission.id, headSha: look.submission.headSha, cards: look.cards.map((c) => c.id) };
     sending.current = true; generation.current++;

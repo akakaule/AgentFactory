@@ -204,6 +204,16 @@ describe('what a person typed', () => {
     expect(screen.getByRole('textbox')).toHaveValue(''); // another task
   });
 
+  it('never goes along unseen: Approve without an open form sends no text', async () => {
+    show();
+    await open('Request changes', 'This is wrong');
+    await userEvent.click(button('Cancel'));
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [] }));
+    await act(async () => bump.now());
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledWith('AF-7', undefined, { submissionId: 3, headSha: A, cards: [] });
+  });
+
   it('is not disturbed: the cards stand still while the form is open', async () => {
     show();
     await open('Approve anyway', 'Fin');
