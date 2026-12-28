@@ -271,7 +271,7 @@ export class Watcher {
       if (remote?.provider !== 'github' || this.isScopePaused(this.pauseScopeFor(remote))) continue;
       let cred: ReturnType<typeof resolveCredential>;
       try { cred = await this.credentialFor(work.workspace, 'github'); }
-      catch (err) { this.noteFailure(backoffKey, err, undefined, 'reading workspace credential'); continue; }
+      catch (err) { console.error(`[watcher] ${work.key}: early draft credential failed:`, err); continue; }
       const provider = this.buildProvider('github', cred.token);
       if (work.action === 'watch') {
         await this.watchEarlyDraft(work, provider, remote, cred, backoffKey);
