@@ -219,12 +219,36 @@ describe('reviewer preflight quota switching', () => {
     expect(core1.getRetryBudget(k1, 'reviewer:implementation')?.attemptsUsed).toBe(1);
     r1.stop();
 
-    // Point 1 (choice after diff prep) + Point 8 (consensus v2 names skipped) + started round finishes without dropping mid-round
+    // Point 1 (choose ONCE before diff prep & reservation -> failed diff prep costs 0 attempts when no reviewer is usable)
+    const core0 = makeCore();
+    const k0 = seedInReview(core0, 'ws', 'No attempt on wait', 'implementation');
+    exhaust(core0, 'pc1', 'codex', 'codex');
+    const { spawn: s0, calls: c0 } = makeFakeSpawn();
+    let diffCalls = 0;
+    const r0 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra' }),
+      {
+        ...makeDeps(core0, s0, {
+          now: () => NOW,
+          console: makeFakeConsole(),
+          revisionDiff: async () => { diffCalls += 1; throw new Error('broken diff'); },
+        }),
+        host: 'pc1',
+      },
+    );
+    await r0.tick();
+    expect(c0).toHaveLength(0);
+    expect(diffCalls).toBe(0);
+    expect(core0.getRetryBudget(k0, 'reviewer:implementation')).toBeNull();
+    expect(core0.getQuota().waits).toMatchObject([{ taskKey: k0, role: 'review', engine: 'codex' }]);
+    r0.stop();
+
+    // Point 1 (started round finishes without dropping mid-round) + Point 8 (consensus v2 names skipped)
     const core2 = makeCore();
     core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
     const k2 = seedInReview(core2, 'ws', 'Honest round', 'implementation');
+    exhaust(core2, 'pc1', 'antigravity', 'Gemini Models');
     const { spawn: s2, calls: c2 } = makeFakeSpawn();
-    let exhaustedOnce = false;
     const r2 = new Reviewer(
       parseConfig({
         db: ':memory:', workspaces: ['ws'], visualization: { enabled: false },
@@ -240,11 +264,6 @@ describe('reviewer preflight quota switching', () => {
           now: () => NOW,
           console: makeFakeConsole(),
           readOutput: () => aiReviewBody(0, 'codex'),
-          // antigravity runs out DURING diff preparation -> chosen AFTER diff prep, so antigravity is skipped
-          revisionDiff: async (_repo, baseSha, headSha) => {
-            if (!exhaustedOnce) { exhaustedOnce = true; exhaust(core2, 'pc1', 'antigravity', 'Gemini Models'); }
-            return { baseRef: baseSha, diff: 'diff --git a/a.ts b/a.ts\n+code', commits: 1, headSha, baseSha };
-          },
         }),
         host: 'pc1',
       },
@@ -284,9 +303,34 @@ describe('reviewer preflight quota switching', () => {
     await r.tick();
     await r.tick(); // second tick must not duplicate the activity line
     expect(calls).toHaveLength(0);
-    expect(core.getQuota().waits).toMatchObject([{ taskKey: t.key, role: 'review', engine: 'codex' }]);
-    const notes = core.getTask(t.key).activity.filter((a) => a.body.includes('Review waits: the only reviewer wrote this itself; add another model under When quota runs out'));
+    expect(core.getQuota().waits).toMatchObject([{ taskKey: t.key, role: 'review', engine: 'codex', pool: 'same_model' }]);
+    const notes = core.getTask(t.key).activity.filter((a) => a.body === 'Review waits: no usable reviewer left (codex/gpt-6.3-astra: wrote this itself)');
     expect(notes).toHaveLength(1);
     r.stop();
+
+    // Two reviewers: one wrote this itself, the other's quota is used up -> honest activity line naming both
+    const core2 = makeCore();
+    const t2 = core2.createTask({ title: 'Two blocked reviewers', spec: 's', acceptanceCriteria: 'a', workspace: 'ws' });
+    core2.updateStatus(t2.key, 'queued', 'human');
+    const exec2 = core2.reserveExecution(t2.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'ws#AF-1', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'antigravity', model: 'gemini-4-neon' }, resetsAt: RESET },
+    })!;
+    core2.claimNextTask({ taskKey: t2.key, claimedBy: 'ws#AF-1-a1', executionId: exec2.id });
+    core2.submitResult(t2.key, { summary: 'done', executionId: exec2.id, links: [{ kind: 'branch', label: 'feature/af-1', url: 'https://example.test/b' }] });
+    exhaust(core2, 'pc1', 'claude', 'all models');
+    const { spawn: s2, calls: c2 } = makeFakeSpawn();
+    const r2 = new Reviewer(
+      parseConfig({
+        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false },
+        reviewers: [{ engine: 'codex', model: 'gpt-6.3-astra' }, { engine: 'claude', model: 'claude-sonnet-5-6' }],
+      }),
+      { ...makeDeps(core2, s2, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r2.tick();
+    expect(c2).toHaveLength(0);
+    expect(core2.getQuota().waits).toMatchObject([{ taskKey: t2.key, role: 'review', engine: 'claude', pool: 'all models' }]);
+    expect(core2.getTask(t2.key).activity.some((a) => a.body === 'Review waits: no usable reviewer left (codex/gpt-6.3-astra: wrote this itself; claude/claude-sonnet-5-6: quota used up)')).toBe(true);
+    r2.stop();
   });
 });

@@ -110,8 +110,9 @@ const outdated = (r: EngineRecord, now: number): boolean => !!r.reading?.windows
 const freshUntil = (r: EngineRecord, at: number): number => {
   if (r.readAt === null || !r.reading) return 0;
   const readLimit = Date.parse(r.readAt) + STALE_MS;
+  if (r.reading.allowed === false) return readLimit;
   const live = r.reading.windows.filter((w) => w.resetsAt === null || Date.parse(w.resetsAt) > at);
-  if (live.length === 0) return r.reading.allowed === false ? readLimit : 0;
+  if (live.length === 0) return 0;
   if (live.some((w) => w.resetsAt === null)) return readLimit;
   return Math.min(readLimit, Math.max(...live.map((w) => Date.parse(w.resetsAt!))));
 };

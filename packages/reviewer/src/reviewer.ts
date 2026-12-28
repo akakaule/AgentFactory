@@ -664,57 +664,9 @@ export class Reviewer {
       if (!choice) return false;
       if (choice.engine !== role.engine) this.console.log(`[reviewer] ${key}: ${role.engine} disabled on the board; falling back to ${choice.engine} for ${mode}`);
       ({ engine, model, reasoningEffort } = choice);
-      const reserved = await this.reserveSession(key, operation, workspace);
-      if (reserved === 'busy') return false;
-      if (reserved === null) { this.skipList(key); return false; }
-      ({ reservation, executionId } = reserved);
-      try {
-        const systemPrompt = await this.deps.core.resolveAgentPrompt('delivering-evaluator', detail.workspace);
-        const branch = this.resolveBranch(detail);
-        if (!branch) throw new Error('no branch recorded to diff');
-        const feedback = [...detail.activity.filter((a) => a.type === 'comment')].reverse()
-          .map((a) => parsePrFeedbackComment(a.body)).find((p) => p !== null);
-        if (!feedback) throw new Error('no pr-feedback to evaluate');
-        const diff = await this.deps.computeDiff(this.repoFor(detail), branch);
-        prompt = buildFeedbackEvalPrompt({ task: detail, engine, feedback: feedback.feedback, branch, diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
-      } catch (err) {
-        await this.burnAttempt(key, reservation.attempt, reservation.maxAttempts, `could not prepare ${mode}: ${(err as Error).message}`, reservation.id, executionId);
-        return false;
-      }
     } else {
-      const list = this.reviewersFor(workspace);
-      if (list ? !list.some((p) => this.engineSettings[p.engine]?.enabled) : !resolveEngine(this.config.engine, this.engineSettings)) {
-        this.warnNoEngine();
-        return false;
-      }
-      this.warnedNoEngine = false;
-      let makePrompt: (reviewEngine: ReviewEngine) => string;
-      let revision: ReviewRound['revision'];
-      try {
-        const systemPrompt = await this.deps.core.resolveAgentPrompt('reviewer', detail.workspace);
-        const sub = detail.submission?.stage === detail.stage ? detail.submission : null;
-        if (sub) bound = { submissionId: sub.id, headSha: null };
-        if (detail.stage === 'implementation') {
-          const { diffRef, diff } = await this.prepareDiff(detail);
-          if (sub) bound = { submissionId: sub.id, headSha: diff.headSha ?? null, baseSha: diff.baseSha ?? null };
-          if (deadlineMs !== undefined) {
-            if (!diff.headSha || !diff.baseSha) throw new Error('consensus requires immutable review revisions');
-            revision = { headSha: diff.headSha, baseSha: diff.baseSha };
-          }
-          makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
-            branch: revision ? `${diffRef}\nRepository: ${this.repoFor(detail)}\nPinned head: ${revision.headSha}\nPinned base tip: ${revision.baseSha}\nInspect these immutable commits with git show; do not inspect the current working tree or edit files.` : diffRef,
-            diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
-        } else {
-          makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
-            repoPath: resolve(this.repoFor(detail)), maxDiffChars: this.config.maxDiffChars, systemPrompt });
-        }
-      } catch (err) {
-        const reserved = await this.reserveSession(key, operation, workspace);
-        if (reserved && reserved !== 'busy') await this.burnAttempt(key, reserved.reservation.attempt, reserved.reservation.maxAttempts, `could not prepare ${mode}: ${(err as Error).message}`, reserved.reservation.id, reserved.executionId);
-        else if (reserved === null) this.skipList(key);
-        return false;
-      }
       await this.refreshQuota();
+      const list = this.reviewersFor(workspace);
       const configured: ModelProfile[] = list
         ? list.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.reasoningEffort ? { effort: p.reasoningEffort } : {}) }))
         : [{ engine: this.config.engine, ...(this.config.model ? { model: this.config.model } : {}) }];
@@ -727,11 +679,13 @@ export class Reviewer {
         now: this.deps.now(),
       });
       if (choice.kind === 'disabled') { this.warnNoEngine(); return false; }
+      this.warnedNoEngine = false;
       if (choice.kind === 'wait') {
         const selfAuthor = choice.reason === 'same model as switched author';
         waits?.push({ taskKey: key, engine: choice.engine, pool: selfAuthor ? 'same_model' : choice.pool, resetsAt: choice.resetsAt });
-        if (selfAuthor) {
-          const msg = 'Review waits: the only reviewer wrote this itself; add another model under When quota runs out';
+        if (choice.skipped.some((s) => s.reason === 'same model as switched author')) {
+          const why = (r: string) => (r === 'same model as switched author' ? 'wrote this itself' : r === 'refused included use' ? 'quota refused' : 'quota used up');
+          const msg = `Review waits: no usable reviewer left (${choice.skipped.map((s) => `${formatModelProfile(s.profile)}: ${why(s.reason)}`).join('; ')})`;
           const lastResultIdx = detail.activity.map((a) => a.type).lastIndexOf('result');
           if (!detail.activity.slice(lastResultIdx + 1).some((a) => a.body === msg)) {
             try { await this.deps.core.addComment(key, { actor: 'agent', body: msg }); } catch { /* best-effort */ }
@@ -760,22 +714,58 @@ export class Reviewer {
         const out = choice.skipped[0]!;
         switchNote = `Quota skip (review): continuing without ${formatModelProfile(out.profile)} — ${out.reason}${out.resetsAt ? ` (resets ${out.resetsAt})` : ''}`;
       }
-      const reserved = await this.reserveSession(key, operation, workspace, execProfile);
-      if (reserved === 'busy') return false;
-      if (reserved === null) { this.skipList(key); return false; }
-      ({ reservation, executionId } = reserved);
-      prompt = makePrompt(engine);
-      if (members) round = {
-        fingerprint: reviewFingerprint(detail),
-        members: members.map((profile) => ({ profile, prompt: makePrompt(profile.engine) })),
-        results: [],
-        ...(deadlineMs !== undefined ? { deadlineMs } : {}),
-        ...(revision ? { revision } : {}),
-        ...(bound ? { bound } : {}),
-        ...(skippedReviewers ? { skipped: skippedReviewers } : {}),
-      };
     }
+
+    const reserved = await this.reserveSession(key, operation, workspace, execProfile);
+    if (reserved === 'busy') return false;
+    if (reserved === null) { this.skipList(key); return false; }
+    ({ reservation, executionId } = reserved);
     const attempt = reservation.attempt;
+    try {
+      if (mode === 'feedback-eval') {
+        const systemPrompt = await this.deps.core.resolveAgentPrompt('delivering-evaluator', detail.workspace);
+        const branch = this.resolveBranch(detail);
+        if (!branch) throw new Error('no branch recorded to diff');
+        const feedback = [...detail.activity.filter((a) => a.type === 'comment')].reverse()
+          .map((a) => parsePrFeedbackComment(a.body)).find((p) => p !== null);
+        if (!feedback) throw new Error('no pr-feedback to evaluate');
+        const diff = await this.deps.computeDiff(this.repoFor(detail), branch);
+        prompt = buildFeedbackEvalPrompt({ task: detail, engine, feedback: feedback.feedback, branch, diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
+      } else {
+        const systemPrompt = await this.deps.core.resolveAgentPrompt('reviewer', detail.workspace);
+        let makePrompt: (reviewEngine: ReviewEngine) => string;
+        let revision: ReviewRound['revision'];
+        const sub = detail.submission?.stage === detail.stage ? detail.submission : null;
+        if (sub) bound = { submissionId: sub.id, headSha: null };
+        if (detail.stage === 'implementation') {
+          const { diffRef, diff } = await this.prepareDiff(detail);
+          if (sub) bound = { submissionId: sub.id, headSha: diff.headSha ?? null, baseSha: diff.baseSha ?? null };
+          if (deadlineMs !== undefined) {
+            if (!diff.headSha || !diff.baseSha) throw new Error('consensus requires immutable review revisions');
+            revision = { headSha: diff.headSha, baseSha: diff.baseSha };
+          }
+          makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
+            branch: revision ? `${diffRef}\nRepository: ${this.repoFor(detail)}\nPinned head: ${revision.headSha}\nPinned base tip: ${revision.baseSha}\nInspect these immutable commits with git show; do not inspect the current working tree or edit files.` : diffRef,
+            diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
+        } else {
+          makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
+            repoPath: resolve(this.repoFor(detail)), maxDiffChars: this.config.maxDiffChars, systemPrompt });
+        }
+        prompt = makePrompt(engine);
+        if (members) round = {
+          fingerprint: reviewFingerprint(detail),
+          members: members.map((profile) => ({ profile, prompt: makePrompt(profile.engine) })),
+          results: [],
+          ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+          ...(revision ? { revision } : {}),
+          ...(bound ? { bound } : {}),
+          ...(skippedReviewers ? { skipped: skippedReviewers } : {}),
+        };
+      }
+    } catch (err) {
+      await this.burnAttempt(key, attempt, reservation.maxAttempts, `could not prepare ${mode}: ${(err as Error).message}`, reservation.id, executionId);
+      return false;
+    }
 
     if (round) {
       try { this.launchRoundMember(workspace, key, stage, attempt, { maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId }, round); }
