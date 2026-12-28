@@ -32,6 +32,39 @@ describe('quota routes', () => {
     expect((await put([90, 60])).status).toBe(400);
     expect(await (await app.request('/api/quota')).json()).toMatchObject({ alertAt: [60, 90], engines: ['claude', 'codex'], entries: [] });
   });
+
+  it('lets a person save workspace fallbacks, refuses service tokens, and lets supervisors read quota and report waits/profiles', async () => {
+    const core = openCore(':memory:');
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const service = core.createApiToken({ label: 'dispatcher', isService: true, isSupervisor: true }).token;
+    const user = core.createUser({ email: 'a@b.test', displayName: 'A' });
+    const human = core.createApiToken({ label: 'ui', userId: user.id }).token;
+    const http = createHttpCore('http://board', service, { fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch });
+
+    const putFb = (tok: string, payload: unknown) => app.request('/api/quota/fallbacks', {
+      method: 'PUT', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    expect((await putFb(service, { workspace: 'default', fallbacks: [{ engine: 'codex' }] })).status).toBe(403);
+    expect((await putFb(human, { workspace: 'default', fallbacks: [{ engine: 'codex', model: 'bad id' }] })).status).toBe(400);
+    expect((await putFb(human, { workspace: 'default', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra', effort: 'high' }] })).status).toBe(200);
+
+    const t = core.createTask({ title: 'Task', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const ticket = (await http.beginQuotaRead('pc1'))!;
+    await http.recordQuotaRead({ host: 'pc1', ...ticket, result: reading(100) });
+    await http.setQuotaWaits({ host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: RESET }] });
+
+    const view = await http.getQuota();
+    expect(view.fallbacks).toEqual({ default: [{ engine: 'codex', model: 'gpt-6.3-astra', effort: 'high' }] });
+    expect(view.waits).toMatchObject([{ host: 'pc1', taskKey: t.key, engine: 'claude', role: 'worker' }]);
+
+    const exec = await http.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: RESET },
+    });
+    expect(exec?.profile).toMatchObject({ engine: 'codex', model: 'gpt-6.3-astra' });
+    expect((await http.getTask(t.key)).authorModels).toEqual({ models: [{ engine: 'codex', model: 'gpt-6.3-astra' }], hasUnknown: false });
+  });
 });
 
 describe('quota alerts', () => {

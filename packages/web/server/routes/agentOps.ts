@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, CI_MODES, COORDINATED_RESTART, ValidationError, buildVersion } from '@agentfactory/core';
+import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, AGENT_ENGINES, CI_MODES, COORDINATED_RESTART, ValidationError, buildVersion } from '@agentfactory/core';
 import type { Core } from '../types.js';
 import { validated } from '../validate.js';
 import { requireService, requireSupervisor, principalOf } from '../auth.js';
@@ -64,17 +64,24 @@ const retrySettleBody = z.object({ state: z.enum(['running', 'succeeded', 'faile
 const intakeAssessmentBody = z.record(z.unknown());
 const intakeBeginBody = z.object({ revision: z.string().min(1), maxAttempts: z.number().int().positive() });
 const executionReconcileBody = z.object({ graceMs: z.number().finite().nonnegative() });
+const executionProfileBody = z.object({
+  engine: z.enum(AGENT_ENGINES),
+  model: z.string().min(1).max(200).optional(),
+  switchedFrom: z.object({ engine: z.enum(AGENT_ENGINES), model: z.string().min(1).max(200).optional() }).optional(),
+  resetsAt: z.string().nullable().optional(),
+});
 const executionReserveBody = z.object({
   operation: z.string().trim().min(1),
   maxAttempts: z.number().int().positive(),
   owner: z.string().nullable().optional(),
   startImmediately: z.boolean().optional(),
   host: z.string().nullable().optional(), // the reserving supervisor's machine (worker host check)
+  profile: executionProfileBody.nullable().optional(),
 });
 
 type AgentOpsCore = Core & {
   reportProgress(key: string, input: { message: string; tokensIn?: number; tokensOut?: number; executionId?: string }): void;
-  reserveExecution(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null }): unknown;
+  reserveExecution(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null; profile?: unknown }): unknown;
   reconcileExecutions(graceMs: number): number;
   getCurrentExecution(key: string): unknown;
   getExecution(id: string): unknown;
@@ -145,6 +152,7 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
       ...(b.owner !== undefined ? { owner: b.owner } : {}),
       ...(b.startImmediately !== undefined ? { startImmediately: b.startImmediately } : {}),
       ...(b.host !== undefined ? { host: b.host } : {}),
+      ...(b.profile !== undefined ? { profile: b.profile } : {}),
     }));
   });
 
@@ -285,6 +293,8 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
   });
 
   // Provider quota as this supervisor's computer sees it. Core checks every field.
+  r.get('/quota', (c) => c.json(core.getQuota()));
+  r.put('/quota/waits', async (c) => { core.setQuotaWaits(await body(c)); return c.json({ ok: true }); });
   r.post('/quota/begin', async (c) => {
     const { host } = (await body(c) ?? {}) as { host?: unknown };
     return c.json(core.beginQuotaRead(typeof host === 'string' ? host : null));

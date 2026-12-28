@@ -12,5 +12,10 @@ export function quotaRoutes(core: Core): Hono {
     try { body = await c.req.json(); } catch { throw new ValidationError('a JSON body is required'); }
     return c.json({ alertAt: core.setQuotaAlertAt(body) });
   });
+  r.put('/fallbacks', rejectService, async (c) => {
+    let body: unknown;
+    try { body = await c.req.json(); } catch { throw new ValidationError('a JSON body is required'); }
+    return c.json({ fallbacks: core.setQuotaFallbacks(body) });
+  });
   return r;
 }
