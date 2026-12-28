@@ -1,6 +1,6 @@
 /* ============================== DECIDE ON A PHONE ============================== */
 /* components/ReviewStack.tsx: the cards scroll, the decision stays at the bottom. Sizes in rem follow large text. */
-.af-stk-overlay { position: fixed; inset: 0; z-index: 70; background: var(--bg); }
+.af-stk-overlay { position: fixed; inset: 0; z-index: 55; background: var(--bg); } /* below .af-overlay: signing in again comes on top */
 .af-stk { height: 100%; display: flex; flex-direction: column; outline: none; overflow-y: auto; font-size: 0.9375rem; line-height: 1.45; overflow-wrap: anywhere; }
 .af-stk-head { display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px 6px; }
 .af-stk-head .af-x { flex: none; width: 44px; height: 44px; }
