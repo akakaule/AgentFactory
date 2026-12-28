@@ -215,11 +215,14 @@ export function abandonedExecutionIds(db: DB, cutoff: string): string[] {
   ).all(cutoff, cutoff) as Array<{ id: string }>).map((r) => r.id);
 }
 
-/** Worker models recorded on a task's non-cancelled executions (author history outside the 50-activity window). */
+/** Worker models recorded on executions that actually claimed/submitted on the task (failed pre-claim launches excluded). */
 export function authorModelsForTask(db: DB, taskId: number): AuthorModelsSummary {
   const rows = db.prepare(
-    `SELECT model_profile FROM task_execution
-      WHERE task_id = ? AND (operation LIKE 'dispatcher:%' OR operation LIKE 'worker:%') AND state != 'cancelled'`,
+    `SELECT e.model_profile FROM task_execution e
+      WHERE e.task_id = ? AND (e.operation LIKE 'dispatcher:%' OR e.operation LIKE 'worker:%') AND e.state != 'cancelled'
+        AND (e.model_profile IS NULL
+             OR EXISTS (SELECT 1 FROM agent_session s WHERE s.execution_id = e.id)
+             OR EXISTS (SELECT 1 FROM task_submission sub WHERE sub.execution_id = e.id))`,
   ).all(taskId) as Array<{ model_profile: string | null }>;
   const seen = new Set<string>();
   const models: ModelProfile[] = [];

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { chooseModelForQuota, normalizeModelId, sameModel, type QuotaChoice, type QuotaChoiceInput } from '../src/quotaChoice.js';
+import { profileFromArgs, stripModelArgs } from '../src/agentModels.js';
 import type { AgentEngine, EngineSettings } from '../src/engineSettings.js';
 import type { ModelProfile } from '../src/agentModels.js';
 import type { QuotaEntry, QuotaWindow } from '../src/quota.js';
@@ -75,8 +76,18 @@ describe('normalizeModelId and sameModel', () => {
     ['unset claude matches Claude model on Antigravity', { engine: 'claude' }, AGY_OPUS, true],
     ['unset codex matches GPT model on Antigravity', { engine: 'codex' }, { engine: 'antigravity', model: 'gpt-6.3-astra' }, true],
     ['unset claude does not match Gemini on Antigravity', { engine: 'claude' }, GEMINI, false],
+    ['unset antigravity matches Claude model (can be anything)', { engine: 'antigravity' }, OPUS, true],
+    ['unset antigravity matches Codex model (can be anything)', { engine: 'antigravity' }, CODEX, true],
   ])('%s', (_name, a, b, expected) => {
     expect(sameModel(a, b)).toBe(expected);
+  });
+
+  it('parses and strips inline --config= and -c= Codex model and effort flags', () => {
+    const args = ['--config=model="gpt-6.3-astra"', '--config=model_reasoning_effort=high', '-c=model=gpt-6-sol', '-c=model_reasoning_effort="low"', '--yolo'];
+    expect(profileFromArgs('codex', ['--config=model="gpt-6.3-astra"', '--config=model_reasoning_effort=high'], [])).toEqual({
+      engine: 'codex', model: 'gpt-6.3-astra', effort: 'high',
+    });
+    expect(stripModelArgs('codex', args)).toEqual(['--yolo']);
   });
 });
 

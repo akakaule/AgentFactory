@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, AgentModelDefaults, ModelProfile, ReportedRoles, QuotaView, QuotaSkip, ExecutionProfile } from '@agentfactory/core';
-import { defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, chooseModelForQuota } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, AgentModelDefaults, ModelProfile, ReportedRoles, QuotaView, QuotaSkip } from '@agentfactory/core';
+import { defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, chooseModelForQuota, isResolvedExecutable, toExecutionProfile, quotaSwitchNote } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
 import type { DispatcherDeps, SpawnedChild, LogWriter, RetryReservationLike, ExecutionLike } from './types.js';
@@ -284,43 +284,30 @@ export class Dispatcher {
   /** Provider quota & fallback lists, read once per tick. On error, quota reads unknown so work never stops. */
   private async refreshQuota(): Promise<void> {
     if (!this.deps.core.getQuota) return;
-    try {
-      this.quotaView = await this.deps.core.getQuota();
-      this.warnedQuotaRead = false;
-    } catch (err) {
+    try { this.quotaView = await this.deps.core.getQuota(); this.warnedQuotaRead = false; } catch (err) {
       this.quotaView = null;
-      if (!this.warnedQuotaRead) {
-        this.warnedQuotaRead = true;
-        this.console.warn(`[dispatcher] could not read quota; treating as unknown: ${(err as Error).message}`);
-      }
+      if (!this.warnedQuotaRead) { this.warnedQuotaRead = true; this.console.warn(`[dispatcher] could not read quota; treating as unknown: ${(err as Error).message}`); }
     }
   }
 
   /** Effective configured reviewers for exclusion: board -> reported reviewer file defaults -> default (codex). */
   private effectiveReviewers(workspace: string): ModelProfile[] {
     const board = resolveReviewers<ModelProfile>(this.agentModels, workspace);
-    if (board && board.length > 0) return board;
-    const file = Object.values(this.modelDefaults)
-      .filter((d) => d.kind === 'reviewer')
-      .flatMap((d) => d.roles.reviewers ?? [])
+    if (board?.length) return board;
+    const file = Object.values(this.modelDefaults).filter((d) => d.kind === 'reviewer').flatMap((d) => d.roles.reviewers ?? [])
       .map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}) }));
     return file.length > 0 ? file : [{ engine: 'codex' }];
   }
 
   private availableEngines(): ReadonlySet<WorkerEngine> {
     const out = new Set<WorkerEngine>();
-    try { this.resolveCommand(); out.add('claude'); } catch { /* not installed */ }
-    try { this.deps.resolveCodex(); out.add('codex'); } catch { /* not installed */ }
-    if (this.deps.resolveAgy && this.deps.agyRunner) {
-      try { this.deps.resolveAgy(); out.add('antigravity'); } catch { /* not installed */ }
-    }
+    try { if (isResolvedExecutable(this.resolveCommand().command)) out.add('claude'); } catch { /* not installed */ }
+    try { if (isResolvedExecutable(this.deps.resolveCodex().command)) out.add('codex'); } catch { /* not installed */ }
+    if (this.deps.resolveAgy && this.deps.agyRunner) try { if (isResolvedExecutable(this.deps.resolveAgy())) out.add('antigravity'); } catch { /* not installed */ }
     return out;
   }
 
-  /**
-   * Resolve engine, model, effort and CLI args ONCE before reservation: engine-off rule first,
-   * then this computer's fresh quota and the workspace fallback list (excluding configured reviewers).
-   */
+  /** Resolve engine, model, effort and CLI args ONCE before reservation: engine-off rule first, then quota + fallbacks. */
   private resolveLaunch(stage: Stage, workspace: string):
     | { kind: 'run'; engine: WorkerEngine; profile: ModelProfile; globalArgs: string[]; stageArgs: string[]; switchedFrom?: QuotaSkip | undefined; engineFallbackFrom?: WorkerEngine | undefined }
     | { kind: 'wait'; engine: WorkerEngine; pool: string | null; resetsAt: string | null; reason: string }
@@ -333,38 +320,22 @@ export class Dispatcher {
     };
     const configured = board ?? fileToProfile(fileEngine, this.config.stageArgs?.[stage] ?? []);
     const choice = chooseModelForQuota({
-      role: 'worker',
-      configured: [configured],
-      engines: this.engineSettings,
-      available: this.availableEngines(),
-      entries: this.quotaView?.entries ?? [],
-      host: this.host,
-      fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
-      exclude: this.effectiveReviewers(workspace),
-      engineDefault: (e) => fileToProfile(e, []),
-      now: this.deps.now(),
+      role: 'worker', configured: [configured], engines: this.engineSettings, available: this.availableEngines(),
+      entries: this.quotaView?.entries ?? [], host: this.host, fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
+      exclude: this.effectiveReviewers(workspace), engineDefault: (e) => fileToProfile(e, []), now: this.deps.now(),
     });
     if (choice.kind !== 'run') return choice;
     const chosen = choice.profiles[0]!;
     const override = Boolean(choice.switchedFrom || (!choice.engineFallbackFrom && board));
     const globalArgs = override ? stripModelArgs(chosen.engine, this.engineGlobalArgs(chosen.engine)) : this.engineGlobalArgs(chosen.engine);
-    const stageArgs = choice.switchedFrom ? modelProfileArgs(chosen)
-      : choice.engineFallbackFrom ? []
-      : board ? modelProfileArgs(board)
-      : (this.config.stageArgs?.[stage] ?? []);
+    const stageArgs = choice.switchedFrom ? modelProfileArgs(chosen) : choice.engineFallbackFrom ? [] : board ? modelProfileArgs(board) : (this.config.stageArgs?.[stage] ?? []);
     return { kind: 'run', engine: chosen.engine, profile: chosen, globalArgs, stageArgs, switchedFrom: choice.switchedFrom, engineFallbackFrom: choice.engineFallbackFrom };
   }
 
   private async syncQuotaWaits(workspace: string, waits: Array<{ taskKey: string; engine: WorkerEngine; pool: string | null; resetsAt: string | null }>): Promise<void> {
     if (!this.deps.core.setQuotaWaits) return;
-    try {
-      await this.deps.core.setQuotaWaits({ host: this.host ?? '', role: 'worker', workspace, waits });
-      this.warnedQuotaWaits = false;
-    } catch (err) {
-      if (!this.warnedQuotaWaits) {
-        this.warnedQuotaWaits = true;
-        this.console.warn(`[dispatcher] could not report quota waits: ${(err as Error).message}`);
-      }
+    try { await this.deps.core.setQuotaWaits({ host: this.host ?? '', role: 'worker', workspace, waits }); this.warnedQuotaWaits = false; } catch (err) {
+      if (!this.warnedQuotaWaits) { this.warnedQuotaWaits = true; this.console.warn(`[dispatcher] could not report quota waits: ${(err as Error).message}`); }
     }
   }
 
@@ -858,14 +829,7 @@ export class Dispatcher {
         continue;
       }
       if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, () => this.tryGetTask(task.key)))) continue;
-      const execProfile: ExecutionProfile = {
-        engine: launch.engine,
-        ...(launch.profile.model ? { model: launch.profile.model } : {}),
-        ...(launch.switchedFrom ? {
-          switchedFrom: { engine: launch.switchedFrom.profile.engine, ...(launch.switchedFrom.profile.model ? { model: launch.switchedFrom.profile.model } : {}) },
-          resetsAt: launch.switchedFrom.resetsAt,
-        } : {}),
-      };
+      const execProfile = toExecutionProfile(launch.profile, launch.switchedFrom);
       let reservation: LaunchReservation | null;
       if (this.deps.core.reserveExecution) {
         let execution: ExecutionLike | null;
@@ -894,9 +858,7 @@ export class Dispatcher {
         if (launched === true) {
           spawned += 1;
           if (launch.switchedFrom) {
-            const fmt = (p: ModelProfile) => (p.model ? `${p.engine}/${p.model}` : `${p.engine} (default)`);
-            const note = `Quota switch (worker): ${fmt(launch.profile)} instead of ${fmt(launch.switchedFrom.profile)} — ${launch.switchedFrom.reason}${launch.switchedFrom.resetsAt ? ` (resets ${launch.switchedFrom.resetsAt})` : ''}`;
-            try { await this.deps.core.addComment(task.key, { actor: 'agent', body: note, ...(reservation.executionId ? { executionId: reservation.executionId } : {}) }); } catch { /* best-effort */ }
+            try { await this.deps.core.addComment(task.key, { actor: 'agent', body: quotaSwitchNote('worker', launch.profile, launch.switchedFrom), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) }); } catch { /* best-effort */ }
           }
         } else if (launched === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
       } catch (err) {

@@ -65,6 +65,7 @@ describe('quota routes', () => {
       profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: RESET },
     });
     expect(exec?.profile).toMatchObject({ engine: 'codex', model: 'gpt-6.3-astra' });
+    await http.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a1', executionId: exec!.id });
     expect((await http.getTask(t.key)).authorModels).toMatchObject({ models: [{ engine: 'codex', model: 'gpt-6.3-astra' }], hasUnknown: false });
   });
 });
@@ -223,5 +224,25 @@ describe('quota alerts', () => {
     core.setEngineSettings({ claude: { enabled: false } });
     await notifier.tick();
     expect(open()).toEqual([]);
+  });
+
+  it('does not alert on an expired 5h window while a weekly window still holds', async () => {
+    const { sent, read, open, notifier } = setup();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    try {
+      const soon = new Date(Date.now() + 60_000).toISOString();
+      await read({
+        allowed: null,
+        windows: [
+          { pool: 'all models', minutes: 300, usedPercent: 100, resetsAt: soon },
+          { pool: 'all models', minutes: 10080, usedPercent: 15, resetsAt: RESET },
+        ],
+      });
+      expect(open()).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 61_000);
+      await notifier.tick();
+      expect(open()).toEqual([]);
+      expect(sent).toHaveLength(1); // no new alert after 5h reset
+    } finally { vi.useRealTimers(); }
   });
 });

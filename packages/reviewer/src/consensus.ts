@@ -81,7 +81,7 @@ export function collectBallot(state: ConsensusState, body: string): void {
   state.ballots = [];
 }
 
-export function consensusReview(state: ConsensusState, submission?: ReviewConsensus['submission']): string {
+export function consensusReview(state: ConsensusState, submission?: ReviewConsensus['submission'], skipped?: Array<{ reviewer: string; reason: string }>): string {
   if (state.phase !== 'complete') throw new Error('consensus incomplete');
   const consensus: ReviewConsensus = { participants: state.participants, candidates: state.candidates, history: state.history,
     ...(submission ? { submission } : {}),
@@ -90,5 +90,6 @@ export function consensusReview(state: ConsensusState, submission?: ReviewConsen
   const verdict = consensus.status === 'disputed' ? 'disputed' : findings.length ? 'findings' : 'clean';
   const payload = { reviewer: state.participants.join(' + '), verdict, findings, consensus };
   if (!parseConsensusReview(payload)) throw new Error('invalid final consensus');
-  return `ai-review/v2 - ${verdict}: ${findings.length} confirmed findings\n\n\`\`\`json\n${JSON.stringify(payload)}\n\`\`\``;
+  const note = skipped?.length ? ` (skipped: ${skipped.map((s) => `${s.reviewer} — ${s.reason}`).join(', ')})` : '';
+  return `ai-review/v2 - ${verdict}: ${findings.length} confirmed findings${note}\n\n\`\`\`json\n${JSON.stringify(payload)}\n\`\`\``;
 }

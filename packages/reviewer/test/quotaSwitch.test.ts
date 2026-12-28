@@ -189,7 +189,7 @@ describe('reviewer preflight quota switching', () => {
   });
 
   it('skips missing executables before reservation, refreshes quota between round members, and names skipped reviewers in the verdict', async () => {
-    // Point 1: missing codex executable in fallback list is skipped without burning an attempt
+    // Point 1: bare unresolved command name (codex.cmd / codex) is skipped without burning an attempt
     const core1 = makeCore();
     core1.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
     const k1 = seedInReview(core1, 'ws', 'Missing exe', 'implementation');
@@ -210,7 +210,7 @@ describe('reviewer preflight quota switching', () => {
       {
         ...makeDeps(core1, s1, { now: () => NOW, console: makeFakeConsole() }),
         host: 'pc1',
-        resolveEngine: (e) => { if (e === 'codex') throw new Error('codex missing'); return `${e}.exe`; },
+        resolveEngine: (e) => (e === 'codex' ? 'codex.cmd' : `${e}.exe`),
       },
     );
     await r1.tick();
@@ -219,37 +219,74 @@ describe('reviewer preflight quota switching', () => {
     expect(core1.getRetryBudget(k1, 'reviewer:implementation')?.attemptsUsed).toBe(1);
     r1.stop();
 
-    // Points 6 & 10: 3 reviewers, 1 out at start + 2nd runs out before its turn -> honest verdict names participants & skipped
+    // Point 1 (choice after diff prep) + Point 8 (consensus v2 names skipped) + started round finishes without dropping mid-round
     const core2 = makeCore();
     core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
     const k2 = seedInReview(core2, 'ws', 'Honest round', 'implementation');
-    exhaust(core2, 'pc1', 'antigravity', 'Gemini Models');
     const { spawn: s2, calls: c2 } = makeFakeSpawn();
+    let exhaustedOnce = false;
     const r2 = new Reviewer(
       parseConfig({
         db: ':memory:', workspaces: ['ws'], visualization: { enabled: false },
+        consensus: { enabled: true },
         reviewers: [
           { engine: 'claude', model: 'claude-sonnet-5-6' },
           { engine: 'codex', model: 'gpt-6.3-astra' },
           { engine: 'antigravity', model: 'gemini-4-neon' },
         ],
       }),
-      { ...makeDeps(core2, s2, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+      {
+        ...makeDeps(core2, s2, {
+          now: () => NOW,
+          console: makeFakeConsole(),
+          readOutput: () => aiReviewBody(0, 'codex'),
+          // antigravity runs out DURING diff preparation -> chosen AFTER diff prep, so antigravity is skipped
+          revisionDiff: async (_repo, baseSha, headSha) => {
+            if (!exhaustedOnce) { exhaustedOnce = true; exhaust(core2, 'pc1', 'antigravity', 'Gemini Models'); }
+            return { baseRef: baseSha, diff: 'diff --git a/a.ts b/a.ts\n+code', commits: 1, headSha, baseSha };
+          },
+        }),
+        host: 'pc1',
+      },
     );
     await r2.tick();
     expect(c2).toHaveLength(1);
     expect(c2[0]!.req.command).toBe('claude.exe');
-    // codex becomes exhausted while claude is reviewing
+    // codex runs out mid-round -> started round still runs codex through instead of crashing consensus
     exhaust(core2, 'pc1', 'codex', 'codex');
-    c2[0]!.child.emitStdout(aiReviewBody(1, 'claude'));
+    c2[0]!.child.emitStdout(aiReviewBody(0, 'claude'));
     await c2[0]!.child.exit(0);
-    // codex is NOT launched; verdict names claude and both skipped reviewers instead of claiming all completed
-    expect(c2).toHaveLength(1);
-    const revComment = core2.getTask(k2).activity.find((a) => a.body.startsWith('ai-review/v1'))?.body ?? '';
-    expect(revComment).not.toContain('All configured reviewers completed independently');
-    expect(revComment).toContain('Skipped:');
-    expect(revComment).toContain('antigravity/gemini-4-neon');
-    expect(revComment).toContain('codex/gpt-6.3-astra');
+    expect(c2).toHaveLength(2);
+    expect(c2[1]!.req.command).toBe('codex.exe');
+    await c2[1]!.child.exit(0);
+    await r2.tick();
+    const v2 = core2.getTask(k2).activity.find((a) => a.body.startsWith('ai-review/v2'))?.body ?? '';
+    expect(v2).toContain('skipped: antigravity/gemini-4-neon');
     r2.stop();
+  });
+
+  it('shows a wait and posts one activity line when the only reviewer wrote the task as a replacement and no other fallback exists', async () => {
+    const core = makeCore();
+    const t = core.createTask({ title: 'Only reviewer wrote it', spec: 's', acceptanceCriteria: 'a', workspace: 'ws' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const exec = core.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'ws#AF-1', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: RESET },
+    })!;
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'ws#AF-1-a1', executionId: exec.id });
+    core.submitResult(t.key, { summary: 'done', executionId: exec.id, links: [{ kind: 'branch', label: 'feature/af-1', url: 'https://example.test/b' }] });
+
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra' }),
+      { ...makeDeps(core, spawn, { now: () => NOW, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r.tick();
+    await r.tick(); // second tick must not duplicate the activity line
+    expect(calls).toHaveLength(0);
+    expect(core.getQuota().waits).toMatchObject([{ taskKey: t.key, role: 'review', engine: 'codex' }]);
+    const notes = core.getTask(t.key).activity.filter((a) => a.body.includes('Review waits: the only reviewer wrote this itself; add another model under When quota runs out'));
+    expect(notes).toHaveLength(1);
+    r.stop();
   });
 });
