@@ -4,6 +4,7 @@ import { transaction } from '../transaction.js';
 import { updateTaskSchema, agentUpdateTaskSchema, parse } from '../validate.js';
 import { findRowByKey, findByKey, applyEdit } from '../repo/tasks.js';
 import { appendActivity } from '../repo/activity.js';
+import { hasTaskBegun } from '../repo/execution.js';
 import { requireWorkspaceByName } from '../repo/workspaces.js';
 import { NotFoundError, InvalidTransitionError } from '../errors.js';
 import { isBriefEditable } from '../transitions.js';
@@ -50,6 +51,8 @@ export function updateTaskAsAgent(
     if (!row) throw new NotFoundError(`task not found: ${key}`);
     if (row.status !== 'backlog')
       throw new InvalidTransitionError(`agents can only edit backlog tasks (got ${row.status})`);
+    if (hasTaskBegun(db, row.id))
+      throw new InvalidTransitionError(`${row.key} has already begun (${row.status}) — only a human can edit it`);
     const changed: string[] = [];
     if (fields.title !== undefined && fields.title !== row.title) changed.push('title');
     if (fields.spec !== undefined && fields.spec !== row.spec) changed.push('spec');

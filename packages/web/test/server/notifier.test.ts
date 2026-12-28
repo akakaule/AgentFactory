@@ -589,4 +589,15 @@ describe('Notifier — board deep links', () => {
     await n.tick();
     expect(ff.calls).toHaveLength(0);
   });
+
+  it('does not send a failed retry notification for a task already parked in backlog', async () => {
+    const fc = makeDurableFakeCore();
+    const ff = makeFakeFetch();
+    fc.setTasks([{ key: 'AF-10', title: 'Parked after timeout', status: 'backlog', stage: 'implementation', updatedAt: '2026-09-14T17:00:00.000Z' }]);
+    const n = new Notifier(cfg(['failed']), { core: fc.core, fetch: ff.fetch });
+    await n.tick();
+    fc.push({ taskKey: 'AF-10', body: fail({ reason: 'timeout', attempt: 1, maxAttempts: 3 }) });
+    await n.tick();
+    expect(ff.calls).toHaveLength(0);
+  });
 });

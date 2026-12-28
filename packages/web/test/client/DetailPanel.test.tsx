@@ -1325,5 +1325,21 @@ describe('DetailPanel', () => {
       await screen.findByText('My backlog task');
       expect(screen.queryByRole('button', { name: 'Move to Backlog' })).not.toBeInTheDocument();
     });
+
+    it('hides skip-listed badge and Restart task in Backlog when a task has a leftover skip-listed failure', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue({
+        ...backlogTask,
+        status: 'backlog',
+        failure: {
+          reason: 'timeout', detail: 'timed out after 60m', source: 'dispatcher',
+          attempt: 3, maxAttempts: 3, skipListed: true, at: '2024-01-01T00:00:00Z',
+        },
+      });
+      render(<DetailPanel taskKey="AF-10" onClose={vi.fn()} onChanged={vi.fn()} />);
+      await screen.findByText('timed out after 60m');
+      expect(screen.queryByText(/skip-listed · needs you/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Restart task' })).not.toBeInTheDocument();
+    });
   });
 });

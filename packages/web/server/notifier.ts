@@ -202,9 +202,10 @@ export class Notifier {
 
   private async processActivity(): Promise<void> {
     const rows = this.deps.core.activitySince(this.cursor, 200);
+    const parked = rows.length ? new Set(this.deps.core.listTasks({ status: 'backlog' }).map((t) => t.key)) : null;
     for (const row of rows) {
       const ev = this.classify(row);
-      if (ev && this.cfg.events.has(ev.type)) await this.send(ev.text);
+      if (ev && this.cfg.events.has(ev.type) && !(ev.type === 'failed' && parked?.has(row.taskKey))) await this.send(ev.text);
       this.cursor = row.id;
     }
     if (rows.length) this.deps.core.setKv(CURSOR_KEY, String(this.cursor));
@@ -294,6 +295,7 @@ export class Notifier {
         const event = this.classify(row);
         if (!event || !this.cfg.events.has(event.type)) continue;
         if (task && (event.type === 'skip_listed' || this.needsSetup(task))) continue;
+        if (task?.status === 'backlog' && event.type === 'failed') continue;
         occurrences.push({
           key: `activity:${row.id}`, eventType: event.type,
           reason: this.reasonFor(event.type), target: row.taskKey, taskKey: row.taskKey, text: event.text,

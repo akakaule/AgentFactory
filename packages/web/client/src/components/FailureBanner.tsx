@@ -21,8 +21,9 @@ function latestFailureBody(activity: Activity[]): string | null {
  * expander that reveals the captured log. With triage the log is read by exact activity id — the
  * note the label was based on — so it still works once the note has scrolled out of recent activity.
  */
-export function FailureBanner({ taskKey, failure, activity, triage = null, repairExhausted = false, onRestart, onChanged }: {
+export function FailureBanner({ taskKey, failure, activity, triage = null, parked = false, repairExhausted = false, onRestart, onChanged }: {
   taskKey: string; failure: FailureSummary; activity: Activity[]; triage?: FailureTriageSummary | null;
+  parked?: boolean;
   /** The delivery repair budget is spent (even if a newer supervisor note is the current failure). */
   repairExhausted?: boolean;
   onRestart?: () => void; onChanged?: () => void;
@@ -46,19 +47,20 @@ export function FailureBanner({ taskKey, failure, activity, triage = null, repai
   const log = logSourceId !== null ? (fetched?.id === logSourceId ? fetched.body : null) : fallbackLog;
   const hasLog = logSourceId !== null || fallbackLog !== null;
   const attempts = failure.attempt !== null && failure.maxAttempts !== null ? `attempt ${failure.attempt}/${failure.maxAttempts}` : null;
+  const stuck = !parked && failure.skipListed;
   return (
-    <div className={'af-failbanner' + (failure.skipListed ? ' stuck' : '')}>
+    <div className={'af-failbanner' + (stuck ? ' stuck' : '')}>
       <div className="af-failbanner-head">
         {I.info({})}
         <strong>{failureLabel(failure)}</strong>
-        {failure.skipListed && <span className="af-fail-stuck">skip-listed · needs you</span>}
+        {stuck && <span className="af-fail-stuck">skip-listed · needs you</span>}
         <span className="af-failbanner-meta">
           {failure.source && <>{failure.source} · </>}{attempts && <>{attempts} · </>}{shortTime(failure.at)}
         </span>
       </div>
       {failure.detail && <div className="af-failbanner-detail">{failure.detail}</div>}
       {triage && <FailureTriagePanel taskKey={taskKey} triage={triage} failure={failure} onChanged={onChanged} />}
-      {(failure.skipListed || repairExhausted) && onRestart && (
+      {!parked && (failure.skipListed || repairExhausted) && onRestart && (
         <button
           className="af-mini go af-fail-restart"
           onClick={onRestart}

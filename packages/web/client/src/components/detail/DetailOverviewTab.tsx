@@ -261,8 +261,9 @@ export function DetailOverviewTab({
             activity={task.activity}
             triage={task.failureTriage ?? null}
             onChanged={onAfterMutation}
+            parked={task.status === 'backlog'}
             repairExhausted={task.delivery?.repairExhausted === true}
-            {...(task.failure.skipListed || task.delivery?.repairExhausted ? { onRestart } : {})}
+            {...(task.status !== 'backlog' && (task.failure.skipListed || task.delivery?.repairExhausted) ? { onRestart } : {})}
           />
         )}
         {!reviewing && task.reviewBrief && (

@@ -163,7 +163,10 @@ export function overrideIntake(db: DB, key: string, input: { expectedRevision: s
 }
 
 export function queueWithIntakeAcknowledgment(db: DB, key: string, input: { expectedRevision?: string | undefined; reason?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null }, now: () => string = nowIso): TaskDetail {
-  return transaction(db, () => {
+  return transaction(db, () => queueWithIntakeAcknowledgmentWithinTransaction(db, key, input, now));
+}
+
+export function queueWithIntakeAcknowledgmentWithinTransaction(db: DB, key: string, input: { expectedRevision?: string | undefined; reason?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null }, now: () => string = nowIso): TaskDetail {
     const row = requireTask(db, key);
     // Reopening a cancelled task queues it just like a backlog one, so it passes the same gate.
     if (row.status !== 'backlog' && row.status !== 'cancelled') throw new InvalidTransitionError('only backlog or cancelled tasks can be queued this way');
@@ -185,7 +188,6 @@ export function queueWithIntakeAcknowledgment(db: DB, key: string, input: { expe
       appendActivity(db, { taskId: row.id, type: 'comment', actor: 'human', actorUserId: input.actorUserId ?? null, actorDelegate: input.actorDelegate ?? null, body: buildIntakeOverrideComment({ sourceRevision: expected.revision, policy: expected.summary.policy!, reason: input.reason?.trim() || null, settings }), createdAt: ts });
     }
     return updateStatusWithinTransaction(db, key, 'queued', 'human', now, input.actorUserId ?? null, undefined, undefined, undefined, null, input.actorDelegate ?? null);
-  });
 }
 
 export function intakeRuntimeSettings(db: DB): IntakeSettings {

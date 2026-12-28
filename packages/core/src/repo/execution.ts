@@ -104,6 +104,12 @@ export function liveExecutions(db: DB, taskId: number): ExecutionRow[] {
   return db.prepare("SELECT * FROM task_execution WHERE task_id = ? AND state IN ('reserved','running')").all(taskId) as unknown as ExecutionRow[];
 }
 
+/** True when a task has any live execution/reservation or was ever claimed into in_progress. */
+export function hasTaskBegun(db: DB, taskId: number): boolean {
+  return liveExecutions(db, taskId).length > 0
+    || db.prepare("SELECT 1 FROM activity WHERE task_id = ? AND type = 'status_change' AND to_status = 'in_progress' LIMIT 1").get(taskId) !== undefined;
+}
+
 export function latestExecution(db: DB, taskId: number): ExecutionRow | undefined {
   return db.prepare(
     'SELECT * FROM task_execution WHERE task_id = ? ORDER BY reserved_at DESC, rowid DESC LIMIT 1',

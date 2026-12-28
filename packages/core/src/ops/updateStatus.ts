@@ -9,7 +9,7 @@ import { appendActivity } from '../repo/activity.js';
 import { endSession, liveSessionId } from '../repo/agentSessions.js';
 import { NotFoundError, InvalidTransitionError, ValidationError } from '../errors.js';
 import { nowIso } from '../time.js';
-import { assertExecutionOwnership, currentExecution, liveExecutions, operationPhase, settleExecution } from '../repo/execution.js';
+import { assertExecutionOwnership, currentExecution, hasTaskBegun, liveExecutions, operationPhase, settleExecution } from '../repo/execution.js';
 import { reconcileMergedDelivery } from './delivery.js';
 import { deliveryRowFor, spentPrsFor, upsertDelivery } from '../repo/delivery.js';
 import { latestPrLinkUrl } from '../repo/links.js';
@@ -170,9 +170,7 @@ function assertDequeueable(db: DB, row: TaskRow, actorDelegate: string | null): 
  * the reason is all a human sees when deciding whether to reopen it.
  */
 function assertAgentCancellable(db: DB, row: TaskRow, note: string | undefined): void {
-  const begun = (row.status !== 'backlog' && row.status !== 'queued')
-    || liveExecutions(db, row.id).length > 0
-    || db.prepare("SELECT 1 FROM activity WHERE task_id = ? AND type = 'status_change' AND to_status = 'in_progress' LIMIT 1").get(row.id) !== undefined;
+  const begun = (row.status !== 'backlog' && row.status !== 'queued') || hasTaskBegun(db, row.id);
   if (begun) throw new InvalidTransitionError(`${row.key} has already begun (${row.status}) — only a human can cancel it`);
   if (!note?.trim()) throw new ValidationError('an agent cancelling a task must give a reason');
 }

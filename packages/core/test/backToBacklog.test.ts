@@ -227,4 +227,20 @@ describe('queued -> backlog (move back to Backlog)', () => {
     core.updateStatus(untouchedKey, 'backlog', 'human');
     expect(core.updateStatus(untouchedKey, 'cancelled', 'agent', null, 'duplicate').status).toBe('cancelled');
   });
+
+  it('refuses an agent editing a backlog task that was previously claimed, while keeping never-claimed backlog tasks editable', () => {
+    const { core, createQueued } = setup();
+    const begunKey = createQueued('Claimed then parked');
+    core.claimNextTask({ claimedBy: 'worker-1' });
+    core.updateStatus(begunKey, 'queued', 'human');
+    core.updateStatus(begunKey, 'backlog', 'human');
+
+    expect(() => core.updateTaskAsAgent(begunKey, { spec: 'rewritten' }, 'worker-1')).toThrow(InvalidTransitionError);
+    expect(() => core.updateTaskAsAgent(begunKey, { spec: 'rewritten' }, 'worker-1')).toThrow(/already begun/);
+    expect(core.getTask(begunKey).spec).toBe('spec text');
+
+    const untouchedKey = createQueued('Never claimed');
+    core.updateStatus(untouchedKey, 'backlog', 'human');
+    expect(core.updateTaskAsAgent(untouchedKey, { spec: 'refined' }, 'worker-1').spec).toBe('refined');
+  });
 });
