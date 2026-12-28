@@ -36,8 +36,9 @@ export { resolveHost, sanitizeHost, MAX_HOST_LENGTH } from './host.js';
 export { buildVersion, versionLabel, buildMismatchNote, normalizeVersion, resolveBuildVersion, UNVERSIONED, BUILD_VERSION_ENV } from './buildVersion.js';
 export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, buildInboundWiql, htmlToText, adoIdFromTitle, ADO_IMPORT_MARKER, type AdoSyncSettings, type AdoSyncSettingsInput } from './adoSync.js';
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
-export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
-export { type QuotaError, type QuotaWindow, type QuotaResult, type QuotaTicket, type QuotaEntry, type QuotaView } from './quota.js';
+export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
+export { MAX_QUOTA_FALLBACKS, type QuotaError, type QuotaWindow, type QuotaResult, type QuotaTicket, type QuotaEntry, type QuotaWait, type QuotaView } from './quota.js';
+export { chooseModelForQuota, normalizeModelId, sameModel, quotaOutFor, isResolvedExecutable, formatModelProfile, toExecutionProfile, quotaSwitchNote, type QuotaChoiceInput, type QuotaChoice, type QuotaSkip } from './quotaChoice.js';
 export { QuotaReader, type QuotaReaderDeps } from './quotaReaders.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
 export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
@@ -183,14 +184,14 @@ import { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideI
 import { getEngineSettings, setEngineSettings } from './engineSettings.js';
 import { getAgentModels, setAgentModels, getAgentModelDefaults, reportAgentModelDefaults } from './agentModels.js';
 import { getModelPrices, setModelPrices } from './modelPrices.js';
-import { beginQuotaRead, recordQuotaRead, getQuota, setQuotaAlertAt } from './quota.js';
+import { beginQuotaRead, recordQuotaRead, getQuota, setQuotaAlertAt, getQuotaFallbacks, setQuotaFallbacks, setQuotaWaits } from './quota.js';
 import { getDisplayCurrency, setDisplayCurrency } from './displayCurrency.js';
 import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
 import { nowIso } from './time.js';
 import type { ExpectedRevision, SubmissionSummary } from './types.js';
 import type { GitAuth, GitAuthScope } from './gitAuth.js';
-import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordBaseCheckInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
+import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordBaseCheckInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput, ExecutionProfile } from './types.js';
 
 export interface CoreOptions {
   /** Injectable origin-URL resolver for the approve→delivering routing (tests pass a fake;
@@ -248,7 +249,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
       if (claim) executionIds.set(claim.key, claim.executionId);
       return claim;
     },
-    reserveExecution: (key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean }) => reserveExecution(db, key, input),
+    reserveExecution: (key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null; profile?: ExecutionProfile | null }) => reserveExecution(db, key, input),
     reconcileExecutions: (graceMs: number) => reconcileExecutions(db, graceMs),
     touchExecution: (id: string) => touchExecution(db, id),
     getCurrentExecution: (key: string) => getCurrentExecution(db, key),
@@ -311,6 +312,9 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     recordQuotaRead: (input: unknown) => recordQuotaRead(db, input),
     getQuota: () => getQuota(db),
     setQuotaAlertAt: (input: unknown) => setQuotaAlertAt(db, input),
+    getQuotaFallbacks: () => getQuotaFallbacks(db),
+    setQuotaFallbacks: (input: unknown) => setQuotaFallbacks(db, input),
+    setQuotaWaits: (input: unknown) => setQuotaWaits(db, input),
     /** Latest OTel usage rows (newest first) — the live Telemetry feed restores these on a restart. */
     recentTokenMetrics: (limit: number) => recentTokenMetrics(db, limit),
     setModelPrices: (prices: unknown) => setModelPrices(db, prices),

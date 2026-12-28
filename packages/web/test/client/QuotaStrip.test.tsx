@@ -32,8 +32,12 @@ describe('QuotaStrip', () => {
     expect((await item('Claude')).textContent).toContain('99%');
   });
 
-  it('shows the fullest computer, and refused when the provider says so', async () => {
-    show([entry(), entry({ host: 'server', used: 60 }), entry({ engine: 'codex', allowed: false, used: 10 })]);
+  it('shows the fullest computer, and refused when the provider says so (even after its windows passed)', async () => {
+    show([
+      entry(), entry({ host: 'server', used: 60 }),
+      entry({ host: 'other', engine: 'codex', used: 14 }),
+      entry({ host: 'refused-pc', engine: 'codex', allowed: false, windows: [] }),
+    ]);
     render(<QuotaStrip />);
     expect((await item('Claude')).textContent).toContain('60%');
     expect((await item('Codex')).textContent).toContain('refused');

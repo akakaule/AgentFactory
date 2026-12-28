@@ -1,4 +1,4 @@
-import type { QuotaTicket, EngineSettings, AgentModels, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
+import type { QuotaTicket, QuotaView, ExecutionProfile, EngineSettings, AgentModels, AgentModelDefaults, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
 import type { FolderGuardDeps } from './folderGuard.js';
 
@@ -33,16 +33,19 @@ export interface DispatcherCore {
   getEngineSettings(): Awaitable<EngineSettings>;
   beginQuotaRead?(host: string | null): Awaitable<QuotaTicket | null>;
   recordQuotaRead?(input: unknown): Awaitable<boolean>;
+  getQuota?(): Awaitable<QuotaView>;
+  setQuotaWaits?(input: unknown): Awaitable<void>;
   /** Board per-role engine/model/effort (app_kv agent_models), re-read every tick. Optional: a
    *  core without it leaves the dispatcher on its config file alone. */
   getAgentModels?(): Awaitable<AgentModels>;
+  getAgentModelDefaults?(): Awaitable<AgentModelDefaults>;
   /** Report this dispatcher's config-file model defaults so the board can show them. */
   reportAgentModelDefaults?(report: AgentModelDefaultsReport): Awaitable<void>;
   // claim recovery: the system release edge (crash/timeout reaper + stale-claim scan) — a
   // dedicated op so the supervisor never asserts actor:'human' itself (#45 actor-from-token rule)
   releaseClaim(key: string, now?: () => string, executionId?: string): Awaitable<TaskDetail>;
   completeDelivery(key: string, note: string): Awaitable<TaskDetail>;
-  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null }): Awaitable<ExecutionLike | null>;
+  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null; profile?: ExecutionProfile | null }): Awaitable<ExecutionLike | null>;
   reconcileExecutions?(graceMs: number): Awaitable<number>;
   touchExecution?(id: string): Awaitable<boolean>;
   /** The claim's current execution — how a restarted supervisor fences the release of an orphan it never spawned. */

@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { makeTestDb } from './helpers.js';
-import { beginQuotaRead, getQuota, recordQuotaRead, setQuotaAlertAt } from '../src/quota.js';
+import { beginQuotaRead, getQuota, getQuotaFallbacks, recordQuotaRead, setQuotaAlertAt, setQuotaFallbacks, setQuotaWaits } from '../src/quota.js';
 import { setEngineSettings } from '../src/engineSettings.js';
 import { getKv, setKv } from '../src/repo/kv.js';
+import { createCore } from '../src/index.js';
 
 const at = (minutes: number) => () => new Date(Date.UTC(2026, 11, 28, 8) + minutes * 60_000).toISOString();
 const reading = (usedPercent: number, resetsAt: string | null = at(6000)()) => ({ windows: [{ pool: 'all models', minutes: 10080, usedPercent, resetsAt }], allowed: null });
@@ -104,5 +105,191 @@ describe('provider quota', () => {
     setKv(db, 'provider_quota', '[');
     expect(getQuota(db)).toMatchObject({ alertAt: [80, 95], entries: [] });
     expect(getKv(db, 'provider_quota')).toBe('[');
+  });
+
+  it('stores workspace fallbacks alongside alertAt, validates model ids, and refuses unknown workspaces', () => {
+    const db = makeTestDb();
+    setQuotaAlertAt(db, { alertAt: [75, 90] });
+    expect(setQuotaFallbacks(db, {
+      workspace: 'default',
+      fallbacks: [{ engine: 'claude', model: 'claude-opus-5-6', effort: 'high' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
+    })).toEqual({ default: [{ engine: 'claude', model: 'claude-opus-5-6', effort: 'high' }, { engine: 'codex', model: 'gpt-6.3-astra' }] });
+    // alertAt and fallbacks preserve each other on write
+    expect(getQuota(db).alertAt).toEqual([75, 90]);
+    setQuotaAlertAt(db, { alertAt: [80, 95] });
+    expect(getQuotaFallbacks(db)).toEqual({ default: [{ engine: 'claude', model: 'claude-opus-5-6', effort: 'high' }, { engine: 'codex', model: 'gpt-6.3-astra' }] });
+    // invalid model id (same rule as Agents > Models) and duplicates refused
+    expect(() => setQuotaFallbacks(db, { workspace: 'default', fallbacks: [{ engine: 'claude', model: 'bad model id' }] })).toThrow();
+    expect(() => setQuotaFallbacks(db, { workspace: 'default', fallbacks: [{ engine: 'claude', model: 'claude-opus-5-6' }, { engine: 'claude', model: 'claude-opus-5-6' }] })).toThrow();
+    expect(() => setQuotaFallbacks(db, { workspace: 'missing', fallbacks: [{ engine: 'claude' }] })).toThrow(/unknown workspace/);
+    // clearing removes the workspace key
+    expect(setQuotaFallbacks(db, { workspace: 'default', fallbacks: [] })).toEqual({});
+  });
+
+  it('stores fallbacks in their own app_kv key so an older board saving alertAt cannot erase them', () => {
+    const db = makeTestDb();
+    setQuotaFallbacks(db, { workspace: 'default', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra' }] });
+    // simulate an older board overwriting quota_settings with { alertAt } only
+    setKv(db, 'quota_settings', JSON.stringify({ alertAt: [70, 90] }));
+    expect(getQuotaFallbacks(db)).toEqual({ default: [{ engine: 'codex', model: 'gpt-6.3-astra' }] });
+  });
+
+  it('evaluates each window reset independently and checks waits against their own pool and live executions', () => {
+    const db = onlyClaude();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Pool wait', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+
+    // 5h window resets at +5m while weekly stays 100% until +120m -> entry stays ok at +6m
+    beginQuotaRead(db, 'pc1', at(0));
+    recordQuotaRead(db, {
+      host: 'pc1', engine: 'claude', ticket: 1,
+      result: {
+        allowed: null,
+        windows: [
+          { pool: 'all models', minutes: 300, usedPercent: 20, resetsAt: at(5)() },
+          { pool: 'Sonnet only', minutes: 10080, usedPercent: 100, resetsAt: at(120)() },
+          { pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: at(120)() },
+        ],
+      },
+    }, at(0));
+    expect(getQuota(db, at(6)).entries[0]!.state).toBe('ok');
+
+    // wait for Sonnet only disappears when Sonnet drops to 1% even though Opus is still 100%
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'Sonnet only', resetsAt: at(120)() }] }, at(6));
+    expect(getQuota(db, at(7)).waits).toHaveLength(1);
+    beginQuotaRead(db, 'pc1', at(10));
+    recordQuotaRead(db, {
+      host: 'pc1', engine: 'claude', ticket: 2,
+      result: {
+        allowed: null,
+        windows: [
+          { pool: 'Sonnet only', minutes: 10080, usedPercent: 1, resetsAt: at(120)() },
+          { pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: at(120)() },
+        ],
+      },
+    }, at(10));
+    expect(getQuota(db, at(11)).waits).toEqual([]);
+
+    // a wait is hidden while another host has a live execution on that task
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'Opus only', resetsAt: at(120)() }] }, at(11));
+    expect(getQuota(db, at(12)).waits).toHaveLength(1);
+    core.reserveExecution(t.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true });
+    expect(getQuota(db, at(12)).waits).toEqual([]);
+  });
+
+  it('records waits without touching task.updated_at and drops them when their cause ends', () => {
+    const db = onlyClaude();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Queued work', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const updatedBefore = core.getTask(t.key).updatedAt;
+
+    beginQuotaRead(db, 'pc1', at(0));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(100, at(20)()) }, at(0));
+    setQuotaWaits(db, {
+      host: 'pc1', role: 'worker', workspace: 'default',
+      waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(20)() }],
+    }, at(1));
+
+    // task.updated_at is untouched
+    expect(core.getTask(t.key).updatedAt).toBe(updatedBefore);
+    // visible while queued, before reset and within 30 minutes
+    expect(getQuota(db, at(5)).waits).toMatchObject([{ host: 'pc1', taskKey: t.key, role: 'worker', engine: 'claude', pool: 'all models', resetsAt: at(20)() }]);
+    // gone once reset passes
+    expect(getQuota(db, at(20)).waits).toEqual([]);
+    // gone once a newer reading is below 100%
+    beginQuotaRead(db, 'pc1', at(10));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 2, result: reading(50, at(60)()) }, at(10));
+    expect(getQuota(db, at(11)).waits).toEqual([]);
+    // re-exhaust and check report age > 30 minutes drops wait
+    beginQuotaRead(db, 'pc1', at(25));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 3, result: reading(100, at(200)()) }, at(25));
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(200)() }] }, at(40));
+    expect(getQuota(db, at(54)).waits).toHaveLength(1);
+    expect(getQuota(db, at(55)).waits).toEqual([]); // report readAt=25 is 30m old
+    // gone once task leaves queued
+    beginQuotaRead(db, 'pc1', at(60));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 4, result: reading(100, at(200)()) }, at(60));
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(200)() }] }, at(61));
+    expect(getQuota(db, at(62)).waits).toHaveLength(1);
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'w1' });
+    expect(getQuota(db, at(62)).waits).toEqual([]);
+  });
+
+  it('drops review waits once a review comment lands', () => {
+    const db = onlyClaude();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Review work', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'w1' });
+    core.submitResult(t.key, { summary: 'done' });
+
+    beginQuotaRead(db, 'pc1', at(0));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(100, at(60)()) }, at(0));
+    setQuotaWaits(db, {
+      host: 'pc1', role: 'review', workspace: 'default',
+      waits: [{ taskKey: t.key, engine: 'claude', pool: 'all models', resetsAt: at(60)() }],
+    }, at(1));
+    expect(getQuota(db, at(2)).waits).toMatchObject([{ taskKey: t.key, role: 'review' }]);
+    core.addComment(t.key, { actor: 'agent', body: 'ai-review/v1 - 1 finding (claude)\nsummary\n```json\n{"reviewer":"claude","verdict":"findings","findings":[{"severity":"warning","title":"check"}]}\n```' });
+    expect(getQuota(db, at(2)).waits).toEqual([]);
+    // after a new submission the old review is superseded and the wait shows again
+    core.reviewRequestChanges(t.key, { feedback: 'fix it' });
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'w2' });
+    core.submitResult(t.key, { summary: 'fixed' });
+    expect(getQuota(db, at(2)).waits).toMatchObject([{ taskKey: t.key, role: 'review' }]);
+  });
+
+  it('stores author models and active quota switch on task_execution beyond 50 activities, keeping worker switch visible in review', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const t = core.createTask({ title: 'Switched work', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const exec = core.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
+      profile: {
+        engine: 'claude', model: 'claude-opus-5-6',
+        switchedFrom: { engine: 'antigravity', model: 'gemini-4-neon' },
+        resetsAt: at(60)(),
+      },
+    })!;
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a1', executionId: exec.id });
+    for (let i = 0; i < 60; i++) core.addComment(t.key, { actor: 'agent', body: `note ${i}`, executionId: exec.id });
+    const detail = core.getTask(t.key);
+    expect(detail.authorModels).toMatchObject({ models: [{ engine: 'claude', model: 'claude-opus-5-6' }], hasUnknown: false });
+    expect(detail.quotaSwitch).toEqual({
+      engine: 'claude', model: 'claude-opus-5-6', fromEngine: 'antigravity', fromModel: 'gemini-4-neon', role: 'worker', resetsAt: at(60)(),
+    });
+    expect(core.listTasks()[0]!.quotaSwitch).toEqual(detail.quotaSwitch);
+    // once submitted to in_review, the approver still sees the worker switch until a switched review overrides it
+    core.submitResult(t.key, { summary: 'done', executionId: exec.id });
+    expect(core.getTask(t.key).quotaSwitch).toEqual(detail.quotaSwitch);
+    expect(core.listTasks()[0]!.quotaSwitch).toEqual(detail.quotaSwitch);
+
+    // a switched review on submission 1 shows while submission 1 is current, then disappears after resubmission (submission 2)
+    const rev1 = core.reserveExecution(t.key, {
+      operation: 'reviewer:implementation', maxAttempts: 2, owner: 'default#reviewer', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-sonnet-5-6' }, resetsAt: at(60)() },
+    })!;
+    expect(core.getTask(t.key).quotaSwitch).toMatchObject({ role: 'review', engine: 'codex' });
+    core.settleRetry(rev1.id, { state: 'succeeded' });
+    core.reviewRequestChanges(t.key, { feedback: 'revise' });
+    // a failed switched worker launch that never claimed is NOT counted as an author or switch chip
+    const failExec = core.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
+      profile: { engine: 'codex', model: 'gpt-6.3-astra', switchedFrom: { engine: 'claude', model: 'claude-opus-5-6' }, resetsAt: at(60)() },
+    })!;
+    core.settleRetry(failExec.id, { state: 'failed', reason: 'spawn failed' });
+    expect(core.getTask(t.key).authorModels?.models.some((m) => m.engine === 'codex')).toBe(false);
+    expect(core.getTask(t.key).authorModels?.switched?.some((m) => m.engine === 'codex')).toBe(false);
+    // next worker runs normally and submits submission 2 -> neither old review switch nor failed worker switch appears
+    const normExec = core.reserveExecution(t.key, {
+      operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true,
+      profile: { engine: 'antigravity', model: 'gemini-4-neon' },
+    })!;
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a2', executionId: normExec.id });
+    core.submitResult(t.key, { summary: 'v2', executionId: normExec.id });
+    expect(core.getTask(t.key).quotaSwitch).toBeNull();
   });
 });

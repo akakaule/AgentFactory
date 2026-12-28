@@ -362,7 +362,7 @@ export class Notifier {
         after[key] = null;
         add(key, e.engine, `:no_entry: *${e.engine[0]!.toUpperCase()}${e.engine.slice(1)} refuses included use* on ${e.host}.`, true);
       }
-      for (const w of e.windows.filter((q) => q.usedPercent >= low)) {
+      for (const w of e.windows.filter((q) => q.usedPercent >= low && !over(q.resetsAt))) {
         const span = w.minutes % 1440 === 0 ? `${w.minutes / 1440}-day` : `${w.minutes / 60}-hour`;
         const text = `:hourglass: *${e.engine}* quota on ${e.host}: ${Math.floor(w.usedPercent * 10) / 10}% of the ${span} limit used (${w.pool})${w.resetsAt ? `, resets ${w.resetsAt}` : ''}.`;
         const key = `quota:${e.host}:${e.engine}:${w.pool}:${w.minutes}:${w.usedPercent >= high ? 'high' : 'low'}`;
