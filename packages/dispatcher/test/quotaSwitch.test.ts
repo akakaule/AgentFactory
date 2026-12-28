@@ -1,0 +1,155 @@
+import { describe, it, expect } from 'vitest';
+import { Dispatcher } from '../src/dispatcher.js';
+import { parseConfig } from '../src/config.js';
+import { makeCore, makeDeps, makeFakeSpawn, makeFakeConsole, seedQueuedStage } from './helpers.js';
+
+const NOW = Date.now();
+const RESET = new Date(NOW + 60 * 60_000).toISOString();
+
+function exhaust(core: ReturnType<typeof makeCore>, host: string, engine: 'claude' | 'codex' | 'antigravity', pool: string, resetsAt: string | null = RESET): void {
+  const prev = core.getEngineSettings();
+  core.setEngineSettings({ claude: { enabled: engine === 'claude' }, codex: { enabled: engine === 'codex' }, antigravity: { enabled: engine === 'antigravity' } });
+  const ticket = core.beginQuotaRead(host)!;
+  core.recordQuotaRead({ host, ...ticket, result: { windows: [{ pool, minutes: 10080, usedPercent: 100, resetsAt }], allowed: null } });
+  core.setEngineSettings(prev);
+}
+
+describe('dispatcher preflight quota switching', () => {
+  it('switches to the first usable fallback with its exact engine, model and effort, stores execution profile, and logs one activity line', async () => {
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    core.setAgentModels({
+      global: {
+        stages: { implementation: { engine: 'antigravity', model: 'gemini-4-neon', effort: 'high' } },
+        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }],
+      },
+      workspaces: {},
+    });
+    const key = seedQueuedStage(core, 'ws', 'Build feature', 'implementation');
+    // first fallback matches the configured reviewer across programs and must be skipped
+    core.setQuotaFallbacks({
+      workspace: 'ws',
+      fallbacks: [
+        { engine: 'antigravity', model: 'claude-sonnet-5-6-high' },
+        { engine: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+      ],
+    });
+    exhaust(core, 'pc1', 'antigravity', 'Gemini Models');
+
+    const fake = makeFakeSpawn();
+    const deps = {
+      ...makeDeps(core, fake.spawn, { now: () => NOW }),
+      host: 'pc1',
+      resolveCodex: () => ({ command: 'codex.exe', args: [] }),
+      resolveAgy: () => 'agy.exe',
+      agyRunner: { command: 'node', args: ['runner.js'] },
+    };
+    const d = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'], maxConcurrent: 2 }), deps);
+    await d.tick();
+
+    expect(fake.calls).toHaveLength(1);
+    const req = fake.calls[0]!.req;
+    expect(req.command).toBe('codex.exe');
+    expect(req.args).toContain('-m');
+    expect(req.args).toContain('gpt-6.3-astra');
+    expect(req.args.join(' ')).toContain('model_reasoning_effort="high"');
+
+    const exec = core.getCurrentExecution(key)!;
+    core.claimNextTask({ taskKey: key, claimedBy: 'ws#AF-1-a1', executionId: exec.id });
+    const detail = core.getTask(key);
+    expect(detail.authorModels).toEqual({ models: [{ engine: 'codex', model: 'gpt-6.3-astra' }], hasUnknown: false });
+    expect(detail.quotaSwitch).toMatchObject({
+      engine: 'codex', model: 'gpt-6.3-astra', fromEngine: 'antigravity', fromModel: 'gemini-4-neon', role: 'worker', resetsAt: RESET,
+    });
+    const note = detail.activity.find((a) => a.type === 'comment' && a.body.includes('Quota switch'));
+    expect(note?.body).toContain('codex/gpt-6.3-astra');
+    expect(note?.body).toContain('antigravity/gemini-4-neon');
+    expect(note?.body).toContain(RESET);
+    d.stop();
+  });
+
+  it('leaves a task queued with no attempt spent when no fallback is usable, records the wait, and lets other tasks run', async () => {
+    const core = makeCore();
+    core.setAgentModels({
+      global: {
+        stages: {
+          implementation: { engine: 'claude', model: 'claude-opus-5-6', effort: 'high' },
+          description: { engine: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+        },
+      },
+      workspaces: {},
+    });
+    const kImpl = seedQueuedStage(core, 'ws', 'Waiting impl', 'implementation');
+    const kSpec = seedQueuedStage(core, 'ws', 'Running spec', 'description');
+    exhaust(core, 'pc1', 'claude', 'all models');
+
+    const fake = makeFakeSpawn();
+    const deps = { ...makeDeps(core, fake.spawn, { now: () => NOW }), host: 'pc1', resolveCodex: () => ({ command: 'codex.exe', args: [] }) };
+    const d = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'], maxConcurrent: 2 }), deps);
+    await d.tick();
+
+    // impl stays queued with 0 attempts and wait recorded; spec task runs on codex
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.req.command).toBe('codex.exe');
+    expect(core.getTask(kImpl).status).toBe('queued');
+    expect(core.getRetryBudget(kImpl, 'dispatcher:implementation')).toBeNull();
+    expect(core.getQuota().waits).toMatchObject([{ host: 'pc1', taskKey: kImpl, role: 'worker', engine: 'claude', resetsAt: RESET }]);
+    expect(core.getRetryBudget(kSpec, 'dispatcher:description')).not.toBeNull();
+
+    // after reset passes, normal model starts by itself
+    const afterReset = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'], maxConcurrent: 2 }), {
+      ...deps,
+      now: () => Date.parse(RESET) + 60_000,
+    });
+    await afterReset.tick();
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[1]!.req.command).toBe('claude.exe');
+    expect(fake.calls[1]!.req.args).toContain('claude-opus-5-6');
+    expect(fake.calls[1]!.req.args).toContain('high');
+    d.stop();
+    afterReset.stop();
+  });
+
+  it('starts exactly as today when quota is unknown or the board refuses getQuota, and skips unavailable supervisor programs', async () => {
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    core.setAgentModels({
+      global: { stages: { implementation: { engine: 'claude', model: 'claude-opus-5-6', effort: 'medium' } } },
+      workspaces: {},
+    });
+    seedQueuedStage(core, 'ws', 'Unknown quota task', 'implementation');
+    const fake = makeFakeSpawn();
+    const console_ = makeFakeConsole();
+    // board refuses getQuota -> never blocks, starts normal model with its exact flags
+    const flakyCore = { ...core, getQuota: () => { throw new Error('503 unavailable'); } };
+    const d1 = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'] }), makeDeps(flakyCore as never, fake.spawn, { now: () => NOW, console: console_ }));
+    await d1.tick();
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.req.command).toBe('claude.exe');
+    expect(fake.calls[0]!.req.args).toEqual(expect.arrayContaining(['--model', 'claude-opus-5-6', '--effort', 'medium']));
+    d1.stop();
+
+    // fallback list puts antigravity first, but this dispatcher has no agy wired -> skips to codex
+    const core2 = makeCore();
+    core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    core2.setAgentModels({ global: { stages: { implementation: { engine: 'claude', model: 'claude-opus-5-6' } } }, workspaces: {} });
+    seedQueuedStage(core2, 'ws', 'Skip unavailable agy', 'implementation');
+    core2.setQuotaFallbacks({
+      workspace: 'ws',
+      fallbacks: [{ engine: 'antigravity', model: 'gemini-4-neon' }, { engine: 'codex', model: 'gpt-6.2-sol', effort: 'low' }],
+    });
+    exhaust(core2, 'pc1', 'claude', 'all models');
+    const fake2 = makeFakeSpawn();
+    const d2 = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'] }), {
+      ...makeDeps(core2, fake2.spawn, { now: () => NOW }),
+      host: 'pc1',
+      resolveCodex: () => ({ command: 'codex.exe', args: [] }),
+    });
+    await d2.tick();
+    expect(fake2.calls).toHaveLength(1);
+    expect(fake2.calls[0]!.req.command).toBe('codex.exe');
+    expect(fake2.calls[0]!.req.args).toContain('gpt-6.2-sol');
+    expect(fake2.calls[0]!.req.args.join(' ')).toContain('model_reasoning_effort="low"');
+    d2.stop();
+  });
+});
