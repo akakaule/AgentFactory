@@ -1,14 +1,14 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { NotFoundError, ValidationError } from './errors.js';
 import { gitAuthEnv, type GitAuth } from './gitAuth.js';
-
-const execFileAsync = promisify(execFile);
+import { killProcessTree } from './supervisorRuntime.js';
 
 /** Environment/repo problems the human must fix (mapped to 422), as opposed to bad input. */
 export class GitError extends Error { name = 'GitError'; }
+/** Git was stopped because its time ran out: says nothing about what it was asked. */
+export class GitTimeoutError extends GitError {}
 
 export interface BranchDiff { baseRef: string; diff: string; commits: number; headSha?: string; baseSha?: string; }
 
@@ -43,7 +43,7 @@ export function refFromLabel(label: string): string | null {
 const MAX_DIFF_BYTES = 32 * 1024 * 1024;
 
 interface RunGitOptions {
-  /** Kill git after this many ms (result: `timedOut`). Unset = no limit, as for local-only calls. */
+  /** End git and everything it started after this many ms (result: `timedOut`). Unset = no limit, as for local-only calls. */
   timeoutMs?: number;
   /** Extra environment, e.g. to forbid credential prompts on a network call. */
   env?: Record<string, string>;
@@ -55,24 +55,28 @@ const REMOTE_HEAD_TIMEOUT_MS = 15_000;
 /** A fetch moves objects, so it gets longer than ls-remote — but never forever. */
 const FETCH_TIMEOUT_MS = 120_000;
 
-async function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}): Promise<{ ok: boolean; stdout: string; timedOut?: boolean; stderr?: string }> {
-  try {
-    const { stdout } = await execFileAsync('git', args, {
-      cwd: repoPath,
-      encoding: 'utf8',
-      maxBuffer: MAX_DIFF_BYTES,
-      windowsHide: true,
+function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}): Promise<{ ok: boolean; stdout: string; timedOut?: boolean; stderr?: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, {
+      cwd: repoPath, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      detached: opts.timeoutMs !== undefined && process.platform !== 'win32', // its own process group, which killProcessTree ends
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...opts.env },
-      ...(opts.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
     });
-    return { ok: true, stdout };
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { killed?: boolean; stderr?: unknown };
+    const out: Buffer[] = [], err: Buffer[] = [];
+    const end = (settle: () => void) => { clearTimeout(timer); settle(); };
+    const stop = (settle: () => void) => { killProcessTree(child, 'SIGKILL'); child.stdout.destroy(); child.stderr.destroy(); end(settle); };
+    const timer = opts.timeoutMs === undefined ? undefined
+      : setTimeout(() => stop(() => resolve({ ok: false, stdout: '', timedOut: true })), opts.timeoutMs);
+    const collect = (into: Buffer[], full: () => void) => {
+      let size = 0;
+      return (chunk: Buffer) => { if ((size += chunk.length) > MAX_DIFF_BYTES) full(); else into.push(chunk); };
+    };
+    child.stdout.on('data', collect(out, () => stop(() => reject(new GitError('diff too large to display')))));
+    child.stderr.on('data', collect(err, () => {})); // messages beyond the limit are dropped, the answer still counts
     // existsSync(repoPath) ran before any spawn, so ENOENT can only mean the binary.
-    if (e.code === 'ENOENT') throw new GitError('git executable not found');
-    if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new GitError('diff too large to display');
-    return { ok: false, stdout: '', ...(opts.timeoutMs !== undefined && e.killed ? { timedOut: true } : {}), ...(typeof e.stderr === 'string' ? { stderr: e.stderr } : {}) };
-  }
+    child.on('error', (e: NodeJS.ErrnoException) => end(() => (e.code === 'ENOENT' ? reject(new GitError('git executable not found')) : resolve({ ok: false, stdout: '', stderr: e.message }))));
+    child.on('close', (code) => end(() => resolve(code === 0 ? { ok: true, stdout: Buffer.concat(out).toString('utf8') } : { ok: false, stdout: '', stderr: Buffer.concat(err).toString('utf8') })));
+  });
 }
 
 export async function resolveBaseRef(repoPath: string): Promise<string> {
@@ -108,7 +112,7 @@ export async function fetchRemoteRef(repoPath: string, ref: string, opts: { time
   // prompt and gives up on a hung origin, so one stalled remote can't freeze reviewing or a request.
   const r = await runGit(repoPath, ['fetch', '--quiet', 'origin', `+${src}:refs/remotes/origin/${ref}`],
     { timeoutMs: opts.timeoutMs ?? FETCH_TIMEOUT_MS, env: { ...NON_INTERACTIVE_ENV, ...(opts.auth ? gitAuthEnv(opts.auth, process.env) : {}) } });
-  if (r.timedOut) throw new GitError(`git fetch timed out for origin ${ref}`);
+  if (r.timedOut) throw new GitTimeoutError(`git fetch timed out for origin ${ref}`);
   if (!r.ok) throw new GitError(`git fetch failed for origin ${ref}`);
 }
 
@@ -166,19 +170,25 @@ export async function remoteBranchHead(repoPath: string, branch: string, auth: {
 /**
  * The diff of one recorded revision — `base..head` exactly as submitted — so the reviewed snapshot
  * stays reproducible after the branch moved or the worktree was removed. Both ids must be full SHAs
- * (they come from task_submission, never from a request).
+ * (they come from task_submission, never from a request). With a `deadline` (epoch ms, for all calls
+ * together) a git that is still busy then is stopped: GitTimeoutError, never "not found".
  */
-export async function revisionDiff(repoPath: string, baseSha: string, headSha: string): Promise<BranchDiff> {
+export async function revisionDiff(repoPath: string, baseSha: string, headSha: string, opts: { deadline?: number } = {}): Promise<BranchDiff> {
+  const run = async (args: string[]) => {
+    const r = await runGit(repoPath, args, opts.deadline === undefined ? {} : { timeoutMs: Math.max(1, opts.deadline - Date.now()) });
+    if (r.timedOut) throw new GitTimeoutError('git took too long');
+    return r;
+  };
   const sha = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
   if (!sha.test(baseSha) || !sha.test(headSha)) throw new ValidationError('revision diff needs full commit SHAs');
   if (!existsSync(repoPath)) throw new GitError(`repository path does not exist: ${repoPath}`);
   for (const id of [baseSha, headSha]) {
-    const has = await runGit(repoPath, ['cat-file', '-e', '--end-of-options', `${id}^{commit}`]);
+    const has = await run(['cat-file', '-e', '--end-of-options', `${id}^{commit}`]);
     if (!has.ok) throw new NotFoundError(`commit ${id.slice(0, 7)} is not in the board's repository (fetch the branch)`);
   }
-  const diff = await runGit(repoPath, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '--find-renames', '--end-of-options', `${baseSha}..${headSha}`, '--']);
+  const diff = await run(['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', '--end-of-options', `${baseSha}..${headSha}`, '--']);
   if (!diff.ok) throw new GitError(`git diff failed for ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)}`);
-  const count = await runGit(repoPath, ['rev-list', '--count', '--end-of-options', `${baseSha}..${headSha}`, '--']);
+  const count = await run(['rev-list', '--count', '--end-of-options', `${baseSha}..${headSha}`, '--']);
   return { baseRef: baseSha, diff: diff.stdout, commits: parseInt(count.stdout.trim(), 10) || 0, headSha, baseSha };
 }
 

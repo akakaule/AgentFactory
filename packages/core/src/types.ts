@@ -674,6 +674,7 @@ export interface EvidenceItem {
   headSha: string | null; // the commit it describes, when known; null for a worker's own report
   at: string;             // when it was recorded (run finish, comment, last provider poll)
   label: string;          // the command, the reported outcome, or the check name
+  exact?: boolean;        // runner only: ran on exactly the submitted commit, with nothing uncommitted
 }
 
 /** The implementing agent's claim for one acceptance criterion (id AC1…ACn from parseAcceptanceCriteria). */

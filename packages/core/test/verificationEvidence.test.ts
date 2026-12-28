@@ -45,6 +45,19 @@ describe('verificationEvidence', () => {
     ]);
   });
 
+  it('gives a run the commit it read, not the one the folder was moved to meanwhile', () => {
+    const failed = (over: Partial<Verification>) => verificationEvidence(source({ verifications: [runner({ status: 'failed', validForRevision: false, ...over })] }))[0]!;
+    // Dagger reads a copy of the first commit, whatever the worker does in the folder
+    expect(failed({ command: 'dagger call ci', headBefore: HEAD, headAfter: 'def5678' })).toMatchObject({ headSha: HEAD, exact: true });
+    const later = failed({ command: 'dagger call ci', headBefore: 'def5678', headAfter: HEAD });
+    expect(later.headSha).toBe('def5678');
+    expect(later.exact).toBeUndefined();
+    // anything else runs in the folder itself, so a move during the run proves neither commit
+    expect(failed({ headBefore: HEAD, headAfter: 'def5678' }).exact).toBeUndefined();
+    expect(failed({ headBefore: HEAD, headAfter: HEAD })).toMatchObject({ headSha: HEAD, exact: true });
+    expect(failed({ headBefore: HEAD, headAfter: HEAD, cleanBefore: false }).exact).toBeUndefined();
+  });
+
   it('AC2: a verify comment alone is one unverified reported item', () => {
     const items = verificationEvidence(source({ activity: [reported] }));
     expect(items).toEqual([{ source: 'reported', state: 'unverified', headSha: null, at: reported.createdAt, label: 'all green' }]);
