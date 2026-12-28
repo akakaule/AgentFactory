@@ -64,6 +64,11 @@ export const STAGE_COLORS: Record<Stage, string> = {
  * replaced it meanwhile is refused instead of approved. The board requires it whenever a
  * submission is tracked; a historical task without one names nothing.
  */
+/** True while the task still has a delivery whose pull request can be merged or is waited for. */
+export function hasOpenDelivery(task: Pick<Task, 'delivery'>): boolean {
+  return task.delivery !== null && task.delivery.prState !== 'merged' && task.delivery.prState !== 'closed';
+}
+
 export function reviewCloseRevision(task: Task, to: Status): { submissionId: number; headSha: string | null } | undefined {
   if (task.status !== 'in_review' || (to !== 'done' && to !== 'delivering')) return undefined;
   const sub = task.submission;

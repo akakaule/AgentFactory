@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { isValidTransition } from '../src/transitions.js';
 
 const VALID: [string, string, string][] = [
-  ['backlog','queued','human'], ['queued','in_progress','agent'],
+  ['backlog','queued','human'], ['queued','backlog','human'], ['queued','in_progress','agent'],
   ['backlog','queued','agent'], // an agent starts a backlog task (gated and reasoned in updateStatus)
   ['in_progress','in_review','agent'], ['in_progress','blocked','agent'],
   ['in_progress','queued','human'], // release a stranded claim
@@ -25,6 +25,7 @@ describe('isValidTransition', () => {
   it('rejects correct edges performed by the wrong actor', () => {
     expect(isValidTransition('blocked','done','human')).toBe(false);
     expect(isValidTransition('queued','in_progress','human')).toBe(false);
+    expect(isValidTransition('queued','backlog','agent')).toBe(false); // back to backlog is human-only
     expect(isValidTransition('in_progress','queued','agent')).toBe(false); // release is human-only
     expect(isValidTransition('done','queued','agent')).toBe(false); // reopen is human-only
     // in_review → delivering by an agent exists only for the auto-approve policy; ops/updateStatus.ts

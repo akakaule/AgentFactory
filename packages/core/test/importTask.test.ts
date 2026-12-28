@@ -76,4 +76,20 @@ describe('importTask', () => {
     createWorkspace(db, { name: 'kl-dis', repoPath: '/r' });
     expect(() => importTask(db, input({ dedupPrefix: 'AB#7:' }))).toThrow(ValidationError);
   });
+
+  it('does not re-queue a task whose last move was queued -> backlog, but respects a later re-queue', () => {
+    const db = makeTestDb();
+    createWorkspace(db, { name: 'kl-dis', repoPath: '/r' });
+    const first = importTask(db, input());
+    expect(first.task.status).toBe('queued');
+
+    updateStatus(db, first.task.key, 'backlog', 'human');
+    const afterPark = importTask(db, input());
+    expect(afterPark.created).toBe(false);
+    expect(afterPark.task.status).toBe('backlog');
+
+    updateStatus(db, first.task.key, 'queued', 'human');
+    const afterRequeue = importTask(db, input());
+    expect(afterRequeue.task.status).toBe('queued');
+  });
 });

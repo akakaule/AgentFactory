@@ -569,4 +569,24 @@ describe('Notifier — board deep links', () => {
     await n.tick();
     expect(cancelled).toBe(1);
   });
+
+  it('does not raise setup_needed or skip_listed for a task parked in backlog', async () => {
+    const fc = makeDurableFakeCore();
+    const ff = makeFakeFetch();
+    fc.setTasks([
+      {
+        key: 'AF-10', title: 'Parked skip-listed', status: 'backlog', stage: 'implementation',
+        failure: { reason: 'timeout', detail: 'timed out', source: 'dispatcher', attempt: 3, maxAttempts: 3, skipListed: true, at: '2026-09-14T17:00:00.000Z' },
+        updatedAt: '2026-09-14T17:00:00.000Z',
+      },
+      {
+        key: 'AF-11', title: 'Parked setup', status: 'backlog', stage: 'implementation',
+        failure: { reason: 'spawn_failed', detail: 'missing CLI', source: 'dispatcher', attempt: 1, maxAttempts: 3, skipListed: false, at: '2026-09-14T17:00:00.000Z' },
+        updatedAt: '2026-09-14T17:00:00.000Z',
+      },
+    ]);
+    const n = new Notifier(cfg(['skip_listed', 'setup_needed']), { core: fc.core, fetch: ff.fetch });
+    await n.tick();
+    expect(ff.calls).toHaveLength(0);
+  });
 });

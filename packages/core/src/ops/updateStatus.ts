@@ -78,6 +78,7 @@ export function updateStatusWithinTransaction(db: DB, key: string, status: Statu
     if (status === 'queued' && actor === 'human' && (requestedFrom ?? row.status) !== 'done' && row.status === 'done'
       && deliveryRowFor(db, row.id)?.pr_state === 'merged') return toDetail(db, row);
     assertTransition(row.status, status, actor);
+    if (row.status === 'queued' && status === 'backlog') assertDequeueable(db, row, actorDelegate);
     const ts = now();
     // Pulling an approved delivery back explicitly starts new work, as does reopening done or cancelled.
     if (status === 'queued' && actor === 'human' && (row.status === 'delivering' || row.status === 'done' || row.status === 'cancelled'))
@@ -141,7 +142,30 @@ function assertSessionHoldsTask(db: DB, row: TaskRow, agentSessionId: number): v
 }
 
 /**
- * An agent may cancel only a task no one has started: in backlog, or queued with no claim ever
+ * Moving a queued task back to Backlog is a person-only action ("not now"), allowed only while
+ * nobody holds the task (no live execution, no live reservation) and no pull request delivery is
+ * still open or waited for. Checked inside the move's transaction so a concurrent claim wins or
+ * loses cleanly.
+ */
+function assertDequeueable(db: DB, row: TaskRow, actorDelegate: string | null): void {
+  if (actorDelegate !== null)
+    throw new InvalidTransitionError('Only a person can move a queued task back to Backlog.');
+  const live = liveExecutions(db, row.id);
+  if (live.some((e) => e.state === 'running'))
+    throw new InvalidTransitionError(`${row.key} cannot move to Backlog while a live execution is running on it.`);
+  if (live.length > 0)
+    throw new InvalidTransitionError(`${row.key} cannot move to Backlog because a dispatcher has reserved it to start a worker.`);
+  const d = deliveryRowFor(db, row.id);
+  if (d && d.pr_state !== 'merged' && d.pr_state !== 'closed') {
+    const pr = d.pr_id ?? d.pr_url;
+    throw new InvalidTransitionError(pr
+      ? `${row.key} cannot move to Backlog while pull request ${pr} is still open.`
+      : `${row.key} cannot move to Backlog while its delivery on ${d.branch} is still waiting for a pull request.`);
+  }
+}
+
+/**
+ * An agent may cancel only a task no one has started: in backlog or queued, with no claim ever
  * recorded and no live reservation (a dispatcher about to spawn a worker). It must say why, since
  * the reason is all a human sees when deciding whether to reopen it.
  */

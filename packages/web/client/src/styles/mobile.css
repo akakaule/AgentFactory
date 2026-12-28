@@ -55,6 +55,7 @@
   /* Drawer goes full-width; bump touch targets across the drawer + review actions.
      min-height beats the inline height:30 on the approve button (different property). */
   .af-mini, .af-btn-primary { min-height: 40px; }
+  .af-d-tags .af-mini { min-height: 44px; }
   .af-x { width: 40px; height: 40px; }
   .af-dep-remove { width: 40px; min-height: 40px; }
   .af-dep-open, .af-dep-candidate { min-height: 44px; grid-template-columns: minmax(0, 1fr) auto; }

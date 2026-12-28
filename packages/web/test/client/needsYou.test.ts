@@ -81,6 +81,14 @@ describe('needsYou', () => {
     ])).toEqual(['AF-1:spec']);
   });
 
+  it('leaves out backlog tasks with leftover failure or setup markers while keeping flagged specs', () => {
+    expect(kinds([
+      task('AF-1', { status: 'backlog', failure: failure() }),
+      task('AF-2', { status: 'backlog', failure: failure({ reason: 'spawn_failed', detail: 'missing CLI' }) }),
+      task('AF-3', { status: 'backlog', failure: failure(), queueGate: { action: 'block', reasons: [{ code: 'outcome_unclear', message: 'unclear' }] } }),
+    ])).toEqual(['AF-3:spec']);
+  });
+
   it('leaves out running, queued, done, cancelled and archived work', () => {
     expect(needsYou([
       task('AF-1', { status: 'in_progress' }), task('AF-2', { status: 'queued' }), task('AF-3', { status: 'done' }),

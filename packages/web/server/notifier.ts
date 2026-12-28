@@ -458,13 +458,13 @@ export class Notifier {
       const deliveryAge = Date.now() - Date.parse(task.delivery?.stateChangedAt ?? task.updatedAt);
       const stalled = task.status === 'delivering' && (task.delivery?.checksState === 'failing' ||
         deliveryAge >= (this.cfg.deliveryWaitMs ?? 3600000));
-      const setup = this.needsSetup(task) && task.status !== 'done';
+      const setup = this.needsSetup(task) && task.status !== 'done' && task.status !== 'backlog';
       const attempts = task.failure ? ` Attempt ${task.failure.attempt ?? '?'}/${task.failure.maxAttempts ?? '?'}.` : '';
       const states: Array<[NotifyEvent, boolean, string]> = [
         ['in_review', reviewReady, 'needs review. Action: inspect the findings and deliverable, then approve or request changes.'],
         ['blocked', task.status === 'blocked' && !setup, 'is blocked. Automatic work is paused. Action: answer the blocker shown on the task, then unblock it.'],
         ['setup_needed', setup, `needs setup repair.${attempts} Action: repair credentials, permissions or tool installation before restarting the task.`],
-        ['skip_listed', task.status !== 'done' && task.failure?.skipListed === true && !setup,
+        ['skip_listed', task.status !== 'done' && task.status !== 'backlog' && task.failure?.skipListed === true && !setup,
           `is skip-listed and needs you.${attempts} No automatic retries remain. Action: inspect the failure, fix its cause, then restart the task.`],
         ['delivery_wait', task.status === 'delivering' && !stalled, 'is awaiting delivery. Action: inspect PR checks and merge readiness; the watcher is monitoring.'],
         ['delivery_stalled', stalled, 'has stalled delivery. Action: inspect the PR and failing or pending checks; resolve the delivery blocker.'],

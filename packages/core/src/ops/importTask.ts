@@ -45,11 +45,17 @@ export function importTask(db: DB, input: ImportTaskInput, now: () => string = n
     return { key: task.key, created: true };
   });
 
-  if (input.queue && findByKey(db, key)!.status === 'backlog') {
-    try {
-      queueWithIntakeAcknowledgment(db, key, {}, now);
-    } catch (err) {
-      if (!(err instanceof InvalidTransitionError)) throw err; // intake wants a person first — leave it in backlog
+  const current = findByKey(db, key)!;
+  if (input.queue && current.status === 'backlog') {
+    const lastMove = db.prepare(
+      "SELECT from_status, to_status FROM activity WHERE task_id = ? AND type = 'status_change' ORDER BY id DESC LIMIT 1",
+    ).get(current.id) as { from_status: string | null; to_status: string | null } | undefined;
+    if (lastMove?.from_status !== 'queued' || lastMove.to_status !== 'backlog') {
+      try {
+        queueWithIntakeAcknowledgment(db, key, {}, now);
+      } catch (err) {
+        if (!(err instanceof InvalidTransitionError)) throw err; // intake wants a person first — leave it in backlog
+      }
     }
   }
   return { task: findByKey(db, key)!, created };

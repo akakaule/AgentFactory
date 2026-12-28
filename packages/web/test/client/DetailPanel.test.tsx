@@ -1282,4 +1282,48 @@ describe('DetailPanel', () => {
       expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
     });
   });
+
+  describe('Move to Backlog button', () => {
+    const queuedTask: TaskDetail = { ...backlogTask, id: 9, key: 'AF-19', status: 'queued' };
+    const delivery = (prState: 'open' | 'not_found' | 'closed' | 'merged') => ({
+      provider: 'github' as const, branch: 'feature/AF-19', prUrl: 'https://github.com/o/r/pull/19', prId: '#19',
+      prState, checksState: 'failing' as const, failing: [], checkedAt: null, stateChangedAt: '2024-01-01T00:00:00Z',
+    });
+
+    it('shows Move to Backlog while queued with no open delivery and moves the task on click', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue(queuedTask);
+      mocked.setStatus.mockClear();
+      const onChanged = vi.fn();
+      const user = userEvent.setup();
+
+      render(<DetailPanel taskKey="AF-19" onClose={vi.fn()} onChanged={onChanged} />);
+
+      const btn = await screen.findByRole('button', { name: 'Move to Backlog' });
+      await user.click(btn);
+      expect(mocked.setStatus).toHaveBeenCalledWith('AF-19', 'backlog');
+      await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    });
+
+    it('hides Move to Backlog when an open delivery exists, and shows it for closed/merged deliveries', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue({ ...queuedTask, delivery: delivery('open') });
+      const { unmount } = render(<DetailPanel taskKey="AF-19" onClose={vi.fn()} onChanged={vi.fn()} />);
+      await screen.findByText('My backlog task');
+      expect(screen.queryByRole('button', { name: 'Move to Backlog' })).not.toBeInTheDocument();
+      unmount();
+
+      mocked.getTask.mockResolvedValue({ ...queuedTask, delivery: delivery('closed') });
+      render(<DetailPanel taskKey="AF-19" onClose={vi.fn()} onChanged={vi.fn()} />);
+      expect(await screen.findByRole('button', { name: 'Move to Backlog' })).toBeInTheDocument();
+    });
+
+    it('does not show Move to Backlog outside queued', async () => {
+      const mocked = await getApiMock();
+      mocked.getTask.mockResolvedValue(inProgressTask);
+      render(<DetailPanel taskKey="AF-12" onClose={vi.fn()} onChanged={vi.fn()} />);
+      await screen.findByText('My backlog task');
+      expect(screen.queryByRole('button', { name: 'Move to Backlog' })).not.toBeInTheDocument();
+    });
+  });
 });
