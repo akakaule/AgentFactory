@@ -38,7 +38,7 @@ beforeEach(() => {
   vi.mocked(api.approve).mockResolvedValue({} as never);
   vi.mocked(api.requestChanges).mockResolvedValue({} as never);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('what the screen shows', () => {
   it('has the cards in the order of the server, what is fine as lines, the commit and the files', async () => {
@@ -215,6 +215,22 @@ describe('what a person typed', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Show what changed' }));
     expect(await screen.findAllByRole('listitem')).toHaveLength(3);
     expect(screen.getByRole('textbox')).toHaveValue('Fin');
+  });
+
+  it('gives way to the keyboard, and only to that: a somewhat shorter visible area keeps the full height', async () => {
+    const heard = new Set<() => void>();
+    const view = { height: 873, offsetTop: 0, scale: 1, addEventListener: (_: string, f: () => void) => heard.add(f), removeEventListener: (_: string, f: () => void) => heard.delete(f) };
+    vi.stubGlobal('visualViewport', view);
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(932);
+    show();
+    await screen.findByText('High risk');
+    const sheet = screen.getByRole('dialog');
+    expect(sheet.style.height).toBe(''); // an installed app on an iPhone: short by the status bar
+    act(() => { view.height = 540; view.offsetTop = 20; heard.forEach((f) => f()); });
+    expect(sheet.style.height).toBe('540px');
+    expect(sheet.style.transform).toBe('translateY(20px)');
+    act(() => { view.height = 873; view.offsetTop = 0; heard.forEach((f) => f()); });
+    expect(sheet.style.height).toBe('');
   });
 
   it('without a form open the screen follows the board', async () => {

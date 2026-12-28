@@ -8,13 +8,16 @@ import type { LookView, Status } from '../types.js';
 const SERIOUS = new Set<string>(['branch_moved', 'must_fix', 'criterion_not_met', 'decision', 'more_findings', 'tests_failed', 'failure_note',
   'deletes_data', 'safeguard', 'high_risk']);
 
-/** The part of the window that a phone's keyboard leaves free; a zoomed page is left as it is. */
+/**
+ * The part of the window that a phone's keyboard leaves free. A zoomed page is left as it is, and so is a small
+ * difference: in the installed app on an iPhone the visible area can be reported short by the status bar.
+ */
 function useVisibleArea(): CSSProperties {
   const [area, setArea] = useState<CSSProperties>({});
   useEffect(() => {
     const view = window.visualViewport;
     if (!view) return;
-    const fit = () => setArea(view.scale > 1.01 ? {} : { height: view.height, transform: `translateY(${view.offsetTop}px)` });
+    const fit = () => setArea(view.scale > 1.01 || document.documentElement.clientHeight - view.height < 100 ? {} : { height: view.height, transform: `translateY(${view.offsetTop}px)` });
     fit();
     view.addEventListener('resize', fit);
     view.addEventListener('scroll', fit);
