@@ -15,18 +15,25 @@ const ACTIVITY_ROLE_LABELS: Record<ActivityRole, string> = {
   intake: 'Intake',
 };
 
+/** Hide the supervisor's change-text/v1 line directly before the final review-revision/v1 line. */
+const stripChangeTextLine = (body: string) =>
+  /^ai-review\/v[12]\b/i.test(body.trimStart())
+    ? body.replace(/(^|[\r\n\u2028\u2029])change-text\/v1 [^\r\n\u2028\u2029]*\r?\n(?=review-revision\/v1 submission=#\d+(?: head=[0-9a-f]{40,64})?(?: base=[0-9a-f]{40,64})?[ \t]*\r?$)/, '$1')
+    : body;
+
 /** An activity body: an ai-review/v2 discussion and the agent's criterion claims collapse to a
  *  summary line (their raw JSON is long); everything else renders as written. */
 function ActivityBody({ body }: { body: string }) {
-  if (/^ai-review\/v2\b/i.test(body.trimStart())) {
+  const display = stripChangeTextLine(body);
+  if (/^ai-review\/v2\b/i.test(display.trimStart())) {
     return (
       <details className="af-tl-text">
-        <summary>{body.split('\n')[0]}</summary>
-        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' }}>{body}</pre>
+        <summary>{display.split('\n')[0]}</summary>
+        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' }}>{display}</pre>
       </details>
     );
   }
-  const claims = parseCriteriaClaims(body);
+  const claims = parseCriteriaClaims(display);
   if (claims) {
     return (
       <details className="af-tl-text af-tl-claims">
@@ -35,7 +42,7 @@ function ActivityBody({ body }: { body: string }) {
       </details>
     );
   }
-  return <div className="af-tl-text">{body}</div>;
+  return <div className="af-tl-text">{display}</div>;
 }
 
 function actorDisplay(entry: Activity): { who: string; automated: boolean; showRolePill: boolean } {

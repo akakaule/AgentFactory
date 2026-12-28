@@ -4,7 +4,8 @@ import { NEXT_STAGE } from '../types.js';
 import { buildReviewBrief } from '../reviewBrief.js';
 import type { TaskRow } from '../repo/tasks.js';
 import { setStatus, setStage, aiReviewFor, submissionFor, toDetail, findRowByKey } from '../repo/tasks.js';
-import { appendActivity } from '../repo/activity.js';
+import { appendActivity, latestAiReviewComments } from '../repo/activity.js';
+import { parseChangeText } from '../aiReview.js';
 import { upsertDelivery, deliveryRowFor, spentPrsFor } from '../repo/delivery.js';
 import { latestPrLinkUrl } from '../repo/links.js';
 import { assertTransition } from '../transitions.js';
@@ -32,7 +33,9 @@ function cardFactsFor(db: DB, row: TaskRow): CardFacts {
   const detail = toDetail(db, row);
   const ws = findWorkspaceByName(db, row.workspace_name);
   const submissionChecks = detail.submission ? submissionChecksFor(db, row.id, detail.submission.id) : null;
-  return { ...detail, submissionChecks, ciMode: ws?.ci_mode ?? null, requiredChecks: parseRequiredChecks(ws?.required_checks ?? null) };
+  const latestReview = latestAiReviewComments(db, [row.id]).get(row.id);
+  const changeText = latestReview && latestReview.id === detail.aiReview?.reviewId ? parseChangeText(latestReview.body) : null;
+  return { ...detail, submissionChecks, ciMode: ws?.ci_mode ?? null, requiredChecks: parseRequiredChecks(ws?.required_checks ?? null), changeText };
 }
 
 /** Works the cards out again, inside the transaction that decides. With the diff (approve) one that was

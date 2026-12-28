@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseChangeText } from '@agentfactory/core';
 import { Reviewer } from '../src/reviewer.js';
 import { parseConfig } from '../src/config.js';
 import { aiReviewBody, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedInReview, SEED_HEAD } from './helpers.js';
@@ -83,5 +84,26 @@ describe('supervised consensus', () => {
     const s = setup(); await s.r.tick(); s.setTime(31 * 60000); await s.finish(aiReviewBody(0));
     expect(s.calls).toHaveLength(1);
     expect(s.core.getTask(s.key).failure?.detail).toContain('deadline');
+  });
+
+  it('strips change before peer discussion and writes change-text/v1 directly before review-revision/v1', async () => {
+    const s = setup('implementation'); await s.r.tick();
+    const withChange = (body: string, before: string, after: string) =>
+      body.replace('"verdict":', `"change":{"before":"${before}","after":"${after}"},"verdict":`);
+    await s.finish(withChange(aiReviewBody(1, 'claude'), 'FIRST_BEFORE_SECRET', 'FIRST_AFTER_SECRET'));
+    await s.finish(withChange(aiReviewBody(0), 'SECOND_BEFORE_SECRET', 'SECOND_AFTER_SECRET'));
+    // Cross-examination prompts must never contain either reviewer's before/after text
+    expect(s.calls[2]!.req.stdin).not.toContain('FIRST_BEFORE_SECRET');
+    expect(s.calls[2]!.req.stdin).not.toContain('SECOND_BEFORE_SECRET');
+    await s.finish(s.vote('confirm'));
+    expect(s.calls[3]!.req.stdin).not.toContain('FIRST_BEFORE_SECRET');
+    expect(s.calls[3]!.req.stdin).not.toContain('SECOND_BEFORE_SECRET');
+    await s.finish(s.vote('confirm'));
+    const posted = s.core.getTask(s.key).activity.find((a) => a.body.startsWith('ai-review/v2'))!.body;
+    expect(parseChangeText(posted)).toEqual({ before: 'FIRST_BEFORE_SECRET', after: 'FIRST_AFTER_SECRET' });
+    // Consensus JSON history itself does not carry the stripped change field
+    const jsonOnly = posted.split('\n\nchange-text/v1 ')[0]!;
+    expect(jsonOnly).not.toContain('FIRST_BEFORE_SECRET');
+    expect(jsonOnly).not.toContain('SECOND_BEFORE_SECRET');
   });
 });

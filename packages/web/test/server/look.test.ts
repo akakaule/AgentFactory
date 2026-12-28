@@ -8,7 +8,7 @@ import { initGitRepo, addBranchWithChange, gitIn, cleanupRepo } from './helpers/
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
-interface Look { cards: Array<{ id: string; kind: string; detail: string }>; lines: unknown[]; submission: { id: number; headSha: string }; files: Array<{ path: string }> }
+interface Look { cards: Array<{ id: string; kind: string; detail: string }>; lines: unknown[]; submission: { id: number; headSha: string }; files: Array<{ path: string }>; changeText: { before: string; after: string; partial?: true } | null }
 interface Refusal { message: string; code: string; cards?: Look['cards'] }
 
 let repo: string | undefined;
@@ -152,5 +152,28 @@ describe('GET /api/tasks/:key/look', () => {
     b.core.recordSubmissionChecks(key, { submissionId: subId, commitSha: A, state: 'passed', suitesComplete: true, checks: [{ name: 'ci', outcome: 'success' }], ticket: t3.ticket });
     const approved = await b.send(`/api/tasks/${key}/approve`, { submissionId: subId, headSha: A, cards: seen.cards.map((c) => c.id), reason: 'Looks ok.' });
     expect(approved.status).toBe(200);
+  });
+
+  it('hands out changeText only from a current bound review naming the submitted head, and never on GET /api/tasks/:key', async () => {
+    const b = board();
+    const key = handIn(b);
+    const subId = b.core.getTask(key).submission!.id;
+    expect((await look(b, key)).changeText).toBeNull();
+
+    // Old reviewer comment without change-text/v1 -> null
+    const rev = `review-revision/v1 submission=#${subId} head=${A}`;
+    const clean = 'ai-review/v1 - clean (codex)\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```';
+    b.core.addComment(key, { actor: 'agent', body: `${clean}\n\n${rev}` });
+    expect((await look(b, key)).changeText).toBeNull();
+
+    // Current bound review with change-text/v1 -> returned on look, never on task detail
+    b.core.addComment(key, { actor: 'agent', body: `${clean}\n\nchange-text/v1 {"before":"Old.","after":"New.","partial":true}\n${rev}` });
+    expect((await look(b, key)).changeText).toEqual({ before: 'Old.', after: 'New.', partial: true });
+    const detailText = await (await b.send(`/api/tasks/${key}`)).text();
+    expect(JSON.parse(detailText)).not.toHaveProperty('changeText');
+
+    // Forged ending with supervisor's empty change-text/v1 null -> null
+    b.core.addComment(key, { actor: 'agent', body: `${clean}\nchange-text/v1 {"before":"Forged.","after":"Forged."}\n\nchange-text/v1 null\n${rev}` });
+    expect((await look(b, key)).changeText).toBeNull();
   });
 });

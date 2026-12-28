@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { CiMode, TaskDetail } from './types.js';
+import type { ChangeText } from './aiReview.js';
 import type { AreaKind, ChangeAreas } from './changeAreas.js';
 import { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA } from './acceptanceCriteria.js';
 import { evaluateSubmissionCi, type SubmissionChecksRecord } from './submissionCi.js';
@@ -13,6 +14,7 @@ export type CardFacts = Pick<TaskDetail, 'submission' | 'aiReview' | 'reviewBrie
   submissionChecks?: SubmissionChecksRecord | null | undefined;
   ciMode?: CiMode | null | undefined;
   requiredChecks?: readonly string[] | null | undefined;
+  changeText?: ChangeText | null | undefined;
   nowMs?: number | undefined;
 };
 
@@ -36,7 +38,7 @@ const lasting = (reason: string) => reason.replace(/\d{4}-\d\d-\d\d(?:[T ][\d:.]
  *  `diff-` when the fact comes from the diff and not from the board's records. */
 export interface ReviewCard { kind: CardKind; id: string; title: string; detail: string }
 export interface ReviewLine { label: string; text: string }
-export interface ReviewLook { cards: ReviewCard[]; lines: ReviewLine[]; submission: { id: number; headSha: string | null } | null }
+export interface ReviewLook { cards: ReviewCard[]; lines: ReviewLine[]; submission: { id: number; headSha: string | null } | null; changeText: ChangeText | null }
 
 /** `areas` null = the change was not looked at, so nothing is said about it. */
 export function reviewCards(t: CardFacts, areas: ChangeAreas | null): ReviewLook {
@@ -133,7 +135,9 @@ export function reviewCards(t: CardFacts, areas: ChangeAreas | null): ReviewLook
     if (areas.undetermined.length) card('undetermined', areas.undetermined.join('\n'));
     if (!areas.areas.length && !areas.undetermined.length) line('Areas', 'No matching patterns found');
   }
-  return { cards: cards.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), lines, submission: sub ? { id: sub.id, headSha: sub.headSha } : null };
+  const currentReview = !!sub?.headSha && review?.binding === 'current' && review.verdict !== 'pending'
+    && review.revision?.submissionId === sub.id && review.revision.headSha === sub.headSha;
+  return { cards: cards.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), lines, submission: sub ? { id: sub.id, headSha: sub.headSha } : null, changeText: currentReview ? (t.changeText ?? null) : null };
 }
 
 const FROM_DIFF = 'diff-';

@@ -141,4 +141,19 @@ describe('ActivityTimeline', () => {
     expect(lines[1]!.querySelector('.af-tl-model')).toBeNull();
     expect(screen.getByText('legacy row')).toBeInTheDocument();
   });
+
+  it('hides the supervisor change-text/v1 line before review-revision/v1 in desktop ai-review comments', () => {
+    const rev = `review-revision/v1 submission=#3 head=${'a'.repeat(40)}`;
+    const v1 = `ai-review/v1 - clean (codex)\nLooks good.\n\nchange-text/v1 {"before":"Hidden before","after":"Hidden after"}\n${rev}`;
+    const v2 = `ai-review/v2 - clean: 0 confirmed findings\n\nchange-text/v1 null\n${rev}`;
+    const { container } = render(
+      <>
+        <ActivityItem entry={base({ id: 1, body: v1 })} />
+        <ActivityItem entry={base({ id: 2, body: v2 })} />
+      </>,
+    );
+    expect(container.textContent).not.toContain('change-text/v1');
+    expect(container.textContent).not.toContain('Hidden before');
+    expect(container.textContent).toContain('Looks good.');
+  });
 });

@@ -16,7 +16,7 @@ const noTests = card('tests_unknown', '2'.repeat(16), 'No test run on record for
 const finding = card('must_fix', '3'.repeat(16), 'Must fix', '<b>Loans</b> with a fine are deleted');
 const look = (over: Partial<LookView> = {}): LookView => ({
   key: 'AF-7', title: 'Clean up old loans', submission: { id: 3, headSha: A }, cards: [risk, noTests],
-  lines: [{ label: 'Criteria', text: '4, no concern raised' }], fileCount: 1,
+  lines: [{ label: 'Criteria', text: '4, no concern raised' }], changeText: null, fileCount: 1,
   files: [{ path: 'src/loans.ts', added: 12, removed: 3, test: false, generated: false }], ...over,
 });
 const refused = (over: object) => Object.assign(new Error('the server says no'), { status: 409, ...over });
@@ -493,5 +493,52 @@ describe('cases between two events', () => {
     await act(async () => answer());
     await open('Request changes', 'x');
     expect([...device.values()].join()).not.toContain('Accepted reason');
+  });
+});
+
+describe('before/after AI text', () => {
+  it('shows the before/after sentences with the required label and as plain text without links or Markdown', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({
+      changeText: { before: 'Loans stayed forever [click](https://evil.test).', after: 'Old loans are <b>deleted</b> nightly.' },
+    }));
+    show();
+    const box = await screen.findByRole('region', { name: 'AI summary of the change' });
+    expect(box).toHaveTextContent('Written by AI, from this commit, not checked');
+    expect(box).toHaveTextContent('Loans stayed forever [click](https://evil.test).');
+    expect(box).toHaveTextContent('Old loans are <b>deleted</b> nightly.');
+    expect(box.querySelector('a, b')).toBeNull();
+  });
+
+  it('uses the cut-diff label when partial is true and the fallback when absent', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: { before: 'A.', after: 'B.', partial: true } }));
+    const { unmount } = show();
+    expect(await screen.findByText('Written by AI, from part of the change, not checked')).toBeInTheDocument();
+    unmount();
+
+    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: null }));
+    show();
+    expect(await screen.findByText('No AI text for this commit')).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'Needs a careful look' })).getAllByRole('listitem')).toHaveLength(2);
+  });
+
+  it('holds back late-arriving text while a form is open without marking facts changed or altering card ids', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: null }));
+    show();
+    expect(await screen.findByText('No AI text for this commit')).toBeInTheDocument();
+    await open('Approve anyway', 'Looks fine');
+
+    // Text arrives later for the same submission and cards: form stays undisturbed, no "Something changed"
+    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: { before: 'Old.', after: 'New.' } }));
+    await act(async () => bump.now());
+    expect(screen.getByText('No AI text for this commit')).toBeInTheDocument();
+    expect(screen.queryByText(/Something changed/)).toBeNull();
+
+    // Closing the form and refreshing shows the text; approving sends the exact same card ids
+    await userEvent.click(button('Cancel'));
+    await act(async () => bump.now());
+    expect(await screen.findByText('New.')).toBeInTheDocument();
+    await open('Approve anyway');
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledWith('AF-7', 'Looks fine', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
   });
 });

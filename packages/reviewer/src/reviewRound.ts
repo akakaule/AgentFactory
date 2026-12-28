@@ -1,13 +1,16 @@
 import { z } from 'zod';
-import { reviewSubmissionFingerprint, parseAiReviewComment, type AiReviewFinding, type ReviewRevision, type TaskDetail } from '@agentfactory/core';
+import { reviewSubmissionFingerprint, parseAiReviewComment, normalizeChangeText, type AiReviewFinding, type ChangeText, type ReviewRevision, type TaskDetail } from '@agentfactory/core';
 import type { ReviewEngine, ReviewerProfile } from './config.js';
 import type { ConsensusState } from './consensus.js';
 import { extractReviewJson } from './reviewJson.js';
 
 export interface ReviewRound {
   fingerprint: string;
-  members: Array<{ profile: ReviewerProfile; prompt: string }>;
+  members: Array<{ profile: ReviewerProfile; prompt: string; partial?: boolean }>;
   results: Array<{ reviewer: string; body: string; findings: AiReviewFinding[] }>;
+  /** Extracted per-reviewer before/after text, indexed by configuration order (never shown to peers). */
+  changeTexts?: Array<ChangeText | null>;
+  includeChange?: boolean;
   consensus?: ConsensusState;
   deadlineMs?: number;
   revision?: { headSha: string; baseSha: string };
@@ -48,30 +51,40 @@ function formatOutputError(err: z.ZodError): string {
   return 'review JSON has an invalid shape';
 }
 
-/** Fail closed: validate a reviewer's answer and publish marker, one JSON fence, then remaining text. */
-export function validateReview(body: string, engine: ReviewEngine): { body: string; findings: AiReviewFinding[] } {
+/** Fail closed: validate a reviewer's answer and publish marker, one JSON fence (without `change`), then remaining text. */
+export function validateReview(body: string, engine: ReviewEngine): { body: string; findings: AiReviewFinding[]; change: ChangeText | null } {
   if (/^ai-review\/v2\b/i.test(body.trimStart())) throw new Error('invalid ai-review/v1 output');
   const { value, start, end } = extractReviewJson(body);
   const checked = outputSchema.safeParse(value);
   if (!checked.success) throw new Error(formatOutputError(checked.error));
+  const { change: rawChange, ...cleanValue } = value as Record<string, unknown>;
+  const change = normalizeChangeText(rawChange);
   const before = body.slice(0, start).replace(/^\s*ai-review\/v1[^\r\n]*\r?\n?/i, '').replace(/```(?:json)?[^\S\r\n]*\r?\n?$/i, '');
   const after = body.slice(end).replace(/^\r?\n?[^\S\r\n]*```[^\S\r\n]*/, '');
   const rest = [before.trim(), after.trim()].filter(Boolean).join('\n\n');
   const n = checked.data.findings.length;
   const head = n === 0 ? `ai-review/v1 - clean (${engine})` : `ai-review/v1 - ${n} findings (${engine})`;
-  const marked = `${head}\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`${rest ? `\n\n${rest}` : ''}`;
+  const marked = `${head}\n\`\`\`json\n${JSON.stringify(cleanValue)}\n\`\`\`${rest ? `\n\n${rest}` : ''}`;
   const parsed = parseAiReviewComment(marked);
   if (!parsed) throw new Error('invalid ai-review/v1 output');
-  return { body: marked, findings: parsed.findings };
+  return { body: marked, findings: parsed.findings, change };
 }
 
-export function collectReview(round: ReviewRound, body: string): void {
-  const member = round.members[round.results.length];
+export function collectReview(round: ReviewRound, body: string, memberIndex?: number): void {
+  const index = memberIndex ?? round.results.length;
+  const member = round.members[index];
   if (!member) throw new Error('review round already complete');
-  const { body: marked, findings } = validateReview(body, member.profile.engine);
+  const { body: marked, findings, change } = validateReview(body, member.profile.engine);
   const { engine, model, reasoningEffort } = member.profile;
   const reviewer = `${engine}${model ? `/${model}` : ''}${reasoningEffort ? ` (${reasoningEffort})` : ''}`;
   round.results.push({ reviewer, body: marked, findings });
+  round.changeTexts ??= Array.from({ length: round.members.length }, () => null);
+  round.changeTexts[index] = change ? { ...change, ...(member.partial ? { partial: true } : {}) } : null;
+}
+
+/** First valid before/after text in configured reviewer order (never arrival order). */
+export function selectRoundChangeText(round: ReviewRound): ChangeText | null {
+  return round.changeTexts?.find((c): c is ChangeText => c !== null) ?? null;
 }
 
 export function combinedReview(round: ReviewRound): string {

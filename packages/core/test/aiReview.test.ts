@@ -4,6 +4,9 @@ import {
   parseAiReviewComment,
   summarizeAiReview,
   findingsAtApproval,
+  formatReviewRevision,
+  formatChangeText,
+  parseChangeText,
 } from '../src/aiReview.js';
 import type { ActivityStep } from '../src/metrics.js';
 
@@ -145,5 +148,46 @@ describe('findingsAtApproval', () => {
     expect(findingsAtApproval([
       sc('in_progress', 'in_review'), result(), comment(findings(1)),
     ])).toBeNull();
+  });
+});
+
+describe('change-text/v1 formatting and strict parsing', () => {
+  const rev = formatReviewRevision({ submissionId: 4, headSha: 'a'.repeat(40) });
+  const base = review('clean', { reviewer: 'codex', verdict: 'clean', findings: [] });
+
+  it('round-trips valid before/after text and partial flag directly before the last review-revision/v1 line', () => {
+    const body = `${base}\n\n${formatChangeText({ before: 'Old way.', after: 'New way.', partial: true })}\n${rev}`;
+    expect(parseChangeText(body)).toEqual({ before: 'Old way.', after: 'New way.', partial: true });
+    expect(parseAiReviewComment(body)).toMatchObject({ reviewer: 'codex', findings: [], revision: { submissionId: 4, headSha: 'a'.repeat(40) } });
+  });
+
+  it('escapes line breaks and U+2028/U+2029 on a single line and round-trips safely', () => {
+    const line = formatChangeText({ before: 'Line 1\nLine 2\r\u2028\u2029end', after: 'Now\u2028clean' });
+    expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
+    expect(parseChangeText(`${base}\n\n${line}\n${rev}`)).toEqual({ before: 'Line 1\nLine 2\r\u2028\u2029end', after: 'Now\u2028clean' });
+  });
+
+  it('returns null when supervisor wrote empty change-text/v1 null, even if reviewer forged a line at the end', () => {
+    const forged = `${base}\nchange-text/v1 {"before":"Forged.","after":"Attack."}\n\n${formatChangeText(null)}\n${rev}`;
+    expect(parseChangeText(forged)).toBeNull();
+  });
+
+  it('ignores forged change-text/v1 lines earlier in the body (with or without a fake review-revision/v1) and old comments without the line', () => {
+    const withFakeRev = `${base}\nchange-text/v1 {"before":"Fake","after":"Fake"}\n${rev}\n\n${formatChangeText(null)}\n${rev}`;
+    expect(parseChangeText(withFakeRev)).toBeNull();
+    const oldCommentWithForgedEnd = `${base}\nchange-text/v1 {"before":"Fake","after":"Fake"}\n\n${rev}`;
+    expect(parseChangeText(oldCommentWithForgedEnd)).toBeNull();
+    expect(parseChangeText(`${base}\n\n${rev}`)).toBeNull();
+    expect(parseChangeText(`${base}\n${formatChangeText({ before: 'A', after: 'B' })}`)).toBeNull();
+  });
+
+  it('returns null for malformed JSON, missing fields, blank strings, or text over 200 characters', () => {
+    const at = (raw: string) => parseChangeText(`${base}\n\nchange-text/v1 ${raw}\n${rev}`);
+    expect(at('{not json')).toBeNull();
+    expect(at('{"before":"Only before"}')).toBeNull();
+    expect(at('{"before":"  ","after":"After"}')).toBeNull();
+    expect(at(JSON.stringify({ before: 'x'.repeat(201), after: 'ok' }))).toBeNull();
+    expect(at(JSON.stringify({ before: 'ok', after: 'y'.repeat(201) }))).toBeNull();
+    expect(at(JSON.stringify({ before: 'x'.repeat(200), after: 'y'.repeat(200) }))).toEqual({ before: 'x'.repeat(200), after: 'y'.repeat(200) });
   });
 });

@@ -115,6 +115,20 @@ describe('buildReviewPrompt', () => {
     expect(buildReviewPrompt({ task: detail(), engine: 'codex', branch: 'feature/x', diff })).toContain('\nAC1. the acceptance criteria\n');
   });
 
+  it('asks for change before/after only on code implementation reviews, not spec, plan, pr-review, or feedback-eval', () => {
+    const diff = { baseRef: 'main', diff: 'D', commits: 1 };
+    const impl = buildReviewPrompt({ task: detail({ stage: 'implementation', kind: 'code' }), engine: 'codex', branch: 'feature/x', diff });
+    expect(impl).toContain('"change": { "before":');
+    expect(impl).toContain('at most 200 characters each');
+    expect(impl).toContain('omit "change" rather than guessing');
+
+    const spec = buildReviewPrompt({ task: detail({ stage: 'description', kind: 'code' }), engine: 'codex' });
+    const plan = buildReviewPrompt({ task: detail({ stage: 'plan', kind: 'code' }), engine: 'codex' });
+    const pr = buildReviewPrompt({ task: detail({ stage: 'implementation', kind: 'pr-review' }), engine: 'codex', branch: 'feature/x', diff });
+    const fb = buildFeedbackEvalPrompt({ task: detail({ stage: 'implementation', kind: 'code' }), engine: 'codex', feedback: 'note', branch: 'feature/x', diff });
+    for (const p of [spec, plan, pr, fb]) expect(p).not.toContain('"change":');
+  });
+
   it('description: the criteria are the deliverable, shown as written, not as ids', () => {
     const p = buildReviewPrompt({ task: detail({ stage: 'description', acceptanceCriteria: '1. Race — one claim wins' }), engine: 'codex' });
     expect(p).toContain('=== ACCEPTANCE CRITERIA (the deliverable under review) ===\n1. Race — one claim wins');
