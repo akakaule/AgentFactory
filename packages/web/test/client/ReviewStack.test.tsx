@@ -466,6 +466,21 @@ describe('cases between two events', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Nothing was decided');
   });
 
+  it('another tab with the same task does not change the text of this one', async () => {
+    show();
+    await open('Request changes', 'X from here');
+    for (const [key] of device) device.set(key, JSON.stringify({ open: 'changes', approve: '', changes: 'Y from there' }));
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('X from here');
+    await userEvent.click(button('Cancel'));
+    device.clear(); // sent and accepted over there
+    await open('Approve anyway', 'z');
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('X from here');
+  });
+
   it('text that was accepted does not come back through the other form', async () => {
     let answer!: () => void;
     vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));

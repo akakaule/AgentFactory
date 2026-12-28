@@ -21,6 +21,9 @@ function storeDraft(taskKey: string, draft: Draft): boolean {
   } catch { return !draft.approve && !draft.changes; }
 }
 
+/** The open screens of this page: an answer may come after a task's screen was left and opened again. */
+const onAccepted = new Set<(taskKey: string, decision: Decision, text: string) => void>();
+
 /**
  * loading: the shown cards are being replaced. ready: they are certain, the only phase that can send.
  * uncertain: the present state could not be loaded. ended: the task is no longer in review.
@@ -87,6 +90,11 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
   }, [taskKey]);
   const reload = useCallback(() => { if (sending.current) return; replace.current = true; setPhase('loading'); void load(); }, [load]);
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; generation.current++; }; }, [load]);
+  useEffect(() => {
+    const forget = (key: string, decision: Decision, text: string) => { if (key === taskKey) setDraft((d) => (d[decision].trim() === text ? { ...d, [decision]: '' } : d)); };
+    onAccepted.add(forget);
+    return () => { onAccepted.delete(forget); };
+  }, [taskKey]);
   useEventStream(() => { if (!sending.current) void load(); });
 
   const send = async (decision: Decision) => {
@@ -99,6 +107,7 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
       await (decision === 'approve' ? api.approve(taskKey, text || undefined, revision) : api.requestChanges(taskKey, text, revision));
       const kept = readDraft(taskKey); // may be newer than what was sent, when this screen was left and opened again
       if (text && kept[decision].trim() === text) storeDraft(taskKey, { ...kept, open: null, [decision]: '' });
+      onAccepted.forEach((forget) => forget(taskKey, decision, text));
       if (alive.current) events.current.onClose();
       events.current.onChanged();
     } catch (err) {
@@ -118,7 +127,6 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
     : signedOut ? `Your sign-in has ended. ${lost ? 'It is not known whether your decision arrived.' : 'Nothing was decided.'}${!typed ? '' : stored ? ` Your text is kept${lost ? '.' : ': sign in and send it again.'}` : ' Your text could not be stored on this device: copy it before you sign in.'}`
     : phase === 'uncertain' ? `${why?.[0] ?? ''} The present state could not be loaded (${failure}).${look ? ' What you see may be old.' : ''}`.trim()
     : why && (phase === 'loading' || changed ? why[0] : why.join(' ').trim());
-  const latest = () => (stored ? readDraft(taskKey) : draft); // without what was sent from here before and accepted since
-  const open = (next: Decision | null) => { setWhy(null); write({ ...latest(), open: next }); if (!next && changed) reload(); };
-  return { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type: (text: string) => { if (draft.open && !sending.current) write({ ...latest(), open: draft.open, [draft.open]: text }); }, send, reload };
+  const open = (next: Decision | null) => { setWhy(null); write({ ...draft, open: next }); if (!next && changed) reload(); };
+  return { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type: (text: string) => { if (draft.open && !sending.current) write({ ...draft, [draft.open]: text }); }, send, reload };
 }
