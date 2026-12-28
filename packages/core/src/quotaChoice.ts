@@ -49,10 +49,17 @@ export function normalizeModelId(model: string): string {
   return s;
 }
 
-/** Whether two profiles refer to the same model (effort ignored; an unset model matches within its engine). */
+const bareFamily = (norm: string): string | null => (/\d/.test(norm) ? null : norm.replace(/^(?:claude|openai|google)-/, ''));
+
+/** Whether two profiles refer to the same model (effort ignored; an unset model matches within its engine; a bare family matches every version of that family). */
 export function sameModel(a: ModelProfile, b: ModelProfile): boolean {
   if (!a.model || !b.model) return a.engine === b.engine;
-  return normalizeModelId(a.model) === normalizeModelId(b.model);
+  const na = normalizeModelId(a.model);
+  const nb = normalizeModelId(b.model);
+  if (na === nb) return true;
+  const fa = bareFamily(na);
+  const fb = bareFamily(nb);
+  return (fa !== null && nb.split('-').includes(fa)) || (fb !== null && na.split('-').includes(fb));
 }
 
 function poolApplies(engine: AgentEngine, model: string | undefined, pool: string): boolean {

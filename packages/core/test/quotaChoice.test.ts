@@ -69,6 +69,9 @@ describe('normalizeModelId and sameModel', () => {
     ['unset model equals any model on same engine', { engine: 'claude' }, OPUS, true],
     ['unset model equals unset model on same engine', { engine: 'claude' }, { engine: 'claude' }, true],
     ['unset model differs from another engine', { engine: 'claude' }, CODEX, false],
+    ['bare family name opus matches versioned claude-opus-5-6', { engine: 'claude', model: 'opus' }, OPUS, true],
+    ['bare family name sonnet matches across programs', { engine: 'claude', model: 'sonnet' }, { engine: 'antigravity', model: 'claude-sonnet-5-6-high' }, true],
+    ['bare family name opus does not match sonnet', { engine: 'claude', model: 'opus' }, SONNET, false],
   ])('%s', (_name, a, b, expected) => {
     expect(sameModel(a, b)).toBe(expected);
   });

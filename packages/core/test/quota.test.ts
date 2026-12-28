@@ -182,9 +182,14 @@ describe('provider quota', () => {
     expect(getQuota(db, at(2)).waits).toMatchObject([{ taskKey: t.key, role: 'review' }]);
     core.addComment(t.key, { actor: 'agent', body: 'ai-review/v1 - 1 finding (claude)\nsummary\n```json\n{"reviewer":"claude","verdict":"findings","findings":[{"severity":"warning","title":"check"}]}\n```' });
     expect(getQuota(db, at(2)).waits).toEqual([]);
+    // after a new submission the old review is superseded and the wait shows again
+    core.reviewRequestChanges(t.key, { feedback: 'fix it' });
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'w2' });
+    core.submitResult(t.key, { summary: 'fixed' });
+    expect(getQuota(db, at(2)).waits).toMatchObject([{ taskKey: t.key, role: 'review' }]);
   });
 
-  it('stores author models and active quota switch on task_execution beyond 50 activities', () => {
+  it('stores author models and active quota switch on task_execution beyond 50 activities, keeping worker switch visible in review', () => {
     const db = makeTestDb();
     const core = createCore(db);
     const t = core.createTask({ title: 'Switched work', spec: 's', acceptanceCriteria: 'a' });
@@ -204,6 +209,10 @@ describe('provider quota', () => {
     expect(detail.quotaSwitch).toEqual({
       engine: 'claude', model: 'claude-opus-5-6', fromEngine: 'antigravity', fromModel: 'gemini-4-neon', role: 'worker', resetsAt: at(60)(),
     });
+    expect(core.listTasks()[0]!.quotaSwitch).toEqual(detail.quotaSwitch);
+    // once submitted to in_review, the approver still sees the worker switch until a switched review overrides it
+    core.submitResult(t.key, { summary: 'done', executionId: exec.id });
+    expect(core.getTask(t.key).quotaSwitch).toEqual(detail.quotaSwitch);
     expect(core.listTasks()[0]!.quotaSwitch).toEqual(detail.quotaSwitch);
   });
 });

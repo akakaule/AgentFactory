@@ -235,32 +235,38 @@ export function authorModelsForTask(db: DB, taskId: number): AuthorModelsSummary
   return { models, hasUnknown };
 }
 
-/** Active quota-switch chip per task, from the latest non-cancelled execution of the task's current phase. */
-export function quotaSwitchByTaskIds(db: DB, rows: ReadonlyArray<{ id: number; status: Status }>): Map<number, QuotaSwitchSummary> {
+/** Active quota-switch chip per task, from the latest non-cancelled execution (in review, falls back to the worker's switch if review did not switch). */
+export function quotaSwitchByTaskIds(db: DB, rows: ReadonlyArray<{ id: number; status: Status; stage?: Stage }>): Map<number, QuotaSwitchSummary> {
   const out = new Map<number, QuotaSwitchSummary>();
   const active = rows.filter((r) => r.status === 'in_progress' || r.status === 'in_review');
   if (active.length === 0) return out;
-  const statusById = new Map(active.map((r) => [r.id, r.status] as const));
+  const infoById = new Map(active.map((r) => [r.id, r] as const));
   const execs = db.prepare(
-    `SELECT task_id, operation, model_profile FROM task_execution
+    `SELECT task_id, stage, operation, model_profile FROM task_execution
       WHERE task_id IN (SELECT value FROM json_each(?)) AND state != 'cancelled'
       ORDER BY reserved_at DESC, rowid DESC`,
-  ).all(JSON.stringify(active.map((r) => r.id))) as Array<{ task_id: number; operation: string; model_profile: string | null }>;
-  const decided = new Set<number>();
+  ).all(JSON.stringify(active.map((r) => r.id))) as Array<{ task_id: number; stage: Stage; operation: string; model_profile: string | null }>;
+  const seen = new Set<string>();
   for (const e of execs) {
-    if (decided.has(e.task_id)) continue;
-    const status = statusById.get(e.task_id);
+    const row = infoById.get(e.task_id);
+    if (!row || (row.stage && e.stage !== row.stage)) continue;
     const isWorker = e.operation.startsWith('dispatcher:') || e.operation.startsWith('worker:');
     const isReview = e.operation.startsWith('reviewer:') && e.operation !== 'reviewer:feedback-eval';
-    if ((status === 'in_progress' && !isWorker) || (status === 'in_review' && !isReview)) continue;
-    decided.add(e.task_id);
+    if (row.status === 'in_progress' && !isWorker) continue;
+    if (row.status === 'in_review' && !isReview && !isWorker) continue;
+    const role: 'worker' | 'review' = isReview ? 'review' : 'worker';
+    const key = `${e.task_id}:${role}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     const p = parseProfile(e.model_profile);
     if (!p?.switchedFrom) continue;
-    out.set(e.task_id, {
-      engine: p.engine, ...(p.model ? { model: p.model } : {}),
-      fromEngine: p.switchedFrom.engine, ...(p.switchedFrom.model ? { fromModel: p.switchedFrom.model } : {}),
-      role: isReview ? 'review' : 'worker', resetsAt: p.resetsAt ?? null,
-    });
+    if (!out.has(e.task_id) || role === 'review') {
+      out.set(e.task_id, {
+        engine: p.engine, ...(p.model ? { model: p.model } : {}),
+        fromEngine: p.switchedFrom.engine, ...(p.switchedFrom.model ? { fromModel: p.switchedFrom.model } : {}),
+        role, resetsAt: p.resetsAt ?? null,
+      });
+    }
   }
   return out;
 }
