@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Socket, type AddressInfo } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
-import { remoteBranchHead, revisionDiff } from '../src/git.js';
+import { GitTimeoutError, remoteBranchHead, revisionDiff } from '../src/git.js';
 
 // A throwaway clone with a local bare origin — no network, no user repository.
 const git = (cwd: string, ...args: string[]) =>
@@ -107,5 +107,13 @@ describe('revisionDiff', REAL_GIT, () => {
   it('refuses non-SHA input and unknown commits', async () => {
     await expect(revisionDiff(clone, 'main', first)).rejects.toThrow(/full commit SHAs/);
     await expect(revisionDiff(clone, base, 'f'.repeat(40))).rejects.toThrow(/not in the board's repository/);
+  });
+});
+
+describe('revisionDiff with a deadline', REAL_GIT, () => {
+  it('says that time ran out, not that the commits are missing', async () => {
+    const late = revisionDiff(clone, base, first, { deadline: Date.now() - 1 });
+    await expect(late).rejects.toBeInstanceOf(GitTimeoutError);
+    expect((await revisionDiff(clone, base, first, { deadline: Date.now() + 10_000 })).diff).toContain('+two');
   });
 });

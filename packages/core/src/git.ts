@@ -9,6 +9,8 @@ const execFileAsync = promisify(execFile);
 
 /** Environment/repo problems the human must fix (mapped to 422), as opposed to bad input. */
 export class GitError extends Error { name = 'GitError'; }
+/** Git was stopped because its time ran out: says nothing about what it was asked. */
+export class GitTimeoutError extends GitError {}
 
 export interface BranchDiff { baseRef: string; diff: string; commits: number; headSha?: string; baseSha?: string; }
 
@@ -108,7 +110,7 @@ export async function fetchRemoteRef(repoPath: string, ref: string, opts: { time
   // prompt and gives up on a hung origin, so one stalled remote can't freeze reviewing or a request.
   const r = await runGit(repoPath, ['fetch', '--quiet', 'origin', `+${src}:refs/remotes/origin/${ref}`],
     { timeoutMs: opts.timeoutMs ?? FETCH_TIMEOUT_MS, env: { ...NON_INTERACTIVE_ENV, ...(opts.auth ? gitAuthEnv(opts.auth, process.env) : {}) } });
-  if (r.timedOut) throw new GitError(`git fetch timed out for origin ${ref}`);
+  if (r.timedOut) throw new GitTimeoutError(`git fetch timed out for origin ${ref}`);
   if (!r.ok) throw new GitError(`git fetch failed for origin ${ref}`);
 }
 
@@ -166,19 +168,25 @@ export async function remoteBranchHead(repoPath: string, branch: string, auth: {
 /**
  * The diff of one recorded revision — `base..head` exactly as submitted — so the reviewed snapshot
  * stays reproducible after the branch moved or the worktree was removed. Both ids must be full SHAs
- * (they come from task_submission, never from a request).
+ * (they come from task_submission, never from a request). With a `deadline` (epoch ms, for all calls
+ * together) a git that is still busy then is stopped: GitTimeoutError, never "not found".
  */
-export async function revisionDiff(repoPath: string, baseSha: string, headSha: string): Promise<BranchDiff> {
+export async function revisionDiff(repoPath: string, baseSha: string, headSha: string, opts: { deadline?: number } = {}): Promise<BranchDiff> {
+  const run = async (args: string[]) => {
+    const r = await runGit(repoPath, args, opts.deadline === undefined ? {} : { timeoutMs: Math.max(1, opts.deadline - Date.now()) });
+    if (r.timedOut) throw new GitTimeoutError('git took too long');
+    return r;
+  };
   const sha = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
   if (!sha.test(baseSha) || !sha.test(headSha)) throw new ValidationError('revision diff needs full commit SHAs');
   if (!existsSync(repoPath)) throw new GitError(`repository path does not exist: ${repoPath}`);
   for (const id of [baseSha, headSha]) {
-    const has = await runGit(repoPath, ['cat-file', '-e', '--end-of-options', `${id}^{commit}`]);
+    const has = await run(['cat-file', '-e', '--end-of-options', `${id}^{commit}`]);
     if (!has.ok) throw new NotFoundError(`commit ${id.slice(0, 7)} is not in the board's repository (fetch the branch)`);
   }
-  const diff = await runGit(repoPath, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '--find-renames', '--end-of-options', `${baseSha}..${headSha}`, '--']);
+  const diff = await run(['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', '--end-of-options', `${baseSha}..${headSha}`, '--']);
   if (!diff.ok) throw new GitError(`git diff failed for ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)}`);
-  const count = await runGit(repoPath, ['rev-list', '--count', '--end-of-options', `${baseSha}..${headSha}`, '--']);
+  const count = await run(['rev-list', '--count', '--end-of-options', `${baseSha}..${headSha}`, '--']);
   return { baseRef: baseSha, diff: diff.stdout, commits: parseInt(count.stdout.trim(), 10) || 0, headSha, baseSha };
 }
 

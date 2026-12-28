@@ -25,7 +25,7 @@ const BIG_CHANGE = 400;
 /** `id` stands for the card's facts: the same id means there is nothing new to read. */
 export interface ReviewCard { kind: CardKind; id: string; title: string; detail: string }
 export interface ReviewLine { label: string; text: string }
-export interface ReviewLook { cards: ReviewCard[]; lines: ReviewLine[] }
+export interface ReviewLook { cards: ReviewCard[]; lines: ReviewLine[]; submission: { id: number; headSha: string | null } | null }
 
 /** `areas` null = the change was not looked at, so nothing is said about it. */
 export function reviewCards(t: CardFacts, areas: ChangeAreas | null): ReviewLook {
@@ -79,11 +79,11 @@ export function reviewCards(t: CardFacts, areas: ChangeAreas | null): ReviewLook
     for (const a of areas.areas) card(a.kind, [`${a.count} ${what[a.kind]}${a.count === 1 ? '' : 's'}${a.strong ? ', where data is also deleted or updated' : ''}`,
       ...a.places.map((p) => (p.line === null ? p.path : `${p.path}: ${p.line}`))].join('\n'));
     if (areas.size > BIG_CHANGE) card('big_change', `${areas.size} lines in ${areas.fileCount} files, without tests and generated files.`);
-    else line('Size', `${areas.size} lines, ${areas.fileCount} file${areas.fileCount === 1 ? '' : 's'}`);
+    else if (areas.fileCount) line('Size', `${areas.size} lines, ${areas.fileCount} file${areas.fileCount === 1 ? '' : 's'}`);
     if (areas.undetermined.length) card('undetermined', areas.undetermined.join('\n'));
     if (!areas.areas.length && !areas.undetermined.length) line('Areas', 'No matching patterns found');
   }
-  return { cards: cards.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), lines };
+  return { cards: cards.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), lines, submission: sub ? { id: sub.id, headSha: sub.headSha } : null };
 }
 
 /** The present cards a person has not seen. One that went away is no news to decide on. */
