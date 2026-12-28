@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdtempSync, realpathSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, realpathSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -11,7 +10,7 @@ import type { McpCore } from '../types.js';
 import { localizeRepo, taskGitEnabled, type ServerOptions } from '../server.js';
 import { mergeBaseWithDefault, resolveDefaultBranchName } from '../git.js';
 import { toToolError } from '../errors.js';
-import { BASE_DIR_PREFIX, removeAbandoned, runOnBase, setupOf, type BaseRun } from '../baseCheck.js';
+import { BASE_DIR_PREFIX, makeOwnedDir, removeAbandoned, runOnBase, setupOf, type BaseRun } from '../baseCheck.js';
 import { runVerifyCommand, VERIFY_TIMEOUT_MS } from '../verify.js';
 
 const exec = promisify(execFile);
@@ -122,14 +121,15 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
       };
       /** `use` a new detached checkout of `sha` in the temp folder, removed afterwards. */
       const withCheckout = async <T>(prefix: string, sha: string, use: (dir: string) => Promise<T>): Promise<T> => {
-        const tmpBase = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+        const tmpBase = makeOwnedDir(prefix);
         const dir = join(tmpBase, 'tree');
         try {
           await git(repo, ['worktree', 'add', '--detach', dir, sha]);
           return await use(dir);
         } finally {
-          try { await git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* best-effort */ }
+          // Node removes a link without following it; git then only forgets the folder that is gone.
           try { rmSync(tmpBase, { recursive: true, force: true }); } catch { /* best-effort */ }
+          try { await git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* best-effort */ }
         }
       };
       const mergeHead = async (): Promise<string | null> => {
@@ -260,9 +260,7 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
               return r;
             });
           const took = Date.now() - started;
-          const found = snapshot || run.status !== 'failed' ? [] : await setupOf(git, worktree).catch(() => ['(the installed files could not be listed)']);
-          // Nothing there even after the run: maybe never installed, and then the base fails for that too.
-          const setup = snapshot || found.length ? found : null;
+          const setup = snapshot || run.status !== 'failed' ? [] : await setupOf(git, worktree).catch(() => ['(the installed files could not be listed)']);
           const headAfter = await git(worktree, ['rev-parse', 'HEAD']);
           const cleanAfter = (await clean()) && snapshotClean;
           // Only a failure of a commit can be older than the branch: not one of a dirty or moved tree.
@@ -281,13 +279,14 @@ export function registerTaskGit(server: McpServer, core: McpCore, opts: ServerOp
             if (stored.base) verification.base = stored.base;
             if (baseSha && stored.base?.outcome === null) {
               try {
-                removeAbandoned();
                 const left = started + timeoutMs - Date.now();
-                const base: BaseRun = left < took
-                  ? { outcome: 'not_run', reason: 'not enough time left in this call', exitCode: null, log: '' }
+                const notRun = (reason: string): BaseRun => ({ outcome: 'not_run', reason, exitCode: null, log: '' });
+                if (installCommand) removeAbandoned();
+                const base = !installCommand ? notRun('the workspace has no install command for the base run')
+                  : left < took ? notRun('not enough time left in this call')
                   : await withCheckout(`${BASE_DIR_PREFIX}${process.pid}-`, baseSha, (dir) =>
                     runOnBase({ ...runOptions, timeoutMs: left, dir, installCommand, setup, git, baseSha, headSha: headAfter }))
-                    .catch((err: Error): BaseRun => ({ outcome: 'not_run', reason: `the base folder could not be prepared: ${redact(err.message)}`, exitCode: null, log: '' }));
+                    .catch((err: Error) => notRun(`the base folder could not be prepared or checked: ${redact(err.message)}`));
                 verification.base = (await core.recordBaseCheck(task.key, { executionId, verificationId: stored.id, ...base })).base;
               } catch (err) {
                 verification.baseError = redact(err instanceof Error ? err.message : String(err));
@@ -355,7 +354,7 @@ export function formatLeftoverMarkers(locations: string[]): string {
     ...locations.slice(0, MARKER_LIST_CAP), ...(rest > 0 ? [`and ${rest} more`] : [])].join('\n');
 }
 
-const VERIFY_SECRET_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|DAGGER_CLOUD_TOKEN)$/i;
+const VERIFY_SECRET_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|.*_(?:(?:AUTH)?TOKEN|PASSWORD|SECRET|KEY))$/i;
 const VERIFY_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
 
 /** Return a copy of `env` with board tokens, host PATs, and `GIT_CONFIG_*` credentials removed. */

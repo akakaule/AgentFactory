@@ -59,8 +59,8 @@ export function verificationById(db: DB, id: number, taskKey: string): Verificat
 
 type BaseResult = Pick<BaseCheck, 'reason' | 'exitCode' | 'log'> & { outcome: BaseOutcome };
 
-/** The result already stored for what run `id` would test on its base: the first pass or fail of any
- *  task in the workspace (a fail only for the same setup), else this execution's own "could not be run". */
+/** The result already stored for what run `id` would test on its base: the first pass or fail of any task
+ *  in the workspace with the same setup, else this execution's own "could not be run". */
 export function knownBaseCheck(db: DB, id: number): BaseResult | null {
   return (db.prepare(
     `SELECT k.base_outcome AS outcome, k.base_reason AS reason, k.base_exit_code AS exitCode, k.base_log AS log
@@ -68,7 +68,7 @@ export function knownBaseCheck(db: DB, id: number): BaseResult | null {
      JOIN task_verification k ON k.base_sha = v.base_sha AND k.command = v.command AND k.base_install_command IS v.base_install_command
      JOIN task kt ON kt.id = k.task_id AND kt.workspace_id = t.workspace_id
      WHERE v.id = ? AND v.status = 'failed' AND k.base_outcome IS NOT NULL
-       AND (k.base_outcome = 'passed' OR k.base_setup IS v.base_setup) AND (k.base_outcome != 'not_run' OR k.execution_id = v.execution_id)
+       AND k.base_setup IS v.base_setup AND (k.base_outcome != 'not_run' OR k.execution_id = v.execution_id)
      ORDER BY k.base_outcome = 'not_run', k.id LIMIT 1`
   ).get(id) as BaseResult | undefined) ?? null;
 }
@@ -78,7 +78,7 @@ export function setBaseCheck(db: DB, id: number, b: BaseResult): void {
     .run(b.outcome, b.reason, b.exitCode, b.log, id);
 }
 
-/** The base mark per task, for each task's given submission: its bound verify run of the submitted commit, and what the
+/** The base mark per task, for each task's given submission: its bound verify run of exactly the submitted commit, and what the
  *  agent wrote in the summary and the `verify:` report stored with it. */
 export function baseMarks(db: DB, tasks: Array<{ taskId: number; submissionId: number; summary: string | null }>): Map<number, BaseMark> {
   const out = new Map<number, BaseMark>();
@@ -88,7 +88,8 @@ export function baseMarks(db: DB, tasks: Array<{ taskId: number; submissionId: n
        (SELECT a.body FROM activity a WHERE a.task_id = s.task_id AND a.created_at = s.created_at AND a.type = 'comment'
           AND a.actor = 'agent' AND a.body LIKE 'verify: %' LIMIT 1) AS report
      FROM task_submission s LEFT JOIN task_verification v
-       ON v.task_id = s.task_id AND v.execution_id = s.execution_id AND v.submission_id = s.id AND v.head_after = s.head_sha
+       ON v.task_id = s.task_id AND v.execution_id = s.execution_id AND v.submission_id = s.id
+         AND v.head_before = s.head_sha AND v.head_after = s.head_sha AND v.clean_before = 1 AND v.clean_after = 1
      WHERE s.id IN (${tasks.map(() => '?').join(',')})`
   ).all(...tasks.map((t) => t.submissionId)) as unknown as Array<VerificationRow & { taskId: number; submittedBase: string | null; report: string | null }>;
   for (const r of rows) {

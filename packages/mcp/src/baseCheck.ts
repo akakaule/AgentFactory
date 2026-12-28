@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import type { RecordBaseCheckInput } from '@agentfactory/core';
@@ -9,6 +10,9 @@ export type BaseRun = Pick<RecordBaseCheckInput, 'outcome' | 'log'> & { reason: 
 
 export const BASE_DIR_PREFIX = 'af-base-';
 export const INSTALL_TIMEOUT_MS = 15 * 60_000;
+const MARKER = 'agentfactory-base.json';
+// The runner has no such script, or Node did not find the file it was started with.
+const NOT_STARTED = /missing script|code: 'MODULE_NOT_FOUND',\s*requireStack: \[\]/i;
 
 /** What the branch run in `worktree` had or made that a new checkout lacks: every git-ignored file or
  *  folder, and packages in a parent folder, which Node finds from the worktree but not from temp. */
@@ -24,41 +28,76 @@ export async function setupOf(git: Git, worktree: string): Promise<string[]> {
 }
 
 /**
- * Run the workspace's commands in `dir`, a new checkout of the base commit. A pass counts as it is:
- * nothing old can help it. A failure counts only when the commands made everything in `setup`
- * themselves; otherwise, or when the branch had no setup (null) and nothing was installed here, missing
- * setup may be the cause and nothing is shown. `timeoutMs` is for the verify command alone: the install has its own limit.
+ * Run the workspace's commands in `dir`, a new checkout of the base commit. The result counts only for
+ * that commit as it is, and a failure only when what the command starts is there and the commands made
+ * everything in `setup` themselves: otherwise something else may be the cause and nothing is shown.
+ * `timeoutMs` is for the verify command alone: the install has its own limit.
  */
-export async function runOnBase(o: Omit<VerifyRunOptions, 'cwd'> & { dir: string; installCommand: string | null; installTimeoutMs?: number;
-  setup: string[] | null; git: Git; baseSha: string; headSha: string }): Promise<BaseRun> {
-  const notRun = (reason: string, r: VerifyRun): BaseRun => ({ outcome: 'not_run', reason, exitCode: r.exitCode, log: r.log });
+export async function runOnBase(o: Omit<VerifyRunOptions, 'cwd'> & { dir: string; installCommand: string; installTimeoutMs?: number;
+  setup: string[]; git: Git; baseSha: string; headSha: string }): Promise<BaseRun> {
+  const notRun = (reason: string, r?: VerifyRun): BaseRun => ({ outcome: 'not_run', reason, exitCode: r?.exitCode ?? null, log: r?.log ?? '' });
   const ending = (r: VerifyRun) => r.status === 'timed_out' ? 'ran out of time' : r.status === 'errored' ? 'could not be started' : `failed with exit code ${r.exitCode}`;
-  if (o.installCommand) {
-    const installed = await runVerifyCommand({ ...o, command: o.installCommand, cwd: o.dir, timeoutMs: o.installTimeoutMs ?? INSTALL_TIMEOUT_MS });
-    if (installed.status !== 'passed') return notRun(`the install command ${ending(installed)}`, installed);
-  }
+  const isBase = async () => realpathSync.native(o.dir) === o.dir && await o.git(o.dir, ['rev-parse', 'HEAD']) === o.baseSha
+    && !await o.git(o.dir, ['status', '--porcelain', '--untracked-files=no']);
+  /** Which of `paths` only the task's commit has. */
+  const onlyInHead = async (paths: string[]) => {
+    if (!paths.length) return [];
+    const has = async (sha: string) => new Set((await o.git(o.dir, ['ls-tree', '--name-only', '-z', sha, '--', ...paths])).split('\0'));
+    const [inBase, inHead] = [await has(o.baseSha), await has(o.headSha)];
+    return paths.filter((path) => inHead.has(path) && !inBase.has(path));
+  };
+  const words = o.command.split(/[\s"'`&|;<>()=]+/).map((w) => posix.normalize(w.replaceAll('\\', '/')).replace(/\/$/, ''));
+  const added = await onlyInHead(words.filter((w) => /^[^-/.:][^:]*$|^\.[^./:]/.test(w)));
+  if (added.length) return notRun(`the verify command needs what the base does not have: ${added.join(', ')}`);
+
+  const installed = await runVerifyCommand({ ...o, command: o.installCommand, cwd: o.dir, timeoutMs: o.installTimeoutMs ?? INSTALL_TIMEOUT_MS });
+  if (installed.status !== 'passed') return notRun(`the install command ${ending(installed)}`, installed);
+  if (!await isBase()) return notRun('the install command changed the base folder', installed);
   const r = await runVerifyCommand({ ...o, cwd: o.dir });
+  if (r.status !== 'passed' && r.status !== 'failed') return notRun(`the verify command ${ending(r)}`, r);
+  if (!await isBase()) return notRun('the verify command changed the base folder', r);
   if (r.status === 'passed') return { outcome: 'passed', reason: null, exitCode: r.exitCode, log: r.log };
-  if (r.status !== 'failed') return notRun(`the verify command ${ending(r)}`, r);
-  if (!o.setup && !o.installCommand) return notRun('nothing is installed or built in the task folder, so setup may be missing', r);
+  if ([126, 127, 9009].includes(r.exitCode ?? 0) || NOT_STARTED.test(r.log)) return notRun('what the verify command starts was not found', r);
   if (existsSync(join(o.dir, '.gitmodules'))) return notRun('submodules are not checked out in the base folder', r);
-  const foldersOf = async (sha: string) => new Set((await o.git(o.dir, ['ls-tree', '-r', '-d', '--name-only', '-z', sha])).split('\0'));
-  const [inBase, inHead] = [await foldersOf(o.baseSha), await foldersOf(o.headSha)];
+  const absent = o.setup.filter((path) => !existsSync(join(o.dir, path)));
   // A folder of a package that only the branch has is no part of the base's setup.
-  const onlyInHead = (folder: string) => inHead.has(folder) && !inBase.has(folder);
-  const missing = (o.setup ?? []).filter((path) => !existsSync(join(o.dir, path)) && !onlyInHead(posix.dirname(path)));
+  const newFolders = new Set(await onlyInHead([...new Set(absent.map((path) => posix.dirname(path)).filter((d) => d !== '.'))]));
+  const missing = absent.filter((path) => !newFolders.has(posix.dirname(path)));
   return missing.length ? notRun(`missing in the base folder: ${missing.slice(0, 5).join(', ')}`, r)
     : { outcome: 'failed', reason: null, exitCode: r.exitCode, log: r.log };
 }
 
-/** Remove base folders whose process is gone, which a crash leaves behind: only our own name and layout. */
+/** A new folder in the temp folder, with a marker file that proves later that we made it. */
+export function makeOwnedDir(prefix: string): string {
+  const id = randomBytes(6).toString('hex');
+  const path = join(realpathSync.native(tmpdir()), prefix + id);
+  mkdirSync(path);
+  writeFileSync(join(path, MARKER), JSON.stringify({ path, id }));
+  return path;
+}
+
+/** Whether `path` is a real folder with our marker for exactly this path, and holds only what we put there. */
+function isOwned(path: string, id: string): boolean {
+  try {
+    return lstatSync(path).isDirectory() && realpathSync.native(path) === path && lstatSync(join(path, MARKER)).isFile()
+      && readFileSync(join(path, MARKER), 'utf8') === JSON.stringify({ path, id })
+      && readdirSync(path).every((entry) => entry === MARKER || (entry === 'tree' && lstatSync(join(path, entry)).isDirectory()));
+  } catch { return false; }
+}
+
+const named = new Set<string>();
+/** Remove base folders of ours whose process is gone, which a crash leaves behind. Anything else stays. */
 export function removeAbandoned(): void {
-  for (const name of readdirSync(tmpdir())) {
-    const pid = Number(/^af-base-(\d+)-[A-Za-z0-9]{6}$/.exec(name)?.[1]);
-    if (!pid) continue;
-    try { process.kill(pid, 0); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue;
-      try { if (readdirSync(join(tmpdir(), name)).every((entry) => entry === 'tree')) rmSync(join(tmpdir(), name), { recursive: true, force: true }); } catch { /* best-effort */ }
+  const temp = realpathSync.native(tmpdir());
+  for (const name of readdirSync(temp).filter((n) => n.startsWith(BASE_DIR_PREFIX))) {
+    const path = join(temp, name);
+    const [, pid, id] = /^af-base-(\d+)-([0-9a-f]{12})$/.exec(name) ?? [];
+    try { if (pid) { process.kill(Number(pid), 0); continue; } } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+    if (id && isOwned(path, id)) {
+      try { rmSync(path, { recursive: true, force: true }); } catch { /* best-effort */ }
+    } else if (!named.has(path)) {
+      named.add(path);
+      console.error(`[agentfactory] left alone, not known as our base folder: ${path}`);
     }
   }
 }

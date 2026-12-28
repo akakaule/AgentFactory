@@ -369,7 +369,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
             <SourceBadge kind={workspace.baseInstallCommand ? 'set' : 'unset'} />
           </div>
           <input id={`ws-${workspace.id}-base-install`} className="mono" value={baseInstall} onChange={(e) => setBaseInstall(e.target.value)} placeholder="e.g. npm ci" />
-          <div className="af-wsf-hint">When the verify command fails, it is tried on the base commit in a new, empty folder. This command runs there first. Leave it empty when the verify command installs what it needs.</div>
+          <div className="af-wsf-hint">When the verify command fails, it is tried on the base commit in a new, empty folder. This command runs there first and is needed for the base run. If the verify command installs by itself, enter a harmless command such as <code>git --version</code>.</div>
         </div>
         <div className="af-wsf">
           <div className="af-wsf-head">

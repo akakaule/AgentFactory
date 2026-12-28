@@ -10,7 +10,7 @@ import { createWorkspace } from '../src/ops/createWorkspace.js';
 import { updateWorkspace } from '../src/ops/updateWorkspace.js';
 import { getTask } from '../src/ops/getTask.js';
 import { listTasks } from '../src/ops/listTasks.js';
-import type { RecordBaseCheckInput, VerificationStatus } from '../src/types.js';
+import type { RecordBaseCheckInput, RecordVerificationInput, VerificationStatus } from '../src/types.js';
 
 type DB = ReturnType<typeof makeTestDb>;
 const HEAD = 'a'.repeat(40);
@@ -23,10 +23,10 @@ function claimed(db: DB, workspace?: string) {
   const claim = claimNextTask(db, { claimedBy: `w-${task.key}`, ...(workspace ? { workspace } : {}) })!;
   return { key: task.key, executionId: claim.executionId };
 }
-const record = (db: DB, t: { key: string; executionId: string }, over: { status?: VerificationStatus; sha?: string; command?: string; installCommand?: string | null; setup?: string[] | null } = {}) =>
+const record = (db: DB, t: { key: string; executionId: string }, over: { status?: VerificationStatus; sha?: string; command?: string; installCommand?: string | null; setup?: string[]; run?: Partial<RecordVerificationInput> } = {}) =>
   recordVerification(db, t.key, {
     executionId: t.executionId, command: over.command ?? 'npm test', status: over.status ?? 'failed', exitCode: 1,
-    headBefore: HEAD, headAfter: HEAD, cleanBefore: true, cleanAfter: true, log: 'branch log', truncated: false,
+    headBefore: HEAD, headAfter: HEAD, cleanBefore: true, cleanAfter: true, log: 'branch log', truncated: false, ...over.run,
     base: { sha: over.sha ?? BASE, installCommand: over.installCommand ?? null, setup: over.setup ?? ['node_modules/'] },
   });
 const answer = (db: DB, t: { key: string; executionId: string }, verificationId: number, over: Partial<RecordBaseCheckInput> = {}) =>
@@ -40,6 +40,8 @@ describe('claimsOlderFailure', () => {
     'Done. The build is broken on the base commit. Nothing else.',
     'The failing check predates my work.',
     'This test failure is older than my change.',
+    'The test fails not only here, also on main.',
+    'The test failure is not caused by this change, it is pre-existing.',
   ])('is a claim: %s', (text) => expect(claimsOlderFailure(text)).toBe(true));
 
   it.each([
@@ -57,6 +59,12 @@ describe('claimsOlderFailure', () => {
     'Tests fail here but pass on main.',
     'The failing test does not fail on main.',
     'One test fails here and is green on main.',
+    'This failure is not pre-existing.',
+    'The test fails here, not on main.',
+    "The failing test isn't pre-existing.",
+    'Two tests fail here, none on main.',
+    'The test fails here rather than on main.',
+    'The failing check does not predate my change.',
   ])('is no claim: %s', (text) => expect(claimsOlderFailure(text)).toBe(false));
 });
 
@@ -81,13 +89,14 @@ describe('a known base result', () => {
     expect(record(db, claimed(db, 'other')).base!.outcome).toBeNull();
   });
 
-  it('a fail does not answer a run with another setup, a pass does', () => {
+  it('neither a fail nor a pass answers a run with another setup', () => {
     const db = makeTestDb();
     const t = claimed(db);
     answer(db, t, record(db, t).id);
     expect(record(db, t, { setup: ['.env', 'node_modules/'] }).base!.outcome).toBeNull();
     answer(db, t, record(db, t, { sha: HEAD }).id, { outcome: 'passed', exitCode: 0 });
-    expect(record(db, t, { sha: HEAD, setup: ['.env'] }).base!.outcome).toBe('passed');
+    expect(record(db, t, { sha: HEAD, setup: ['.env'] }).base!.outcome).toBeNull();
+    expect(record(db, t, { sha: HEAD }).base!.outcome).toBe('passed');
   });
 
   it('could not be run counts only within the same execution', () => {
@@ -98,12 +107,12 @@ describe('a known base result', () => {
     expect(record(db, claimed(db)).base!.outcome).toBeNull();
   });
 
-  it('the first stored pass or fail wins when two tasks ran the same base', () => {
+  it('a run that finished keeps its own result and log, also when another task was first', () => {
     const db = makeTestDb();
     const [a, b] = [claimed(db), claimed(db)];
     const [va, vb] = [record(db, a), record(db, b)];
     answer(db, a, va.id, { outcome: 'passed', exitCode: 0 });
-    expect(answer(db, b, vb.id).base).toMatchObject({ outcome: 'passed', exitCode: 0 });
+    expect(answer(db, b, vb.id, { log: 'own log' }).base).toMatchObject({ outcome: 'failed', exitCode: 1, log: 'own log' });
   });
 
   it('is refused for a run of another execution, a run that did not fail, or an ended execution', () => {
@@ -118,11 +127,11 @@ describe('a known base result', () => {
 });
 
 describe('the base mark of a submission', () => {
-  function submitted(o: { base?: Partial<RecordBaseCheckInput>; text?: string; summary?: string; status?: VerificationStatus; noRun?: boolean; baseSha?: string | null; headSha?: string }) {
+  function submitted(o: { base?: Partial<RecordBaseCheckInput>; text?: string; summary?: string; status?: VerificationStatus; noRun?: boolean; baseSha?: string | null; headSha?: string; run?: Partial<RecordVerificationInput> }) {
     const db = makeTestDb();
     const t = claimed(db);
     if (!o.noRun) {
-      const v = record(db, t, { ...(o.status ? { status: o.status } : {}) });
+      const v = record(db, t, { ...(o.status ? { status: o.status } : {}), ...(o.run ? { run: o.run } : {}) });
       if (o.base) answer(db, t, v.id, o.base);
     }
     submitResult(db, t.key, { summary: o.summary ?? 'Did it.', executionId: t.executionId, verification: o.text ?? 'see the run',
@@ -146,6 +155,9 @@ describe('the base mark of a submission', () => {
     [{ base: { outcome: 'failed' as const }, baseSha: 'd'.repeat(40) }, 'not_checked', 'fails; base not checked'],
     [{ base: { outcome: 'failed' as const }, baseSha: null }, 'not_checked', 'fails; base not checked'],
     [{ base: { outcome: 'failed' as const }, headSha: 'e'.repeat(40), text: CLAIM }, 'claimed', 'claimed, not shown'],
+    [{ base: { outcome: 'failed' as const }, run: { headBefore: 'e'.repeat(40) }, text: CLAIM }, 'claimed', 'claimed, not shown'],
+    [{ base: { outcome: 'failed' as const }, run: { cleanBefore: false }, text: CLAIM }, 'claimed', 'claimed, not shown'],
+    [{ base: { outcome: 'failed' as const }, run: { cleanAfter: false }, text: CLAIM }, 'claimed', 'claimed, not shown'],
   ])('%j reads %s', (o, kind, text) => expect(submitted(o)).toMatchObject({ kind, text }));
 
   it('has no mark without a failure and without a claim, or when the submitted commit is proven', () => {

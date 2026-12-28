@@ -160,7 +160,7 @@ export const recordVerificationSchema = z.object({
   truncated: z.boolean(),
   startedAt: z.string().datetime().optional(),
   finishedAt: z.string().datetime().optional(),
-  base: z.object({ sha: z.string().min(1), installCommand: z.string().min(1).nullable(), setup: z.array(z.string()).nullable() }).optional(),
+  base: z.object({ sha: z.string().min(1), installCommand: z.string().min(1).nullable(), setup: z.array(z.string()) }).optional(),
 });
 
 export const recordBaseCheckSchema = z.object({

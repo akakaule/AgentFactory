@@ -27,7 +27,7 @@ export function recordVerification(db: DB, key: string, input: RecordVerificatio
       exitCode: v.exitCode ?? null, headBefore: v.headBefore ?? null, headAfter: v.headAfter ?? null,
       cleanBefore: v.cleanBefore ?? null, cleanAfter: v.cleanAfter ?? null, log: v.log, truncated: v.truncated,
       startedAt: v.startedAt ?? ts, finishedAt: v.finishedAt ?? ts,
-      baseSha: v.base?.sha ?? null, baseInstallCommand: v.base?.installCommand ?? null, baseSetup: v.base?.setup ? JSON.stringify(v.base.setup) : null,
+      baseSha: v.base?.sha ?? null, baseInstallCommand: v.base?.installCommand ?? null, baseSetup: v.base ? JSON.stringify(v.base.setup) : null,
     });
     const known = knownBaseCheck(db, id);
     if (known) setBaseCheck(db, id, known);
@@ -35,8 +35,7 @@ export function recordVerification(db: DB, key: string, input: RecordVerificatio
   });
 }
 
-/** Store what the base run of a failed verification showed. A pass or fail stored first for the same
- *  workspace, base and commands wins, so every task on that base reads the same. */
+/** Store what the base run of a failed verification showed: its own result and log, whatever is known already. */
 export function recordBaseCheck(db: DB, key: string, input: RecordBaseCheckInput): Verification {
   const v = parse(recordBaseCheckSchema, input);
   return transaction(db, () => {
@@ -46,7 +45,7 @@ export function recordBaseCheck(db: DB, key: string, input: RecordBaseCheckInput
     const run = verificationById(db, v.verificationId, key);
     if (run?.executionId !== v.executionId || run.status !== 'failed' || run.base === null)
       throw new ValidationError(`verification ${v.verificationId} is not a failed run of this execution with a base commit`);
-    setBaseCheck(db, run.id, knownBaseCheck(db, run.id) ?? { outcome: v.outcome, reason: v.reason ?? null, exitCode: v.exitCode ?? null, log: v.log });
+    setBaseCheck(db, run.id, { outcome: v.outcome, reason: v.reason ?? null, exitCode: v.exitCode ?? null, log: v.log });
     return verificationById(db, run.id, key)!;
   });
 }
