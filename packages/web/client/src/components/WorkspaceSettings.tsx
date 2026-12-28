@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type {
-  AgentModelsView, CredentialHealthView, DiagnosticStatus, IntakeSettings, Workspace, WorkspaceDiagnosis, WorkspaceModelLayer,
+  AgentModelsView, CredentialHealthView, DiagnosticStatus, IntakeSettings, ModelProfile, Workspace, WorkspaceDiagnosis, WorkspaceModelLayer,
 } from '../types.js';
 import { shortDateTime, timeAgo } from '../time.js';
 import { api } from '../api.js';
@@ -120,6 +120,9 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
   const [profile, setProfile] = useState<ProfileDraft>(profileInitial);
   const [models, setModels] = useState<AgentModelsView | null>(null);
   const [modelDraft, setModelDraft] = useState<WorkspaceModelLayer | null>(null);
+  const [savedFallbacks, setSavedFallbacks] = useState<ModelProfile[] | null>(null);
+  const [fallbacksErr, setFallbacksErr] = useState<string | null>(null);
+  const [fallbackDraft, setFallbackDraft] = useState<ModelProfile[] | null>(null);
   const [intake, setIntake] = useState<IntakeSettings | null>(null);
   const [intakeError, setIntakeError] = useState<string | null>(null);
   const [automation, setAutomation] = useState<AutomationDraft | null>(null);
@@ -130,12 +133,18 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
   const [diagnosing, setDiagnosing] = useState(false);
   const [diagnoseErr, setDiagnoseErr] = useState<string | null>(null);
 
+  const loadFallbacks = () => {
+    setFallbacksErr(null);
+    api.getQuota?.().then((q) => setSavedFallbacks(q.fallbacks?.[name] ?? [])).catch((e: unknown) => setFallbacksErr(e instanceof Error ? e.message : 'Could not load fallbacks'));
+  };
   useEffect(() => { api.getAgentModels().then(setModels).catch(() => setModels(null)); }, []);
+  useEffect(() => { loadFallbacks(); }, [name]);
   useEffect(() => { api.getIntakeSettings().then(setIntake).catch((e: Error) => setIntakeError(e.message)); }, []);
   useEffect(() => { if (initialSection) scrollTo(initialSection); }, [initialSection]);
 
   const savedModels = models?.settings.workspaces[name] ?? {};
   const modelsDirty = modelDraft !== null && JSON.stringify(modelDraft) !== JSON.stringify(savedModels);
+  const fallbacksDirty = savedFallbacks !== null && fallbackDraft !== null && JSON.stringify(fallbackDraft) !== JSON.stringify(savedFallbacks);
   const savedAutomation = intake ? toAutomationDraft(intake, name) : null;
   const shownAutomation = automation ?? savedAutomation;
   const automationDirty = automation !== null && savedAutomation !== null
@@ -152,6 +161,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
   if (policy !== base.policy) changes.push('Engineering policy');
   for (const k of Object.keys(profileChanges) as (keyof ProfilePatch)[]) changes.push(PROFILE_FIELD_LABEL[k]);
   if (modelsDirty) changes.push('Agent models');
+  if (fallbacksDirty) changes.push('When quota runs out');
   if (overridesDirty) changes.push('Prompt overrides');
   if (automationDirty) changes.push('Automation');
   if (adoDirty) changes.push('Work items');
@@ -167,7 +177,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
 
   const discard = () => {
     setRepoPath(base.repoPath); setPolicy(base.policy); setVerifyCommand(base.verifyCommand); setBaseInstall(base.baseInstall); setOverrides(base.overrides);
-    setPat(''); setAdo(adoInitial); setProfile(profileInitial); setModelDraft(null); setAutomation(null); setErr(null);
+    setPat(''); setAdo(adoInitial); setProfile(profileInitial); setModelDraft(null); setFallbackDraft(null); setAutomation(null); setErr(null);
   };
 
   const handleSave = async () => {
@@ -190,6 +200,12 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
         const fresh = await api.getAgentModels();
         setModels(await api.setAgentModels({ global: fresh.settings.global, workspaces: { ...fresh.settings.workspaces, [name]: modelDraft! } }));
         setModelDraft(null);
+      }
+      if (fallbacksDirty && savedFallbacks !== null && fallbackDraft) {
+        const res = await api.setQuotaFallbacks(name, fallbackDraft);
+        setSavedFallbacks(res.fallbacks[name] ?? []);
+        setFallbackDraft(null);
+        if (changes.length === 1) { onSaved(); return; }
       }
       if (automationDirty && automation) {
         const fresh = await api.getIntakeSettings();
@@ -390,7 +406,9 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
 
       <Section id="agents" title="Agents" help="Models and prompts for this workspace. Anything not overridden comes from the board's global settings.">
         <WorkerHostField workspace={workspace} draft={profile} onChange={setProfile} hosts={hosts} />
-        {models ? <WorkspaceAgentModels view={models} draft={modelDraft ?? savedModels} onChange={setModelDraft} /> : <div className="af-wsf-hint">Loading model settings…</div>}
+        {models ? <WorkspaceAgentModels view={models} draft={modelDraft ?? savedModels} onChange={setModelDraft}
+          fallbacks={savedFallbacks === null ? null : (fallbackDraft ?? savedFallbacks)} fallbacksError={fallbacksErr} fallbacksDisabled={saving}
+          onRetryFallbacks={loadFallbacks} onFallbacksChange={(next) => { if (!saving) setFallbackDraft(next); }} /> : <div className="af-wsf-hint">Loading model settings…</div>}
         <details className="af-wsp-prompts">
           <summary>Prompt overrides — {promptCount} of {AGENT_PROMPT_FIELDS.length} set · blank uses the global prompt</summary>
           {AGENT_PROMPT_FIELDS.map((f) => (
@@ -421,7 +439,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
           {err && <span className="af-err">{err}</span>}
           <button type="button" className="af-mini" onClick={discard} disabled={saving}>Discard</button>
           <button type="button" className="af-btn-primary" onClick={() => void handleSave()}
-            disabled={saving || (modelDraft !== null && !workspaceModelsValid(modelDraft))}>
+            disabled={saving || !workspaceModelsValid(modelDraft ?? savedModels, fallbackDraft)}>
             {saving ? 'Saving…' : 'Save changes'}
           </button>
         </section>

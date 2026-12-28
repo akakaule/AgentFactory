@@ -18,7 +18,7 @@ import { TaskForm } from './components/TaskForm.js';
 import { useWorkerHosts } from './useSupervisors.js';
 import type { WorkspaceSection } from './components/WorkspaceSettings.js';
 import { CredentialAlerts } from './components/CredentialAlerts.js';
-import { QuotaStrip } from './components/QuotaStrip.js';
+import { QuotaStrip, useQuota } from './components/QuotaStrip.js';
 import { useCredentialHealth } from './useCredentialHealth.js';
 import { AgentPromptsModal } from './components/AgentPromptsModal.js';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher.js';
@@ -120,6 +120,7 @@ export function App() {
   const { tasks, refetch } = useTasks(); // all tasks; filtering is client-side
   const { workspaces, refetch: refetchWorkspaces } = useWorkspaces();
   const credentials = useCredentialHealth();
+  const quota = useQuota();
   const ticker = useChangeTicker(tasks);
 
   // token-mode (remote) deployments: a 401 surfaces the sign-in gate. Inert in none-mode.
@@ -313,7 +314,7 @@ export function App() {
           </button>
         )}
       </header>
-      <QuotaStrip />
+      <QuotaStrip data={quota} />
 
       <CredentialAlerts
         health={credentials.health}
@@ -334,6 +335,7 @@ export function App() {
           onSelect={openTask}
           showWorkspaceBadges={showBadges}
           workspaces={workspaces}
+          quotaWaits={quota?.waits}
           onMove={moveTask}
           onAddTask={() => { createdTaskRef.current = null; setCreating(true); }}
           onArchiveAll={() => {

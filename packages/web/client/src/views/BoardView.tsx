@@ -1,5 +1,5 @@
 import { useMemo, useState, type DragEvent } from 'react';
-import type { Task, Status, Workspace } from '../types.js';
+import type { Task, Status, Workspace, QuotaWait } from '../types.js';
 import { LIFECYCLE_ORDER, tasksForColumn } from '../status.js';
 import { useLiveAgents } from '../useLiveAgents.js';
 import { StatusColumn } from '../components/StatusColumn.js';
@@ -36,17 +36,19 @@ interface Props {
   onSelect: (key: string) => void;
   showWorkspaceBadges?: boolean;
   workspaces?: Workspace[];
+  quotaWaits?: QuotaWait[] | undefined;
   onMove?: (key: string, to: Status) => void;
   onAddTask?: () => void;
   onArchiveAll?: () => void;
 }
 
-export function BoardView({ tasks, onSelect, showWorkspaceBadges, workspaces, onMove, onAddTask, onArchiveAll }: Props) {
+export function BoardView({ tasks, onSelect, showWorkspaceBadges, workspaces, quotaWaits, onMove, onAddTask, onArchiveAll }: Props) {
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<Status | null>(null);
   const hasInProgress = tasks.some((t) => t.status === 'in_progress');
   const liveAgents = useLiveAgents(hasInProgress);
   const liveByKey = useMemo(() => new Map(liveAgents.map((a) => [a.key, a] as const)), [liveAgents]);
+  const waitByKey = useMemo(() => new Map((quotaWaits ?? []).map((w) => [w.taskKey, w] as const)), [quotaWaits]);
 
   const dragged = draggingKey ? tasks.find((t) => t.key === draggingKey) : undefined;
   const canDrop = (to: Status) => !!dragged && canDropTask(dragged, to);
@@ -69,6 +71,7 @@ export function BoardView({ tasks, onSelect, showWorkspaceBadges, workspaces, on
           showWorkspaceBadges={showWorkspaceBadges}
           workspaces={workspaces ?? []}
           liveByKey={status === 'in_progress' ? liveByKey : undefined}
+          waitByKey={waitByKey}
           dragOver={dragOverCol === status && canDrop(status)}
           draggingKey={draggingKey}
           onDragStart={onMove ? handleDragStart : undefined}
