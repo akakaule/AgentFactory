@@ -17,6 +17,8 @@ export interface QuotaChoiceInput {
   exclude: readonly ModelProfile[];
   /** Models the other side switched INTO (not configured equal) — active profiles matching these are skipped/switched. */
   switchedExclude?: readonly ModelProfile[] | undefined;
+  /** Effective default profile for an engine (e.g. from global CLI args) when engine-off selects it. */
+  engineDefault?: ((engine: AgentEngine) => ModelProfile) | undefined;
   now: number;
 }
 
@@ -137,7 +139,7 @@ export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
     const resolved = resolveEngine(primary.engine, engines);
     if (!resolved) return { kind: 'disabled' };
     if (resolved !== primary.engine) {
-      active = [{ engine: resolved }];
+      active = [input.engineDefault?.(resolved) ?? { engine: resolved }];
       engineFallbackFrom = primary.engine;
     } else {
       active = [primary];

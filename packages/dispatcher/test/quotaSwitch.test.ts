@@ -184,4 +184,77 @@ describe('dispatcher preflight quota switching', () => {
     expect(fake.calls[0]!.req.args).toContain('claude-sonnet-5-6');
     d.stop();
   });
+
+  it('skips missing codex/claude executables before reservation, strips global model/effort flags on switch, and checks effective global model on engine-off', async () => {
+    // Point 1: missing codex executable in fallback list is skipped without aborting the tick
+    const core1 = makeCore();
+    core1.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    core1.setAgentModels({ global: { stages: { implementation: { engine: 'antigravity', model: 'gemini-4-neon' } }, reviewers: [{ engine: 'claude', model: 'claude-opus-5-6' }] }, workspaces: {} });
+    seedQueuedStage(core1, 'ws', 'Task 1', 'implementation');
+    core1.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra' }, { engine: 'claude', model: 'claude-sonnet-5-6' }] });
+    exhaust(core1, 'pc1', 'antigravity', 'Gemini Models');
+    const fake1 = makeFakeSpawn();
+    const d1 = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'] }), {
+      ...makeDeps(core1, fake1.spawn, { now: () => NOW }),
+      host: 'pc1',
+      resolveCodex: () => { throw new Error('codex not found'); },
+    });
+    await d1.tick();
+    expect(fake1.calls).toHaveLength(1);
+    expect(fake1.calls[0]!.req.command).toBe('claude.exe');
+    d1.stop();
+
+    // Point 2: default Claude fallback strips global --model and --effort while preserving other flags
+    const core2 = makeCore();
+    core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
+    core2.setAgentModels({ global: { stages: { implementation: { engine: 'claude', model: 'claude-fable-5-2', effort: 'max' } }, reviewers: [{ engine: 'codex' }] }, workspaces: {} });
+    seedQueuedStage(core2, 'ws', 'Task 2', 'implementation');
+    core2.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'claude' }] });
+    exhaust(core2, 'pc1', 'claude', 'Fable');
+    const fake2 = makeFakeSpawn();
+    const d2 = new Dispatcher(parseConfig({
+      db: ':memory:', workspaces: ['ws'],
+      claudeArgs: ['--model', 'claude-fable-5-2', '--effort', 'max', '--verbose'],
+    }), { ...makeDeps(core2, fake2.spawn, { now: () => NOW }), host: 'pc1' });
+    await d2.tick();
+    expect(fake2.calls).toHaveLength(1);
+    expect(fake2.calls[0]!.req.args).toContain('--verbose');
+    expect(fake2.calls[0]!.req.args).not.toContain('claude-fable-5-2');
+    expect(fake2.calls[0]!.req.args).not.toContain('max');
+    d2.stop();
+
+    // Point 2 (engine-off): codex disabled -> picks claude whose global claudeArgs sets Fable (exhausted!) -> waits/switches
+    const core3 = makeCore();
+    core3.setEngineSettings({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
+    core3.setAgentModels({ global: { stages: { implementation: { engine: 'codex', model: 'gpt-6.3-astra' } }, reviewers: [{ engine: 'codex' }] }, workspaces: {} });
+    seedQueuedStage(core3, 'ws', 'Task 3', 'implementation');
+    exhaust(core3, 'pc1', 'claude', 'Fable');
+    const fake3 = makeFakeSpawn();
+    const d3 = new Dispatcher(parseConfig({
+      db: ':memory:', workspaces: ['ws'],
+      claudeArgs: ['--model', 'claude-fable-5-2'],
+    }), { ...makeDeps(core3, fake3.spawn, { now: () => NOW }), host: 'pc1' });
+    await d3.tick();
+    expect(fake3.calls).toHaveLength(0); // Fable is 100% out and no fallback -> waits!
+    d3.stop();
+
+    // Point 6: newer 100% reading mid-tick stops task 2 from launching on the exhausted engine
+    const core4 = makeCore();
+    core4.setAgentModels({ global: { stages: { implementation: { engine: 'claude', model: 'claude-opus-5-6' } }, reviewers: [{ engine: 'codex' }] }, workspaces: {} });
+    seedQueuedStage(core4, 'ws', 'First', 'implementation');
+    seedQueuedStage(core4, 'ws', 'Second', 'implementation');
+    let callsCount = 0;
+    const fake4 = makeFakeSpawn();
+    const d4 = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'], maxConcurrent: 2 }), {
+      ...makeDeps(core4, (req) => {
+        callsCount += 1;
+        if (callsCount === 1) exhaust(core4, 'pc1', 'claude', 'all models');
+        return fake4.spawn(req);
+      }, { now: () => NOW }),
+      host: 'pc1',
+    });
+    await d4.tick();
+    expect(fake4.calls).toHaveLength(1);
+    d4.stop();
+  });
 });

@@ -284,3 +284,18 @@ export function profileFromArgs(engine: AgentEngine, globalArgs: readonly string
   }
   return { engine, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(extra.length ? { extraArgs: extra } : {}) };
 }
+
+/** Drop model and effort flags from an engine's global args when a board profile or quota fallback overrides them. */
+export function stripModelArgs(engine: AgentEngine, args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!, next = args[i + 1], eq = a.indexOf('=');
+    const flag = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    const width = flag !== a ? 1 : 2;
+    if ((engine === 'claude' || engine === 'antigravity') && (flag === '--model' || flag === '--effort')) { i += width - 1; continue; }
+    if (engine === 'codex' && (flag === '-m' || flag === '--model')) { i += width - 1; continue; }
+    if (engine === 'codex' && (a === '-c' || a === '--config') && next !== undefined && /^\s*(model|model_reasoning_effort)\s*=/.test(next)) { i += 1; continue; }
+    out.push(a);
+  }
+  return out;
+}
