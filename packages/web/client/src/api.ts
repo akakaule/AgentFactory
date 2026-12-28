@@ -1,4 +1,4 @@
-import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView, QuotaView } from './types.js';
+import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView, QuotaView, LookView } from './types.js';
 import type { AnalyticsData, SpendMonth } from './metrics.js';
 
 export interface TaskDiff {
@@ -6,8 +6,8 @@ export interface TaskDiff {
   // AF-148: the commits diffed, and the submission it compares against (absent from older servers)
   headSha?: string | null; baseSha?: string | null; submissionId?: number | null;
 }
-/** What an approve names: the submission (and head) the human reviewed. */
-export interface ApproveRevision { submissionId: number; headSha: string | null; }
+/** What a decision names: the submission (and head) the human reviewed, and the ids of the cards they saw. */
+export interface ApproveRevision { submissionId: number; headSha: string | null; cards?: string[]; }
 export interface MetricsReport { model?: string; tokensIn?: number; tokensOut?: number; costUsd?: number; reportedBy?: string; }
 export interface WhoAmI { kind: 'user' | 'service' | 'anon'; userId?: number; email?: string; displayName?: string; label?: string; }
 export interface AttentionState {
@@ -60,9 +60,9 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
   }
   if (res.status === 401) onUnauthorized?.();
   if (!res.ok) {
-    let msg = `${res.status}`;
-    try { const b = await res.json(); msg = (b as any).message ?? msg; } catch { /* ignore */ }
-    throw Object.assign(new Error(msg), { status: res.status }); // status lets callers tell 404 from 401
+    let msg = `${res.status}`, code: string | undefined;
+    try { const b = await res.json(); msg = (b as any).message ?? msg; code = (b as any).code; } catch { /* ignore */ }
+    throw Object.assign(new Error(msg), { status: res.status, code }); // status lets callers tell 404 from 401, code one refusal from another
   }
   return res;
 }
@@ -178,5 +178,6 @@ export const api = {
   markPrReviewed: (key: string, review: string) => req<TaskDetail>(`/api/tasks/${key}/pr-reviewed`, body({ review })),
   // answer a blocked task's question: a decision/v1 option id and/or free text; re-queues it
   answerBlock: (key: string, b: { optionId?: string; answer?: string }) => req<TaskDetail>(`/api/tasks/${key}/answer`, body(b)),
-  requestChanges: (key: string, feedback: string) => req<TaskDetail>(`/api/tasks/${key}/request-changes`, body({ feedback })),
+  requestChanges: (key: string, feedback: string, revision?: ApproveRevision) => req<TaskDetail>(`/api/tasks/${key}/request-changes`, body({ feedback, ...(revision ?? {}) })),
+  getLook: (key: string) => req<LookView>(`/api/tasks/${key}/look`),
 };

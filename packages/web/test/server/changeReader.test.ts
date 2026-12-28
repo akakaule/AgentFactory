@@ -29,6 +29,8 @@ describe('reading what a change touches', () => {
     expect(c!.areas).toEqual([]);
     expect(same).toEqual(a);
     expect(git.calls).toBe(3);
+    expect(await read(task('1'))).toEqual(a);
+    expect(git.calls).toBe(3); // what was read is kept
   });
 
   it('never starts one whose time ran out while it waited', async () => {
