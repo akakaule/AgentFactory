@@ -99,4 +99,12 @@ it('picks the first valid change in configuration order regardless of arrival or
   collectReview(r2, JSON.stringify({ verdict: 'clean', change: { before: 'x'.repeat(201), after: 'bad' }, findings: [] }), 0);
   collectReview(r2, ans('Second before', 'Second after'), 1);
   expect(selectRoundChangeText(r2)).toEqual({ before: 'Second before', after: 'Second after', partial: true });
+
+  // Model-supplied partial:true is dropped; only the supervisor's member.partial controls partial
+  const modelPartial = JSON.stringify({ verdict: 'clean', change: { before: 'Old.', after: 'New.', partial: true }, findings: [] });
+  expect(validateReview(modelPartial, 'codex').change).toEqual({ before: 'Old.', after: 'New.' });
+  const r3 = makeMulti(false, false);
+  collectReview(r3, modelPartial, 0);
+  collectReview(r3, ans('Other.', 'Other.'), 1);
+  expect(selectRoundChangeText(r3)).toEqual({ before: 'Old.', after: 'New.' });
 });

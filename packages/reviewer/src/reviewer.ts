@@ -737,7 +737,7 @@ export class Reviewer {
         prompt = buildFeedbackEvalPrompt({ task: detail, engine, feedback: feedback.feedback, branch, diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
       } else {
         const systemPrompt = await this.deps.core.resolveAgentPrompt('reviewer', detail.workspace);
-        let makePrompt: (reviewEngine: ReviewEngine) => string;
+        let makePrompt: (reviewEngine: ReviewEngine, withChange: boolean) => string;
         let revision: ReviewRound['revision'];
         const sub = detail.submission?.stage === detail.stage ? detail.submission : null;
         if (sub) bound = { submissionId: sub.id, headSha: null };
@@ -750,17 +750,24 @@ export class Reviewer {
             if (!diff.headSha || !diff.baseSha) throw new Error('consensus requires immutable review revisions');
             revision = { headSha: diff.headSha, baseSha: diff.baseSha };
           }
-          makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
+          makePrompt = (reviewEngine, withChange) => buildReviewPrompt({ task: detail, engine: reviewEngine,
             branch: revision ? `${diffRef}\nRepository: ${this.repoFor(detail)}\nPinned head: ${revision.headSha}\nPinned base tip: ${revision.baseSha}\nInspect these immutable commits with git show; do not inspect the current working tree or edit files.` : diffRef,
-            diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
+            diff, maxDiffChars: this.config.maxDiffChars, systemPrompt, includeChange: withChange });
         } else {
           makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
             repoPath: resolve(this.repoFor(detail)), maxDiffChars: this.config.maxDiffChars, systemPrompt });
         }
-        prompt = makePrompt(engine);
+        const promptCap = this.config.consensus?.maxPromptChars ?? (deadlineMs !== undefined ? this.consensusLimits().maxPromptChars : undefined);
+        const buildFor = (reviewEngine: ReviewEngine) => {
+          const basePrompt = makePrompt(reviewEngine, false);
+          const withChange = includeChange ? makePrompt(reviewEngine, true) : basePrompt;
+          const fitted = promptCap !== undefined && withChange.length > promptCap && basePrompt.length <= promptCap ? basePrompt : withChange;
+          return { prompt: fitted, basePrompt };
+        };
+        prompt = buildFor(engine).prompt;
         if (members) round = {
           fingerprint: reviewFingerprint(detail),
-          members: members.map((profile) => ({ profile, prompt: makePrompt(profile.engine), ...(includeChange && partial ? { partial: true } : {}) })),
+          members: members.map((profile) => ({ profile, ...buildFor(profile.engine), ...(includeChange && partial ? { partial: true } : {}) })),
           results: [],
           ...(includeChange ? { includeChange: true } : {}),
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
@@ -797,7 +804,7 @@ export class Reviewer {
     const phase = round.consensus?.phase ?? 'discovery';
     const suffix = `r${attempt}-${index + 1}-${engine}${round.deadlineMs !== undefined ? `-${phase}` : ''}`;
     const { maxPromptChars } = this.consensusLimits();
-    const prompt = round.consensus ? buildConsensusPrompt(member.prompt, round.consensus, maxPromptChars) : member.prompt;
+    const prompt = round.consensus ? buildConsensusPrompt(member.basePrompt ?? member.prompt, round.consensus, maxPromptChars) : member.prompt;
     if (round.deadlineMs !== undefined && prompt.length > maxPromptChars) throw new Error('consensus prompt exceeds configured limit');
     this.launchSession({ workspace, key, stage, mode: 'review', attempt, maxAttempts: budget.maxAttempts, reservationId: budget.reservationId, executionId: budget.executionId, engine, model, reasoningEffort,
       prompt, label: `${workspace}#${key}-${suffix}`, fileBase: `${this.deps.logDir}/${key}-review-${suffix}`, round });

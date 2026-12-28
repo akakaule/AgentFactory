@@ -48,7 +48,10 @@ function formatBallotError(err: z.ZodError): string {
 
 export function collectBallot(state: ConsensusState, body: string): void {
   if (state.phase === 'complete') throw new Error('consensus already complete');
-  const checked = ballotSchema.safeParse(parseReviewJson(body, ['votes', 'newFindings']));
+  const raw = parseReviewJson(body, ['votes', 'newFindings']);
+  const hasChange = !!raw && typeof raw === 'object' && !Array.isArray(raw) && 'change' in raw;
+  const ballotInput = hasChange ? (({ change: _drop, ...rest }) => rest)(raw as Record<string, unknown>) : raw;
+  const checked = ballotSchema.safeParse(ballotInput);
   if (!checked.success) throw new Error(formatBallotError(checked.error));
   const ballot = checked.data;
   const expected = state.candidates.map(c => c.id);
@@ -60,7 +63,7 @@ export function collectBallot(state: ConsensusState, body: string): void {
   const reviewer = state.participants[state.ballots.length];
   if (!reviewer) throw new Error('unexpected ballot');
   state.ballots.push({ reviewer, ballot });
-  state.history.push({ phase: state.phase, reviewer, body });
+  state.history.push({ phase: state.phase, reviewer, body: hasChange ? JSON.stringify(ballotInput) : body });
   if (state.ballots.length !== state.participants.length) return;
 
   for (const candidate of state.candidates) {

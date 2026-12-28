@@ -89,4 +89,12 @@ describe('consensus discussion', () => {
     collectBallot(s, `Using the template {"votes":[]} from the prompt:\n\`\`\`json\n${ballot()}\n\`\`\``);
     expect(s.ballots).toHaveLength(1);
   });
+  it('ignores an extra change field (null or object) on a ballot and keeps it out of peer history', () => {
+    const s = createConsensus(results);
+    collectBallot(s, JSON.stringify({ ...JSON.parse(ballot('confirm')), change: null }));
+    collectBallot(s, JSON.stringify({ ...JSON.parse(ballot('confirm')), change: { before: 'SECRET_B', after: 'SECRET_A' } }));
+    expect(s.phase).toBe('complete');
+    expect(JSON.stringify(s.history)).not.toContain('SECRET_B');
+    expect(JSON.stringify(s.history)).not.toContain('"change"');
+  });
 });

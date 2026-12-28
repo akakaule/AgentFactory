@@ -109,6 +109,7 @@ function implementationPrompt(
   diff: BranchDiff,
   maxDiffChars: number,
   systemPrompt: string | undefined,
+  includeChange: boolean,
 ): string {
   return [
     'You are an automated first-pass code reviewer for a task board. A human reviews after you;',
@@ -123,7 +124,7 @@ function implementationPrompt(
     'allow justified improvements and do not report a deviation solely because it differs from the plan.',
     ...systemPromptSection(systemPrompt),
     '',
-    outputContract(engine, task.kind !== 'pr-review'),
+    outputContract(engine, includeChange),
     '',
     `=== TASK ${task.key}: ${task.title} ===`,
     ...policySection(task),
@@ -237,6 +238,8 @@ export interface ReviewPromptInput {
   maxDiffChars?: number | undefined;
   /** The configured reviewer system prompt (resolveAgentPrompt('reviewer', workspace)); inlined. */
   systemPrompt?: string | undefined;
+  /** Override whether to request plain-word before/after text (defaults to true for code implementations). */
+  includeChange?: boolean | undefined;
 }
 
 /**
@@ -245,10 +248,10 @@ export interface ReviewPromptInput {
  * `ai-review/v1` output contract.
  */
 export function buildReviewPrompt(input: ReviewPromptInput): string {
-  const { task, engine, branch, diff, maxDiffChars = DEFAULT_MAX_DIFF_CHARS, systemPrompt } = input;
+  const { task, engine, branch, diff, maxDiffChars = DEFAULT_MAX_DIFF_CHARS, systemPrompt, includeChange } = input;
   if (task.stage === 'implementation') {
     if (!branch || !diff) throw new Error(`implementation review needs a branch + diff for ${task.key}`);
-    return implementationPrompt(task, engine, branch, diff, maxDiffChars, systemPrompt);
+    return implementationPrompt(task, engine, branch, diff, maxDiffChars, systemPrompt, includeChange ?? task.kind !== 'pr-review');
   }
   return docPrompt(task, engine, systemPrompt, input.repoPath ?? task.repoPath);
 }

@@ -6,7 +6,7 @@ import { extractReviewJson } from './reviewJson.js';
 
 export interface ReviewRound {
   fingerprint: string;
-  members: Array<{ profile: ReviewerProfile; prompt: string; partial?: boolean }>;
+  members: Array<{ profile: ReviewerProfile; prompt: string; basePrompt?: string; partial?: boolean }>;
   results: Array<{ reviewer: string; body: string; findings: AiReviewFinding[] }>;
   /** Extracted per-reviewer before/after text, indexed by configuration order (never shown to peers). */
   changeTexts?: Array<ChangeText | null>;
@@ -58,7 +58,8 @@ export function validateReview(body: string, engine: ReviewEngine): { body: stri
   const checked = outputSchema.safeParse(value);
   if (!checked.success) throw new Error(formatOutputError(checked.error));
   const { change: rawChange, ...cleanValue } = value as Record<string, unknown>;
-  const change = normalizeChangeText(rawChange);
+  const parsedChange = normalizeChangeText(rawChange);
+  const change = parsedChange ? { before: parsedChange.before, after: parsedChange.after } : null;
   const before = body.slice(0, start).replace(/^\s*ai-review\/v1[^\r\n]*\r?\n?/i, '').replace(/```(?:json)?[^\S\r\n]*\r?\n?$/i, '');
   const after = body.slice(end).replace(/^\r?\n?[^\S\r\n]*```[^\S\r\n]*/, '');
   const rest = [before.trim(), after.trim()].filter(Boolean).join('\n\n');

@@ -92,12 +92,14 @@ describe('supervised consensus', () => {
       body.replace('"verdict":', `"change":{"before":"${before}","after":"${after}"},"verdict":`);
     await s.finish(withChange(aiReviewBody(1, 'claude'), 'FIRST_BEFORE_SECRET', 'FIRST_AFTER_SECRET'));
     await s.finish(withChange(aiReviewBody(0), 'SECOND_BEFORE_SECRET', 'SECOND_AFTER_SECRET'));
-    // Cross-examination prompts must never contain either reviewer's before/after text
+    // Cross-examination prompts must never contain either reviewer's before/after text or ask for "change"
     expect(s.calls[2]!.req.stdin).not.toContain('FIRST_BEFORE_SECRET');
     expect(s.calls[2]!.req.stdin).not.toContain('SECOND_BEFORE_SECRET');
-    await s.finish(s.vote('confirm'));
+    expect(s.calls[2]!.req.stdin).not.toContain('"change":');
+    await s.finish(JSON.stringify({ ...JSON.parse(s.vote('confirm')), change: null }));
     expect(s.calls[3]!.req.stdin).not.toContain('FIRST_BEFORE_SECRET');
     expect(s.calls[3]!.req.stdin).not.toContain('SECOND_BEFORE_SECRET');
+    expect(s.calls[3]!.req.stdin).not.toContain('"change":');
     await s.finish(s.vote('confirm'));
     const posted = s.core.getTask(s.key).activity.find((a) => a.body.startsWith('ai-review/v2'))!.body;
     expect(parseChangeText(posted)).toEqual({ before: 'FIRST_BEFORE_SECRET', after: 'FIRST_AFTER_SECRET' });
@@ -105,5 +107,33 @@ describe('supervised consensus', () => {
     const jsonOnly = posted.split('\n\nchange-text/v1 ')[0]!;
     expect(jsonOnly).not.toContain('FIRST_BEFORE_SECRET');
     expect(jsonOnly).not.toContain('SECOND_BEFORE_SECRET');
+  });
+
+  it('drops the change instruction when a diff just fits maxPromptChars on main so no consensus review is lost', async () => {
+    const core = makeCore();
+    const key = seedInReview(core, 'ws', 'Tight consensus', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    let output = '';
+    const diffText = 'x'.repeat(61_000);
+    const config = parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false },
+      consensus: { enabled: true, totalMinutes: 30, maxPromptChars: 64_000 },
+      reviewers: [{ engine: 'claude', model: 'fable' }, { engine: 'codex', model: 'astra' }] });
+    const r = new Reviewer(config, makeDeps(core, spawn, { console: makeFakeConsole(), now: () => 0, readOutput: () => output,
+      computeDiff: async () => ({ baseRef: 'main', baseSha: 'b'.repeat(40), headSha: SEED_HEAD, diff: diffText, commits: 1 }),
+      revisionDiff: async (_repo: string, baseSha: string) => ({ baseRef: baseSha, baseSha, headSha: SEED_HEAD, diff: diffText, commits: 1 }) }));
+    const finish = async (body: string) => { const c = calls.at(-1)!; output = body; c.child.emitStdout(body); await c.child.exit(0); output = ''; };
+    await r.tick();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.req.stdin.length).toBeLessThanOrEqual(64_000);
+    expect(calls[0]!.req.stdin).not.toContain('"change":');
+    await finish(aiReviewBody(0, 'claude'));
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.req.stdin.length).toBeLessThanOrEqual(64_000);
+    expect(calls[1]!.req.stdin).not.toContain('"change":');
+    await finish(aiReviewBody(0, 'codex'));
+    expect(core.getTask(key).failure).toBeNull();
+    const posted = core.getTask(key).activity.find((a) => a.body.startsWith('ai-review/v2'))!.body;
+    expect(posted).toContain('\nchange-text/v1 null\nreview-revision/v1 ');
+    expect(parseChangeText(posted)).toBeNull();
   });
 });

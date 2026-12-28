@@ -541,4 +541,18 @@ describe('before/after AI text', () => {
     await userEvent.click(button('Approve'));
     expect(api.approve).toHaveBeenCalledWith('AF-7', 'Looks fine', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
   });
+
+  it('clears text from an open form when a newer review takes it away without disturbing typed text', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: { before: 'Old.', after: 'Replaced soon.' } }));
+    show();
+    expect(await screen.findByText('Replaced soon.')).toBeInTheDocument();
+    await open('Approve anyway', 'Still typing');
+
+    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: null }));
+    await act(async () => bump.now());
+    expect(screen.queryByText('Replaced soon.')).toBeNull();
+    expect(screen.getByText('No AI text for this commit')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('Still typing');
+    expect(screen.queryByText(/Something changed/)).toBeNull();
+  });
 });

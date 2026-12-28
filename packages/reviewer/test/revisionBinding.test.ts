@@ -173,4 +173,20 @@ describe('supervisor writes change-text/v1 directly before review-revision/v1', 
     const body = core.getTask(key).activity.find((a) => a.body.startsWith('ai-review/v1'))!.body;
     expect(body).not.toContain('change-text/v1');
   });
+
+  it('drops model-supplied partial:true when the diff was not cut, and never fails a solo review at a tight prompt limit', async () => {
+    const { core, key } = implInReview(A);
+    const { spawn, calls } = makeFakeSpawn();
+    const answer = 'ai-review/v1 - clean (codex)\n```json\n{"reviewer":"codex","verdict":"clean","change":{"before":"Old.","after":"New.","partial":true},"findings":[]}\n```';
+    const revisionDiff = async (_r: string, base: string, head: string) => ({ baseRef: base, diff: 'x'.repeat(61_000), commits: 1, headSha: head, baseSha: base });
+    const r = new Reviewer(makeConfig({ maxDiffChars: 120_000, consensus: { enabled: true, maxPromptChars: 64_000 }, visualization: { enabled: false } }),
+      makeDeps(core, spawn, { revisionDiff, readOutput: () => answer, console: makeFakeConsole() }));
+    await r.tick();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.req.stdin.length).toBeLessThanOrEqual(64_000);
+    expect(calls[0]!.req.stdin).not.toContain('"change":');
+    await calls[0]!.child.exit(0);
+    const body = core.getTask(key).activity.find((a) => a.body.startsWith('ai-review/v1'))!.body;
+    expect(parseChangeText(body)).toEqual({ before: 'Old.', after: 'New.' });
+  });
 });
