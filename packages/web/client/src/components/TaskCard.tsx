@@ -109,11 +109,11 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, quotaW
           <span
             className="af-intake-chip af-quota-wait"
             title={quotaWait.pool === 'same_model'
-              ? `Review waits on ${quotaWait.host}: no other model than the author's`
+              ? `Review waits on ${quotaWait.host}: no usable model left (configured reviewer wrote this itself; see task activity for details)`
               : `${quotaWait.role === 'review' ? 'Review waits' : 'Waits'} on ${quotaWait.host} for ${ENGINE_LABEL[quotaWait.engine]} quota${quotaWait.resetsAt ? ` until ${shortDateTime(quotaWait.resetsAt)}` : ''}`}
           >
             {quotaWait.pool === 'same_model'
-              ? `Review waits · no other model than the author's`
+              ? 'Review waits: no usable model left'
               : `${quotaWait.role === 'review' ? 'Review waits' : 'Waits'} for ${ENGINE_LABEL[quotaWait.engine]} quota${quotaWait.resetsAt ? ` · ${shortDateTime(quotaWait.resetsAt)}` : ''}`}
           </span>
         )}

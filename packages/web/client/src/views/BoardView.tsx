@@ -45,8 +45,8 @@ interface Props {
 export function BoardView({ tasks, onSelect, showWorkspaceBadges, workspaces, quotaWaits, onMove, onAddTask, onArchiveAll }: Props) {
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<Status | null>(null);
-  const hasInProgress = tasks.some((t) => t.status === 'in_progress');
-  const liveAgents = useLiveAgents(hasInProgress);
+  const hasLive = tasks.some((t) => t.status === 'in_progress' || t.status === 'in_review');
+  const liveAgents = useLiveAgents(hasLive);
   const liveByKey = useMemo(() => new Map(liveAgents.map((a) => [a.key, a] as const)), [liveAgents]);
   const waitByKey = useMemo(() => new Map((quotaWaits ?? []).map((w) => [w.taskKey, w] as const)), [quotaWaits]);
 
@@ -70,7 +70,7 @@ export function BoardView({ tasks, onSelect, showWorkspaceBadges, workspaces, qu
           onSelect={onSelect}
           showWorkspaceBadges={showWorkspaceBadges}
           workspaces={workspaces ?? []}
-          liveByKey={status === 'in_progress' ? liveByKey : undefined}
+          liveByKey={status === 'in_progress' || status === 'in_review' ? liveByKey : undefined}
           waitByKey={waitByKey}
           dragOver={dragOverCol === status && canDrop(status)}
           draggingKey={draggingKey}
