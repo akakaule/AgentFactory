@@ -194,7 +194,9 @@ export function App() {
       .catch((e: unknown) => setActionError(errorMessage(e, 'Could not move task.')));
   };
 
+  const lookup = useRef(0); // the latest link being looked up; opening a task by hand outdates it
   const openTask = (key: string) => {
+    lookup.current++;
     const task = tasks.find((t) => t.key === key);
     setAsDecision(isPhone() && !!task && isDecision(task));
     setSelectedKey(key);
@@ -211,15 +213,14 @@ export function App() {
   // Only a confirmed 404 drops the hash: a 401 keeps it so the sign-in reload retries the link,
   // and a transient failure keeps it so a reload can.
   useEffect(() => {
-    let generation = 0;
     const follow = (linked?: string | null) => {
       const key = hashTaskKey() ?? linked;
-      const mine = ++generation;
+      const mine = ++lookup.current;
       if (!key) return;
       api.getTask(key)
-        .then((task) => { if (mine === generation) { setAsDecision(isPhone() && isDecision(task)); setSelectedKey(key); } })
+        .then((task) => { if (mine === lookup.current) { setAsDecision(isPhone() && isDecision(task)); setSelectedKey(key); } })
         .catch((e: unknown) => {
-          if (mine !== generation) return;
+          if (mine !== lookup.current) return;
           setSelectedKey(null); // the hash no longer names the open drawer
           if ((e as { status?: unknown }).status === 404) writeTaskHash(null);
         });
@@ -227,7 +228,7 @@ export function App() {
     const onHash = () => follow();
     follow(isPhone() ? queryTaskKey() : null);
     window.addEventListener('hashchange', onHash);
-    return () => { generation++; window.removeEventListener('hashchange', onHash); };
+    return () => { lookup.current++; window.removeEventListener('hashchange', onHash); };
   }, []);
 
   // unsaved workspace settings hold the page: leaving or switching is refused until they are saved or discarded

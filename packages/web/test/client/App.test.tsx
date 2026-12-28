@@ -559,6 +559,19 @@ describe('App', () => {
         expect(drawerKey()).toBe('AF-13');
       });
 
+      it.each(['/?task=AF-12', '/#task=AF-12'])('a slow %s does not take the place of a task opened since', async (url) => {
+        width(390);
+        let late!: () => void;
+        vi.mocked(api.getTask).mockImplementation((key) => key === 'AF-12' ? new Promise((ok) => { late = () => ok({ ...base, key, title: 'Task AF-12' }); }) : Promise.resolve({ ...base, key, title: `Task ${key}` }));
+        vi.mocked(api.listTasks).mockResolvedValue([{ ...base, key: 'AF-13', title: 'Another task' }] as unknown as Awaited<ReturnType<typeof api.listTasks>>);
+        window.history.replaceState(null, '', url);
+        render(<App />);
+        await userEvent.click(await screen.findByText('Another task'));
+        await waitFor(() => expect(drawerKey()).toBe('AF-13'));
+        await act(async () => late());
+        expect(drawerKey()).toBe('AF-13');
+      });
+
       it.each([['a spec', { stage: 'description' }, false], ['an implementation in review', {}, true]])('?task= with %s opens what fits', async (_what, over, decide) => {
         width(390); inReview(over); vi.mocked(api.getLook).mockClear();
         window.history.replaceState(null, '', '/?task=AF-12');

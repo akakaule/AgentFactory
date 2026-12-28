@@ -26,6 +26,7 @@
 .af-stk-foot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--panel); border-top: 1px solid var(--line); }
 .af-stk-foot p { margin: 0; font-size: 0.8125rem; text-align: center; }
 .af-stk-foot textarea { width: 100%; resize: none; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-deep); color: var(--ink); font-size: max(16px, 1rem) !important; /* below 16px iOS zooms in */ }
+.af-stk-note .text { margin-top: 6px; max-height: 6rem; overflow-y: auto; text-align: left; white-space: pre-wrap; color: var(--ink); user-select: text; -webkit-user-select: text; }
 .af-stk-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .af-stk-actions button { flex: 1 1 auto; min-height: 44px; height: auto; justify-content: center; font-size: 0.9375rem; color: var(--ink); }
 .af-stk-actions .af-btn-primary { flex-basis: 100%; color: #fff; }

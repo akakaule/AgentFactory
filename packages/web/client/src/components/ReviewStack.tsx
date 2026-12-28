@@ -92,8 +92,11 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
       </div>
       <footer className="af-stk-foot">
         {message && <div role="alert" className="af-stk-note">{message}</div>}
-        {changed && !ended && <div role="status" className="af-stk-note">Something changed. <button className="af-mini" onClick={reload}>Show what changed</button></div>}
-        {!stored && !signedOut && <div role="status" className="af-stk-note">This device cannot store your text. Copy it before you leave.</div>}
+        {changed && !ended && phase !== 'sending' && <div role="status" className="af-stk-note">Something changed. <button className="af-mini" onClick={reload}>Show what changed</button></div>}
+        {!stored && <div role="status" className="af-stk-note">
+          This device cannot store your text. Copy it before you leave.
+          {(['changes', 'approve'] as const).map((d) => d !== form && draft[d] && <p key={d} className="text">{draft[d]}</p>)}
+        </div>}
         {form && <>
           <label htmlFor="af-stk-text">{approving ? 'Your reason for approving' : 'What should change?'}</label>
           <textarea id="af-stk-text" rows={3} autoFocus maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => type(e.target.value)} />

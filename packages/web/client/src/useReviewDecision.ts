@@ -49,11 +49,12 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
   const [why, setWhy] = useState<Why | null>(null);
   const [failure, setFailure] = useState('');
   const [signedOut, setSignedOut] = useState(false);
+  const [lost, setLost] = useState(false); // no answer came, and no reading since has shown what became of it
   const [changed, setChanged] = useState(false);
   const [draft, setDraft] = useState(() => readDraft(taskKey));
   const [stored, setStored] = useState(true);
   const shown = useRef<LookView | null>(null);
-  const replace = useRef(true); // the next state that arrives is shown, also under an open form
+  const replace = useRef(true); // the next reading may replace what is shown under an open form; one reading, also a failed one
   const form = useRef(draft.open);
   const sending = useRef(false);
   const alive = useRef(false);
@@ -68,21 +69,23 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
       const next = await api.getLook(taskKey);
       if (mine !== generation.current) return;
       const before = shown.current;
-      setPhase('ready'); setSignedOut(false);
-      if (before && form.current && !replace.current) { setChanged(facts(next) !== facts(before)); return; }
+      const hold = before && form.current && !replace.current;
       replace.current = false;
+      setPhase('ready'); setSignedOut(false); setLost(false);
+      if (hold) { setChanged(facts(next) !== facts(before)); return; }
       shown.current = next;
       setLook(next); setChanged(false);
       setFresh(new Set(before ? next.cards.filter((c) => !before.cards.some((b) => b.id === c.id)).map((c) => c.id) : []));
     } catch (err) {
       if (mine !== generation.current) return;
+      replace.current = false;
       const { status, code } = err as { status?: number; code?: string };
       const gone = code === 'not_in_review' || status === 404;
       if (gone && !shown.current) { events.current.onFull(); return; } // not a task for this screen
       setSignedOut(status === 401); setFailure(errorMessage(err, 'Unknown error')); setPhase(gone ? 'ended' : 'uncertain');
     }
   }, [taskKey]);
-  const reload = useCallback(() => { replace.current = true; setPhase('loading'); void load(); }, [load]);
+  const reload = useCallback(() => { if (sending.current) return; replace.current = true; setPhase('loading'); void load(); }, [load]);
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; generation.current++; }; }, [load]);
   useEventStream(() => { if (!sending.current) void load(); });
 
@@ -100,19 +103,22 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
       events.current.onChanged();
     } catch (err) {
       if (!alive.current) return;
+      sending.current = false;
       const { status, code } = err as { status?: number; code?: string };
       if (status === 401) { setSignedOut(true); setPhase('uncertain'); return; }
       if (code === 'not_in_review') { setPhase('ended'); return; }
+      setLost(status === undefined);
       setWhy(status === undefined ? NO_ANSWER : (code && WHY[code]) || [errorMessage(err, 'Could not send.'), '']);
       reload();
     } finally { sending.current = false; }
   };
 
-  const typed = draft.open !== null && draft[draft.open] !== '';
+  const typed = draft.approve !== '' || draft.changes !== '';
   const alert = phase === 'ended' || phase === 'sending' ? null
-    : signedOut ? `Your sign-in has ended. Nothing was decided.${!typed ? '' : stored ? ' Your text is kept: sign in and send it again.' : ' Your text could not be stored on this device: copy it before you sign in.'}`
+    : signedOut ? `Your sign-in has ended. ${lost ? 'It is not known whether your decision arrived.' : 'Nothing was decided.'}${!typed ? '' : stored ? ` Your text is kept${lost ? '.' : ': sign in and send it again.'}` : ' Your text could not be stored on this device: copy it before you sign in.'}`
     : phase === 'uncertain' ? `${why?.[0] ?? ''} The present state could not be loaded (${failure}).${look ? ' What you see may be old.' : ''}`.trim()
-    : why && (phase === 'loading' ? why[0] : why.join(' ').trim());
-  const open = (next: Decision | null) => { setWhy(null); write({ ...draft, open: next }); if (!next && changed) reload(); };
-  return { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type: (text: string) => { if (draft.open) write({ ...draft, [draft.open]: text }); }, send, reload };
+    : why && (phase === 'loading' || changed ? why[0] : why.join(' ').trim());
+  const latest = () => (stored ? readDraft(taskKey) : draft); // without what was sent from here before and accepted since
+  const open = (next: Decision | null) => { setWhy(null); write({ ...latest(), open: next }); if (!next && changed) reload(); };
+  return { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type: (text: string) => { if (draft.open && !sending.current) write({ ...latest(), open: draft.open, [draft.open]: text }); }, send, reload };
 }

@@ -382,3 +382,101 @@ describe('when the cards are not certain', () => {
     expect(other).toHaveTextContent('Check');
   });
 });
+
+describe('cases between two events', () => {
+  const B = 'b'.repeat(40);
+  const newer = look({ submission: { id: 4, headSha: B }, cards: [finding] });
+  const full = () => vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full'); }, removeItem: () => {} });
+
+  it('while a decision is on its way nothing else moves', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    const offer = button('Show what changed');
+    const reads = vi.mocked(api.getLook).mock.calls.length;
+    act(() => { button('Approve').click(); offer.click(); });
+    await act(async () => bump.now());
+    expect(screen.queryByRole('button', { name: 'Show what changed' })).toBeNull();
+    expect(api.getLook).toHaveBeenCalledTimes(reads);
+    expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    await act(async () => answer());
+    expect(calls.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed "Try again" does not let a later reading change what the form is about', async () => {
+    show();
+    await open('Approve anyway', 'Fine for A');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => bump.now());
+    await userEvent.click(button('Try again'));
+    await userEvent.type(screen.getByRole('textbox'), ', really');
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByText('Something changed.')).toBeInTheDocument();
+    await userEvent.click(button('Show what changed'));
+    expect(await screen.findByText('bbbbbbb')).toBeInTheDocument();
+  });
+
+  it('does not say that the new version is shown while it is only offered', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'newer_submission' }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('offline'));
+    await userEvent.click(button('Approve'));
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).not.toHaveTextContent('shown now');
+  });
+
+  it('text the device could not store can be copied for as long as it exists', async () => {
+    full();
+    show();
+    await open('Request changes', 'Keep the fines');
+    await userEvent.click(button('Cancel'));
+    expect(screen.getByRole('status')).toHaveTextContent(/copy it.*Keep the fines/i);
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ status: 401 }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent('copy it before you sign in');
+    expect(screen.getByRole('status')).toHaveTextContent('Keep the fines');
+    expect(calls.onHoldSignIn).toHaveBeenLastCalledWith(true);
+    expect(button('Sign in')).toBeEnabled();
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ code: 'not_in_review' }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('status')).toHaveTextContent('Keep the fines');
+  });
+
+  it('after a lost answer nothing claims that nothing was decided, until a reading has come', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ status: 401 }));
+    await userEvent.click(button('Approve'));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/sign-in has ended.*not known whether/i);
+    expect(alert).not.toHaveTextContent(/nothing was decided|send it again/i);
+    await act(async () => bump.now()); // the task is still there to be decided
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ status: 401 }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent('Nothing was decided');
+  });
+
+  it('text that was accepted does not come back through the other form', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    const first = show();
+    await open('Approve anyway', 'Accepted reason');
+    await userEvent.click(button('Approve'));
+    first.unmount();
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await act(async () => answer());
+    await open('Request changes', 'x');
+    expect([...device.values()].join()).not.toContain('Accepted reason');
+  });
+});
