@@ -13,7 +13,7 @@ export type Protocol =
   | { version: number; stage: 'description' | 'plan'; setup: string[]; finish: string[]; blocked: string }
   | { version: number; stage: 'implementation'; branch: string; worktree: string; setup: string[]; finish: string[]; blocked: string };
 
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 /** v11: how to stop for a human decision. The question's options render on the board's Needs-you
  *  view; the human's answer comes back as a `feedback` activity on the reclaim. */
@@ -161,6 +161,8 @@ export function buildProtocol(input: ProtocolInput): Protocol {
     : verify
     ? `Run \`${verify}\` from the worktree root; it MUST pass before you push.${daggerHint} Report its outcome via submit_result \`verification\`.`
     : 'Read the repository CI workflow and run its locally runnable checks from the worktree root, including lint, formatting and type checks when configured, plus the repo tests and build. All must pass before you push; report any CI-only checks you could not run in the result.';
+  // v13: a failed task_git verify also shows whether the base commit fails.
+  const olderFailure = 'Say that a failure is older than your change only when it was shown on the base commit.';
   // v7: no PR step. The worker pushes before review; the watcher opens the PR after the
   // implementation review is approved (GitHub and Azure DevOps alike).
   // v8: one claim per acceptance criterion rides the submit; the review panel shows it per criterion.
@@ -203,7 +205,7 @@ export function buildProtocol(input: ProtocolInput): Protocol {
     ],
     finish: [
       input.managedGit ? 'Inspect task_git status and diff, then call task_git with { action: "commit", message: "<Conventional Commit message>" } to commit the reviewed work inside the assigned worktree.' : 'Commit all work inside the worktree.',
-      verifyStep,
+      `${verifyStep} ${olderFailure}`,
       input.managedGit ? 'Call task_git with { action: "push" } after verification passes.' : `git push -u origin ${branch}`,
       input.managedGit ? 'Return to the repository root, then call task_git with { action: "cleanup" } to remove the published task worktree.' : `git worktree remove ${wt} && git worktree prune`,
       `Call submit_result with ${submitWith.slice(0, -1).join(', ')} and ${submitWith.at(-1)!}. ${CONCISE_SUMMARY}${input.adoLinked ? ` ${STAKEHOLDER_SUMMARY}` : ''} Do not open a pull request: the board opens it after the implementation review is approved.`,

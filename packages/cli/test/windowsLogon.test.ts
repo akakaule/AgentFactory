@@ -16,7 +16,7 @@ import {
   runUninstall,
   type RegExec,
 } from '../src/windowsLogon.js';
-import { checkout, cleanUp, copiesOf } from './checkout.js';
+import { checkout, cleanUp, copiesOf, waitForCopy } from './checkout.js';
 
 interface FakeReg {
   value: string | null;
@@ -315,10 +315,11 @@ describe('af start --logon outcome logging and duplicate prevention', () => {
     const logPath = join(root, '.agentfactory', 'logs', 'logon.log');
 
     expect(await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
-    expect(copiesOf(root, 'intake')).toHaveLength(1);
+    const pid = await waitForCopy(root, 'intake'); // it writes down its id a moment after the start
+    expect(copiesOf(root, 'intake')).toEqual([pid]);
 
     expect(await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(1);
-    expect(copiesOf(root, 'intake')).toHaveLength(1);
+    expect(copiesOf(root, 'intake')).toEqual([pid]);
 
     await runStop({ rootDir: root, log: () => {}, errorLog: () => {} });
 
@@ -334,6 +335,7 @@ describe('af start --logon outcome logging and duplicate prevention', () => {
     rmSync(join(root, 'packages', 'intake', 'dist', 'index.js'));
     expect(await runStart({ rootDir: root, only: ['intake'], noBuild: true, logon: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(1);
 
+    expect(copiesOf(root, 'intake')).toEqual([pid]); // nor did a second copy write its id later
     const lines = readFileSync(logPath, 'utf8').trim().split(/\r?\n/);
     expect(lines).toHaveLength(4);
     expect(lines[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ started$/);

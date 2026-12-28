@@ -45,7 +45,7 @@ export type HttpCore = Pick<
   Asyncified<SyncCore>,
   | 'claimNextTask' | 'submitResult' | 'createTask' | 'updateTaskAsAgent' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution' | 'getExecution'
   | 'reportProgress' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'releaseClaim' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
-  | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'latestVerification'
+  | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'recordBaseCheck' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
   | 'getAgentModels' | 'reportAgentModelDefaults' | 'beginQuotaRead' | 'recordQuotaRead'
@@ -175,6 +175,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     saveTranscript: async (key, input) => { await req('PUT', `/api/agent/tasks/${enc(key)}/transcript`, fenced(key, input)); },
     addTaskMetrics: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/metrics`, fenced(key, input))) as never,
     recordVerification: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/verifications`, input)) as never,
+    recordBaseCheck: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/verifications/base`, input)) as never,
     latestVerification: async (key, executionId) =>
       (await req('GET', `/api/agent/tasks/${enc(key)}/verifications/latest?executionId=${enc(executionId)}`)) as never,
     touchAgentSession: async (key) => { await req('POST', `/api/agent/tasks/${enc(key)}/session/touch`, {}); },

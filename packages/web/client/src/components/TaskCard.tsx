@@ -11,6 +11,9 @@ import { IntakeChip } from './IntakeChip.js';
 import { CriteriaStrip, notMetCaption } from './ReviewCriteria.js';
 import { I } from '../icons.js';
 
+/** The base marks a reader must see without opening the task; the review panel shows them all. */
+const CARD_MARKS = new Set(['fails', 'claimed', 'claimed_passes']);
+
 interface Props {
   task: Task;
   onOpen: (key: string) => void;
@@ -102,6 +105,9 @@ export function TaskCard({ task, onOpen, showWorkspace, wsHue, liveAgent, draggi
         <IntakeChip task={task} />
         {task.status === 'in_review' && <span className="af-tag review">{I.check({})}Needs review</span>}
         {task.status === 'in_review' && <AiReviewChip brief={task.reviewBrief} />}
+        {task.baseMark && CARD_MARKS.has(task.baseMark.kind) && (
+          <span className={'af-tag base ' + task.baseMark.kind} title={task.baseMark.reason ?? undefined}>{task.baseMark.text}</span>
+        )}
         {task.delivery && <DeliveryChip delivery={task.delivery} />}
         <span className="af-meta-i">{I.clock({})}{shortTime(task.updatedAt)}</span>
       </div>

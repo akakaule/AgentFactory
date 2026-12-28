@@ -17,29 +17,53 @@ describe('runMigrations', () => {
     expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 46 });
   });
 
-  it('slot #46 lets attention hold a quota alert, keeps the rows and their deliveries, and is a no-op when run again', () => {
+  it('slot #46 lets attention hold a quota alert, keeps the data of a database at #45, and is a no-op when run again', () => {
     const db = openDb(':memory:');
     runMigrations(db);
     const insert = (key: string, type: string) => db.prepare(
       "INSERT INTO attention_occurrence(event_key,event_type,reason,target,text,first_seen_at,last_seen_at) VALUES (?,?,?,'t','x','2026-01-01','2026-01-01')",
     ).run(key, type, type);
     const sql = () => (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'attention_occurrence'").get() as { sql: string }).sql;
-    // back to the table as #44 left it
+    // back to the table as #45 left it
     const narrow = sql().replaceAll(",'quota')", ')');
     db.exec('PRAGMA foreign_keys = OFF; DROP TABLE attention_occurrence');
     db.exec(narrow);
-    db.exec('PRAGMA foreign_keys = ON; PRAGMA user_version = 44');
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA user_version = 45');
     insert('old', 'failed');
     expect(() => insert('new', 'quota')).toThrow(/CHECK/);
     db.prepare("INSERT INTO notification_outbox(occurrence_id,destination,text,state,max_attempts,next_attempt_at,created_at,updated_at) VALUES (1,'http://hook','x','pending',5,'2026-01-01','2026-01-01','2026-01-01')").run();
 
+    db.exec("INSERT INTO task(key,title,spec,acceptance_criteria,status,seq,workspace_id,created_at,updated_at) VALUES ('AF-1','t','s','a','in_progress',1,1,'2026-01-01','2026-01-01')");
+    db.exec("INSERT INTO task_execution(id,task_id,stage,operation,generation,attempt,max_attempts,owner,state,reserved_at) SELECT 'e1', id, 'implementation', 'implementation', 1, 1, 2, 'w', 'running', '2026-01-01' FROM task");
+    db.exec("INSERT INTO task_verification(task_id,execution_id,command,status,exit_code,log,truncated,started_at,finished_at,base_sha,base_outcome) SELECT id,'e1','npm test','failed',1,'x',0,'2026-01-01','2026-01-01','abc','failed' FROM task");
+
     runMigrations(db);
     insert('new', 'quota');
-    db.exec('PRAGMA user_version = 44');
+    db.exec('PRAGMA user_version = 45');
     runMigrations(db);
     expect(db.prepare('SELECT event_key FROM attention_occurrence ORDER BY id').all()).toMatchObject([{ event_key: 'old' }, { event_key: 'new' }]);
     expect(db.prepare('SELECT occurrence_id FROM notification_outbox').all()).toMatchObject([{ occurrence_id: 1 }]);
+    expect(db.prepare('SELECT base_sha, base_outcome FROM task_verification').all()).toMatchObject([{ base_sha: 'abc', base_outcome: 'failed' }]);
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 46 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('slot #45 adds the base result columns, keeps a stored verification, and is a no-op when already present', () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    db.exec('DROP INDEX idx_task_verification_base');
+    for (const c of ['base_sha', 'base_install_command', 'base_setup', 'base_outcome', 'base_reason', 'base_exit_code', 'base_log']) db.exec(`ALTER TABLE task_verification DROP COLUMN ${c}`);
+    db.exec('ALTER TABLE workspace DROP COLUMN base_install_command');
+    db.exec("INSERT INTO task(key,title,spec,acceptance_criteria,status,seq,workspace_id,created_at,updated_at) VALUES ('AF-1','t','s','a','in_progress',1,1,'2026-01-01','2026-01-01')");
+    db.exec("INSERT INTO task_execution(id,task_id,stage,operation,generation,attempt,max_attempts,owner,state,reserved_at) SELECT 'e1', id, 'implementation', 'implementation', 1, 1, 2, 'w', 'running', '2026-01-01' FROM task");
+    db.exec("INSERT INTO task_verification(task_id,execution_id,command,status,exit_code,log,truncated,started_at,finished_at) SELECT id,'e1','npm test','failed',1,'x',0,'2026-01-01','2026-01-01' FROM task");
+    db.exec('PRAGMA user_version = 44');
+    runMigrations(db);
+    db.exec('PRAGMA user_version = 44');
+    runMigrations(db);
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 46 });
+    expect(createCore(db).latestVerification('AF-1', 'e1')).toMatchObject({ status: 'failed', base: null });
+    expect(createCore(db).listWorkspaces()[0]).toMatchObject({ baseInstallCommand: null });
   });
 
   it('slot #44 adds a nullable execution_id to agent_session, keeping pre-existing sessions null, and is a no-op when already present', () => {

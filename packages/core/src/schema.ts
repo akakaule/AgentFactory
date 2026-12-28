@@ -616,3 +616,18 @@ ALTER TABLE workspace ADD COLUMN target_host TEXT;
 export const MIGRATION_44_SQL = `
 ALTER TABLE agent_session ADD COLUMN execution_id TEXT;
 `;
+
+// Migration #45 — whether a failed verify run fails on the task's base commit too. base_sha,
+// base_install_command and base_setup (JSON) name what a base run tests; base_outcome is NULL until known, base_log is the
+// end of its output. The index serves the reuse of a known result. Guarded in migrate.ts.
+export const MIGRATION_45_SQL = `
+ALTER TABLE workspace ADD COLUMN base_install_command TEXT;
+ALTER TABLE task_verification ADD COLUMN base_sha TEXT;
+ALTER TABLE task_verification ADD COLUMN base_install_command TEXT;
+ALTER TABLE task_verification ADD COLUMN base_setup TEXT;
+ALTER TABLE task_verification ADD COLUMN base_outcome TEXT CHECK (base_outcome IS NULL OR base_outcome IN ('failed','passed','not_run'));
+ALTER TABLE task_verification ADD COLUMN base_reason TEXT;
+ALTER TABLE task_verification ADD COLUMN base_exit_code INTEGER;
+ALTER TABLE task_verification ADD COLUMN base_log TEXT;
+CREATE INDEX idx_task_verification_base ON task_verification(base_sha, command) WHERE base_outcome IS NOT NULL;
+`;

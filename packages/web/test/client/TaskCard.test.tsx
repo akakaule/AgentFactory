@@ -36,6 +36,19 @@ const task: Task = {
   updatedAt: '2026-01-01T00:00:00Z',
 };
 
+describe('TaskCard base mark', () => {
+  const card = (kind: NonNullable<Task['baseMark']>['kind']) =>
+    render(<TaskCard task={{ ...task, status: 'in_review', delivery: null, baseMark: { kind, text: `text ${kind}`, reason: null } }} onOpen={() => {}} />);
+  it.each(['fails', 'claimed', 'claimed_passes'] as const)('%s has a chip', (kind) => {
+    card(kind);
+    expect(screen.getByText(`text ${kind}`)).toBeTruthy();
+  });
+  it.each(['passes', 'not_run', 'not_checked'] as const)('%s has none', (kind) => {
+    card(kind);
+    expect(screen.queryByText(`text ${kind}`)).toBeNull();
+  });
+});
+
 describe('TaskCard worker host', () => {
   it('names the host its workers run on, and where that comes from', () => {
     const { rerender } = render(<TaskCard task={{ ...task, status: 'queued', delivery: null, targetHost: 'CTX-WS1', workerHost: 'CTX-WS1' }} onOpen={vi.fn()} />);

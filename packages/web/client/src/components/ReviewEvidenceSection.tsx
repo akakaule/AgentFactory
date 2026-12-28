@@ -1,4 +1,4 @@
-import type { EvidenceItem, EvidenceSourceKind } from '../types.js';
+import type { BaseMark, EvidenceItem, EvidenceSourceKind } from '../types.js';
 import { currentRunnerRun } from '../reviewConcerns.js';
 import { I } from '../icons.js';
 
@@ -41,7 +41,7 @@ const TONE_ICON: Record<VerificationTone, typeof I.check> = { passed: I.check, f
 
 /** The task's verification evidence (AF-171): the reviewed commit's result first, everything else
  *  (older runs, the agent's own reports, CI checks) in a collapsed history. */
-export function ReviewEvidenceSection({ evidence }: { evidence: EvidenceItem[] }) {
+export function ReviewEvidenceSection({ evidence, baseMark }: { evidence: EvidenceItem[]; baseMark?: BaseMark | null | undefined }) {
   const headline = currentRunnerRun(evidence);
   const { tone, text } = verificationStatus(evidence);
   const rest = evidence
@@ -52,6 +52,7 @@ export function ReviewEvidenceSection({ evidence }: { evidence: EvidenceItem[] }
       <p className={'status ' + tone} aria-label="Verification status">
         <span className="mark" aria-hidden="true">{TONE_ICON[tone]({ width: 14, height: 14 })}</span>{text}
       </p>
+      {baseMark && <p className={'base ' + baseMark.kind} aria-label="Base commit">{baseMark.text}{baseMark.reason && <span className="why"> · {baseMark.reason}</span>}</p>}
       {rest.length > 0 && (
         <details className="history">
           <summary>{`History (${rest.length})`}</summary>

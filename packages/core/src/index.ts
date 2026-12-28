@@ -75,7 +75,7 @@ export { type ResultEvent, type ResultKind, type CostBucket } from './resultCost
 export { spendByDay, type SpendRow, type SpendMonth } from './ops/spendByDay.js';
 export { estimatePastCosts, PAST_COST_CACHED_SHARE } from './ops/estimatePastCosts.js';
 export { addTaskMetrics } from './ops/addTaskMetrics.js';
-export { recordVerification, latestVerification } from './ops/verification.js';
+export { recordVerification, recordBaseCheck, latestVerification } from './ops/verification.js';
 export { verificationEvidence, type EvidenceSource } from './verificationEvidence.js';
 export { addAttachment } from './ops/addAttachment.js';
 export { deleteAttachment } from './ops/deleteAttachment.js';
@@ -154,7 +154,7 @@ import { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
 import { analyticsRows } from './ops/analyticsRows.js';
 import { spendByDay } from './ops/spendByDay.js';
 import { addTaskMetrics } from './ops/addTaskMetrics.js';
-import { recordVerification, latestVerification } from './ops/verification.js';
+import { recordVerification, recordBaseCheck, latestVerification } from './ops/verification.js';
 import { addAttachment } from './ops/addAttachment.js';
 import { deleteAttachment } from './ops/deleteAttachment.js';
 import { getAttachment } from './ops/getAttachment.js';
@@ -184,7 +184,7 @@ import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSour
 import { nowIso } from './time.js';
 import type { ExpectedRevision, SubmissionSummary } from './types.js';
 import type { GitAuth, GitAuthScope } from './gitAuth.js';
-import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
+import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordBaseCheckInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput } from './types.js';
 
 export interface CoreOptions {
   /** Injectable origin-URL resolver for the approve→delivering routing (tests pass a fake;
@@ -374,6 +374,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     addTaskMetrics: (key: string, input: AddTaskMetricsInput) => addTaskMetrics(db, key, fenced(key, input)),
     /** Runner verification records (migration #33): one per verify-command run of a live execution. */
     recordVerification: (key: string, input: RecordVerificationInput) => recordVerification(db, key, input),
+    recordBaseCheck: (key: string, input: RecordBaseCheckInput) => recordBaseCheck(db, key, input),
     latestVerification: (key: string, executionId: string) => latestVerification(db, key, executionId),
     addAttachment: (key: string, input: AddAttachmentInput) => addAttachment(db, key, input),
     deleteAttachment: (id: number) => deleteAttachment(db, id),
