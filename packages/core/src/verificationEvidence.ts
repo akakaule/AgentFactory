@@ -28,12 +28,12 @@ export function verificationEvidence(task: EvidenceSource): EvidenceItem[] {
   const runner = task.verifications.map((v): EvidenceItem => {
     const bound = current !== null && v.submissionId === current.id;
     const state: EvidenceState = bound && (v.validForRevision === true || v.status !== 'passed') ? v.status : 'stale';
-    // Dagger reads a copy of the commit the run began with; anything else reads the folder, which may have moved.
-    const exact = bound && current.headSha !== null && v.headBefore === current.headSha && v.cleanBefore === true && v.cleanAfter === true
-      && (v.headAfter === current.headSha || isDaggerCommand(v.command));
+    // Dagger reads a copy of the commit the run began with; anything else reads the folder, and one that moved proves no commit.
+    const known = v.headBefore === v.headAfter || isDaggerCommand(v.command);
+    const exact = bound && known && current.headSha !== null && v.headBefore === current.headSha && v.cleanBefore === true && v.cleanAfter === true;
     return {
       source: 'runner', state, ...(exact ? { exact } : {}),
-      headSha: v.headBefore ?? v.headAfter ?? (bound ? current.headSha : null),
+      headSha: known ? v.headBefore ?? (bound ? current.headSha : null) : null,
       at: v.finishedAt, label: v.command,
     };
   });
