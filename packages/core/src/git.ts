@@ -63,17 +63,16 @@ function runGit(repoPath: string, args: string[], opts: RunGitOptions = {}): Pro
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...opts.env },
     });
     const out: Buffer[] = [], err: Buffer[] = [];
-    let size = 0;
     const end = (settle: () => void) => { clearTimeout(timer); settle(); };
     const stop = (settle: () => void) => { killProcessTree(child, 'SIGKILL'); child.stdout.destroy(); child.stderr.destroy(); end(settle); };
     const timer = opts.timeoutMs === undefined ? undefined
       : setTimeout(() => stop(() => resolve({ ok: false, stdout: '', timedOut: true })), opts.timeoutMs);
-    const collect = (into: Buffer[]) => (chunk: Buffer) => {
-      if ((size += chunk.length) > MAX_DIFF_BYTES) stop(() => reject(new GitError('diff too large to display')));
-      else into.push(chunk);
+    const collect = (into: Buffer[], full: () => void) => {
+      let size = 0;
+      return (chunk: Buffer) => { if ((size += chunk.length) > MAX_DIFF_BYTES) full(); else into.push(chunk); };
     };
-    child.stdout.on('data', collect(out));
-    child.stderr.on('data', collect(err));
+    child.stdout.on('data', collect(out, () => stop(() => reject(new GitError('diff too large to display')))));
+    child.stderr.on('data', collect(err, () => {})); // messages beyond the limit are dropped, the answer still counts
     // existsSync(repoPath) ran before any spawn, so ENOENT can only mean the binary.
     child.on('error', (e: NodeJS.ErrnoException) => end(() => (e.code === 'ENOENT' ? reject(new GitError('git executable not found')) : resolve({ ok: false, stdout: '', stderr: e.message }))));
     child.on('close', (code) => end(() => resolve(code === 0 ? { ok: true, stdout: Buffer.concat(out).toString('utf8') } : { ok: false, stdout: '', stderr: Buffer.concat(err).toString('utf8') })));

@@ -32,8 +32,7 @@ const DELETES = /\bDELETE\s+FROM\b|\bDROP\s+(?:TABLE|COLUMN)\b|\bTRUNCATE\b|dele
 const deletes = (line: string) => DELETES.test(line) || (/\bRemove-Item\b/i.test(line) && /-Recurse\b/i.test(line)); // two tests: one pattern would be slow on a hostile line
 const UPDATES = /\bDELETE\s+FROM\b|\bUPDATE\s+\w+\s+SET\b/i;
 const GUARD = /\brejectService\b|\brequireSupervisor\b|\[Authorize\b|\bassert[A-Z]\w*\(|\bcan[A-Z]\w*\(|\bWHERE\b/;
-/** The guards of a line by name, each as often as it is there. */
-const guardsIn = (line: string) => line.match(new RegExp(GUARD, 'g')) ?? [];
+const GUARDS = new RegExp(GUARD, 'g');
 const ROUTE = /\b(?:r|app|router)\.(?:post|put|patch|delete)\(\s*['"`]\/|\[Http(?:Post|Put|Patch|Delete)\b|\bMap(?:Post|Put|Patch|Delete)\(/;
 const PROGRAM = /['"](?:node:)?child_process['"]|\bProcess\.Start\(|\bsubprocess\b/;
 const COMMENT = /^\s*(?:\/\/|\/?\*(?!.*\*\/\s*\S)|#(?!!)|--\s|<!--|$)/; // a closed comment with code after it is code
@@ -98,6 +97,41 @@ function parseDiff(diff: string): DiffFile[] {
   return files;
 }
 
+const isAside = (path: string) => TEST.test(path) || /\.md$/i.test(path); // tests and documents
+/** The code lines of each hunk. A renamed file's added lines belong to its new path, the removed ones to its old. */
+const codeOf = (f: DiffFile): Hunk[] => f.hunks.map((h) => ({
+  added: isAside(f.path) ? [] : h.added.filter((l) => !COMMENT.test(l)),
+  removed: isAside(f.from ?? f.path) ? [] : h.removed.filter((l) => !COMMENT.test(l)),
+}));
+
+/** Texts, each to be taken as often as it was put in. Indentation does not count. */
+class Pool {
+  private readonly left = new Map<string, number>();
+  constructor(texts: string[]) { for (const t of texts) this.left.set(t.trim(), this.count(t) + 1); }
+  private count(text: string) { return this.left.get(text.trim()) ?? 0; }
+  take(text: string): boolean {
+    const n = this.count(text);
+    if (n > 0) this.left.set(text.trim(), n - 1);
+    return n > 0;
+  }
+}
+
+/** The removed lines whose guard did not simply move. `edited`: lines added at the same place have the
+ *  same guards. Moves are settled first, over the whole change, so an added line never counts as both. */
+function lostGuards(hunks: Hunk[]): Map<Hunk, Array<{ line: string; edited: boolean }>> {
+  const guarded = (lines: string[]) => lines.filter((l) => GUARD.test(l));
+  const without = (lines: string[], others: Pool) => lines.filter((l) => !others.take(l));
+  const here = hunks.map((hunk) => { // within its own place first, then anywhere
+    const [added, removed] = [guarded(hunk.added), guarded(hunk.removed)];
+    return { hunk, added: without(added, new Pool(removed)), removed: without(removed, new Pool(added)) };
+  });
+  const [allAdded, allRemoved] = [new Pool(here.flatMap((h) => h.added)), new Pool(here.flatMap((h) => h.removed))];
+  return new Map(here.map(({ hunk, added, removed }) => {
+    const stay = new Pool(without(added, allRemoved).flatMap((l) => l.match(GUARDS) ?? []));
+    return [hunk, without(removed, allAdded).map((line) => ({ line, edited: without(line.match(GUARDS) ?? [], stay).length === 0 }))];
+  }));
+}
+
 export function changeAreas(diff: string): ChangeAreas {
   const parsed = parseDiff(diff);
   const undetermined = parsed.length === 0 && diff.trim() !== '' ? ['the diff'] : [];
@@ -109,30 +143,25 @@ export function changeAreas(diff: string): ChangeAreas {
     if (area.places.length < MAX_PLACES) area.places.push({ path, line: line === null ? null : line.slice(0, 2_000).trim().slice(0, MAX_LINE) });
     areas.set(kind, area);
   };
-  // a guard that is taken out here and put in unchanged somewhere else has only moved
-  const addedGuards = new Map<string, number>();
-  const paths = (f: DiffFile) => (f.from === null ? [f.path] : [f.from, f.path]); // a renamed file is judged by both
-  const isTest = (f: DiffFile) => paths(f).every((p) => TEST.test(p));
-  const isDocument = (f: DiffFile) => paths(f).every((p) => /\.md$/i.test(p));
-  for (const f of parsed) for (const h of f.hunks) for (const line of h.added)
-    if (!TEST.test(f.path) && !/\.md$/i.test(f.path) && GUARD.test(line)) addedGuards.set(line.trim(), (addedGuards.get(line.trim()) ?? 0) + 1);
+  const codes = parsed.map(codeOf);
+  const lost = lostGuards(codes.flat());
 
   let size = 0;
-  const files = parsed.map((f): ChangedFile => {
+  const files = parsed.map((f, n): ChangedFile => {
     const { path, hunks } = f;
-    const test = isTest(f);
-    const renamed = paths(f).join(' → ');
+    const test = TEST.test(path);
+    const sides = f.from === null ? [path] : [f.from, path]; // the name of a renamed file counts on both sides
     const generated = GENERATED.test(path) || f.top.some((l) => COMMENT.test(l) && GENERATED_NOTE.test(l));
     const file = { path, test, generated, added: hunks.reduce((n, h) => n + h.added.length, 0), removed: hunks.reduce((n, h) => n + h.removed.length, 0) };
-    if (!test && !generated) size += file.added + file.removed;
+    if (!generated) size += (test ? 0 : file.added) + (TEST.test(sides[0]!) ? 0 : file.removed);
     const extension = extensionOf(path);
     if (f.binary ? !IMAGE_OR_FONT.has(extension) : !KNOWN.has(extension)) undetermined.push(path || 'a file without a readable name');
-    if (test || isDocument(f)) return file;
 
-    const code = hunks.map((h) => ({ added: h.added.filter((l) => !COMMENT.test(l)), removed: h.removed.filter((l) => !COMMENT.test(l)) }));
-    if (hunks.length === 0 || code.some((h) => h.added.length + h.removed.length > 0)) {
-      if (paths(f).some(databasePath)) add('database', renamed, null);
-      if (paths(f).some(securityPath)) add('security', renamed, null);
+    const code = codes[n]!;
+    if (f.from !== null || hunks.length === 0 || code.some((h) => h.added.length + h.removed.length > 0)) {
+      const named = sides.filter((p) => !isAside(p));
+      if (named.some(databasePath)) add('database', sides.join(' → '), null);
+      if (named.some(securityPath)) add('security', sides.join(' → '), null);
     }
     for (const h of code) {
       for (const line of h.added) {
@@ -141,15 +170,7 @@ export function changeAreas(diff: string): ChangeAreas {
         if (ROUTE.test(line) || PROGRAM.test(line)) add('security', path, line);
       }
       const strong = h.added.some((l) => deletes(l) || UPDATES.test(l));
-      const stay = h.added.flatMap(guardsIn); // the same guard in an added line of the same place: edited, not gone
-      for (const line of h.removed) {
-        const guards = guardsIn(line);
-        if (!guards.length) continue;
-        const moved = addedGuards.get(line.trim()) ?? 0;
-        if (moved > 0) addedGuards.set(line.trim(), moved - 1);
-        const kept = guards.filter((g) => { const at = stay.indexOf(g); if (at >= 0) stay.splice(at, 1); return at >= 0; });
-        if (moved === 0) add(kept.length === guards.length ? 'safeguard_changed' : 'safeguard', path, line, strong);
-      }
+      for (const g of lost.get(h) ?? []) add(g.edited ? 'safeguard_changed' : 'safeguard', sides[0]!, g.line, strong);
     }
     return file;
   });

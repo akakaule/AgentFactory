@@ -29,6 +29,7 @@ describe('changeAreas', () => {
     ['a guard replaced by another one', 'src/a.ts', ['-  assertOwner(task);', '+  assertOpen(task);'], ['safeguard']],
     ['two guards made one', 'src/a.ts', ['-  assertOwner(a);', '-  assertOwner(b);', '+  assertOwner(c);'], ['safeguard', 'safeguard_changed']],
     ['one of two guards in a line gone', 'src/a.ts', ['-  if (canEdit(a)) assertOwner(b);', '+  assertOwner(b);'], ['safeguard']],
+    ['one guard gone while the other is only indented', 'src/a.ts', ['-  assertOwner(task);', '-  assertOwner(project);', '+    assertOwner(project);'], ['safeguard']],
     ['deleted files', 'src/clean.ts', ['+  unlinkSync(path);'], ['deletes_data']],
     ['a word that ends like a delete', 'src/ask.ts', ['+  confirm(question);'], []],
     ['a comment about a delete', 'src/store.ts', ['+  // never DELETE FROM task here'], []],
@@ -52,6 +53,22 @@ describe('changeAreas', () => {
     expect(kinds(far)).toEqual(['safeguard']);
   });
 
+  it('counts an added line once: what moved here from another place is no edit of a guard that went', () => {
+    const edited = file('src/a.ts', ['-  assertOwner(a);', '+  assertOwner(b);']);
+    expect(kinds(edited)).toEqual(['safeguard_changed']);
+    expect(kinds(edited + file('src/b.ts', ['-  assertOwner(b);']))).toEqual(['safeguard']);
+  });
+
+  it('reads two megabytes of edited conditions quickly', () => {
+    const row = (sign: string, n: number) => `${sign}SELECT * FROM t WHERE column_${n} = ${sign === '+' ? 'one' : 'two'} AND padding = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxx'`;
+    const lines = Array.from({ length: 24_000 }, (_, n) => n);
+    const diff = file('src/a.sql', [...lines.map((n) => row('-', n)), ...lines.map((n) => row('+', n))]);
+    expect(diff.length).toBeGreaterThan(2_000_000);
+    const started = performance.now();
+    expect(changeAreas(diff).areas.find((a) => a.kind === 'safeguard_changed')!.count).toBe(24_000);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('a guard cannot have moved into a document or a test', () => {
     for (const path of ['docs/guide.md', 'src/a.test.ts'])
       expect(kinds(file('src/a.ts', ['-  assertOwner(task);']) + file(path, ['+  assertOwner(task);']))).toEqual(['safeguard']);
@@ -60,6 +77,12 @@ describe('changeAreas', () => {
   it('judges a renamed file by both paths', () => {
     const rename = (from: string, to: string, body = '') => `diff --git a/${from} b/${to}\nsimilarity index 90%\nrename from ${from}\nrename to ${to}\n${body}`;
     expect(changeAreas(rename('.github/workflows/ci.yml', 'ci.yml')).areas).toMatchObject([{ kind: 'security', places: [{ path: '.github/workflows/ci.yml → ci.yml' }] }]);
+    const comment = rename('.github/workflows/ci.yml', 'ci.yml', '--- a/.github/workflows/ci.yml\n+++ b/ci.yml\n@@ -1 +1 @@\n-# old\n+# new\n');
+    expect(kinds(comment)).toEqual(['security']);
+    const toDocument = rename('src/a.sql', 'docs/a.md', '--- a/src/a.sql\n+++ b/docs/a.md\n@@ -1 +1 @@\n-  x WHERE a = 1\n+DROP TABLE x\n');
+    expect(kinds(toDocument)).toEqual(['safeguard', 'database']); // the condition went, the example is only text
+    const fromDocument = rename('docs/a.md', 'src/a.ts', '--- a/docs/a.md\n+++ b/src/a.ts\n@@ -1 +1 @@\n-  x WHERE a = 1\n+  unlinkSync(x);\n');
+    expect(kinds(fromDocument)).toEqual(['deletes_data']);
     const hunk = '--- a/x\n+++ b/y\n@@ -1 +1 @@\n-  assertOwner(task);\n+  x();\n';
     expect(kinds(rename('src/a.ts', 'test/a.ts', hunk.replace('a/x', 'a/src/a.ts').replace('b/y', 'b/test/a.ts')))).toEqual(['safeguard']);
     expect(kinds(rename('test/a.ts', 'test/b.ts', hunk.replace('a/x', 'a/test/a.ts').replace('b/y', 'b/test/b.ts')))).toEqual([]);

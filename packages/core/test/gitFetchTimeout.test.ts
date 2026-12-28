@@ -54,4 +54,16 @@ describe('fetchRemoteRef against a hung origin', () => {
       if (alive()) process.kill(pid);
     }
   }, 30_000);
+
+  it('does not give up a good answer because git also printed a lot of messages', async () => {
+    repo = mkdtempSync(join(tmpdir(), 'af-fetch-noise-'));
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo!, encoding: 'utf8' }).trim();
+    writeFileSync(join(repo, 'helper.cjs'), "require('fs').writeSync(2, 'x'.repeat(1000) + '\\n'); const n = Buffer.alloc(1 << 20, 'warning\\n'); for (let i = 0; i < 34; i++) for (let at = 0; at < n.length;) at += require('fs').writeSync(2, n, at);"
+      + "process.exit(require('child_process').spawnSync('git', ['upload-pack', process.argv[2]], { stdio: 'inherit' }).status);");
+    git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'one'); git('branch', 'feature/x'); git('remote', 'add', 'origin', repo);
+    const posix = (p: string) => `'${p.replaceAll('\\', '/')}'`;
+    git('config', 'remote.origin.uploadpack', `${posix(process.execPath)} ${posix(join(repo, 'helper.cjs'))}`);
+    await fetchRemoteRef(repo, 'feature/x', { timeoutMs: 20_000 });
+    expect(git('rev-parse', 'origin/feature/x')).toBe(git('rev-parse', 'main'));
+  }, 30_000);
 });
