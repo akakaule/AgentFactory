@@ -104,6 +104,9 @@ export interface Workspace {
   // Whether the watcher publishes proven local runner verifications as git-host commit statuses
   // (`agentfactory/local-ci`, migration #42); null / false = off (default).
   publishVerificationStatus: boolean | null;
+  // Whether the watcher opens a draft PR as soon as an implementation is handed in for review
+  // (migration #47, GitHub only); null / false = off (default).
+  draftAtReview: boolean | null;
   // The host whose dispatcher runs this workspace's workers unless a task names its own (#43); null = any.
   targetHost: string | null;
 }
@@ -703,6 +706,8 @@ export interface UpdateWorkspaceInput {
   createPullRequests?: boolean | null | undefined;
   // watcher commit-status attestation for proven local verifications; null / false = off
   publishVerificationStatus?: boolean | null | undefined;
+  // draft PR at review; null / false = off
+  draftAtReview?: boolean | null | undefined;
   // worker host default (#43); null or blank clears it
   targetHost?: string | null | undefined;
 }

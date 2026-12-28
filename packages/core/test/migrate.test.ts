@@ -17,6 +17,43 @@ describe('runMigrations', () => {
     expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 48 });
   });
 
+  it('slot #47 adds the early draft to a database at #46 and keeps every row that is in it', () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+    const user = core.createUser({ email: 'demo@example.com', displayName: 'Demo' });
+    core.createApiToken({ label: 'phone', userId: user.id });
+    const handIn = (title: string) => {
+      const { key } = core.createTask({ title, spec: 's', acceptanceCriteria: 'a' });
+      core.updateStatus(key, 'queued', 'human');
+      core.claimNextTask({ claimedBy: 'w', taskKey: key });
+      core.submitResult(key, { summary: 'done', revision: { headSha: 'a'.repeat(40), baseSha: null, source: 'origin' } });
+      return key;
+    };
+    const approved = handIn('Ship the widget');
+    const s = core.getTask(approved).submission!;
+    core.reviewApprove(approved, null, null, { submissionId: s.id, headSha: s.headSha });
+    const waiting = handIn('Paint the widget');
+    core.updateWorkspace('default', { policy: 'be kind', verifyCommand: 'npm test', baseInstallCommand: 'npm ci', targetHost: 'box-1' });
+    db.exec("INSERT INTO task_execution(id,task_id,stage,operation,generation,attempt,max_attempts,owner,state,reserved_at) SELECT 'e1', id, 'implementation', 'implementation', 9, 1, 2, 'w', 'succeeded', '2026-01-01' FROM task ORDER BY id LIMIT 1");
+    db.exec("INSERT INTO task_verification(task_id,execution_id,command,status,exit_code,log,truncated,started_at,finished_at,base_sha,base_outcome) SELECT task_id,'e1','npm test','failed',1,'x',0,'2026-01-01','2026-01-01','abc','failed' FROM task_execution WHERE id = 'e1'");
+    db.exec("INSERT INTO attention_occurrence(event_key,event_type,reason,target,text,first_seen_at,last_seen_at) VALUES ('k','quota','quota','t','x','2026-01-01','2026-01-01')");
+    // back to the schema as #46 left it
+    db.exec('DROP TABLE task_early_pr; ALTER TABLE workspace DROP COLUMN draft_at_review; PRAGMA user_version = 46');
+
+    const everything = () => Object.fromEntries(tables(db).map((t) => [t, db.prepare(`SELECT * FROM "${t}"`).all()]));
+    const before = everything();
+    for (const t of ['workspace', 'app_user', 'api_token', 'task', 'activity', 'task_submission', 'task_delivery', 'task_verification', 'attention_occurrence']) expect(before[t], t).not.toEqual([]);
+
+    runMigrations(db);
+
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 48 });
+    expect(everything()).toEqual({ ...before, workspace: before.workspace!.map((w) => ({ ...w, draft_at_review: null })), task_early_pr: [] });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    core.updateWorkspace('default', { draftAtReview: true });
+    expect(core.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'open', key: waiting })]);
+  });
+
   it('slot #46 lets attention hold a quota alert, keeps the data of a database at #45, and is a no-op when run again', () => {
     const db = openDb(':memory:');
     runMigrations(db);
@@ -48,7 +85,7 @@ describe('runMigrations', () => {
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
-  it('slot #48 adds nullable model_profile on task_execution (with #47 placeholder) and is a no-op when already present', () => {
+  it('slot #48 adds nullable model_profile on task_execution and is a no-op when already present', () => {
     const db = openDb(':memory:');
     runMigrations(db);
     db.exec('ALTER TABLE task_execution DROP COLUMN model_profile');

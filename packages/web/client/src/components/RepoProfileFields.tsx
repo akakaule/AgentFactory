@@ -7,7 +7,7 @@ export type PrSwitch = 'on' | 'off' | '';
 export type LocalCiStatusSwitch = 'on' | 'off';
 
 /** The editable form of the repository profile: required checks as comma-separated text, '' = unset. */
-export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch; publishVerificationStatus: LocalCiStatusSwitch; targetHost: string }
+export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch; publishVerificationStatus: LocalCiStatusSwitch; draftAtReview: boolean; targetHost: string }
 
 const toPrSwitch = (v: boolean | null | undefined): PrSwitch => (v == null ? '' : v ? 'on' : 'off');
 const toLocalCiStatus = (v: boolean | null | undefined): LocalCiStatusSwitch => (v === true ? 'on' : 'off');
@@ -19,6 +19,7 @@ export function toProfileDraft(w: Workspace): ProfileDraft {
     ciMode: w.ciMode ?? '',
     createPullRequests: toPrSwitch(w.createPullRequests),
     publishVerificationStatus: toLocalCiStatus(w.publishVerificationStatus),
+    draftAtReview: w.draftAtReview === true,
     targetHost: w.targetHost ?? '',
   };
 }
@@ -33,11 +34,12 @@ export function normalizeProfileDraft(d: ProfileDraft): ProfileDraft {
     ciMode: d.ciMode,
     createPullRequests: d.createPullRequests,
     publishVerificationStatus: d.publishVerificationStatus,
+    draftAtReview: d.draftAtReview,
     targetHost: d.targetHost,
   };
 }
 
-export interface ProfilePatch { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null; targetHost?: string | null }
+export interface ProfilePatch { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null; draftAtReview?: boolean; targetHost?: string | null }
 
 /** The PATCH fields for the profile values the user changed (only those); '' / [] clears to null. */
 export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePatch {
@@ -48,6 +50,7 @@ export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePat
   if (d.ciMode !== initial.ciMode) out.ciMode = d.ciMode || null;
   if (d.createPullRequests !== initial.createPullRequests) out.createPullRequests = d.createPullRequests === '' ? null : d.createPullRequests === 'on';
   if (d.publishVerificationStatus !== initial.publishVerificationStatus) out.publishVerificationStatus = d.publishVerificationStatus === 'on';
+  if (d.draftAtReview !== initial.draftAtReview) out.draftAtReview = d.draftAtReview;
   if (d.targetHost !== initial.targetHost) out.targetHost = d.targetHost || null;
   return out;
 }
@@ -56,7 +59,7 @@ export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePat
 export const PROFILE_FIELD_LABEL: Record<keyof ProfilePatch, string> = {
   baseBranch: 'Base branch', requiredChecks: 'Required checks', ciMode: 'CI mode',
   createPullRequests: 'Watcher opens PRs', publishVerificationStatus: 'Publish local CI status',
-  targetHost: 'Default worker host',
+  draftAtReview: 'Open a draft at review', targetHost: 'Default worker host',
 };
 
 const PROFILE_SOURCE: Record<EffectiveWorkspaceProfile[keyof EffectiveWorkspaceProfile]['source'], SourceKind | null> = {
@@ -180,6 +183,7 @@ export function PrCreationField(props: FieldProps) {
   const { workspace, draft } = props;
   const set = setter(props);
   return (
+    <>
     <div className="af-wsf">
       <div className="af-wsf-head">
         <span className="af-wsf-label">Watcher opens PRs</span>
@@ -192,5 +196,20 @@ export function PrCreationField(props: FieldProps) {
           : 'The watcher opens no PRs here; open them yourself after approving.'}
       </div>
     </div>
+    {/* Azure DevOps runs no build policy on a draft, so there it would bring nothing */}
+    {workspace.remote?.provider === 'github' && (
+      <div className="af-wsf af-wsf-switch">
+        <Switch label="Open a draft at review" checked={draft.draftAtReview} disabled={draft.createPullRequests === 'off'}
+          onToggle={() => set('draftAtReview', !draft.draftAtReview)} />
+        <div>
+          <div className="af-wsf-head">
+            <span className="af-wsf-label">Open a draft at review</span>
+            <SourceBadge kind={workspace.draftAtReview == null ? 'default' : 'set'} testId="source-draftAtReview" />
+          </div>
+          <div className="af-wsf-hint">The watcher opens a draft PR as soon as an implementation is handed in for review, so CI runs before you decide. After your approval it stays a draft, and nothing merges, until a person marks it ready on GitHub.</div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }
