@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createCore, createHttpCore, openCore, openDb, runMigrations } from '@agentfactory/core';
+import { createCore, createHttpCore, openCore, openDb, QuotaReader, runMigrations, ValidationError } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { Notifier, type NotifyEvent } from '../../server/notifier.js';
 
@@ -68,6 +68,44 @@ describe('quota routes', () => {
     await http.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a1', executionId: exec!.id });
     expect((await http.getTask(t.key)).authorModels).toMatchObject({ models: [{ engine: 'codex', model: 'gpt-6.3-astra' }], hasUnknown: false });
   });
+
+  it('works across versions in both directions over HTTP (old supervisor -> new board, new supervisor -> old board)', async () => {
+    // old supervisor -> new board (omits loginExpiresAt)
+    const core = openCore(':memory:');
+    const app = buildApp(core, { auth: { mode: 'token' } });
+    const service = core.createApiToken({ label: 'sup', isService: true, isSupervisor: true }).token;
+    const http = createHttpCore('http://board', service, { fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch });
+    const t1 = (await http.beginQuotaRead('old-sup'))!;
+    expect(await http.recordQuotaRead({ host: 'old-sup', ...t1, result: reading(14) })).toBe(true);
+    expect(core.getQuota().entries[0]).toMatchObject({ host: 'old-sup', state: 'ok', loginExpiresAt: null });
+
+    // new supervisor -> old board (rejects loginExpiresAt with 400 Unrecognized key)
+    const recorded: unknown[] = [];
+    const oldFetch: typeof fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/api/agent/quota/begin') return Response.json({ engine: 'claude', ticket: 1 });
+      if (path === '/api/agent/quota/record') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if ('loginExpiresAt' in body) return Response.json({ message: "Unrecognized key(s) in object: 'loginExpiresAt'" }, { status: 400 });
+        recorded.push(body);
+        return Response.json(true);
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+    const oldHttp = createHttpCore('http://old-board', service, { fetchImpl: oldFetch });
+    const fakeClaude = () => ({
+      command: process.execPath,
+      args: ['-e', `if (process.argv[1] === 'auth') console.log(JSON.stringify({ loginExpiresAt: '2027-01-03T08:00:00.000Z' }));
+        else console.log(JSON.stringify({ type: 'result', is_error: false, num_turns: 0, result: 'Current week (all models): 12% used' }));`, '--'],
+    });
+    const r = new QuotaReader({ core: oldHttp, host: 'new-sup', resolve: fakeClaude, env: process.env, warn: () => {} });
+    r.tick();
+    await vi.waitFor(() => expect(recorded).toHaveLength(1), { timeout: 10_000 });
+    expect(recorded[0]).toEqual({
+      host: 'new-sup', engine: 'claude', ticket: 1,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 12, resetsAt: null }] },
+    });
+  });
 });
 
 describe('quota alerts', () => {
@@ -80,12 +118,12 @@ describe('quota alerts', () => {
     const notifier = new Notifier({ webhooks: ['http://hook'], events: new Set<NotifyEvent>(['quota']), pollMs: 1000 },
       { core, fetch: async (_url, init) => { sent.push((JSON.parse(init.body) as { text: string }).text); return { ok: true, status: 200 }; } });
     let ticket = 0;
-    const read = async (result: unknown) => {
+    const read = async (result: unknown, loginExpiresAt?: string) => {
       // make the next read due, as ten minutes later would
       const doc = JSON.parse(core.getKv('provider_quota') ?? '{}') as Record<string, { engines: Record<string, { checkedAt: string }> }>;
       if (doc['one']) { doc['one'].engines['claude']!.checkedAt = new Date(Date.now() - 11 * 60_000).toISOString(); core.setKv('provider_quota', JSON.stringify(doc)); }
       expect(core.beginQuotaRead('one')).toEqual({ engine: 'claude', ticket: ++ticket });
-      core.recordQuotaRead({ host: 'one', engine: 'claude', ticket, result });
+      core.recordQuotaRead({ host: 'one', engine: 'claude', ticket, result, ...(loginExpiresAt ? { loginExpiresAt } : {}) });
       await notifier.tick();
     };
     const open = () => core.listOpenAttention().occurrences.map((o) => o.stateKey);
@@ -260,6 +298,76 @@ describe('quota alerts', () => {
       await notifier.tick();
       expect(core.getQuota().entries.find((e) => e.engine === 'claude')).toMatchObject({ state: 'ok', allowed: false, windows: [] });
       expect(open()).toEqual(['quota-refused:one:claude']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('alerts once at 7d/2d/end with UTC date (no countdown), closes stale future alerts, survives restart and engine toggle, clears on renewal or post-end quota, skips unseen', async () => {
+    const DAY = 24 * 60 * 60_000;
+    const base = Date.UTC(2026, 11, 25, 2, 52);
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    try {
+      const { core, sent, read, open, notifier } = setup();
+      const end1 = '2027-01-04T02:52:00.000Z'; // 10 days ahead
+      await read(reading(10), end1);
+      expect(sent).toEqual([]); // > 7 days away
+
+      // 6 days left -> 7d alert once, exact UTC date and no countdown
+      vi.setSystemTime(base + 4 * DAY);
+      await read(reading(10), end1);
+      await read(reading(11), end1);
+      expect(sent).toEqual(['Claude: the sign-in on one ends on 4 January 2027, 02:52 UTC. Sign in again there before then.']);
+      expect(open()).toEqual(['quota-login:one:claude:7d']);
+
+      // board restart (new Notifier on same DB) does not repeat alert
+      const restarted = new Notifier({ webhooks: ['http://hook'], events: new Set<NotifyEvent>(['quota']), pollMs: 1000 },
+        { core, fetch: async (_url, init) => { sent.push((JSON.parse(init.body) as { text: string }).text); return { ok: true, status: 200 }; } });
+      await restarted.tick();
+      expect(sent).toHaveLength(1);
+
+      // stale future reading (>30m old, still ahead) closes the alert; returning fresh at same step/date does not repeat
+      vi.setSystemTime(base + 4 * DAY + 35 * 60_000);
+      await notifier.tick();
+      expect(open()).toEqual([]);
+      await read(reading(11), end1);
+      expect(sent).toHaveLength(1);
+      expect(open()).toEqual([]);
+
+      // switching Claude off and on does not repeat an alert for the same step and expiry
+      vi.setSystemTime(base + 8 * DAY); // 2 days left -> 2d alert once
+      await read(reading(12), end1);
+      expect(sent).toHaveLength(2);
+      expect(open()).toEqual(['quota-login:one:claude:2d']);
+      core.setEngineSettings({ claude: { enabled: false } });
+      await notifier.tick();
+      expect(open()).toEqual([]);
+      core.setEngineSettings({ claude: { enabled: true } });
+      await notifier.tick();
+      expect(sent).toHaveLength(2);
+      expect(open()).toEqual([]);
+
+      // at the end (even when program answers without the date) -> ended alert once
+      vi.setSystemTime(base + 10 * DAY + 60_000);
+      await read({ error: 'failed' });
+      await read({ error: 'failed' });
+      expect(sent).toHaveLength(3);
+      expect(sent[2]).toBe('Claude: the sign-in on one has ended (4 January 2027, 02:52 UTC). Sign in again there.');
+      expect(open()).toEqual(['quota-login:one:claude:ended']);
+
+      // successful quota read after end without a date clears the ended alert
+      await read(reading(5));
+      expect(open()).toEqual([]);
+
+      // renewed sign-in (later date) alerts cleanly when within 7 days, and unseen >= 7 days closes & skips
+      const end2 = '2027-01-12T02:52:00.000Z';
+      await read(reading(5), end2);
+      expect(sent).toHaveLength(3); // 8 days away
+      vi.setSystemTime(base + 12 * DAY); // 6 days left
+      await read(reading(5), end2);
+      expect(sent).toHaveLength(4);
+      vi.setSystemTime(base + 19 * DAY); // exactly 7 days unseen -> forgotten
+      await notifier.tick();
+      expect(sent).toHaveLength(4);
+      expect(open()).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
 });

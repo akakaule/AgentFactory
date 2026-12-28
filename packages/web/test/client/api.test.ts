@@ -104,3 +104,26 @@ describe('API error status', () => {
     await expect(api.getTask('AF-999')).rejects.toMatchObject({ message: 'task AF-999 not found', status: 404 });
   });
 });
+
+describe('deciding on what was shown', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const answer = (status: number, json: unknown) => { global.fetch = vi.fn(async () => new Response(JSON.stringify(json), { status })) as unknown as typeof fetch; };
+  const shown = { submissionId: 3, headSha: 'a'.repeat(40), cards: ['0123456789abcdef'] };
+  const sent = () => JSON.parse(String((vi.mocked(fetch).mock.calls[0]![1] as RequestInit).body)) as unknown;
+
+  it('names the submission, the commit and the cards for both decisions', async () => {
+    answer(200, {});
+    await api.approve('AF-1', 'Tried it.', shown);
+    expect(sent()).toEqual({ reason: 'Tried it.', ...shown });
+    answer(200, {});
+    await api.requestChanges('AF-1', 'Again.', shown);
+    expect(sent()).toEqual({ feedback: 'Again.', ...shown });
+  });
+
+  it('keeps the code of a refusal; no answer at all has no status', async () => {
+    answer(409, { message: 'changed', code: 'cards_changed', cards: [] });
+    await expect(api.approve('AF-1', 'x', shown)).rejects.toMatchObject({ message: 'changed', status: 409, code: 'cards_changed' });
+    global.fetch = vi.fn(async () => { throw new TypeError('Failed to fetch'); }) as unknown as typeof fetch;
+    await expect(api.getLook('AF-1')).rejects.not.toHaveProperty('status');
+  });
+});

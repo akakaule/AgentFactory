@@ -34,6 +34,8 @@ export interface QuotaEntry {
   readAt: string | null;
   /** The figure holds until then: it is old, or one of its windows is reset. */
   freshUntil: string | null; allowed: boolean | null; windows: QuotaWindow[];
+  /** When this computer's sign-in ends, when the provider reports it; null when not known or stale while still ahead. */
+  loginExpiresAt?: string | null; loginFreshUntil?: string | null;
 }
 export interface QuotaWait {
   host: string; taskKey: string; role: 'worker' | 'review'; engine: AgentEngine;
@@ -69,6 +71,7 @@ export const quotaReadingSchema = z.object({
 const recordSchema = z.object({
   host: z.string(), engine: z.enum(AGENT_ENGINES), ticket: z.number().int().positive(),
   result: z.union([quotaReadingSchema, z.object({ error: z.enum(QUOTA_ERRORS) }).strict()]),
+  loginExpiresAt: z.string().datetime().nullable().optional(),
 }).strict();
 const alertAtSchema = z.tuple([z.number().int().min(1).max(100), z.number().int().min(1).max(100)])
   .refine(([low, high]) => low < high, 'the first limit must be below the second');
@@ -91,7 +94,7 @@ type WaitsDoc = Record<string, StoredWaitBucket>;
 interface SettingsDoc { alertAt?: unknown; fallbacks?: unknown }
 
 /** Both times are the start of the read: what the provider says may be as old as that. */
-interface EngineRecord { checkedAt: string; error: QuotaError | null; readAt: string | null; reading: QuotaReading | null }
+interface EngineRecord { checkedAt: string; error: QuotaError | null; readAt: string | null; reading: QuotaReading | null; loginExpiresAt?: string | null; loginReadAt?: string | null }
 interface HostRecord { issued: number; pending: (QuotaTicket & { at: string }) | null; engines: Partial<Record<AgentEngine, EngineRecord>> }
 type Doc = Record<string, HostRecord>;
 
@@ -143,16 +146,23 @@ export function beginQuotaRead(db: DB, host: string | null, now: () => string = 
 
 /** Store a read's answer. False: it is not the read under way, or it took too long. */
 export function recordQuotaRead(db: DB, input: unknown, now: () => string = nowIso): boolean {
-  const { host, engine, ticket, result } = parse(recordSchema, input);
+  const { host, engine, ticket, result, loginExpiresAt } = parse(recordSchema, input);
   return transaction(db, () => {
     const doc = readDoc(db);
     const rec = doc[hostKey(host)];
     if (!rec?.pending || rec.pending.ticket !== ticket || rec.pending.engine !== engine || !underWay(rec, Date.parse(now()))) return false;
     const at = rec.pending.at;
     const prev = rec.engines[engine];
-    rec.engines[engine] = 'error' in result
-      ? { checkedAt: at, error: result.error, readAt: prev?.readAt ?? null, reading: prev?.reading ?? null }
-      : { checkedAt: at, error: null, readAt: at, reading: result };
+    // A dateless answer keeps the last known date with its old reading time; cleared by a later date or a quota read after the end.
+    const cleared = !('error' in result) && !!prev?.loginExpiresAt && Date.parse(prev.loginExpiresAt) <= Date.parse(at);
+    const nextLogin = loginExpiresAt ?? (cleared ? null : prev?.loginExpiresAt ?? null);
+    const nextLoginReadAt = loginExpiresAt ? at : (nextLogin ? prev?.loginReadAt ?? null : null);
+    rec.engines[engine] = {
+      ...('error' in result
+        ? { checkedAt: at, error: result.error, readAt: prev?.readAt ?? null, reading: prev?.reading ?? null }
+        : { checkedAt: at, error: null, readAt: at, reading: result }),
+      ...(nextLogin ? { loginExpiresAt: nextLogin, loginReadAt: nextLoginReadAt } : {}),
+    };
     rec.pending = null;
     setKv(db, KV_KEY, JSON.stringify(doc));
     return true;
@@ -223,12 +233,16 @@ export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
   const entries = Object.entries(doc).sort(([a], [b]) => a.localeCompare(b)).flatMap(([host, rec]) =>
     engines.flatMap((engine): QuotaEntry[] => {
       const r = rec.engines[engine];
-      if (!r || at - Date.parse(r.checkedAt) > FORGET_MS) return [];
+      if (!r || at - Date.parse(r.checkedAt) >= FORGET_MS) return [];
       const until = freshUntil(r, at);
       const ok = r.error === null && at < until;
       const windows = r.reading ? (ok ? r.reading.windows.filter((w) => w.resetsAt === null || Date.parse(w.resetsAt) > at) : r.reading.windows) : [];
+      const exp = r.loginExpiresAt ?? null;
+      const loginUntil = exp && r.loginReadAt ? Date.parse(r.loginReadAt) + STALE_MS : 0;
+      const loginOk = exp !== null && (Date.parse(exp) <= at || at < loginUntil);
       return [{ host, engine, state: ok ? 'ok' : 'unknown', error: r.error, readAt: r.readAt,
-        freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows }];
+        freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows,
+        loginExpiresAt: loginOk ? exp : null, loginFreshUntil: loginOk && loginUntil ? new Date(loginUntil).toISOString() : null }];
     }));
   return { engines, alertAt: getQuotaAlertAt(db), entries, fallbacks: getQuotaFallbacks(db), waits: activeWaits(db, doc, engines, at) };
 }

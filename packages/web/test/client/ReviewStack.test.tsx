@@ -1,0 +1,497 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ReviewStack } from '../../client/src/components/ReviewStack.js';
+import type { LookView } from '../../client/src/types.js';
+
+const bump = vi.hoisted(() => ({ now: () => {} }));
+vi.mock('../../client/src/useEventStream.js', () => ({ useEventStream: (cb: () => void) => { bump.now = cb; } }));
+vi.mock('../../client/src/api.js', () => ({ api: { getLook: vi.fn(), approve: vi.fn(), requestChanges: vi.fn() } }));
+import { api } from '../../client/src/api.js';
+
+const A = 'a'.repeat(40);
+const card = (kind: string, id: string, title: string, detail = 'why') => ({ kind, id, title, detail }) as LookView['cards'][number];
+const risk = card('high_risk', '1'.repeat(16), 'High risk');
+const noTests = card('tests_unknown', '2'.repeat(16), 'No test run on record for this commit');
+const finding = card('must_fix', '3'.repeat(16), 'Must fix', '<b>Loans</b> with a fine are deleted');
+const look = (over: Partial<LookView> = {}): LookView => ({
+  key: 'AF-7', title: 'Clean up old loans', submission: { id: 3, headSha: A }, cards: [risk, noTests],
+  lines: [{ label: 'Criteria', text: '4, no concern raised' }], fileCount: 1,
+  files: [{ path: 'src/loans.ts', added: 12, removed: 3, test: false, generated: false }], ...over,
+});
+const refused = (over: object) => Object.assign(new Error('the server says no'), { status: 409, ...over });
+
+const calls = { onClose: vi.fn(), onFull: vi.fn(), onChanged: vi.fn(), onHoldSignIn: vi.fn() };
+const show = () => render(<ReviewStack taskKey="AF-7" status="done" {...calls} />);
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+async function open(which: 'Approve anyway' | 'Request changes', text = '') {
+  await userEvent.click(await screen.findByRole('button', { name: which }));
+  if (text) await userEvent.type(screen.getByRole('textbox'), text);
+}
+
+const device = new Map<string, string>();
+beforeEach(() => {
+  device.clear();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => device.get(k) ?? null, setItem: (k: string, v: string) => { device.set(k, v); }, removeItem: (k: string) => { device.delete(k); } });
+  for (const fn of [...Object.values(calls), ...Object.values(api)]) vi.mocked(fn).mockReset();
+  vi.mocked(api.getLook).mockResolvedValue(look());
+  vi.mocked(api.approve).mockResolvedValue({} as never);
+  vi.mocked(api.requestChanges).mockResolvedValue({} as never);
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('what the screen shows', () => {
+  it('has the cards in the order of the server, what is fine as lines, the commit and the files', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [finding, risk, noTests] }));
+    show();
+    expect(await screen.findByRole('heading', { name: 'Needs a careful look: 3' })).toBeInTheDocument();
+    const items = within(screen.getByRole('list', { name: 'Needs a careful look' })).getAllByRole('listitem');
+    expect(items.map((i) => i.querySelector('strong')!.textContent)).toEqual(['Must fix', 'High risk', 'No test run on record for this commit']);
+    expect(items[0]).toHaveTextContent('Serious'); // not by colour alone
+    expect(items[0]).toHaveTextContent('<b>Loans</b> with a fine'); // text, never markup
+    expect(items[2]).toHaveTextContent('Check');
+    expect(screen.getByText('4, no concern raised')).toBeInTheDocument();
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByText('src/loans.ts')).toBeInTheDocument();
+  });
+
+  it('leads to the full view first, and only without cards straight to Approve', async () => {
+    const { unmount } = show();
+    expect(button('Open in full')).toBeEnabled(); // also while the change is being read
+    await screen.findByText('High risk');
+    await userEvent.click(button('Open in full'));
+    expect(calls.onFull).toHaveBeenCalled();
+    expect(button('Open in full')).toHaveClass('af-btn-primary');
+    unmount();
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [] }));
+    show();
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    expect(approve).toHaveClass('af-btn-primary');
+    await userEvent.click(approve);
+    expect(api.approve).toHaveBeenCalledWith('AF-7', undefined, { submissionId: 3, headSha: A, cards: [] });
+  });
+
+  it('opens the full view for a task that is not up for this decision', async () => {
+    vi.mocked(api.getLook).mockRejectedValue(refused({ code: 'not_in_review' }));
+    show();
+    await waitFor(() => expect(calls.onFull).toHaveBeenCalled());
+  });
+
+  it('says when it cannot load, and tries again', async () => {
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('Request timed out'));
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Request timed out');
+    await userEvent.click(button('Try again'));
+    expect(await screen.findByText('High risk')).toBeInTheDocument();
+  });
+});
+
+describe('deciding', () => {
+  it('needs a reason and sends the submission, the commit and the cards that were shown', async () => {
+    show();
+    await open('Approve anyway');
+    expect(button('Approve')).toBeDisabled();
+    await userEvent.type(screen.getByRole('textbox', { name: /reason/i }), ' Tried it. ');
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledWith('AF-7', 'Tried it.', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+    await waitFor(() => expect(calls.onClose).toHaveBeenCalled());
+    expect(calls.onChanged).toHaveBeenCalled();
+    expect(device.size).toBe(0);
+  });
+
+  it('sends the same for request changes', async () => {
+    show();
+    await open('Request changes', 'Keep loans with a fine.');
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledWith('AF-7', 'Keep loans with a fine.', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('sends once, however often it is pressed', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((r) => { answer = () => r({} as never); }));
+    show();
+    await open('Approve anyway', 'Fine');
+    const send = button('Approve');
+    act(() => { send.click(); send.click(); });
+    expect(send).toBeDisabled();
+    await act(async () => answer());
+    expect(api.approve).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a new card as new after a refusal, keeps the text, and a second press goes through', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'cards_changed' }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [finding, risk, noTests] }));
+    await userEvent.click(button('Approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was decided');
+    const [first, second] = screen.getAllByRole('listitem');
+    expect(first).toHaveTextContent('New');
+    expect(second).not.toHaveTextContent('New');
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    expect(api.approve).toHaveBeenCalledTimes(1); // never by itself
+    await userEvent.click(button('Approve'));
+    expect(vi.mocked(api.approve).mock.calls[1]![2]!.cards).toEqual([finding.id, risk.id, noTests.id]);
+  });
+
+  it('shows a newer version and asks whether the text still fits', async () => {
+    vi.mocked(api.requestChanges).mockRejectedValueOnce(refused({ code: 'newer_submission' }));
+    show();
+    await open('Request changes', 'Again');
+    vi.mocked(api.getLook).mockResolvedValue(look({ submission: { id: 4, headSha: 'b'.repeat(40) } }));
+    await userEvent.click(button('Send back'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/newer version.*text still fits/i);
+    expect(screen.getByText('bbbbbbb')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('Again');
+  });
+
+  it('offers only request changes once the branch moved', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'branch_moved' }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [card('branch_moved', '9'.repeat(16), 'The branch moved'), risk] }));
+    await userEvent.click(button('Approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/a reload does not help/i);
+    expect(screen.queryByRole('button', { name: /^Approve/ })).toBeNull();
+    await open('Request changes', 'Hand in the present state');
+    expect(button('Send back')).toBeEnabled();
+  });
+
+  it('says that nobody knows when no answer came, and looks again instead of sending again', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    show();
+    await open('Approve anyway', 'Fine');
+    await userEvent.click(button('Approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('not known whether');
+    expect(api.getLook).toHaveBeenCalledTimes(2);
+    expect(api.approve).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+  });
+
+  it('shows where the task is when somebody else decided, and still has the text', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'not_in_review' }));
+    show();
+    await open('Approve anyway', 'Fine');
+    await userEvent.click(button('Approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('no longer in review (Done)');
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(button('Open in full')).toBeInTheDocument();
+  });
+});
+
+describe('what a person typed', () => {
+  it('is still there after the sign-in ended and the page was loaded again', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ status: 401 }));
+    const first = show();
+    await open('Approve anyway', 'Tried it at home');
+    await userEvent.click(button('Approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/sign-in has ended.*text is kept/i);
+    expect(screen.getByRole('textbox')).toHaveValue('Tried it at home');
+    first.unmount();
+    show();
+    expect(await screen.findByRole('textbox')).toHaveValue('Tried it at home');
+    expect(button('Approve')).toBeEnabled();
+  });
+
+  it('belongs to its own decision, and survives Cancel and leaving the screen', async () => {
+    const first = show();
+    await open('Request changes', 'Please fix the crash');
+    await userEvent.click(button('Cancel'));
+    await open('Approve anyway');
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(button('Approve')).toBeDisabled();
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('Please fix the crash');
+    first.unmount();
+    render(<ReviewStack taskKey="AF-8" status="in_review" {...calls} />);
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue(''); // another task
+  });
+
+  it('never goes along unseen: Approve without an open form sends no text', async () => {
+    show();
+    await open('Request changes', 'This is wrong');
+    await userEvent.click(button('Cancel'));
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [] }));
+    await act(async () => bump.now());
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledWith('AF-7', undefined, { submissionId: 3, headSha: A, cards: [] });
+  });
+
+  it('is locked while it is sent, and only what was sent goes away', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    const first = show();
+    await open('Request changes', 'For later');
+    await userEvent.click(button('Cancel'));
+    await open('Approve anyway', 'Fine');
+    await userEvent.click(button('Approve'));
+    await userEvent.type(screen.getByRole('textbox'), ' and more');
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    await act(async () => answer());
+    first.unmount();
+    show();
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('For later');
+    await userEvent.click(button('Cancel'));
+    await open('Approve anyway');
+    expect(screen.getByRole('textbox')).toHaveValue('');
+  });
+
+  it('an answer after the screen was left closes nothing, and spares what was typed since', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    const first = show();
+    await open('Approve anyway', 'Fine');
+    await userEvent.click(button('Approve'));
+    first.unmount();
+    show();
+    await userEvent.type(await screen.findByRole('textbox'), ', but watch it');
+    await act(async () => answer());
+    expect(calls.onClose).not.toHaveBeenCalled();
+    expect(calls.onChanged).toHaveBeenCalledTimes(1);
+    expect([...device.values()].join()).toContain('Fine, but watch it');
+  });
+
+  it('says to copy it when the device cannot store it, and holds the sign-in until then', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full'); }, removeItem: () => {} });
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ status: 401 }));
+    show();
+    await open('Approve anyway', 'Fine');
+    expect(calls.onHoldSignIn).toHaveBeenLastCalledWith(true);
+    await userEvent.click(button('Approve'));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/copy it before you sign in/i);
+    expect(alert).not.toHaveTextContent(/is kept/);
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    await userEvent.click(button('Sign in'));
+    expect(calls.onHoldSignIn).toHaveBeenLastCalledWith(false);
+  });
+
+  it('is not disturbed: the cards stand still while the form is open', async () => {
+    show();
+    await open('Approve anyway', 'Fin');
+    await act(async () => bump.now());
+    expect(screen.queryByText('Something changed.')).toBeNull(); // the board changed, this task did not
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [finding, risk, noTests] }));
+    await act(async () => bump.now());
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show what changed' }));
+    expect(await screen.findAllByRole('listitem')).toHaveLength(3);
+    expect(screen.getByRole('textbox')).toHaveValue('Fin');
+  });
+
+  it('gives way to the keyboard, and only to that: a somewhat shorter visible area keeps the full height', async () => {
+    const heard = new Set<() => void>();
+    const view = { height: 873, offsetTop: 0, scale: 1, addEventListener: (_: string, f: () => void) => heard.add(f), removeEventListener: (_: string, f: () => void) => heard.delete(f) };
+    vi.stubGlobal('visualViewport', view);
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(932);
+    show();
+    await screen.findByText('High risk');
+    const sheet = screen.getByRole('dialog');
+    expect(sheet.style.height).toBe(''); // an installed app on an iPhone: short by the status bar
+    act(() => { view.height = 540; view.offsetTop = 20; heard.forEach((f) => f()); });
+    expect(sheet.style.height).toBe('540px');
+    expect(sheet.style.transform).toBe('translateY(20px)');
+    act(() => { view.height = 873; view.offsetTop = 0; heard.forEach((f) => f()); });
+    expect(sheet.style.height).toBe('');
+  });
+
+  it('without a form open the screen follows the board', async () => {
+    show();
+    await screen.findByText('High risk');
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [finding] }));
+    await act(async () => bump.now());
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+});
+
+describe('when the cards are not certain', () => {
+  const B = 'b'.repeat(40);
+  const newer = look({ submission: { id: 4, headSha: B }, cards: [finding] });
+
+  it('an answer that was on its way when the form opened does not change what is decided', async () => {
+    show();
+    await screen.findByText('High risk');
+    let late!: () => void;
+    vi.mocked(api.getLook).mockReturnValueOnce(new Promise((ok) => { late = () => ok(newer); }));
+    act(() => bump.now());
+    await open('Approve anyway', 'Fine for this one');
+    await act(async () => late());
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByText('Something changed.')).toBeInTheDocument();
+    await userEvent.click(button('Approve'));
+    expect(vi.mocked(api.approve).mock.calls[0]![2]).toEqual({ submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('after a refusal nothing can be sent until the new state is there', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'newer_submission' }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('Request timed out'));
+    await userEvent.click(button('Approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/newer version.*could not be loaded/i);
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument(); // goes with the cards that are still shown
+    expect(button('Approve')).toBeDisabled();
+    let there!: () => void;
+    vi.mocked(api.getLook).mockReturnValueOnce(new Promise((ok) => { there = () => ok(newer); }));
+    await userEvent.click(button('Try again'));
+    expect(button('Approve')).toBeDisabled(); // still on its way
+    await act(async () => there());
+    expect(screen.getByText('bbbbbbb')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/newer version.*shown now/i);
+    expect(screen.getByRole('textbox')).toHaveValue('Fine');
+    expect(button('Approve')).toBeEnabled();
+  });
+
+  it('nothing can be sent after a failed look in the background either, until one succeeds', async () => {
+    show();
+    await screen.findByText('High risk');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not be loaded/i);
+    expect(button('Approve anyway')).toBeDisabled();
+    await act(async () => bump.now());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(button('Approve anyway')).toBeEnabled();
+  });
+
+  it('a new submission takes "no longer in review" away again', async () => {
+    show();
+    await screen.findByText('High risk');
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ code: 'not_in_review' }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent('no longer in review');
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('bbbbbbb')).toBeInTheDocument();
+    expect(button('Approve anyway')).toBeEnabled();
+  });
+
+  it('has the full view in reach without a card, and shows a kind it does not know', async () => {
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [] })).mockResolvedValue(look({ cards: [card('ci_failed', '7'.repeat(16), 'CI failed'), card('of_tomorrow', '8'.repeat(16), 'Something else')] }));
+    show();
+    await screen.findByRole('button', { name: 'Approve' });
+    expect(button('Open in full')).toBeEnabled();
+    await act(async () => bump.now());
+    const [ci, other] = screen.getAllByRole('listitem');
+    expect(ci).toHaveTextContent('Serious');
+    expect(other).toHaveTextContent('Check');
+  });
+});
+
+describe('cases between two events', () => {
+  const B = 'b'.repeat(40);
+  const newer = look({ submission: { id: 4, headSha: B }, cards: [finding] });
+  const full = () => vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full'); }, removeItem: () => {} });
+
+  it('while a decision is on its way nothing else moves', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    const offer = button('Show what changed');
+    const reads = vi.mocked(api.getLook).mock.calls.length;
+    act(() => { button('Approve').click(); offer.click(); });
+    await act(async () => bump.now());
+    expect(screen.queryByRole('button', { name: 'Show what changed' })).toBeNull();
+    expect(api.getLook).toHaveBeenCalledTimes(reads);
+    expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    await act(async () => answer());
+    expect(calls.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed "Try again" does not let a later reading change what the form is about', async () => {
+    show();
+    await open('Approve anyway', 'Fine for A');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => bump.now());
+    await userEvent.click(button('Try again'));
+    await userEvent.type(screen.getByRole('textbox'), ', really');
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByText('Something changed.')).toBeInTheDocument();
+    await userEvent.click(button('Show what changed'));
+    expect(await screen.findByText('bbbbbbb')).toBeInTheDocument();
+  });
+
+  it('does not say that the new version is shown while it is only offered', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'newer_submission' }));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockRejectedValueOnce(new Error('offline'));
+    await userEvent.click(button('Approve'));
+    vi.mocked(api.getLook).mockResolvedValue(newer);
+    await act(async () => bump.now());
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).not.toHaveTextContent('shown now');
+  });
+
+  it('text the device could not store can be copied for as long as it exists', async () => {
+    full();
+    show();
+    await open('Request changes', 'Keep the fines');
+    await userEvent.click(button('Cancel'));
+    expect(screen.getByRole('status')).toHaveTextContent(/copy it.*Keep the fines/i);
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ status: 401 }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent('copy it before you sign in');
+    expect(screen.getByRole('status')).toHaveTextContent('Keep the fines');
+    expect(calls.onHoldSignIn).toHaveBeenLastCalledWith(true);
+    expect(button('Sign in')).toBeEnabled();
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ code: 'not_in_review' }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('status')).toHaveTextContent('Keep the fines');
+  });
+
+  it('after a lost answer nothing claims that nothing was decided, until a reading has come', async () => {
+    vi.mocked(api.approve).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    show();
+    await open('Approve anyway', 'Fine');
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ status: 401 }));
+    await userEvent.click(button('Approve'));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/sign-in has ended.*not known whether/i);
+    expect(alert).not.toHaveTextContent(/nothing was decided|send it again/i);
+    await act(async () => bump.now()); // the task is still there to be decided
+    vi.mocked(api.getLook).mockRejectedValueOnce(refused({ status: 401 }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('alert')).toHaveTextContent('Nothing was decided');
+  });
+
+  it('another tab with the same task does not change the text of this one', async () => {
+    show();
+    await open('Request changes', 'X from here');
+    for (const [key] of device) device.set(key, JSON.stringify({ open: 'changes', approve: '', changes: 'Y from there' }));
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('X from here');
+    await userEvent.click(button('Cancel'));
+    device.clear(); // sent and accepted over there
+    await open('Approve anyway', 'z');
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('X from here');
+  });
+
+  it('text that was accepted does not come back through the other form', async () => {
+    let answer!: () => void;
+    vi.mocked(api.approve).mockReturnValue(new Promise((ok) => { answer = () => ok({} as never); }));
+    const first = show();
+    await open('Approve anyway', 'Accepted reason');
+    await userEvent.click(button('Approve'));
+    first.unmount();
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await act(async () => answer());
+    await open('Request changes', 'x');
+    expect([...device.values()].join()).not.toContain('Accepted reason');
+  });
+});

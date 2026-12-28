@@ -9,13 +9,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { AgentEngine } from './engineSettings.js';
-import { NotFoundError } from './errors.js';
+import { NotFoundError, ValidationError } from './errors.js';
 import { quotaReadingSchema, type QuotaReading, type QuotaResult, type QuotaTicket, type QuotaWindow } from './quota.js';
 import { killProcessTree } from './supervisorRuntime.js';
 import { buildCmdExeArgs, resolveNpmCmdShim, type ResolvedCommand } from './winSpawn.js';
 
 const DAY = 24 * 60;
 const TIMEOUT_MS = 30_000;
+const AUTH_TIMEOUT_MS = 15_000;
 const MAX_OUTPUT = 256 * 1024;
 
 const checked = (windows: QuotaWindow[], allowed: boolean | null = null): QuotaReading | null => {
@@ -55,6 +56,17 @@ function claudeReset(text: string, now: number): string | null {
 }
 
 const claudeSchema = z.object({ type: z.literal('result'), is_error: z.literal(false), num_turns: z.literal(0), result: z.string() });
+const claudeAuthSchema = z.object({ loginExpiresAt: z.string().datetime({ offset: true }) });
+
+/** Reads only `loginExpiresAt` from `claude auth status --json`; every other field (e-mail, org) is discarded. */
+export function parseClaudeAuthStatus(raw: string): string | null {
+  try {
+    const r = claudeAuthSchema.safeParse(json(raw.slice(Math.max(0, raw.search(/^\{/m)))));
+    if (!r.success) return null;
+    const ms = Date.parse(r.data.loginExpiresAt);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  } catch { return null; }
+}
 
 export function parseClaudeUsage(raw: string, now: number = Date.now()): QuotaReading | null {
   const r = claudeSchema.safeParse(json(raw.slice(Math.max(0, raw.search(/^\{/m))))); // a warning may come first
@@ -163,26 +175,67 @@ export class QuotaReader {
     const { core, host } = this.deps;
     const ticket = await core.beginQuotaRead?.(host);
     if (!ticket || this.off) return;
-    const result = await this.read(ticket.engine);
-    if (!this.off) await core.recordQuotaRead?.({ host: host ?? '', ...ticket, result });
+    const { result, loginExpiresAt } = await this.readAll(ticket.engine);
+    if (this.off) return;
+    const base = { host: host ?? '', ...ticket, result };
+    try {
+      await core.recordQuotaRead?.(loginExpiresAt ? { ...base, loginExpiresAt } : base);
+    } catch (err) {
+      if (!loginExpiresAt || !(err instanceof ValidationError) || !/unrecognized.*loginExpiresAt/i.test(err.message)) throw err;
+      await core.recordQuotaRead?.(base);
+    }
   }
 
   async read(engine: AgentEngine): Promise<QuotaResult> {
+    return (await this.readAll(engine, false)).result;
+  }
+
+  private async readAll(engine: AgentEngine, withLogin = true): Promise<{ result: QuotaResult; loginExpiresAt?: string }> {
     let cmd: ResolvedCommand;
-    try { cmd = this.deps.resolve(engine); } catch { return { error: 'not_installed' }; }
+    try { cmd = this.deps.resolve(engine); } catch { return { result: { error: 'not_installed' } }; }
     const dir = mkdtempSync(join(tmpdir(), 'agentfactory-quota-')); // no project files, no project settings
-    try { return await this.ask(engine, cmd, dir); }
-    finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* an empty folder in temp */ } }
+    try {
+      const result = await this.ask(engine, cmd, dir);
+      const loginExpiresAt = withLogin && engine === 'claude' && !this.off && !('error' in result && result.error === 'not_installed')
+        ? await this.askClaudeAuth(cmd, dir).catch(() => null) : null;
+      return loginExpiresAt ? { result, loginExpiresAt } : { result };
+    } finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* an empty folder in temp */ } }
+  }
+
+  private spawnProgram(cmd: ResolvedCommand, extra: string[], cwd: string): ChildProcess {
+    const shim = /\.(cmd|bat)$/i.test(cmd.command) && process.platform === 'win32';
+    const direct = shim ? resolveNpmCmdShim(cmd.command) : cmd;
+    const args = [...(direct?.args ?? cmd.args), ...extra];
+    return (this.deps.spawn ?? spawn)(direct?.command ?? process.env['ComSpec'] ?? 'cmd.exe', direct ? args : buildCmdExeArgs(cmd.command, args), {
+      cwd, env: this.deps.env, windowsHide: true, detached: process.platform !== 'win32', windowsVerbatimArguments: !direct, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  }
+
+  private askClaudeAuth(cmd: ResolvedCommand, cwd: string): Promise<string | null> {
+    let child: ChildProcess;
+    try { child = this.spawnProgram(cmd, ['auth', 'status', '--json'], cwd); } catch { return Promise.resolve(null); }
+    this.child = child;
+    return new Promise<string | null>((resolve) => {
+      let out = '', done = false;
+      const finish = (v: string | null): void => {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        if (child.exitCode === null && child.signalCode === null) killProcessTree(child, 'SIGKILL');
+        this.child = null; resolve(v);
+      };
+      const timer = setTimeout(() => finish(null), Math.min(this.deps.timeoutMs ?? TIMEOUT_MS, AUTH_TIMEOUT_MS));
+      child.on('error', () => finish(null));
+      child.stdin?.on('error', () => {}); child.stderr?.on('error', () => {});
+      child.stdout?.on('error', () => finish(null));
+      child.stdout?.setEncoding('utf8').on('data', (c: string) => { out += c; if (out.length > MAX_OUTPUT) finish(null); });
+      child.on('close', (code, signal) => finish(code === 0 && !signal ? parseClaudeAuthStatus(out) : null));
+      try { child.stdin?.end(); } catch { /* ignore */ }
+    });
   }
 
   /** Nothing in here may throw into the event loop: a supervisor ends every session on an uncaught error. */
   private ask(engine: AgentEngine, cmd: ResolvedCommand, cwd: string): Promise<QuotaResult> {
-    const shim = /\.(cmd|bat)$/i.test(cmd.command) && process.platform === 'win32';
-    const direct = shim ? resolveNpmCmdShim(cmd.command) : cmd;
-    const args = [...(direct?.args ?? cmd.args), ...ARGS[engine]];
-    const child: ChildProcess = (this.deps.spawn ?? spawn)(direct?.command ?? process.env['ComSpec'] ?? 'cmd.exe', direct ? args : buildCmdExeArgs(cmd.command, args), {
-      cwd, env: this.deps.env, windowsHide: true, detached: process.platform !== 'win32', windowsVerbatimArguments: !direct, stdio: ['pipe', 'pipe', 'ignore'],
-    });
+    const child = this.spawnProgram(cmd, ARGS[engine], cwd);
     this.child = child;
     return new Promise<QuotaResult>((resolve) => {
       let out = '';
