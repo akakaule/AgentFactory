@@ -75,7 +75,12 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
       const hold = before && form.current && !replace.current;
       replace.current = false;
       setPhase('ready'); setSignedOut(false); setLost(false);
-      if (hold) { setChanged(facts(next) !== facts(before)); return; }
+      if (hold) {
+        const same = !!before.submission && before.submission.id === next.submission?.id && before.submission.headSha === next.submission?.headSha;
+        if (same && before.changeText && !next.changeText) { shown.current = { ...before, changeText: null }; setLook(shown.current); }
+        setChanged(facts(next) !== facts(before));
+        return;
+      }
       shown.current = next;
       setLook(next); setChanged(false);
       setFresh(new Set(before ? next.cards.filter((c) => !before.cards.some((b) => b.id === c.id)).map((c) => c.id) : []));

@@ -78,6 +78,15 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
       <div className="af-stk-body">
         {!look && phase === 'loading' && <p role="status">Loading. Reading the change can take a few seconds.</p>}
         {look && <>
+          <section className="af-stk-ai" aria-label="AI summary of the change">
+            {look.changeText ? <>
+              <p className="label">{look.changeText.partial ? 'Written by AI, from part of the change, not checked' : 'Written by AI, from this commit, not checked'}</p>
+              <dl>
+                <div><dt>Before</dt><dd>{look.changeText.before}</dd></div>
+                <div><dt>After</dt><dd className="after">{look.changeText.after}</dd></div>
+              </dl>
+            </> : <p className="empty">No AI text for this commit</p>}
+          </section>
           <h3>{look.cards.length ? `Needs a careful look: ${look.cards.length}` : 'Nothing needs a careful look'}</h3>
           <ul aria-label="Needs a careful look">{look.cards.map((c) => <Card key={c.id} card={c} isNew={fresh.has(c.id)} />)}</ul>
           <dl>{look.lines.map((l) => <div key={l.label}><dt>{l.label}</dt><dd>{l.text}</dd></div>)}</dl>

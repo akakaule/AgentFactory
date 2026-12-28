@@ -517,7 +517,7 @@ describe('App', () => {
       const stack = () => screen.findByRole('dialog', { name: 'Decide on AF-12' });
       beforeEach(async () => {
         base = await api.getTask('AF-12');
-        vi.mocked(api.getLook).mockResolvedValue({ key: 'AF-12', title: 'Task AF-12', cards: [{ kind: 'high_risk', id: '1'.repeat(16), title: 'High risk', detail: 'why' }], lines: [], submission: { id: 3, headSha: 'a'.repeat(40) }, files: [], fileCount: 0 });
+        vi.mocked(api.getLook).mockResolvedValue({ key: 'AF-12', title: 'Task AF-12', cards: [{ kind: 'high_risk', id: '1'.repeat(16), title: 'High risk', detail: 'why' }], lines: [], submission: { id: 3, headSha: 'a'.repeat(40) }, changeText: null, files: [], fileCount: 0 });
       });
       afterEach(() => { vi.unstubAllGlobals(); });
 

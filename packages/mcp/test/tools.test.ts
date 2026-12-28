@@ -368,6 +368,32 @@ describe('ai-review activity strip', () => {
     expect(feedback.body).toContain('[reviewer-codex]');
     expect(feedback.body).toContain('[human]');
   });
+
+  it('never leaks before/after change-text/v1 to working agents via get_task, list_tasks, or get_next_task', async () => {
+    const { client, core } = await makeClient();
+    const t = core.createTask(makeTaskInput('Secret change text'));
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask();
+    const head = 'a'.repeat(40);
+    const sub = core.submitResult(t.key, { summary: 'done', revision: { headSha: head, baseSha: 'b'.repeat(40), source: 'origin' }, links: [] }).submission!;
+    const review = core.reserveExecution(t.key, { operation: 'reviewer:implementation', maxAttempts: 2, owner: 'reviewer-1', startImmediately: true });
+    core.addComment(t.key, {
+      actor: 'agent',
+      executionId: review!.id,
+      body: `ai-review/v1 - clean (codex)\n\`\`\`json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n\`\`\`\n\nchange-text/v1 {"before":"SECRET_BEFORE_TEXT","after":"SECRET_AFTER_TEXT"}\nreview-revision/v1 submission=#${sub.id} head=${head}`,
+    });
+
+    const got = textOf(await client.callTool({ name: 'get_task', arguments: { key: t.key } }));
+    const listed = textOf(await client.callTool({ name: 'list_tasks', arguments: {} }));
+    core.reviewRequestChanges(t.key, { feedback: 'please adjust' });
+    const reclaimed = textOf(await client.callTool({ name: 'get_next_task', arguments: {} }));
+    for (const raw of [got, listed, reclaimed]) {
+      expect(raw).not.toContain('change-text/v1');
+      expect(raw).not.toContain('SECRET_BEFORE_TEXT');
+      expect(raw).not.toContain('SECRET_AFTER_TEXT');
+      expect(raw).not.toContain('changeText');
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

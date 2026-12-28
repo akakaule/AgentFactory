@@ -256,4 +256,21 @@ describe('CI before approval cards and card ids', () => {
     const staleFail = facts({ evidence: [], requiredChecks: ['ci'], submissionChecks: ci({ state: 'failed', checks: [{ name: 'ci', outcome: 'failed' }], checkedAt: t1 }), nowMs: later });
     expect(staleFail.cards.map((c) => c.kind)).toEqual(['ci_failed', 'tests_unknown']);
   });
+
+  it('hands out changeText only for a current review naming the submitted head, without altering card ids', () => {
+    const text = { before: 'Old way.', after: 'New way.', partial: true as const };
+    const without = facts();
+    const withText = facts({ changeText: text });
+    expect(without.changeText).toBeNull();
+    expect(withText.changeText).toEqual(text);
+    expect(withText.cards).toEqual(without.cards);
+
+    // Not handed out for stale (branch moved), superseded/pending, legacy, unverified, wrong head, or missing review
+    expect(facts({ changeText: text }, none, null).changeText).toBeNull();
+    expect(facts({ changeText: text }, none, review([], { binding: 'stale' })).changeText).toBeNull();
+    expect(facts({ changeText: text }, none, review([], { verdict: 'pending', binding: 'superseded' })).changeText).toBeNull();
+    expect(facts({ changeText: text }, none, review([], { binding: 'legacy', revision: null })).changeText).toBeNull();
+    expect(facts({ changeText: text }, none, review([], { binding: 'unverified', revision: { submissionId: 3, headSha: null } })).changeText).toBeNull();
+    expect(facts({ changeText: text }, none, review([], { revision: { submissionId: 3, headSha: B } })).changeText).toBeNull();
+  });
 });

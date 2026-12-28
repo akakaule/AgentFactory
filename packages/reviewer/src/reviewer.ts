@@ -1,11 +1,11 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
 import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, AgentModelDefaults, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
-import { formatReviewRevision, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type OtelSession } from '@agentfactory/core';
+import { formatReviewRevision, formatChangeText, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type ChangeText, type OtelSession } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota, isResolvedExecutable, formatModelProfile, toExecutionProfile, quotaSwitchNote } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
-import { collectReview, combinedReview, reviewFingerprint, validateReview, type ReviewRound } from './reviewRound.js';
+import { collectReview, combinedReview, reviewFingerprint, selectRoundChangeText, validateReview, type ReviewRound } from './reviewRound.js';
 import { createConsensus, collectBallot, consensusReview } from './consensus.js';
 import { buildConsensusPrompt } from './consensusPrompt.js';
 import type { ReviewerDeps, SpawnedChild, LogWriter } from './types.js';
@@ -52,6 +52,8 @@ interface ReviewSession {
   /** review sessions: the submission reviewed and the head actually diffed (core binds the verdict to it);
    *  visualize sessions: the submission visualized and the head its diff showed (stamped on attach). */
   bound?: ReviewRevision | undefined;
+  includeChange?: boolean | undefined;
+  partial?: boolean | undefined;
   deadlineTimer?: ReturnType<typeof setTimeout>;
   /** visualize sessions only: the vizAttempts budget key, pinned at spawn so a result submitted
    *  mid-session cannot shift it. */
@@ -655,6 +657,8 @@ export class Reviewer {
     let prompt: string;
     let round: ReviewRound | undefined;
     let bound: ReviewRevision | undefined;
+    let includeChange = false;
+    let partial = false;
     let reservation: RetryReservation;
     let executionId: string | null;
 
@@ -733,29 +737,39 @@ export class Reviewer {
         prompt = buildFeedbackEvalPrompt({ task: detail, engine, feedback: feedback.feedback, branch, diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
       } else {
         const systemPrompt = await this.deps.core.resolveAgentPrompt('reviewer', detail.workspace);
-        let makePrompt: (reviewEngine: ReviewEngine) => string;
+        let makePrompt: (reviewEngine: ReviewEngine, withChange: boolean) => string;
         let revision: ReviewRound['revision'];
         const sub = detail.submission?.stage === detail.stage ? detail.submission : null;
         if (sub) bound = { submissionId: sub.id, headSha: null };
+        includeChange = detail.stage === 'implementation' && detail.kind !== 'pr-review';
         if (detail.stage === 'implementation') {
           const { diffRef, diff } = await this.prepareDiff(detail);
+          partial = this.config.maxDiffChars > 0 && diff.diff.length > this.config.maxDiffChars;
           if (sub) bound = { submissionId: sub.id, headSha: diff.headSha ?? null, baseSha: diff.baseSha ?? null };
           if (deadlineMs !== undefined) {
             if (!diff.headSha || !diff.baseSha) throw new Error('consensus requires immutable review revisions');
             revision = { headSha: diff.headSha, baseSha: diff.baseSha };
           }
-          makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
+          makePrompt = (reviewEngine, withChange) => buildReviewPrompt({ task: detail, engine: reviewEngine,
             branch: revision ? `${diffRef}\nRepository: ${this.repoFor(detail)}\nPinned head: ${revision.headSha}\nPinned base tip: ${revision.baseSha}\nInspect these immutable commits with git show; do not inspect the current working tree or edit files.` : diffRef,
-            diff, maxDiffChars: this.config.maxDiffChars, systemPrompt });
+            diff, maxDiffChars: this.config.maxDiffChars, systemPrompt, includeChange: withChange });
         } else {
           makePrompt = (reviewEngine) => buildReviewPrompt({ task: detail, engine: reviewEngine,
             repoPath: resolve(this.repoFor(detail)), maxDiffChars: this.config.maxDiffChars, systemPrompt });
         }
-        prompt = makePrompt(engine);
+        const promptCap = this.config.consensus?.maxPromptChars ?? (deadlineMs !== undefined ? this.consensusLimits().maxPromptChars : undefined);
+        const buildFor = (reviewEngine: ReviewEngine) => {
+          const basePrompt = makePrompt(reviewEngine, false);
+          const withChange = includeChange ? makePrompt(reviewEngine, true) : basePrompt;
+          const fitted = promptCap !== undefined && withChange.length > promptCap && basePrompt.length <= promptCap ? basePrompt : withChange;
+          return { prompt: fitted, basePrompt };
+        };
+        prompt = buildFor(engine).prompt;
         if (members) round = {
           fingerprint: reviewFingerprint(detail),
-          members: members.map((profile) => ({ profile, prompt: makePrompt(profile.engine) })),
+          members: members.map((profile) => ({ profile, ...buildFor(profile.engine), ...(includeChange && partial ? { partial: true } : {}) })),
           results: [],
+          ...(includeChange ? { includeChange: true } : {}),
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
           ...(revision ? { revision } : {}),
           ...(bound ? { bound } : {}),
@@ -775,7 +789,7 @@ export class Reviewer {
     }
     const label = `${workspace}#${key}-r${attempt}`;
     const fileBase = `${this.deps.logDir}/${key}-review-${attempt}`;
-    try { this.launchSession({ workspace, key, stage, mode, attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, bound }); }
+    try { this.launchSession({ workspace, key, stage, mode, attempt, maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId, engine, model, reasoningEffort, prompt, label, fileBase, bound, includeChange, partial }); }
     catch (err) { await this.burnAttempt(key, attempt, reservation.maxAttempts, `could not launch ${mode}: ${(err as Error).message}`, reservation.id, executionId); return false; }
     if (switchNote) try { await this.deps.core.addComment(key, { actor: 'agent', body: switchNote, ...(executionId ? { executionId } : {}) }); } catch { /* best-effort */ }
     this.console.log(`[reviewer] ${mode === 'feedback-eval' ? 'evaluating feedback on' : 'reviewing'} ${key} (${stage}) via ${engine} — ${label}, log ${fileBase}.log`);
@@ -790,7 +804,7 @@ export class Reviewer {
     const phase = round.consensus?.phase ?? 'discovery';
     const suffix = `r${attempt}-${index + 1}-${engine}${round.deadlineMs !== undefined ? `-${phase}` : ''}`;
     const { maxPromptChars } = this.consensusLimits();
-    const prompt = round.consensus ? buildConsensusPrompt(member.prompt, round.consensus, maxPromptChars) : member.prompt;
+    const prompt = round.consensus ? buildConsensusPrompt(member.basePrompt ?? member.prompt, round.consensus, maxPromptChars) : member.prompt;
     if (round.deadlineMs !== undefined && prompt.length > maxPromptChars) throw new Error('consensus prompt exceeds configured limit');
     this.launchSession({ workspace, key, stage, mode: 'review', attempt, maxAttempts: budget.maxAttempts, reservationId: budget.reservationId, executionId: budget.executionId, engine, model, reasoningEffort,
       prompt, label: `${workspace}#${key}-${suffix}`, fileBase: `${this.deps.logDir}/${key}-review-${suffix}`, round });
@@ -898,6 +912,8 @@ export class Reviewer {
     reasoningEffort?: ReasoningEffort | undefined;
     round?: ReviewRound | undefined;
     bound?: ReviewRevision | undefined;
+    includeChange?: boolean | undefined;
+    partial?: boolean | undefined;
     prompt: string;
     label: string;
     /** Log/output path base: `${fileBase}.log` + (codex) `${fileBase}.out`. */
@@ -943,6 +959,8 @@ export class Reviewer {
     }
     const session: ReviewSession = {
       bound: opts.round?.bound ?? opts.bound,
+      includeChange: opts.round?.includeChange ?? opts.includeChange,
+      partial: opts.partial,
       label,
       workspace,
       key,
@@ -1108,6 +1126,7 @@ export class Reviewer {
 
     const rawLocation = session.outputFile ? `Raw output: ${session.outputFile} (log: ${session.logPath})` : `Log: ${session.logPath}`;
     let body: string;
+    let changeText: ChangeText | null = null;
     if (session.mode === 'feedback-eval') {
       body = ensureFeedbackEvalMarker(verdict);
     } else if (session.round) {
@@ -1135,13 +1154,16 @@ export class Reviewer {
           }
           body = consensusReview(session.round.consensus, { key: session.key, fingerprint: session.round.fingerprint, ...session.round.revision }, session.round.skipped);
         } else body = combinedReview(session.round);
+        changeText = selectRoundChangeText(session.round);
       } catch (err) {
         await this.burnAttempt(session.key, session.attempt, session.maxAttempts, `review round failed: ${(err as Error).message}`, session.reservationId, session.executionId, rawLocation);
         return;
       }
     } else {
       try {
-        body = validateReview(verdict, session.engine).body;
+        const validated = validateReview(verdict, session.engine);
+        body = validated.body;
+        changeText = validated.change ? { ...validated.change, ...(session.partial ? { partial: true } : {}) } : null;
       } catch (err) {
         await this.burnAttempt(session.key, session.attempt, session.maxAttempts, `invalid review output: ${(err as Error).message}`, session.reservationId, session.executionId, rawLocation);
         return;
@@ -1159,7 +1181,7 @@ export class Reviewer {
         if (detail.hasVisualization) body += `\n\nVisualization: /api/tasks/${session.key}/visualization`;
       } catch { /* link line is best-effort */ }
       // last line: which submission/head this verdict concerns (outside the JSON; core binds on it)
-      if (session.bound) body += `\n\n${formatReviewRevision(session.bound)}`;
+      if (session.bound) body += `\n\n${session.includeChange ? `${formatChangeText(changeText)}\n` : ''}${formatReviewRevision(session.bound)}`;
     }
     try {
       // A doc-stage verdict with no error finding auto-advances via core's add_comment hook;

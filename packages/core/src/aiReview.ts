@@ -181,3 +181,44 @@ export function parseReviewRevision(body: string): ReviewRevision | null {
   if (!last) return null;
   return { submissionId: Number(last[1]), headSha: last[2] ?? null, ...(last[3] ? { baseSha: last[3] } : {}) };
 }
+
+export const CHANGE_TEXT_MAX = 200;
+export interface ChangeText { before: string; after: string; partial?: true }
+const CHANGE_TEXT_PREFIX = 'change-text/v1 ';
+
+/** Validate plain before/after sentences (<=200 chars each); invalid/missing returns null. */
+export function normalizeChangeText(raw: unknown): ChangeText | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.before !== 'string' || typeof o.after !== 'string') return null;
+  if (o.partial !== undefined && typeof o.partial !== 'boolean') return null;
+  const before = o.before.trim();
+  const after = o.after.trim();
+  if (!before || !after || before.length > CHANGE_TEXT_MAX || after.length > CHANGE_TEXT_MAX) return null;
+  return { before, after, ...(o.partial === true ? { partial: true } : {}) };
+}
+
+/** One supervisor-owned line directly before review-revision/v1; line terminators escaped. */
+export function formatChangeText(text: ChangeText | null): string {
+  const clean = normalizeChangeText(text);
+  if (!clean) return `${CHANGE_TEXT_PREFIX}null`;
+  const json = JSON.stringify(clean).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return `${CHANGE_TEXT_PREFIX}${json}`;
+}
+
+/** Read change-text/v1 ONLY on the single line immediately before the last review-revision/v1 line. */
+export function parseChangeText(body: string): ChangeText | null {
+  let last: RegExpExecArray | null = null;
+  for (const m of body.matchAll(REVISION_LINE)) last = m;
+  if (!last || last.index === undefined || last.index === 0) return null;
+  const before = body.slice(0, last.index);
+  const nl = before.endsWith('\r\n') ? 2 : before.endsWith('\n') ? 1 : 0;
+  if (!nl) return null;
+  const upto = before.slice(0, -nl);
+  const prevNl = Math.max(upto.lastIndexOf('\n'), upto.lastIndexOf('\r'), upto.lastIndexOf('\u2028'), upto.lastIndexOf('\u2029'));
+  const line = upto.slice(prevNl + 1);
+  if (!line.startsWith(CHANGE_TEXT_PREFIX)) return null;
+  const raw = line.slice(CHANGE_TEXT_PREFIX.length).trim();
+  if (!raw || raw === 'null') return null;
+  try { return normalizeChangeText(JSON.parse(raw)); } catch { return null; }
+}
