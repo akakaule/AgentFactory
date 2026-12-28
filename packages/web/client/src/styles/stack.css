@@ -31,3 +31,4 @@
 .af-stk-actions .af-btn-primary { flex-basis: 100%; color: #fff; }
 .af-stk-foot textarea + .af-stk-actions .af-btn-primary { flex: 2 1 auto; }
 .af-stk-note { padding: 8px 12px; border: 1px solid var(--active); border-radius: 8px; }
+.af-stk-note button { min-height: 44px; margin-left: 6px; padding: 0 14px; font-size: 0.9375rem; color: var(--ink); }
