@@ -152,4 +152,19 @@ describe('NeedsYouView', () => {
     await act(async () => { await m.listSupervisors.mock.results[0]!.value; });
     expect(screen.queryByRole('status')).toBeNull();
   });
+
+  it('on a phone has one way into a review, and that shows everything there is to look at', async () => {
+    const brief = { counts: { must: 0, call: 0, should: 0, fyi: 0, merged: 0, rejected: 0 }, criteria: [{ id: 'AC1', name: null, text: 't', status: 'clear', issueIds: [] }] };
+    const clean = { verdict: 'clean' as const, findings: 0, reviewer: 'codex', items: [], binding: 'current' as const };
+    const review = { status: 'in_review' as const, aiReview: clean, reviewBrief: brief as unknown as NonNullable<Task['reviewBrief']>, submission: { id: 4, headSha: 'a41c9e2abcdef' } };
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+    try {
+      const onOpen = vi.fn();
+      render(<NeedsYouView multiWs={false} onOpen={onOpen} onChanged={vi.fn()} tasks={[task('AF-3', review), task('AF-4', { ...review, stage: 'description', aiReview: { ...clean, verdict: 'findings', findings: 1 } })]} />);
+      expect(within(card('AF-3')).queryByRole('button', { name: /Approve/ })).toBeNull();
+      await userEvent.click(within(card('AF-3')).getByRole('button', { name: 'Decide' }));
+      expect(onOpen).toHaveBeenCalledWith('AF-3');
+      expect(within(card('AF-4')).getByRole('button', { name: 'Open the review' })).toBeInTheDocument();
+    } finally { vi.unstubAllGlobals(); }
+  });
 });

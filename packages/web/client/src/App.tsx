@@ -10,6 +10,8 @@ import { setDisplayCurrencyState } from './currency.js';
 import { BoardView } from './views/BoardView.js';
 import { needsYou } from './needsYou.js';
 import { DetailPanel } from './components/DetailPanel.js';
+import { ReviewStack } from './components/ReviewStack.js';
+import { isDecision, isPhone } from './phone.js';
 import { LazyBoundary } from './components/LazyBoundary.js';
 import { Modal } from './components/Modal.js';
 import { TaskForm } from './components/TaskForm.js';
@@ -104,6 +106,7 @@ export function App() {
   const [wsSwitchBlocked, setWsSwitchBlocked] = useState(false);
   const [rangeDays, setRangeDays] = useState<number | null>(7);
   const [selectedKey, setSelectedKey] = useState<string | null>(() => new URLSearchParams(window.location.search).get('task'));
+  const [asDecision, setAsDecision] = useState(isPhone); // chosen when a task is opened, so it does not change under a person who is typing
   const [creating, setCreating] = useState(false);
   const workerHosts = useWorkerHosts(creating);
   const [managingPrompts, setManagingPrompts] = useState(false); // global agent system-prompt editor
@@ -186,7 +189,12 @@ export function App() {
       .catch((e: unknown) => setActionError(errorMessage(e, 'Could not move task.')));
   };
 
-  const openTask = (key: string) => { setSelectedKey(key); writeTaskHash(key); };
+  const openTask = (key: string) => {
+    const task = tasks.find((t) => t.key === key);
+    setAsDecision(isPhone() && !!task && isDecision(task));
+    setSelectedKey(key);
+    writeTaskHash(key);
+  };
   // closing a drawer opened over the Workspaces page puts that page's link back
   const closeTask = () => {
     setSelectedKey(null);
@@ -204,7 +212,7 @@ export function App() {
       const mine = ++generation;
       if (!key) return;
       api.getTask(key)
-        .then(() => { if (mine === generation) setSelectedKey(key); })
+        .then((task) => { if (mine === generation) { setAsDecision(isPhone() && isDecision(task)); setSelectedKey(key); } })
         .catch((e: unknown) => {
           if (mine !== generation) return;
           setSelectedKey(null); // the hash no longer names the open drawer
@@ -375,7 +383,17 @@ export function App() {
         ))}
       </nav>
 
-      {selectedKey && (
+      {selectedKey && asDecision && (
+        <ReviewStack
+          key={selectedKey}
+          taskKey={selectedKey}
+          status={tasks.find((t) => t.key === selectedKey)?.status}
+          onClose={closeTask}
+          onFull={() => setAsDecision(false)}
+          onDecided={() => { closeTask(); refetch(); }}
+        />
+      )}
+      {selectedKey && !asDecision && (
         <DetailPanel
           taskKey={selectedKey}
           tasks={tasks}

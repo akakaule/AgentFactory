@@ -38,6 +38,7 @@ vi.mock('../../client/src/api.js', () => ({
     reassign: vi.fn().mockResolvedValue({}),
     approve: vi.fn().mockResolvedValue({}),
     requestChanges: vi.fn().mockResolvedValue({}),
+    getLook: vi.fn(),
     addComment: vi.fn().mockResolvedValue({}),
     listWorkspaces: vi.fn(),
     createWorkspace: vi.fn().mockResolvedValue({}),
@@ -506,6 +507,47 @@ describe('App', () => {
       render(<App />);
       expect(await screen.findByText('Task AF-12')).toBeInTheDocument();
       expect(drawerKey()).toBe('AF-12');
+    });
+
+    describe('on a phone', () => {
+      let base: Awaited<ReturnType<typeof api.getTask>>;
+      const width = (px: number) => vi.stubGlobal('matchMedia', (q: string) => ({ matches: px <= Number(/max-width: (\d+)px/.exec(q)?.[1] ?? 0), addEventListener: () => {}, removeEventListener: () => {} }));
+      const inReview = (over: object = {}) => vi.mocked(api.getTask).mockResolvedValue({ ...base, key: 'AF-12', title: 'Task AF-12', status: 'in_review', ...over } as typeof base);
+      const link = () => { window.history.replaceState(null, '', '/#task=AF-12'); render(<App />); };
+      const stack = () => screen.findByRole('dialog', { name: 'Decide on AF-12' });
+      beforeEach(async () => {
+        base = await api.getTask('AF-12');
+        vi.mocked(api.getLook).mockResolvedValue({ key: 'AF-12', title: 'Task AF-12', cards: [{ kind: 'high_risk', id: '1'.repeat(16), title: 'High risk', detail: 'why' }], lines: [], submission: { id: 3, headSha: 'a'.repeat(40) }, files: [], fileCount: 0 });
+      });
+      afterEach(() => { vi.unstubAllGlobals(); });
+
+      it('the link opens the decision, "Open in full" the panel, and the link stays', async () => {
+        width(768); inReview(); link();
+        await stack();
+        await userEvent.click(await screen.findByRole('button', { name: 'Open in full' }));
+        await waitFor(() => expect(drawerKey()).toBe('AF-12'));
+        expect(screen.queryByRole('dialog', { name: 'Decide on AF-12' })).toBeNull();
+        expect(window.location.hash).toBe('#task=AF-12');
+      });
+
+      it('goes back to the board and reads it again once decided', async () => {
+        width(390); inReview(); link();
+        await stack();
+        await userEvent.click(await screen.findByRole('button', { name: 'Request changes' }));
+        await userEvent.type(screen.getByRole('textbox', { name: 'What should change?' }), 'Again');
+        const reads = vi.mocked(api.listTasks).mock.calls.length;
+        await userEvent.click(screen.getByRole('button', { name: 'Send back' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(window.location.hash).toBe('');
+        expect(vi.mocked(api.listTasks).mock.calls.length).toBeGreaterThan(reads);
+      });
+
+      it.each([['a wide window', 769, {}], ['a spec', 390, { stage: 'description' }], ['a pull request of somebody else', 390, { kind: 'pr-review' }], ['a task that is not in review', 390, { status: 'queued' }]])(
+        '%s opens the panel as before', async (_what, px, over) => {
+          width(px); inReview(over); link();
+          await waitFor(() => expect(drawerKey()).toBe('AF-12'));
+          expect(screen.queryByRole('dialog', { name: 'Decide on AF-12' })).toBeNull();
+        });
     });
 
     it('switches the drawer when the hash changes', async () => {
