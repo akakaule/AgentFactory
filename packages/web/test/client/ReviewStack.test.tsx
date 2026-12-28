@@ -542,15 +542,26 @@ describe('before/after AI text', () => {
     expect(api.approve).toHaveBeenCalledWith('AF-7', 'Looks fine', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
   });
 
-  it('clears text from an open form when a newer review takes it away without disturbing typed text', async () => {
-    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: { before: 'Old.', after: 'Replaced soon.' } }));
+  it('clears text from an open form only for the same submission and head, never when a newer commit arrives without text', async () => {
+    const B = 'b'.repeat(40);
+    vi.mocked(api.getLook).mockResolvedValue(look({ changeText: { before: 'Old.', after: 'Kept for commit A.' } }));
     show();
-    expect(await screen.findByText('Replaced soon.')).toBeInTheDocument();
+    expect(await screen.findByText('Kept for commit A.')).toBeInTheDocument();
     await open('Approve anyway', 'Still typing');
 
+    // A newer submission/head without AI text arrives: keep the shown commit's text and flag that something changed
+    vi.mocked(api.getLook).mockResolvedValue(look({ submission: { id: 4, headSha: B }, changeText: null }));
+    await act(async () => bump.now());
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument();
+    expect(screen.getByText('Kept for commit A.')).toBeInTheDocument();
+    expect(screen.queryByText('No AI text for this commit')).toBeNull();
+    expect(screen.getByText(/Something changed/)).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('Still typing');
+
+    // A newer review of the SAME submission and head removes the text: clear it without disturbing typed text
     vi.mocked(api.getLook).mockResolvedValue(look({ changeText: null }));
     await act(async () => bump.now());
-    expect(screen.queryByText('Replaced soon.')).toBeNull();
+    expect(screen.queryByText('Kept for commit A.')).toBeNull();
     expect(screen.getByText('No AI text for this commit')).toBeInTheDocument();
     expect(screen.getByRole('textbox')).toHaveValue('Still typing');
     expect(screen.queryByText(/Something changed/)).toBeNull();

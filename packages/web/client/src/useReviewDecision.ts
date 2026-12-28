@@ -76,7 +76,8 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
       replace.current = false;
       setPhase('ready'); setSignedOut(false); setLost(false);
       if (hold) {
-        if (before.changeText && !next.changeText) { shown.current = { ...before, changeText: null }; setLook(shown.current); }
+        const same = !!before.submission && before.submission.id === next.submission?.id && before.submission.headSha === next.submission?.headSha;
+        if (same && before.changeText && !next.changeText) { shown.current = { ...before, changeText: null }; setLook(shown.current); }
         setChanged(facts(next) !== facts(before));
         return;
       }
