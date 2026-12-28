@@ -74,10 +74,11 @@ describe('needsYou', () => {
     ])).toEqual(['AF-4:attempts', 'AF-2:delivery', 'AF-1:delivery']);
   });
 
-  it('includes backlog tasks Task Intelligence refuses to queue', () => {
+  it('includes backlog tasks Task Intelligence refuses to queue, unless parked', () => {
     expect(kinds([
       task('AF-1', { status: 'backlog', queueGate: { action: 'block', reasons: [{ code: 'outcome_unclear', message: 'unclear' }] } }),
       task('AF-2', { status: 'backlog', queueGate: { action: 'allow', reasons: [] } }),
+      task('AF-3', { status: 'backlog', parked: true, queueGate: { action: 'block', reasons: [{ code: 'outcome_unclear', message: 'unclear' }] } }),
     ])).toEqual(['AF-1:spec']);
   });
 

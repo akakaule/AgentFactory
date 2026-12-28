@@ -5,7 +5,7 @@ import { ValidationError, InvalidTransitionError } from '../errors.js';
 import { createTaskWithinTransaction } from './createTask.js';
 import { queueWithIntakeAcknowledgmentWithinTransaction } from './intake.js';
 import { appendActivity } from '../repo/activity.js';
-import { findByKey } from '../repo/tasks.js';
+import { findByKey, parkedTaskIds } from '../repo/tasks.js';
 import { requireWorkspaceByName } from '../repo/workspaces.js';
 import { ADO_IMPORT_MARKER } from '../adoSync.js';
 import { nowIso } from '../time.js';
@@ -51,16 +51,11 @@ export function importTask(db: DB, input: ImportTaskInput, now: () => string = n
       created = true;
     }
     const current = findByKey(db, key)!;
-    if (input.queue && current.status === 'backlog') {
-      const lastMove = db.prepare(
-        "SELECT from_status, to_status FROM activity WHERE task_id = ? AND type = 'status_change' ORDER BY id DESC LIMIT 1",
-      ).get(current.id) as { from_status: string | null; to_status: string | null } | undefined;
-      if (lastMove?.from_status !== 'queued' || lastMove.to_status !== 'backlog') {
-        try {
-          queueWithIntakeAcknowledgmentWithinTransaction(db, key, {}, now);
-        } catch (err) {
-          if (!(err instanceof InvalidTransitionError)) throw err; // intake wants a person first — leave it in backlog
-        }
+    if (input.queue && current.status === 'backlog' && !parkedTaskIds(db, [current]).has(current.id)) {
+      try {
+        queueWithIntakeAcknowledgmentWithinTransaction(db, key, {}, now);
+      } catch (err) {
+        if (!(err instanceof InvalidTransitionError)) throw err; // intake wants a person first — leave it in backlog
       }
     }
     return { task: findByKey(db, key)!, created };

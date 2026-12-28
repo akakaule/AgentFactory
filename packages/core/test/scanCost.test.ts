@@ -15,6 +15,7 @@ import { formatReviewRevision } from '../src/aiReview.js';
 import { POST_MERGE_CHECK_PUBLICATION_MS } from '../src/ops/delivery.js';
 import type { DB } from '../src/db.js';
 import { latestAiReviewComments, latestFailureComments, latestFailureNotePairs } from '../src/repo/activity.js';
+import { parkedTaskIds } from '../src/repo/tasks.js';
 
 // getVersion() runs once per second per open board tab. Each MAX() must be answered from an index
 // led by that column (SQLite's min/max shortcut): without one it reads the whole table — measured at
@@ -100,6 +101,16 @@ describe('per-task activity lookups', () => {
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${seen[0]}`).all(1, 2) as Array<{ detail: string }>).map((r) => r.detail);
     expect(plan.filter((d) => /^SCAN activity\b/.test(d))).toEqual([]);
   });
+
+  it('parkedTaskIds reads only the requested backlog tasks\' activity', () => {
+    const db = makeTestDb();
+    const seen: string[] = [];
+    const spy = new Proxy(db, { get: (t, p) => p === 'prepare' ? (sql: string) => { seen.push(sql); return t.prepare(sql); } : Reflect.get(t, p) });
+    parkedTaskIds(spy as DB, [{ id: 1, status: 'backlog' }, { id: 2, status: 'backlog' }]);
+    expect(seen).toHaveLength(1);
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${seen[0]}`).all('[1,2]') as Array<{ detail: string }>).map((r) => r.detail);
+    expect(plan.filter((d) => /^SCAN activity\b/.test(d))).toEqual([]);
+  });
 });
 
 describe('batched query counts (no N+1)', () => {
@@ -134,6 +145,10 @@ describe('batched query counts (no N+1)', () => {
     addComment(db, del.key, { actor: 'agent', body: reviewBody(sub2.id) });
     updateStatus(db, del.key, 'delivering', 'human', undefined, null, undefined, undefined, { submissionId: sub2.id });
     beginDelivery(db, del.key, { provider: 'github', branch: `feature/${del.key}` });
+    // 3) A parked backlog task (exercises batched parkedTaskIds alongside active tasks)
+    const parked = createTask(db, { title: `Parked ${i}`, spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, parked.key, 'queued', 'human');
+    updateStatus(db, parked.key, 'backlog', 'human');
   }
 
   it('analyticsRows uses a constant number of SQL queries regardless of task count', () => {
@@ -145,7 +160,7 @@ describe('batched query counts (no N+1)', () => {
     for (let i = 0; i < 6; i++) seedRichPair(dbMany, i);
     const many = countPrepares(dbMany, (d) => analyticsRows(d));
 
-    expect(many.result.tasks).toHaveLength(12);
+    expect(many.result.tasks).toHaveLength(18);
     expect(many.count).toBe(single.count);
     expect(many.count).toBeLessThanOrEqual(6);
   });
@@ -159,7 +174,8 @@ describe('batched query counts (no N+1)', () => {
     for (let i = 0; i < 6; i++) seedRichPair(dbMany, i);
     const many = countPrepares(dbMany, (d) => listTasks(d));
 
-    expect(many.result).toHaveLength(12);
+    expect(many.result).toHaveLength(18);
+    expect(many.result.filter((t) => t.status === 'backlog').every((t) => t.parked === true)).toBe(true);
     expect(many.result.filter((t) => t.status === 'in_review').every((t) => t.aiReview !== null && t.submission !== null)).toBe(true);
     expect(many.result.filter((t) => t.status === 'delivering').every((t) => t.delivery !== null && t.aiReview !== null)).toBe(true);
     expect(many.count).toBe(single.count);

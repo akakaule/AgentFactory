@@ -45,7 +45,7 @@ function needOf(t: Task, now: number): Need | null {
       : verdict === 'findings' || verdict === 'disputed');
     return ready ? { task: t, kind: 'review', since: t.updatedAt } : null;
   }
-  if (t.status === 'backlog' && t.queueGate?.action === 'block') return { task: t, kind: 'spec', since: t.updatedAt };
+  if (t.status === 'backlog' && !t.parked && t.queueGate?.action === 'block') return { task: t, kind: 'spec', since: t.updatedAt };
   return null;
 }
 

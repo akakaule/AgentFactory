@@ -102,7 +102,7 @@ FAILURE-${n}`);
     // one task on its own is still read with a query per kind
     for (const row of listRows(db)) {
       const alone = core.getTask(row.key);
-      for (const field of ['aiReview', 'failure', 'failureTriage', 'intake', 'intakeHold', 'block'] as const) {
+      for (const field of ['aiReview', 'failure', 'failureTriage', 'intake', 'intakeHold', 'block', 'parked'] as const) {
         expect(row[field], `${row.title}: ${field}`).toEqual(alone[field]);
       }
     }

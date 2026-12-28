@@ -150,6 +150,20 @@ function queueGateFor(r: TaskRow, intake: IntakeSummary | null, settings: Return
   return intakeQueueGate(intake, settings, r.workspace_name);
 }
 
+/** Backlog tasks whose last status change was `queued -> backlog` (parked by a person). */
+export function parkedTaskIds(db: DB, rows: ReadonlyArray<{ id: number; status: Status }>): Set<number> {
+  const ids = rows.filter((r) => r.status === 'backlog').map((r) => r.id);
+  if (ids.length === 0) return new Set();
+  const found = db.prepare(
+    `SELECT a.task_id AS id FROM activity a
+     JOIN (SELECT task_id, MAX(id) AS mid FROM activity
+           WHERE type = 'status_change' AND task_id IN (SELECT value FROM json_each(?))
+           GROUP BY task_id) l ON l.mid = a.id
+     WHERE a.from_status = 'queued' AND a.to_status = 'backlog'`,
+  ).all(JSON.stringify(ids)) as Array<{ id: number }>;
+  return new Set(found.map((r) => r.id));
+}
+
 export function intakeByTaskIds(db: DB, rows: TaskRow[]): Map<number, IntakeSummary | null> {
   const out = new Map<number, IntakeSummary | null>();
   if (rows.length === 0) return out;
@@ -400,6 +414,7 @@ export function toDetail(db: DB, r: TaskRow): TaskDetail {
     intake,
     block: blockByRows(db, [r]).get(r.id) ?? null,
     queueGate: queueGateFor(r, intake, storedIntakeSettings(db)),
+    parked: parkedTaskIds(db, [r]).has(r.id),
     intakeHold: intakeHoldsByRows(db, [r], new Map([[r.id, intake]]), nowIso()).get(r.id) ?? null,
     hostHold: hostHoldsByRows(db, [r]).get(r.id) ?? null,
     quotaSwitch: quotaSwitchByTaskIds(db, [r]).get(r.id) ?? null,
@@ -550,6 +565,7 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   const failingCredentials = failingCredentialWorkspaces(db);
   const hostHolds = hostHoldsByRows(db, rows);
   const quotaSwitches = quotaSwitchByTaskIds(db, rows);
+  const parked = parkedTaskIds(db, rows);
   const marks = baseMarks(db, rows.flatMap((r) => {
     const sub = r.status === 'in_review' && r.stage === 'implementation' ? latestSubmissions.get(`${r.id}:${r.stage}`) : undefined;
     return sub ? [{ taskId: r.id, submissionId: sub.id, summary: r.result_summary }] : [];
@@ -561,6 +577,7 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
     return { ...toTask(r), aiReview: reviews.get(r.id) ?? null, baseMark: mark ? { kind: mark.kind, text: mark.text, reason: mark.reason } : null,
       reviewBrief: r.status === 'in_review' ? buildReviewBrief(reviews.get(r.id) ?? null, r.acceptance_criteria, r.stage) : null, failure: failures.get(r.id) ?? null, failureTriage: triage.get(r.id) ?? null, delivery: deliveries.get(r.id) ?? null, intake: intakes.get(r.id) ?? null, intakeHold: holds.get(r.id) ?? null, block: blocks.get(r.id) ?? null,
       queueGate: queueGateFor(r, intakes.get(r.id) ?? null, intakeSettings),
+      parked: parked.has(r.id),
       submission: latestSub ? { id: latestSub.id, headSha: latestSub.head_sha } : null, costUsd: costs.get(r.id) ?? null,
       credentialHold: r.status === 'queued' && r.stage === 'implementation' && failingCredentials.has(r.workspace_name),
       hostHold: hostHolds.get(r.id) ?? null,
