@@ -141,13 +141,14 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
   const repoUrl = (remote: { owner: string; repo: string }): string =>
     `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 
-  /** One write to an existing PR; `what` completes the scope hint of an auth failure. */
-  const write = async (remote: RemoteRef, prId: string, method: 'PATCH' | 'POST', path: (repo: string, num: string) => string, body: unknown, what: string): Promise<void> => {
+  const prApiUrl = (remote: RemoteRef, prId: string): string => {
     if (remote.provider !== 'github') throw new Error('github provider got a non-github remote');
     const num = /^#(\d+)$/.exec(prId)?.[1];
     if (!num) throw new Error(`not a GitHub PR id: ${prId}`);
-    const url = path(repoUrl(remote), num);
-    guard(await fetchJson(url, { headers, method, body: JSON.stringify(body) }), url, `Pull requests: write (needed to ${what})`);
+    return `${repoUrl(remote)}/pulls/${num}`;
+  };
+  const patchPr = async (url: string, fields: { body: string; state?: 'closed' }, what: string): Promise<void> => {
+    guard(await fetchJson(url, { headers, method: 'PATCH', body: JSON.stringify(fields) }), url, `Pull requests: write (needed to ${what} the PR)`);
   };
 
   return {
@@ -237,15 +238,15 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
     },
 
     async updatePullRequestBody(remote, prId, body): Promise<void> {
-      await write(remote, prId, 'PATCH', (repo, num) => `${repo}/pulls/${num}`, { body }, 'update the PR');
+      await patchPr(prApiUrl(remote, prId), { body }, 'update');
     },
 
-    async closePullRequest(remote, prId): Promise<void> {
-      await write(remote, prId, 'PATCH', (repo, num) => `${repo}/pulls/${num}`, { state: 'closed' }, 'close the PR');
-    },
-
-    async commentOnPullRequest(remote, prId, body): Promise<void> {
-      await write(remote, prId, 'POST', (repo, num) => `${repo}/issues/${num}/comments`, { body }, 'comment on the PR');
+    async closeDraft(remote, prId, mark, line): Promise<boolean> {
+      const url = prApiUrl(remote, prId);
+      const pr = (await get(url)) as GitHubPr;
+      if (pr.state !== 'open' || pr.draft !== true || !pr.body?.includes(mark)) return false;
+      await patchPr(url, { state: 'closed', body: `${pr.body}\n\n${line}` }, 'close');
+      return true;
     },
 
     async mergePullRequest(remote, prId, { headSha, method }): Promise<MergeOutcome> {

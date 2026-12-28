@@ -43,6 +43,9 @@ function isOtherHead(observed: string | null | undefined, approved: string | nul
 /** The hidden line that, together with the board's record, proves a PR is the watcher's own early draft. */
 const earlyMark = (mark: string): string => `<!-- agentfactory:early-draft ${mark} -->`;
 
+/** Ends the text of an early draft that the watcher closed; also how it recognises such a one later. */
+const cancelledLine = (key: string): string => `Closed by AgentFactory: task ${key} was cancelled. The branch is kept.`;
+
 /** HTTP statuses that mean "the credential is wrong", not "back off and retry" (see provider guards). */
 const AUTH_STATUSES = new Set([203, 401, 403]);
 /** Cooldown after consecutive 401/403 command-token evictions to prevent tight subprocess spawn loops. */
@@ -267,17 +270,19 @@ export class Watcher {
     const { core, console } = this.deps;
     const { key } = work;
     const detail = await core.getTask(key);
-    const { mark, branch, ignorePrs } = await core.reserveEarlyPr(key, work.submissionId);
-    const found = (await provider.check(remote, branch, null, { postMergeChecks: false, spentPrs: ignorePrs })).pr;
-    if (found && !(found.state === 'open' && found.body?.includes(earlyMark(mark)))) {
+    const { mark, branch, spentPrs } = await core.reserveEarlyPr(key, work.submissionId);
+    const found = (await provider.check(remote, branch, null, { postMergeChecks: false, spentPrs })).pr;
+    const earlier = found?.state === 'closed' && found.body?.includes(cancelledLine(key)); // ours, from before the task was reopened
+    if (found && !earlier && !(found.state === 'open' && found.body?.includes(earlyMark(mark)))) {
       await core.recordEarlyPr(key, { mark, state: 'left' });
       console.log(`[watcher] ${key}: the branch already has PR ${found.id} — opening no early draft`);
       return;
     }
     const base = effectiveWorkspaceProfile(this.workspaceProfiles.get(work.workspace)!, null).baseBranch.value;
-    const text = `${escapeMarkers(detail.resultSummary?.trim() ?? '')}\n\n---\nOpened as a draft by AgentFactory when ${key} was handed in for review; the decision is made on the board.\n${earlyMark(mark)}`;
-    const pr = found ?? await provider.openPullRequest(remote, {
-      branch, base, draft: true, title: `${key}: ${detail.title}`, body: withSection(text.trimStart(), renderSection(detail) ?? ''),
+    // the summary stands only in the section, which the delivery refreshes: a later hand-in may say something else
+    const text = `Opened as a draft by AgentFactory when ${key} was handed in for review; the decision is made on the board.\n${earlyMark(mark)}`;
+    const pr = (earlier ? null : found) ?? await provider.openPullRequest(remote, {
+      branch, base, draft: true, title: `${key}: ${detail.title}`, body: withSection(text, renderSection(detail) ?? ''),
     });
     if (!pr) return; // the host knows one already: the next tick's search finds it
     await core.recordEarlyPr(key, { mark, state: 'open', prId: pr.id, prUrl: pr.url });
@@ -287,24 +292,13 @@ export class Watcher {
   /** Close the draft of a cancelled task: only the recorded PR, with our mark, still open and still a draft. */
   private async closeEarlyDraft(work: Extract<EarlyPrWork, { action: 'close' }>, provider: DeliveryProviderApi, remote: RemoteRef): Promise<void> {
     const { core, console } = this.deps;
-    const { key, mark, state } = work;
-    const known = state === 'opening' ? null : work; // an opening whose answer was lost has no PR on record yet
-    const pr = (await provider.check(remote, work.branch, known?.prUrl ?? null, { postMergeChecks: false, spentPrs: work.ignorePrs })).pr;
-    if (!pr) { await core.recordEarlyPr(key, { mark, state: 'closed' }); return; }
-    const ours = pr.body?.includes(earlyMark(mark)) === true && (known === null || pr.id === known.prId);
-    const closedByUs = state === 'closing' && pr.state === 'closed';
-    if (!ours || !(closedByUs || (pr.state === 'open' && pr.draft === true))) {
-      await core.recordEarlyPr(key, { mark, state: 'left' });
-      console.log(`[watcher] ${key}: cancelled, but PR ${pr.id} is no longer the watcher's own open draft — left as it is`);
-      return;
-    }
-    if (!closedByUs) {
-      await core.recordEarlyPr(key, { mark, state: 'closing', prId: pr.id, prUrl: pr.url });
-      await provider.closePullRequest!(remote, pr.id);
-    }
-    await provider.commentOnPullRequest!(remote, pr.id, `Closed by AgentFactory: task ${key} was cancelled. The branch is kept.`);
-    await core.recordEarlyPr(key, { mark, state: 'closed' });
-    console.log(`[watcher] ${key}: cancelled — closed its early draft PR ${pr.id}`);
+    const { key, mark, prId } = work; // no prId: the answer to the opening was lost, so search the branch
+    const pr = (await provider.check(remote, work.branch, work.prUrl, { postMergeChecks: false, spentPrs: work.spentPrs })).pr;
+    if ((await core.getTask(key)).status !== 'cancelled') return; // reopened meanwhile: it keeps its draft
+    const before = !pr || (pr.state === 'closed' && pr.body?.includes(cancelledLine(key))); // closed, but the answer was lost
+    const closed = before || ((prId === null || pr.id === prId) && await provider.closeDraft!(remote, pr.id, earlyMark(mark), cancelledLine(key)));
+    await core.recordEarlyPr(key, { mark, state: closed ? 'closed' : 'left' });
+    console.log(`[watcher] ${key}: cancelled — ${closed ? 'its early draft is closed' : `PR ${pr!.id} is not the watcher's own open draft, left as it is`}`);
   }
 
   /** One workspace's Azure DevOps work-item import + write-back (see adoSync.ts). Never throws. */
@@ -643,7 +637,8 @@ export class Watcher {
         base,
         title: `${key}: ${detail.title}`,
         body: withSection(`${summary}\n\n---\nOpened by AgentFactory for ${key} after its implementation review was approved.`, renderSection(detail) ?? ''),
-        ...(this.config.draftPullRequests ? { draft: true } : {}),
+        // with a draft at review, ready is a person's decision, also when the approval came before the draft did
+        ...(this.config.draftPullRequests || (remote.provider === 'github' && ws?.draftAtReview) ? { draft: true } : {}),
         ...(workItemIds.length > 0 ? { workItemIds } : {}),
       });
       this.deps.console.log(opened

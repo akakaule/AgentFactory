@@ -627,7 +627,7 @@ export const MIGRATION_45_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS task_early_pr (
   task_id       INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
   mark          TEXT NOT NULL,
-  state         TEXT NOT NULL CHECK (state IN ('opening','open','closing','closed','left')),
+  state         TEXT NOT NULL CHECK (state IN ('opening','open','closed','left')),
   submission_id INTEGER NOT NULL,
   pr_id         TEXT,
   pr_url        TEXT,

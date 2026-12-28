@@ -12,10 +12,9 @@ interface Pr { number: number; state: 'open' | 'closed'; draft: boolean; body: s
 /** A GitHub that keeps its pull requests, so a later tick sees what an earlier one did. */
 function fakeHost() {
   const prs: Pr[] = [];
-  const comments: Array<{ pr: number; body: string }> = [];
   const writes: string[] = [];
   const host = {
-    prs, comments, writes,
+    prs, writes,
     fail: null as ((method: string, url: string) => number | 'lost answer' | undefined) | null,
     before: null as ((method: string, url: string) => void) | null,
     add(pr: Partial<Pr> & { ref: string }): Pr {
@@ -35,7 +34,7 @@ function fakeHost() {
         return { status, headers: {}, body: b };
       };
       const view = (p: Pr) => ({ number: p.number, html_url: `https://github.com/acme/widgets/pull/${p.number}`, state: p.state, draft: p.draft, body: p.body, merged: p.merged_at !== null, merged_at: p.merged_at, head: { sha: A }, merge_commit_sha: null });
-      const at = /\/(?:pulls|issues)\/(\d+)(\/comments)?$/.exec(url);
+      const at = /\/pulls\/(\d+)$/.exec(url);
       const pr = at ? prs.find((p) => p.number === Number(at[1])) : undefined;
       if (method === 'GET' && url === REPO) return answer(200, { default_branch: 'main' });
       if (method === 'GET' && url.startsWith(`${REPO}/pulls?head=`)) return answer(200, prs.filter((p) => url.includes(encodeURIComponent(`acme:${p.ref}`))).map(view));
@@ -43,7 +42,6 @@ function fakeHost() {
         if (prs.some((p) => p.ref === body.head && p.state === 'open')) return answer(422, { errors: [{ message: 'A pull request already exists for acme:x.' }] });
         return answer(201, view(host.add({ ref: String(body.head), draft: body.draft === true, body: String(body.body), title: String(body.title) })));
       }
-      if (method === 'POST' && at?.[2]) { comments.push({ pr: Number(at[1]), body: String(body.body) }); return answer(201, {}); }
       if (method === 'PATCH' && pr) { Object.assign(pr, body); return answer(200, view(pr)); }
       if (method === 'GET' && pr) return answer(200, view(pr));
       if (url.includes('/check-runs')) return answer(200, { check_runs: [] });
@@ -101,6 +99,7 @@ describe('the draft pull request opens when a task goes to review', () => {
     core.addComment(key, { actor: 'agent', body: 'ai-review/v1 - findings (codex)\n```json\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"SECRET FINDING","detail":"d"}]}\n```' });
     await watcher().tick();
     const { body } = host.prs[0]!;
+    expect(body.split('The list keeps its order.')).toHaveLength(2); // once, in the section that later hand-ins refresh
     expect(body).toContain(`when ${key} was handed in for review`);
     expect(body).not.toMatch(/approved/i);
     expect(body).not.toContain('SECRET FINDING');
@@ -216,6 +215,13 @@ describe('after the approval', () => {
     expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: '#41' } });
   });
 
+  it('an approval before the next poll opens a draft too: ready stays a person\'s decision', async () => {
+    const key = handIn();
+    approve(key);
+    await watcher().tick();
+    expect(host.prs).toEqual([expect.objectContaining({ draft: true })]);
+  });
+
   it('a draft that a person closed before the approval does not send the task back', async () => {
     const key = handIn();
     const w = watcher();
@@ -236,7 +242,9 @@ describe('a cancelled task', () => {
     await w.tick();
     await w.tick();
     expect(pr.state).toBe('closed');
-    expect(host.comments).toEqual([{ pr: pr.number, body: `Closed by AgentFactory: task ${key} was cancelled. The branch is kept.` }]);
+    expect(pr.body.split(`Closed by AgentFactory: task ${key} was cancelled. The branch is kept.`)).toHaveLength(2);
+    expect(pr.body).not.toContain('secret customer reason');
+    expect(host.writes.filter((x) => x.startsWith('PATCH'))).toHaveLength(1);
     expect(host.writes.some((x) => x.startsWith('DELETE'))).toBe(false);
   });
 
@@ -260,7 +268,7 @@ describe('a cancelled task', () => {
     await w.tick();
     await w.tick();
     expect(pr.state).toBe('open');
-    expect(host.comments).toEqual([]);
+    expect(host.writes.filter((x) => x.startsWith('PATCH'))).toEqual([]);
   });
 
   it('adds no line to a draft that a person had closed already', async () => {
@@ -268,7 +276,7 @@ describe('a cancelled task', () => {
     pr.state = 'closed';
     cancel(key);
     await w.tick();
-    expect(host.comments).toEqual([]);
+    expect(pr.body).not.toContain('Closed by AgentFactory');
   });
 
   it('tries a failed close again', async () => {
@@ -281,20 +289,35 @@ describe('a cancelled task', () => {
     clock += 3_600_000;
     await w.tick();
     expect(pr.state).toBe('closed');
-    expect(host.comments).toHaveLength(1);
   });
 
-  it('writes the missing line later when only that failed', async () => {
+  it('leaves a draft that a person marks ready while its checks are being read', async () => {
     const { key, w, pr } = await opened();
     cancel(key);
-    host.fail = (_m, u) => (u.endsWith('/comments') ? 502 : undefined);
+    host.before = (_m, u) => { if (u.includes('/check-runs')) pr.draft = false; };
     await w.tick();
-    expect(pr.state).toBe('closed');
+    expect(pr.state).toBe('open');
+  });
+
+  it('a close whose answer got lost is recognised, and not repeated', async () => {
+    const { key, w, pr } = await opened();
+    cancel(key);
+    host.fail = (m) => (m === 'PATCH' ? 'lost answer' : undefined);
+    await w.tick();
     host.fail = null;
     clock += 3_600_000;
     await w.tick();
-    await w.tick();
-    expect(host.comments).toHaveLength(1);
+    expect(pr.state).toBe('closed');
+    expect(host.writes.filter((x) => x.startsWith('PATCH'))).toHaveLength(1);
+    expect(core.listEarlyPrWork()).toEqual([]);
+  });
+
+  it('does not close when the task was reopened after the list was read', async () => {
+    const { key, pr } = await opened();
+    cancel(key);
+    host.before = () => { host.before = null; core.updateStatus(key, 'queued', 'human'); };
+    await watcher().tick();
+    expect(pr.state).toBe('open');
   });
 
   it('a close that failed before the task was reopened leads to no second draft and no endless tries', async () => {
@@ -315,15 +338,35 @@ describe('a cancelled task', () => {
     expect(core.listEarlyPrWork()).toEqual([]);
   });
 
-  it('a reopened task gets one new draft with its next hand-in', async () => {
-    const { key, w } = await opened();
-    cancel(key);
-    await w.tick();
+  const again = (key: string, sha: string) => {
     core.updateStatus(key, 'queued', 'human');
     core.claimNextTask({ claimedBy: 'w' });
-    core.submitResult(key, { summary: 'again', revision: { headSha: 'b'.repeat(40), baseSha: null, source: 'origin' } });
+    core.submitResult(key, { summary: 'again', revision: { headSha: sha.repeat(40), baseSha: null, source: 'origin' } });
+  };
+
+  it('a reopened task gets one new draft with its next hand-in, every time', async () => {
+    const { key, w } = await opened();
+    for (const sha of ['b', 'c']) {
+      cancel(key);
+      await w.tick();
+      again(key, sha);
+      await w.tick();
+      await w.tick();
+    }
+    expect(host.prs.map((p) => p.state)).toEqual(['closed', 'closed', 'open']);
+  });
+
+  it('leaves a closed draft that a person opened again, and does not keep trying', async () => {
+    const { key, w, pr } = await opened();
+    cancel(key);
+    await w.tick();
+    pr.state = 'open';
+    again(key, 'b');
+    const writes = host.writes.length;
     await w.tick();
     await w.tick();
-    expect(host.prs.map((p) => p.state)).toEqual(['closed', 'open']);
+    expect(host.prs).toHaveLength(1);
+    expect(host.writes).toHaveLength(writes);
+    expect(core.listEarlyPrWork()).toEqual([]);
   });
 });

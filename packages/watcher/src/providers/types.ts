@@ -82,10 +82,12 @@ export interface DeliveryProviderApi {
    * proven local runner verification before opening the PR. Throws ProviderHttpError on HTTP error.
    */
   publishCommitStatus?(remote: RemoteRef, headSha: string, status: CommitStatusInput): Promise<void>;
-  /** Close the open PR `prId` without merging; its branch stays. Optional: only GitHub gets early drafts. */
-  closePullRequest?(remote: RemoteRef, prId: string): Promise<void>;
-  /** Add one plain comment to the PR `prId`. */
-  commentOnPullRequest?(remote: RemoteRef, prId: string, body: string): Promise<void>;
+  /**
+   * Close PR `prId` without merging and end its text with `line`, in one request; its branch stays.
+   * Reads the PR right before and returns false, writing nothing, unless it is still an open draft
+   * whose text holds `mark`. Optional: only GitHub gets early drafts.
+   */
+  closeDraft?(remote: RemoteRef, prId: string, mark: string, line: string): Promise<boolean>;
   /** The longest PR description the host accepts. */
   readonly maxBodyLength: number;
 }

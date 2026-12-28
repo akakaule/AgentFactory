@@ -65,6 +65,9 @@ describe('which tasks get an early draft', () => {
     ['the task is archived', (key) => { db.prepare("UPDATE task SET archived_at = '2030-01-01' WHERE key = ?").run(key); }],
     ['it is a spec', (key) => { db.prepare("UPDATE task SET stage = 'description' WHERE key = ?").run(key); }],
     ['it is a pull request review', (key) => { db.prepare("UPDATE task SET kind = 'pr-review' WHERE key = ?").run(key); }],
+    ['the task already names a pull request', (key) => {
+      db.prepare("INSERT INTO link(task_id, kind, label, url) SELECT id, 'pr', 'PR', 'https://github.com/acme/widgets/pull/7' FROM task WHERE key = ?").run(key);
+    }],
     ['a delivery already owns the branch', (key) => {
       db.prepare(`INSERT INTO task_delivery(task_id, provider, branch, state_changed_at, created_at, updated_at)
         SELECT id, 'github', branch, '2030', '2030', '2030' FROM task WHERE key = ?`).run(key);
@@ -150,7 +153,7 @@ describe('closing after a cancel', () => {
 
   it('a cancelled task asks for its draft to be closed, with what identifies it', () => {
     const { key, mark } = cancelled();
-    expect(core.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'close', key, mark, state: 'open', ...PR })]);
+    expect(core.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'close', key, mark, ...PR })]);
   });
 
   it('also when the setting was turned off or the task archived meanwhile', () => {
@@ -168,24 +171,14 @@ describe('closing after a cancel', () => {
     expect(work()).toEqual([]);
   });
 
-  it('stays on the list until the close is recorded as finished', () => {
+  it('a recorded close is finished', () => {
     const { key, mark } = cancelled();
-    core.recordEarlyPr(key, { mark, state: 'closing' });
-    expect(core.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'close', key, state: 'closing', ...PR })]);
     core.recordEarlyPr(key, { mark, state: 'closed' });
-    expect(work()).toEqual([]);
-  });
-
-  it('refuses to start a close once the task was reopened', () => {
-    const { key, mark } = cancelled();
-    core.updateStatus(key, 'queued', 'human');
-    expect(() => core.recordEarlyPr(key, { mark, state: 'closing' })).toThrow(InvalidTransitionError);
     expect(work()).toEqual([]);
   });
 
   it('a reopened task gets one new draft with its next hand-in, under a new mark', () => {
     const { key, mark } = cancelled();
-    core.recordEarlyPr(key, { mark, state: 'closing' });
     core.recordEarlyPr(key, { mark, state: 'closed' });
     core.updateStatus(key, 'queued', 'human');
     expect(work()).toEqual([]);
@@ -193,7 +186,7 @@ describe('closing after a cancel', () => {
     expect(work()).toEqual([`open ${key}`]);
     const again = reserve(key);
     expect(again.mark).not.toBe(mark);
-    expect(again.ignorePrs).toEqual([PR.prUrl]); // the closed one is ours and says nothing about this round
+    expect(core.listEarlyPrWork()).toHaveLength(1);
   });
 });
 

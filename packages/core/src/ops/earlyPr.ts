@@ -3,6 +3,7 @@ import type { DB } from '../db.js';
 import type { SubmissionRow } from '../repo/submissions.js';
 import { freshnessOf, latestSubmissionFor } from '../repo/submissions.js';
 import { deliveryRowFor, isSpentPr, spentPrsFor } from '../repo/delivery.js';
+import { latestPrLinkUrl } from '../repo/links.js';
 import { findRowByKey, type TaskRow } from '../repo/tasks.js';
 import { findWorkspaceByName } from '../repo/workspaces.js';
 import { InvalidTransitionError, NotFoundError } from '../errors.js';
@@ -18,21 +19,20 @@ import { transaction } from '../transaction.js';
  *
  * - `opening`: a mark was handed out; the request may or may not have reached the host.
  * - `open`: the watcher opened it (`pr_id` / `pr_url`).
- * - `closing`: the task was cancelled and the close was started; the closing line may be missing.
  * - `closed`: closed by the watcher. A later hand-in of the reopened task may get a new one.
  * - `left`: not the watcher's to touch (a person's, marked ready, closed by hand). Final.
  */
-export type EarlyPrState = 'opening' | 'open' | 'closing' | 'closed' | 'left';
+export type EarlyPrState = 'opening' | 'open' | 'closed' | 'left';
 
 interface EarlyPrRow { task_id: number; mark: string; state: EarlyPrState; submission_id: number; pr_id: string | null; pr_url: string | null }
 
 /** One thing the watcher has to do on the host for a task. */
 export type EarlyPrWork = { key: string; workspace: string; repoPath: string; branch: string } & (
   | { action: 'open'; submissionId: number }
-  | { action: 'close'; mark: string; state: EarlyPrState; prId: string | null; prUrl: string | null; ignorePrs: string[] });
+  | { action: 'close'; mark: string; prId: string | null; prUrl: string | null; spentPrs: string[] });
 
-/** `mark` goes into the pull request's text; a pull request in `ignorePrs` belongs to an earlier round. */
-export interface EarlyPrReservation { mark: string; branch: string; ignorePrs: string[] }
+/** `mark` goes into the pull request's text; `spentPrs` already completed the task once (it was reopened since). */
+export interface EarlyPrReservation { mark: string; branch: string; spentPrs: string[] }
 export interface RecordEarlyPrInput { mark: string; state: Exclude<EarlyPrState, 'opening'>; prId?: string | undefined; prUrl?: string | undefined }
 
 type ResolveOrigin = (repoPath: string) => string | null;
@@ -40,21 +40,20 @@ type ResolveOrigin = (repoPath: string) => string | null;
 const rowFor = (db: DB, taskId: number): EarlyPrRow | undefined =>
   db.prepare('SELECT * FROM task_early_pr WHERE task_id = ?').get(taskId) as EarlyPrRow | undefined;
 
-const ignored = (db: DB, task: TaskRow, row: EarlyPrRow | undefined): string[] =>
-  [...spentPrsFor(db, task.id, task.status), ...(row?.state === 'opening' && row.pr_url ? [row.pr_url] : [])];
-
 /** The submission an early draft may be opened for now, or null. Every rule but the origin is here. */
 function openableSubmission(db: DB, task: TaskRow): SubmissionRow | null {
   const ws = findWorkspaceByName(db, task.workspace_name);
   if (ws?.draft_at_review !== 1 || ws.create_pull_requests === 0) return null;
   if (task.archived_at || task.kind !== 'code' || task.stage !== 'implementation' || task.status !== 'in_review' || !task.branch) return null;
   if (deliveryRowFor(db, task.id)) return null; // a repair: its delivery already owns the branch's pull request
+  const spent = spentPrsFor(db, task.id, task.status);
+  if (latestPrLinkUrl(db, task.id, spent)) return null; // the task names its pull request already
   const s = latestSubmissionFor(db, task.id, 'implementation');
   if (!s?.head_sha || s.revision_source !== 'origin' || freshnessOf(s, task) === 'stale') return null;
   const row = rowFor(db, task.id);
   if (!row || row.state === 'opening') return s;
-  const ended = row.state === 'closed' // ours, after an earlier cancel ('closing' may still be open on the host)
-    || (row.state === 'open' && isSpentPr(spentPrsFor(db, task.id, task.status), { id: row.pr_id, url: row.pr_url }));
+  // over: closed by us after an earlier cancel, or merged before the task was reopened
+  const ended = row.state === 'closed' || (row.state === 'open' && isSpentPr(spent, { id: row.pr_id, url: row.pr_url }));
   return ended && row.submission_id !== s.id ? s : null;
 }
 
@@ -67,16 +66,17 @@ export function listEarlyPrWork(db: DB, resolveOrigin: ResolveOrigin): EarlyPrWo
   const keys = db.prepare(`
     SELECT t.key FROM task t JOIN workspace w ON w.id = t.workspace_id LEFT JOIN task_early_pr e ON e.task_id = t.id
      WHERE (t.status = 'in_review' AND w.draft_at_review = 1)
-        OR (t.status = 'cancelled' AND e.state IN ('opening','open','closing'))
+        OR (t.status = 'cancelled' AND e.state IN ('opening','open'))
      ORDER BY t.id`).all() as Array<{ key: string }>;
   const github = new Map<string, boolean>();
   const work: EarlyPrWork[] = [];
   for (const { key } of keys) {
-    const task = findRowByKey(db, key)!;
+    const task = findRowByKey(db, key);
+    if (!task) continue; // another process may write between these reads
     const at = { key, workspace: task.workspace_name, repoPath: task.workspace_repo_path };
     if (task.status === 'cancelled') {
-      const row = rowFor(db, task.id)!;
-      if (task.branch) work.push({ ...at, branch: task.branch, action: 'close', mark: row.mark, state: row.state, prId: row.pr_id, prUrl: row.pr_url, ignorePrs: ignored(db, task, row) });
+      const row = rowFor(db, task.id);
+      if (row && task.branch) work.push({ ...at, branch: task.branch, action: 'close', mark: row.mark, prId: row.pr_id, prUrl: row.pr_url, spentPrs: spentPrsFor(db, task.id, task.status) });
       continue;
     }
     const s = openableSubmission(db, task);
@@ -105,23 +105,20 @@ export function reserveEarlyPr(db: DB, key: string, submissionId: number, resolv
       throw new InvalidTransitionError(`no early draft pull request for ${key} at submission #${submissionId}`);
     const before = rowFor(db, task.id);
     const mark = before?.state === 'opening' ? before.mark : randomBytes(16).toString('hex');
-    // the pr_id / pr_url of an earlier round are kept: they name the pull request to ignore
     db.prepare(`INSERT INTO task_early_pr(task_id, mark, state, submission_id, updated_at) VALUES (?, ?, 'opening', ?, ?)
-      ON CONFLICT(task_id) DO UPDATE SET mark = excluded.mark, state = 'opening', submission_id = excluded.submission_id, updated_at = excluded.updated_at`)
+      ON CONFLICT(task_id) DO UPDATE SET mark = excluded.mark, state = 'opening', submission_id = excluded.submission_id, pr_id = NULL, pr_url = NULL, updated_at = excluded.updated_at`)
       .run(task.id, mark, submissionId, now());
-    return { mark, branch: task.branch!, ignorePrs: ignored(db, task, rowFor(db, task.id)) };
+    return { mark, branch: task.branch!, spentPrs: spentPrsFor(db, task.id, task.status) };
   });
 }
 
 /**
- * Record what the watcher did. The task's status is not asked, except to start a close: a draft that
- * was opened while the task was approved or cancelled is still ours, and must be known as such.
+ * Record what the watcher did. The task's status is not asked: a draft that was opened while the task was approved or cancelled is still ours, and must be known as such.
  */
 export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, now: () => string = nowIso): { recorded: true } {
   return transaction(db, () => {
     const task = requireTask(db, key);
     if (rowFor(db, task.id)?.mark !== input.mark) throw new InvalidTransitionError(`the early draft of ${key} is not the one named`);
-    if (input.state === 'closing' && task.status !== 'cancelled') throw new InvalidTransitionError(`${key} is no longer cancelled`);
     db.prepare('UPDATE task_early_pr SET state = ?, pr_id = COALESCE(?, pr_id), pr_url = COALESCE(?, pr_url), updated_at = ? WHERE task_id = ?')
       .run(input.state, input.prId ?? null, input.prUrl ?? null, now(), task.id);
     return { recorded: true };

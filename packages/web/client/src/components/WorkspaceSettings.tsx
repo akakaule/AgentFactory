@@ -372,7 +372,7 @@ export function WorkspaceSettings({ workspace, workspaces, taskCount, credential
         <CiGateFields workspace={workspace} draft={profile} onChange={setProfile} />
       </Section>
 
-      <Section id="delivery" title="Delivery" help="What happens after you approve an implementation.">
+      <Section id="delivery" title="Delivery" help="How an implementation becomes a pull request and gets merged.">
         <PrCreationField workspace={workspace} draft={profile} onChange={setProfile} />
         <div className="af-wsf-hint">Merging is set in the watcher config: on GitHub it merges once the PR is ready (not a draft) and checks pass on the approved head.</div>
       </Section>
