@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { makeTestDb } from './helpers.js';
 import { beginQuotaRead, getQuota, getQuotaFallbacks, recordQuotaRead, setQuotaAlertAt, setQuotaFallbacks, setQuotaWaits } from '../src/quota.js';
-import { setEngineSettings } from '../src/engineSettings.js';
+import { chooseModelForQuota } from '../src/quotaChoice.js';
+import { defaultEngineSettings, setEngineSettings } from '../src/engineSettings.js';
 import { getKv, setKv } from '../src/repo/kv.js';
 import { createCore } from '../src/index.js';
 
@@ -291,5 +292,66 @@ describe('provider quota', () => {
     core.claimNextTask({ taskKey: t.key, claimedBy: 'default#AF-1-a2', executionId: normExec.id });
     core.submitResult(t.key, { summary: 'v2', executionId: normExec.id });
     expect(core.getTask(t.key).quotaSwitch).toBeNull();
+  });
+
+  it('keeps the last date with its old reading time on dateless reads, clears on later date or post-end quota, and forgets at 7 days', () => {
+    const db = onlyClaude();
+    const ahead = at(3 * 24 * 60)(); // 3 days ahead
+    beginQuotaRead(db, 'pc1', at(0));
+    expect(recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(9), loginExpiresAt: ahead }, at(0))).toBe(true);
+    // dateless read while still ahead keeps the date with its old reading time (0), so it still ages out at +30m
+    beginQuotaRead(db, 'pc1', at(10));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 2, result: reading(10) }, at(10));
+    expect(getQuota(db, at(29)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: ahead, loginFreshUntil: at(30)() });
+    expect(getQuota(db, at(30)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: null, loginFreshUntil: null });
+
+    // ticket starts 3s before expiry and finishes without a date -> expiry is NOT erased, so ended warning shows
+    const endAt = new Date(Date.parse(at(50)()) + 3_000).toISOString();
+    beginQuotaRead(db, 'pc1', at(40));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 3, result: reading(9), loginExpiresAt: endAt }, at(40));
+    beginQuotaRead(db, 'pc1', at(50));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 4, result: reading(9) }, () => new Date(Date.parse(at(50)()) + 8_000).toISOString());
+    expect(getQuota(db, () => new Date(Date.parse(at(50)()) + 8_000).toISOString()).entries[0]).toMatchObject({ loginExpiresAt: endAt });
+
+    // failed read after end keeps ended, even beyond 30m
+    beginQuotaRead(db, 'pc1', at(60));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 5, result: { error: 'failed' } }, at(60));
+    expect(getQuota(db, at(120)).entries[0]).toMatchObject({ state: 'unknown', loginExpiresAt: endAt });
+
+    // successful quota read after end (without a date) clears ended (sign-in evidently works)
+    beginQuotaRead(db, 'pc1', at(130));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 6, result: reading(5) }, at(130));
+    expect(getQuota(db, at(131)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: null });
+
+    // later date replaces ended too
+    const renewed = at(30 * 24 * 60)();
+    beginQuotaRead(db, 'pc1', at(140));
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 7, result: reading(5), loginExpiresAt: renewed }, at(140));
+    expect(getQuota(db, at(141)).entries[0]).toMatchObject({ state: 'ok', loginExpiresAt: renewed });
+
+    // computer unseen for exactly 7 days is forgotten completely
+    expect(getQuota(db, at(140 + 7 * 24 * 60)).entries).toEqual([]);
+  });
+
+  it('stays compatible with old stored documents and old supervisors, refuses invalid dates, and never refuses starts', () => {
+    const db = onlyClaude();
+    // old stored document without loginExpiresAt / loginReadAt
+    setKv(db, 'provider_quota', JSON.stringify({
+      legacy: { issued: 1, pending: null, engines: { claude: { checkedAt: at(0)(), error: null, readAt: at(0)(), reading: reading(12) } } },
+    }));
+    expect(getQuota(db, at(1)).entries[0]).toMatchObject({ host: 'legacy', state: 'ok', loginExpiresAt: null });
+
+    // invalid loginExpiresAt or extra fields refused
+    beginQuotaRead(db, 'pc1', at(0));
+    expect(() => recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(5), loginExpiresAt: 'not-a-date' }, at(0))).toThrow();
+    expect(() => recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(5), email: 'alex@example.test' }, at(0))).toThrow();
+
+    // ended sign-in never refuses worker/review starts
+    recordQuotaRead(db, { host: 'pc1', engine: 'claude', ticket: 1, result: reading(5), loginExpiresAt: at(-60)() }, at(0));
+    const choice = chooseModelForQuota({
+      role: 'worker', configured: [{ engine: 'claude' }], engines: defaultEngineSettings(),
+      entries: getQuota(db, at(1)).entries, host: 'pc1', fallbacks: [{ engine: 'codex' }], exclude: [], now: Date.parse(at(1)()),
+    });
+    expect(choice).toMatchObject({ kind: 'run', profiles: [{ engine: 'claude' }] });
   });
 });

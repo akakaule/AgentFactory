@@ -100,4 +100,68 @@ describe('QuotaStrip', () => {
     expect(api.setQuotaAlertAt).toHaveBeenCalledWith([70, 95]);
     expect(await screen.findByText('Saved')).toBeInTheDocument();
   });
+
+  it('shows sign-in expiry from 7 days before (in N days, tomorrow, today at HH:MM, ended), with date in panel, never negative', async () => {
+    const now = new Date(2026, 11, 28, 1, 0, 0).getTime(); // local 01:00
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const iso = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m, d, h, min, 0).toISOString();
+      const user = userEvent.setup();
+
+      // > 7 days away: nothing shown
+      show([entry({ used: 9, loginExpiresAt: iso(2027, 0, 10, 9), loginFreshUntil: iso(2099, 0, 1, 0) })], { engines: ['claude'] });
+      const { unmount: u1 } = render(<QuotaStrip />);
+      expect((await item('Claude')).textContent).not.toContain('sign-in');
+      u1();
+
+      // 6 days away + multiple computers (soonest wins in header strip)
+      show([
+        entry({ host: 'desk', used: 9, loginExpiresAt: iso(2027, 0, 3, 9), loginFreshUntil: iso(2099, 0, 1, 0) }),
+        entry({ host: 'mini', used: 4, loginExpiresAt: iso(2026, 11, 29, 9), loginFreshUntil: iso(2099, 0, 1, 0) }),
+      ], { engines: ['claude'] });
+      const { unmount: u2 } = render(<QuotaStrip />);
+      expect((await item('Claude')).textContent).toContain('sign-in ends tomorrow');
+      await user.click(screen.getByRole('button', { name: 'Provider quota' }));
+      const pop = within(screen.getByRole('dialog', { name: 'Quota per computer' }));
+      expect(pop.getByText(/Sign-in ends in 6 days/)).toBeInTheDocument();
+      expect(pop.getByText(/Sign-in ends tomorrow/)).toBeInTheDocument();
+      u2();
+
+      // today at 03:52 (local time)
+      show([entry({ used: 9, loginExpiresAt: iso(2026, 11, 28, 3, 52), loginFreshUntil: iso(2099, 0, 1, 0) })], { engines: ['claude'] });
+      const { unmount: u3 } = render(<QuotaStrip />);
+      expect((await item('Claude')).textContent).toContain('sign-in ends today at 03:52');
+      u3();
+
+      // ended (past): 'sign-in ended', never negative
+      show([entry({ used: 9, loginExpiresAt: iso(2026, 11, 26, 8), loginFreshUntil: iso(2026, 11, 26, 8, 30) })], { engines: ['claude'] });
+      const { unmount: u4 } = render(<QuotaStrip />);
+      const txt = (await item('Claude')).textContent ?? '';
+      expect(txt).toContain('sign-in ended');
+      expect(txt).not.toMatch(/-\d/);
+      u4();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('drops a future sign-in warning offline when its freshness runs out, but keeps sign-in ended', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const future = new Date(Date.now() + 3 * 24 * 60 * 60_000).toISOString();
+      const fresh = new Date(Date.now() + 60_000).toISOString();
+      show([entry({ loginExpiresAt: future, loginFreshUntil: fresh, freshUntil: fresh })], { engines: ['claude'] });
+      const { unmount } = render(<QuotaStrip />);
+      expect((await item('Claude')).textContent).toContain('sign-in ends in 3 days');
+      api.getQuota.mockRejectedValue(new Error('offline'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(80_000); });
+      expect((await item('Claude')).textContent).not.toContain('sign-in');
+      unmount();
+
+      const ended = new Date(Date.now() - 60_000).toISOString();
+      show([entry({ state: 'unknown', error: 'failed', loginExpiresAt: ended, loginFreshUntil: new Date(Date.now() + 60_000).toISOString() })], { engines: ['claude'] });
+      render(<QuotaStrip />);
+      expect((await item('Claude')).textContent).toContain('sign-in ended');
+      await act(async () => { await vi.advanceTimersByTimeAsync(80_000); });
+      expect((await item('Claude')).textContent).toContain('sign-in ended');
+    } finally { vi.useRealTimers(); }
+  });
 });
