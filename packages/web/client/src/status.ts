@@ -58,17 +58,17 @@ export const STAGE_COLORS: Record<Stage, string> = {
   implementation: '#94A3B8',
 };
 
+/** True while the task still has a delivery whose pull request can be merged or is waited for. */
+export function hasOpenDelivery(task: Pick<Task, 'delivery'>): boolean {
+  return task.delivery !== null && task.delivery.prState !== 'merged' && task.delivery.prState !== 'closed';
+}
+
 /**
  * Dragging a card out of review (to done or delivering) approves it, so the request names the
  * submission the card lists (AF-148), whatever its AI review is bound to: a submission that
  * replaced it meanwhile is refused instead of approved. The board requires it whenever a
  * submission is tracked; a historical task without one names nothing.
  */
-/** True while the task still has a delivery whose pull request can be merged or is waited for. */
-export function hasOpenDelivery(task: Pick<Task, 'delivery'>): boolean {
-  return task.delivery !== null && task.delivery.prState !== 'merged' && task.delivery.prState !== 'closed';
-}
-
 export function reviewCloseRevision(task: Task, to: Status): { submissionId: number; headSha: string | null } | undefined {
   if (task.status !== 'in_review' || (to !== 'done' && to !== 'delivering')) return undefined;
   const sub = task.submission;
