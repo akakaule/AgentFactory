@@ -16,7 +16,7 @@ import type { Engine, ResolvedRepo } from './types.js';
 
 export const LOCAL_USAGE_KV_KEY = 'local_usage', DAY_GRACE_MS = 3_600_000, MAX_NAME_RULES = 100, MAX_BOARD_FOLDERS = 10, MAX_SETTING_BYTES = 32_768;
 const DAY_MS = 86_400_000, DAY_RE = /^\d{4}-\d{2}-\d{2}$/, TMP_RE = /^\d{4}-\d{2}-\d{2}\.json\.\d+\.tmp$/, AGY_TMP_RE = /^af-agy-[A-Za-z0-9]{6}$/, DRIVE_RE = /^[a-zA-Z]:$/;
-const USER_HOME_RE = /^(?:[a-z]:\/users|\/(?:users|home))\/[^/]+$/i, WIN_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']), WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+const USER_HOME_RE = /^(?:[a-z]:\/users|\/(?:users|home))\/[^/]+$/i, UNSAFE_PROJ_RE = /[\\@]|(?:^|[^a-zA-Z])[a-zA-Z]:/, WIN_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']), WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 export interface UsageNameRule { pattern: string; project: string }
 export interface LocalUsageSettings { enabled: boolean; since: string | null; nameRules: UsageNameRule[]; boardFolders: string[] }
@@ -24,7 +24,11 @@ export interface DayUsageRow {
   project: string; program: Engine; model: string; onBoard: boolean;
   input: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number; cacheWriteUnknown: number; output: number; responses: number;
 }
-export interface DayUsageFile { version: 1; day: string; readAt: string; rows: DayUsageRow[]; incompleteSources: number; unknownProjectResponses: number; boardSessionsWithoutId: number }
+export interface DayUsageFile {
+  version: 1; day: string; readAt: string; rows: DayUsageRow[];
+  /** Incomplete/unreadable sources across the whole pass (not scoped to one day). */
+  incompleteSources: number; unknownProjectResponses: number; boardSessionsWithoutId: number;
+}
 export interface ReadDayUsageOptions {
   db: DB; outDir: string; reviewerLogDirs?: readonly string[]; boardFolders?: readonly string[]; nameRules?: readonly UsageNameRule[];
   claudeDir?: string; codexSessionsDir?: string; codexArchivedDir?: string; antigravityDir?: string; now?: () => string;
@@ -69,6 +73,7 @@ export function wildcardMatch(pattern: string, text: string): boolean {
 }
 
 const normRawPath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+const guardProject = (p: string) => (UNSAFE_PROJ_RE.test(p) ? 'unknown project' : p);
 
 export function resolveProjectName(repo: ResolvedRepo, cwd: string | undefined, rules: readonly UsageNameRule[], homeDir = homedir()): string {
   const localPath = repo.repo.startsWith('local:') ? repo.repo.slice(6) : undefined;
@@ -79,11 +84,12 @@ export function resolveProjectName(repo: ResolvedRepo, cwd: string | undefined, 
     const clean = normRawPath(localPath);
     if (!clean || clean === normRawPath(homeDir) || USER_HOME_RE.test(clean)) return 'unknown project';
     const last = localPath.replace(/[\\/]+$/, '').split(/[\\/]+/).pop() ?? '';
-    return !last || DRIVE_RE.test(last) ? 'unknown project' : `local:${last}`;
+    return !last || DRIVE_RE.test(last) ? 'unknown project' : guardProject(`local:${last}`);
   }
-  if (repo.repo.startsWith('github.com/') || repo.repo.startsWith('dev.azure.com/')) return repo.repo;
-  const parts = repo.repo.split('/').filter(Boolean);
-  return parts.length >= 2 ? `${parts[0]}/${parts[parts.length - 1]}` : 'unknown project';
+  if (repo.repo.startsWith('github.com/') || repo.repo.startsWith('dev.azure.com/')) return guardProject(repo.repo);
+  const parts = repo.repo.split(/[\\/]+/).filter(Boolean);
+  const host = parts[0]?.replace(/^.*@/, '').replace(/:\d+$/, '') ?? '', last = parts[parts.length - 1] ?? '';
+  return parts.length >= 2 && host && last ? guardProject(`${host}/${last}`) : 'unknown project';
 }
 
 export function hasActiveBoardWork(db: DB, now: () => string = nowIso): boolean {
@@ -131,21 +137,29 @@ export function collectBoardSessions(db: DB, minStartMs: number, maxEndMs: numbe
   const winTrs = db.prepare('SELECT id, task_id, attempt, engine, session_id, state, raw_gz, live_buf, started_at, updated_at FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(winEnd, winStart) as unknown as TrRow[];
   const trIds = new Map<number, string | null>();
   for (const tr of winTrs) { const rid = transcriptRealId(tr); trIds.set(tr.id, rid); if (rid) ids.add(rid); }
-  const allRuns = db.prepare('SELECT s.task_id, s.label, s.started_at, s.ended_at, e.attempt FROM agent_session s LEFT JOIN task_execution e ON e.id = s.execution_id WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at >= ?)').all(maxIso, minIso) as { task_id: number; label: string | null; started_at: string; ended_at: string | null; attempt: number | null }[];
+  const allRuns = db.prepare(
+    'SELECT s.id, s.task_id, s.label, s.started_at, s.ended_at, e.attempt FROM agent_session s LEFT JOIN task_execution e ON e.id = s.execution_id WHERE (s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at >= ?)) OR s.task_id IN (SELECT DISTINCT task_id FROM task_transcript WHERE started_at < ? AND updated_at >= ?) ORDER BY s.started_at ASC, s.id ASC',
+  ).all(maxIso, minIso, winEnd, winStart) as { id: number; task_id: number; label: string | null; started_at: string; ended_at: string | null; attempt: number | null }[];
+  const runTr = new Map<number, number>(), claimedTr = new Set<number>();
+  for (const tr of winTrs) {
+    const matches = allRuns.filter((s) => {
+      if (s.task_id !== tr.task_id) return false;
+      const att = s.attempt ?? (s.label ? Number(/-a(\d+)$/.exec(s.label)?.[1] ?? NaN) : NaN);
+      return Number.isInteger(att) ? att === tr.attempt : tr.started_at <= (s.ended_at ?? winEnd) && tr.updated_at >= s.started_at;
+    });
+    const owner = matches.length === 0 ? undefined : tr.engine === 'claude' ? matches[0] : matches[matches.length - 1];
+    if (owner) { runTr.set(owner.id, tr.id); claimedTr.add(tr.id); }
+  }
   const withoutIdByDay = new Map<string, number>();
   for (const day of days) {
     const dayStart = `${day}T00:00:00.000Z`, dayEnd = new Date(Date.parse(dayStart) + DAY_MS).toISOString();
-    const seen = new Set<number>();
     let withoutId = 0;
     for (const s of allRuns) {
       if (s.started_at >= dayEnd || (s.ended_at !== null && s.ended_at < dayStart)) continue;
-      const att = s.attempt ?? (s.label ? Number(/-a(\d+)$/.exec(s.label)?.[1] ?? NaN) : NaN);
-      const hit = winTrs.find((t) => t.task_id === s.task_id && (Number.isInteger(att) ? t.attempt === att : t.started_at <= (s.ended_at ?? dayEnd) && t.updated_at >= s.started_at));
-      if (!hit) { withoutId++; continue; }
-      seen.add(hit.id);
-      if (!trIds.get(hit.id)) withoutId++;
+      const tid = runTr.get(s.id);
+      if (tid === undefined || !trIds.get(tid)) withoutId++;
     }
-    for (const tr of winTrs) if (!seen.has(tr.id) && tr.updated_at >= dayStart && tr.started_at < dayEnd && !trIds.get(tr.id)) withoutId++;
+    for (const tr of winTrs) if (!claimedTr.has(tr.id) && tr.updated_at >= dayStart && tr.started_at < dayEnd && !trIds.get(tr.id)) withoutId++;
     withoutIdByDay.set(day, withoutId);
   }
   return { ids, withoutIdByDay };
@@ -240,7 +254,7 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
     row.input += r.input; row.cacheRead += r.cacheRead; row.cacheWrite5m += r.cacheWrite5m;
     row.cacheWrite1h += r.cacheWrite1h; row.cacheWriteUnknown += r.cacheWriteUnknown; row.output += r.output; row.responses++;
   }
-  const incompleteSources = read.stats.fileIssues.filter((i) => i.kind !== 'bad_json_line' && i.kind !== 'tmp_cleanup_failed').length;
+  const incompleteSources = new Set(read.stats.fileIssues.filter((i) => i.kind !== 'tmp_cleanup_failed').map((i) => i.file)).size;
   return uniqueDays.map((day) => {
     const b = buckets.get(day)!;
     const rows = [...b.rows.values()].sort((a, c) => a.project.localeCompare(c.project) || a.program.localeCompare(c.program) || a.model.localeCompare(c.model) || Number(c.onBoard) - Number(a.onBoard));

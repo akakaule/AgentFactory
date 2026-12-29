@@ -166,6 +166,12 @@ describe('local usage settings and wildcard rules', () => {
     expect(resolveProjectName({ repo: 'local:/home/alice', source: 'inferred' }, undefined, [])).toBe('unknown project');
     expect(resolveProjectName({ repo: 'local:/srv/secret/demo-repo/', source: 'inferred' }, undefined, [])).toBe('local:demo-repo');
     expect(resolveProjectName({ repo: 'mybox.example/home/alice/app', source: 'file' }, undefined, [])).toBe('mybox.example/app');
+    expect(resolveProjectName({ repo: 'buildbox/C:\\Users\\alice\\repos\\app', source: 'file' }, undefined, [])).toBe('buildbox/app');
+    expect(resolveProjectName({ repo: 'alice@buildbox:8443/C:\\Users\\alice\\repos\\app', source: 'file' }, undefined, [])).toBe('buildbox/app');
+    expect(resolveProjectName({ repo: 'buildbox/C:', source: 'file' }, undefined, [])).toBe('unknown project');
+    expect(resolveProjectName({ repo: 'github.com/acme/alice@bad', source: 'file' }, undefined, [])).toBe('unknown project');
+    expect(resolveProjectName({ repo: 'github.com/acme/C:\\bad', source: 'file' }, undefined, [])).toBe('unknown project');
+    expect(resolveProjectName({ repo: 'buildbox/C:\\Users\\alice\\repos\\app', source: 'file' }, undefined, [{ pattern: '*repos/app', project: 'custom@team' }])).toBe('custom@team');
     expect(resolveProjectName({ repo: 'gitlab.example.org/team/sub/service', source: 'file' }, undefined, [])).toBe('gitlab.example.org/service');
     expect(resolveProjectName({ repo: 'github.com/acme/demo', source: 'file' }, undefined, [])).toBe('github.com/acme/demo');
     expect(resolveProjectName({ repo: 'dev.azure.com/contoso/Proj/web', source: 'file' }, undefined, [])).toBe('dev.azure.com/contoso/Proj/web');
@@ -413,11 +419,16 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     db.prepare("INSERT INTO task_transcript(task_id, attempt, session_id, engine, format, raw_gz, bytes, state, started_at, updated_at) VALUES (?,1,'r2','codex','claude-jsonl-gz',?,?,'final',?,?)")
       .run(tOldId, gzipSync(Buffer.from(oldRaw)), oldRaw.length, '2026-12-05T10:00:00.000Z', '2026-12-05T10:30:00.000Z');
 
-    // Sessions across Dec 10 (boardFolders) and Dec 11 (late-save + resumed-5d) + a truncated file -> incompleteSources >= 1
+    // Sessions across Dec 10 (boardFolders) and Dec 11 (late-save + resumed-5d) + a truncated file + a mid-file bad JSON line
     writeJsonl(join(claudeDir, 'p', 'old-rev.jsonl'), [
       claudeLine({ ts: '2026-12-10T10:00:00.000Z', cwd: oldReviewDir, branch: 'main', sessionId: 'old-rev-1', msgId: 'or1', reqId: 'orr1', model: 'demo-c', input: 33, output: 3 }),
     ]);
     writeFileSync(join(claudeDir, 'p', 'broken.jsonl'), '{"type":"assistant","truncated":true', 'utf8');
+    writeFileSync(
+      join(claudeDir, 'p', 'bad-mid.jsonl'),
+      `${JSON.stringify(claudeLine({ ts: '2026-12-10T11:00:00.000Z', cwd: repo, branch: 'main', sessionId: 'bm1', msgId: 'bm1', reqId: 'br1', model: 'demo-c', input: 5, output: 1 }))}\n{broken mid line\n${JSON.stringify(claudeLine({ ts: '2026-12-10T11:01:00.000Z', cwd: repo, branch: 'main', sessionId: 'bm1', msgId: 'bm2', reqId: 'br2', model: 'demo-c', input: 5, output: 1 }))}\n`,
+      'utf8',
+    );
     writeJsonl(join(codexDir, 'rollout-late.jsonl'), [
       { type: 'session_meta', payload: { session_id: 'codex-late-save', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/multi.git', branch: 'main' } } },
       { type: 'token_usage_record', timestamp: '2026-12-11T23:59:00.000Z', payload: { response_id: 'late-r1', model: 'demo-x', usage: { input_tokens: 44, output_tokens: 4 } } },
@@ -436,10 +447,45 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     });
     expect(docs.map((d) => d.day)).toEqual(['2026-12-11', '2026-12-10']);
     expect(docs[0]!.rows).toEqual([expect.objectContaining({ project: 'github.com/acme/multi', program: 'codex', onBoard: true, input: 99, responses: 2 })]);
-    expect(docs[0]!.incompleteSources).toBe(2); // truncated file + unreadable dir (ENOTDIR)
-    expect(docs[1]!.rows).toEqual([expect.objectContaining({ project: 'unknown project', program: 'claude', onBoard: true, input: 33, responses: 1 })]);
+    expect(docs[0]!.incompleteSources).toBe(3); // truncated file + mid-file bad JSON line + unreadable dir (ENOTDIR)
+    expect(docs[1]!.rows).toContainEqual(expect.objectContaining({ project: 'unknown project', program: 'claude', onBoard: true, input: 33, responses: 1 }));
     expect(existsSync(join(outDir, '2026-12-10.json'))).toBe(true);
     expect(existsSync(join(outDir, '2026-12-11.json'))).toBe(true);
+  });
+
+  it('counts duplicate runs sharing one transcript after request-changes in boardSessionsWithoutId on their own day', async () => {
+    const base = makeTempDir('af-daily-regen-');
+    const db = makeBoardDb();
+    const core = createCore(db);
+    const empty = { claudeDir: join(base, 'no-c'), codexSessionsDir: join(base, 'no-cs'), codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a') };
+    const outDir = join(base, 'out');
+
+    // Claude task: two attempts numbered 1 (request-changes reset) across Dec 10 and Dec 11 -> COALESCE kept Dec 10 session_id, so Dec 11 is unmatched
+    const tc = core.createTask({ title: 'Claude regen', spec: 's', acceptanceCriteria: 'a' });
+    const tcId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tc.key) as { id: number }).id;
+    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
+      .run(tcId, 'default#AF-1-a1', 'default', 'implementation', '2026-12-10T10:00:00.000Z', '2026-12-10T10:10:00.000Z', '2026-12-10T10:30:00.000Z');
+    core.saveTranscript(tc.key, { attempt: 1, sessionId: 'claude-gen1', engine: 'claude', raw: '{"type":"assistant"}\n' });
+    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
+      .run(tcId, 'default#AF-1-a1', 'default', 'implementation', '2026-12-11T10:00:00.000Z', '2026-12-11T10:10:00.000Z', '2026-12-11T10:30:00.000Z');
+    core.saveTranscript(tc.key, { attempt: 1, sessionId: 'claude-gen2', engine: 'claude', raw: '{"type":"assistant"}\n' });
+    db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', tcId);
+
+    // Codex task: two attempts numbered 1 across Dec 10 and Dec 11 -> saveFinal overwrote raw_gz with Dec 11, so Dec 10 is unmatched
+    const tx = core.createTask({ title: 'Codex regen', spec: 's', acceptanceCriteria: 'a' });
+    const txId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tx.key) as { id: number }).id;
+    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
+      .run(txId, 'default#AF-2-a1', 'default', 'implementation', '2026-12-10T12:00:00.000Z', '2026-12-10T12:10:00.000Z', '2026-12-10T12:30:00.000Z');
+    core.saveTranscript(tx.key, { attempt: 1, sessionId: 'rand-1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-gen1"}\n' });
+    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
+      .run(txId, 'default#AF-2-a1', 'default', 'implementation', '2026-12-11T12:00:00.000Z', '2026-12-11T12:10:00.000Z', '2026-12-11T12:30:00.000Z');
+    core.saveTranscript(tx.key, { attempt: 1, sessionId: 'rand-2', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-gen2"}\n' });
+    db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T12:00:00.000Z', '2026-12-11T12:30:00.000Z', txId);
+
+    const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, now: () => '2026-12-12T02:00:00.000Z' });
+    // Dec 10: Claude gen1 matched, Codex gen1 lost -> 1; Dec 11: Claude gen2 lost, Codex gen2 matched -> 1
+    expect(d10!.boardSessionsWithoutId).toBe(1);
+    expect(d11!.boardSessionsWithoutId).toBe(1);
   });
 
   it('extracts start-event session ids from real Codex and Antigravity shapes and handles missing/truncated lines', () => {
