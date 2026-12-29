@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -16,7 +16,15 @@ import { checkout, cleanUp, waitForCopy } from './checkout.js';
 const mocks = vi.hoisted(() => ({
   terminate: undefined as ((args: Parameters<typeof import('../src/runtime.js').terminatePid>, real: typeof import('../src/runtime.js').terminatePid) => Promise<boolean>) | undefined,
   readStartTimes: undefined as ((pids: readonly number[], real: typeof import('../src/processStart.js').readStartTimes) => Map<number, string | null>) | undefined,
+  createWriteStream: undefined as ((args: Parameters<typeof import('node:fs').createWriteStream>, real: typeof import('node:fs').createWriteStream) => WriteStream) | undefined,
 }));
+
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  const wrapped = (...args: Parameters<typeof real.createWriteStream>): WriteStream =>
+    mocks.createWriteStream ? mocks.createWriteStream(args, real.createWriteStream) : real.createWriteStream(...args);
+  return { ...real, createWriteStream: wrapped, default: { ...real, createWriteStream: wrapped } };
+});
 
 vi.mock('../src/runtime.js', async (original) => {
   const real = await original<typeof import('../src/runtime.js')>();
@@ -46,6 +54,7 @@ const activeRoots: string[] = [];
 afterEach(async () => {
   mocks.terminate = undefined;
   mocks.readStartTimes = undefined;
+  mocks.createWriteStream = undefined;
   for (const root of activeRoots.splice(0)) {
     await runStop({ rootDir: root, log: () => {}, errorLog: () => {} }).catch(() => {});
   }
@@ -664,6 +673,144 @@ setInterval(() => {}, 1000);
       mocks.terminate = undefined;
       abort.abort();
       await up;
+    }
+  });
+
+  it('waits for the last log line when a named stop cancels a restarting service, hides open markers from af logs, and ignores stale markers without a launcher', async () => {
+    const root = checkout();
+    const descendantPidFile = join(root, 'restarting-stop-desc.pid');
+    const readyFlag = join(root, 'restarting-stop-ready.flag');
+    const crashFlag = join(root, 'restarting-stop-crash.flag');
+    writePart(
+      root,
+      'intake',
+      `import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
+${pipeHolderCode(
+  descendantPidFile,
+  `process.stdout.write('before-restarting-stop-no-nl');
+  appendFileSync(process.argv[2] + '.pids', process.pid + '\\n');
+  writeFileSync(${JSON.stringify(readyFlag)}, '1', 'utf8');`,
+)}
+setInterval(() => {
+  if (existsSync(${JSON.stringify(crashFlag)})) {
+    try { unlinkSync(${JSON.stringify(crashFlag)}); } catch {}
+    process.exit(1);
+  }
+}, 20);
+`,
+    );
+
+    const abort = new AbortController();
+    const clock = { now: () => Date.now(), pollMs: 20 };
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+    try {
+      await waitForCopy(root, 'intake', 1);
+      await waitForCopy(root, 'watcher', 1);
+      await waitForFileContent(readyFlag, (t) => t === '1');
+      await trackDescendant(descendantPidFile);
+      const readyDeadline = Date.now() + 10_000;
+      while (Date.now() < readyDeadline && !readRuntimeState(root).processes['intake']?.osStart) await sleep(20);
+      await sleep(150);
+
+      const curState = readRuntimeState(root);
+      const cachedStarts = new Map<number, string>();
+      if (curState.launcher?.osStart) cachedStarts.set(curState.launcher.pid, curState.launcher.osStart);
+      if (curState.processes['watcher']?.osStart) cachedStarts.set(curState.processes['watcher'].pid, curState.processes['watcher'].osStart);
+      mocks.readStartTimes = (pids, real) =>
+        pids.every((p) => cachedStarts.has(p)) ? new Map(pids.map((p) => [p, cachedStarts.get(p)!])) : real(pids);
+
+      // Crash intake so the launcher marks it restarting (pid 0) while closeLog() is still draining for 500 ms
+      writeFileSync(crashFlag, '1', 'utf8');
+      const restartingDeadline = Date.now() + 5_000;
+      while (Date.now() < restartingDeadline && readRuntimeState(root).processes['intake']?.status !== 'restarting') await sleep(15);
+      expect(readRuntimeState(root).processes['intake']?.status).toBe('restarting');
+      expect(readRuntimeState(root).processes['intake']?.pid).toBe(0);
+
+      // Named stop during restarting must still wait for intake's open-log marker before returning
+      expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
+      const afterStop = readFileSync(serviceLogPath(root, 'intake'), 'utf8');
+      expect(afterStop.split('\n').some((l) => ISO_LINE.test(l) && l.endsWith(' before-restarting-stop-no-nl'))).toBe(true);
+
+      // Open markers must never show up in af logs while watcher is running
+      const shown: string[] = [];
+      expect(await runLogs({ rootDir: root, lines: 20, log: (l) => shown.push(stripAnsi(l)) })).toBe(0);
+      expect(shown.some((l) => l.includes('.open'))).toBe(false);
+    } finally {
+      mocks.readStartTimes = undefined;
+      abort.abort();
+      await up;
+    }
+
+    // A stale marker left by a crashed launcher must not hold up a stop when no launcher is alive
+    writeFileSync(`${serviceLogPath(root, 'intake')}.open`, '', 'utf8');
+    const staleStart = Date.now();
+    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(Date.now() - staleStart).toBeLessThan(1_000);
+  });
+
+  it('bounds log drain and file closure during replacement and shutdown when a log stream stalls', async () => {
+    const root = checkout();
+    const crashFlag = join(root, 'stalled-stream-crash.flag');
+    writePart(
+      root,
+      'intake',
+      `import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
+appendFileSync(process.argv[2] + '.pids', process.pid + '\\n');
+setInterval(() => {
+  if (existsSync(${JSON.stringify(crashFlag)})) {
+    try { unlinkSync(${JSON.stringify(crashFlag)}); } catch {}
+    process.exit(1);
+  }
+}, 20);
+`,
+    );
+
+    const makeStalledStream = (): WriteStream => {
+      const s = new PassThrough() as unknown as WriteStream;
+      s.end = (() => s) as unknown as WriteStream['end'];
+      return s;
+    };
+
+    const intakeLog = serviceLogPath(root, 'intake');
+    let intakeOpens = 0;
+    mocks.createWriteStream = (args, real) => {
+      if (String(args[0]) === intakeLog) {
+        intakeOpens++;
+        return makeStalledStream();
+      }
+      return real(...args);
+    };
+
+    const abort = new AbortController();
+    const clock = { now: () => Date.now(), pollMs: 20 };
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+    try {
+      await waitForCopy(root, 'intake', 1);
+      await waitForCopy(root, 'watcher', 1);
+      const readyDeadline = Date.now() + 10_000;
+      while (Date.now() < readyDeadline && !readRuntimeState(root).processes['intake']?.osStart) await sleep(20);
+
+      // Crash intake1 whose logStream.end() stalls forever; replacement must still proceed within the bound
+      writeFileSync(crashFlag, '1', 'utf8');
+      const restartingDeadline = Date.now() + 5_000;
+      while (Date.now() < restartingDeadline && readRuntimeState(root).processes['intake']?.status !== 'restarting') await sleep(15);
+
+      const replaceResult = await Promise.race([
+        runRestart({ rootDir: root, only: ['intake'], noBuild: true, readyTimeoutMs: 5_000, env: {}, log: () => {}, errorLog: () => {} }),
+        sleep(5_000).then(() => 'hung' as const),
+      ]);
+      expect(replaceResult).toBe(0);
+      expect(intakeOpens).toBe(2);
+      await waitForCopy(root, 'intake', 2);
+
+      // Shutdown must also stay bounded when intake2's logStream.end() stalls forever
+      abort.abort();
+      const shutdownResult = await Promise.race([up, sleep(5_000).then(() => 'hung' as const)]);
+      expect(shutdownResult).toBe(0);
+    } finally {
+      mocks.createWriteStream = undefined;
+      abort.abort();
+      await Promise.race([up, sleep(2_000)]);
     }
   });
 });
