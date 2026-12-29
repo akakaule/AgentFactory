@@ -77,7 +77,7 @@ describe('buildEngineArgs', () => {
   });
   it('codex: read-only exec capturing the final message, prompt via stdin (-)', () => {
     expect(buildEngineArgs({ engine: 'codex', outputFile: '/logs/x.out' })).toEqual([
-      'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--color', 'never', '--output-last-message', '/logs/x.out', '-',
+      'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--color', 'never', '--output-last-message', '/logs/x.out', '-',
     ]);
   });
 
@@ -112,16 +112,16 @@ describe('buildEngineArgs', () => {
   it('claude: otel opts are ignored (claude reads OTLP from the environment)', () => {
     expect(
       buildEngineArgs({ engine: 'claude', outputFile: '', otel: { endpoint: 'http://x', taskKey: 'AF-7', workspace: 'ws', worker: 'ws#AF-7-r', role: 'review' } }),
-    ).toEqual(['-p', '--output-format', 'text', '--permission-mode', 'plan', '--strict-mcp-config']);
+    ).toEqual(['-p', '--output-format', 'json', '--permission-mode', 'plan', '--strict-mcp-config']);
   });
 
   it('claude: headless read-only inspection (verdict on stdout)', () => {
-    expect(buildEngineArgs({ engine: 'claude', outputFile: '' })).toEqual(['-p', '--output-format', 'text', '--permission-mode', 'plan', '--strict-mcp-config']);
+    expect(buildEngineArgs({ engine: 'claude', outputFile: '' })).toEqual(['-p', '--output-format', 'json', '--permission-mode', 'plan', '--strict-mcp-config']);
   });
 
   it('claude: appends --model <model>', () => {
     expect(buildEngineArgs({ engine: 'claude', model: 'opus', outputFile: '' })).toEqual([
-      '-p', '--output-format', 'text', '--permission-mode', 'plan', '--strict-mcp-config', '--model', 'opus',
+      '-p', '--output-format', 'json', '--permission-mode', 'plan', '--strict-mcp-config', '--model', 'opus',
     ]);
   });
 });

@@ -1,4 +1,4 @@
-import type { QuotaTicket, QuotaView, ExecutionProfile, Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaults, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand, GitAuth } from '@agentfactory/core';
+import type { QuotaTicket, QuotaView, QuotaStopInput, QuotaStopResult, ExecutionProfile, Status, Actor, Task, TaskDetail, Activity, BranchDiff, UpsertSupervisor, Workspace, AgentPromptKey, VisualizationMeta, RetryReservation, Execution, EngineSettings, AgentModels, AgentModelDefaults, AgentModelDefaultsReport, AddTaskMetricsInput, ResolvedCommand, GitAuth } from '@agentfactory/core';
 import type { ReviewEngine } from './config.js';
 
 /**
@@ -40,6 +40,7 @@ export interface ReviewerCore {
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): Awaitable<RetryReservation | null>;
   reconcileAbandonedRetryReservations?(graceMs: number): Awaitable<number>;
   settleRetry(id: string, input: { state: 'running' | 'succeeded' | 'failed' | 'cancelled'; reason?: string | undefined }): Awaitable<boolean>;
+  recordQuotaStop?(key: string, input: QuotaStopInput): Awaitable<QuotaStopResult>;
   // store (or replace) a task's auto-generated change-visualization HTML (no actor axis)
   attachVisualization(key: string, input: { html: string; executionId?: string | undefined; revision?: { submissionId: number; headSha: string | null } | undefined }): Awaitable<VisualizationMeta>;
   // supervisor health: report a heartbeat each poll so the board knows the reviewer is alive

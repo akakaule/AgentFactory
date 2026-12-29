@@ -24,7 +24,7 @@ const agentCommentBody = z.object({ body: z.string().min(1), executionId: z.stri
 const agentStatusBody = z.object({ status: z.string().min(1), note: z.string().optional(), executionId: z.string().min(1).optional() });
 const agentRestartBody = z.object({ reason: z.string().trim().min(1).max(500) });
 const releaseClaimBody = z.object({ executionId: z.string().min(1).optional(), staleBefore: z.string().datetime().optional(), agentSessionId: z.number().int().positive().optional(), attempt: z.number().int().positive().optional(), maxAttempts: z.number().int().positive().optional() });
-const quotaStopBody = z.object({ executionId: z.string().min(1), host: z.string().max(200).nullable().optional(), pool: z.string().max(60).nullable().optional(), resetsAt: z.string().datetime().nullable().optional(), detail: z.string().min(1).max(400) });
+const quotaStopBody = z.object({ executionId: z.string().min(1), host: z.string().max(200).nullable().optional(), engine: z.enum(AGENT_ENGINES).optional(), model: z.string().max(200).nullable().optional(), pool: z.string().max(60).nullable().optional(), resetsAt: z.string().datetime().nullable().optional(), detail: z.string().min(1).max(400) });
 const transcriptAppendBody = z.object({ chunk: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const transcriptSaveBody = z.object({ raw: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const heartbeatBody = z.object({
@@ -300,8 +300,18 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
     const { executionId, ...rest } = c.req.valid('json');
     return c.json(agentCore.releaseClaim(c.req.param('key'), undefined, executionId, Object.keys(rest).length ? rest : undefined));
   });
-  r.post('/tasks/:key/quota-stop', requireSupervisor, validated('json', quotaStopBody), (c) =>
-    c.json(agentCore.recordQuotaStop(c.req.param('key'), c.req.valid('json'))));
+  // Worker quota-stops release claims and stay supervisor-only; a plain service token (reviewer)
+  // may only settle this task's own current reviewer execution.
+  r.post('/tasks/:key/quota-stop', validated('json', quotaStopBody), (c) => {
+    const key = c.req.param('key'), b = c.req.valid('json'), p = principalOf(c);
+    if (p.kind !== 'service' || !p.supervisor) {
+      let cur: { id?: string; operation?: string } | null = null;
+      try { cur = agentCore.getCurrentExecution(key) as { id?: string; operation?: string } | null; } catch { cur = null; }
+      if (!cur || cur.id !== b.executionId || typeof cur.operation !== 'string' || !cur.operation.startsWith('reviewer:') || cur.operation === 'reviewer:feedback-eval')
+        throw new HTTPException(403, { res: Response.json({ message: "quota-stop requires a supervisor token or the task's current reviewer execution" }, { status: 403 }) });
+    }
+    return c.json(agentCore.recordQuotaStop(key, b));
+  });
 
   r.post('/supervisors/heartbeat', validated('json', heartbeatBody), (c) => {
     core.recordSupervisorHeartbeat(c.req.valid('json') as Parameters<Core['recordSupervisorHeartbeat']>[0]);

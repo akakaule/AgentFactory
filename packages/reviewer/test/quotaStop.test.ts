@@ -1,0 +1,368 @@
+import { describe, it, expect } from 'vitest';
+import { NotFoundError } from '@agentfactory/core';
+import { Reviewer } from '../src/reviewer.js';
+import { parseConfig } from '../src/config.js';
+import { aiReviewBody, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedInReview, sampleHtml, SEED_BASE, SEED_HEAD } from './helpers.js';
+
+const CODEX_QUOTA_ERR = '{"type":"turn.started"}\n{"type":"turn.failed","error":{"message":"You exceeded your current quota, please check your plan"}}\n';
+const CODEX_ORD_ERR = '{"type":"turn.started"}\n{"type":"turn.failed","error":{"message":"API Error: 500 internal server error"}}\n';
+const CODEX_OK = '{"type":"turn.started"}\n{"type":"turn.completed","usage":{"input_tokens":120,"output_tokens":40}}\n';
+const CLAUDE_QUOTA_ERR = JSON.stringify({ type: 'result', subtype: 'error', is_error: true, result: "You've hit your Opus limit · resets 3pm" });
+const CLAUDE_ORD_ERR = JSON.stringify({ type: 'result', subtype: 'error', is_error: true, result: 'Error: Reached max turns (1)' });
+const claudeOk = (text: string) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: 100, output_tokens: 20 } });
+const AGY_QUOTA_ERR = '{"type":"init","sessionId":"s1"}\n{"type":"error","message":"model quota exhausted"}\n';
+const AGY_ORD_ERR = '{"type":"init","sessionId":"s1"}\n{"type":"error","message":"You are not logged into Antigravity."}\n';
+const AGY_OK = '{"type":"init","sessionId":"s1"}\n{"type":"result","stopReason":"end_turn","model":"gemini-4-neon","usage":{"inputTokens":200,"outputTokens":30}}\n';
+
+function seedAuthored(core: ReturnType<typeof makeCore>, title: string, profile: { engine: 'claude' | 'codex' | 'antigravity'; model: string }) {
+  const t = core.createTask({ title, spec: 's', acceptanceCriteria: 'a', workspace: 'ws' });
+  core.updateStatus(t.key, 'queued', 'human');
+  const exec = core.reserveExecution(t.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: `ws#${t.key}`, startImmediately: true, profile })!;
+  core.claimNextTask({ taskKey: t.key, claimedBy: `ws#${t.key}-a1`, executionId: exec.id });
+  core.submitResult(t.key, { summary: 'done', executionId: exec.id, links: [{ kind: 'branch', label: 'feature/af-1', url: 'https://example.test/b' }] });
+  return t.key;
+}
+
+describe('reviewer quota stop refund and wait', () => {
+  it('each engine handles real-format good verdict, surrounded verdict, quota stop, ordinary error, truncated output, and quota-discussing review text', async () => {
+    const engines = [
+      {
+        engine: 'claude' as const, model: 'claude-opus-5-6',
+        good: { stdout: claudeOk(aiReviewBody(0, 'claude')), file: '', code: 0 },
+        surrounded: { stdout: `[wrapper] starting\n${claudeOk(`Here is the review:\n\n${aiReviewBody(1, 'claude')}\n\nDone.`)}\n[wrapper] exit 0\n`, file: '', code: 0 },
+        quotaTalk: { stdout: claudeOk('ai-review/v1 - 1 findings (claude)\n```json\n{"reviewer":"claude","verdict":"findings","findings":[{"severity":"warning","title":"Quota check","detail":"Handles You\'ve hit your Opus limit and model quota exhausted"}]}\n```'), file: '', code: 0 },
+        quotaStop: { stdout: CLAUDE_QUOTA_ERR, file: '', code: 0 },
+        ordError: { stdout: CLAUDE_ORD_ERR, file: '', code: 0 },
+        truncated: { stdout: '{"type":"result","subtype":"success","is_error":false,"result":"ai-review/v1 - clean', file: '', code: 0 },
+      },
+      {
+        engine: 'codex' as const, model: 'gpt-6.3-astra',
+        good: { stdout: CODEX_OK, file: aiReviewBody(0, 'codex'), code: 0 },
+        surrounded: { stdout: CODEX_OK, file: `Notes before.\n\n${aiReviewBody(1, 'codex')}\n\nNotes after.`, code: 0 },
+        quotaTalk: { stdout: '{"type":"turn.started"}\n{"type":"item.completed","item":{"type":"agent_message","text":"You exceeded your current quota"}}\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n', file: 'ai-review/v1 - 1 findings (codex)\n```json\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"warning","title":"Quota text","detail":"You exceeded your current quota"}]}\n```', code: 0 },
+        quotaStop: { stdout: CODEX_QUOTA_ERR, file: '', code: 1 },
+        ordError: { stdout: CODEX_ORD_ERR, file: '', code: 1 },
+        truncated: { stdout: '{"type":"turn.started"}\n{"type":"item.updated"', file: 'ai-review/v1\n```json\n{"verdict":', code: 0 },
+      },
+      {
+        engine: 'antigravity' as const, model: 'gemini-4-neon',
+        good: { stdout: AGY_OK, file: aiReviewBody(0, 'antigravity'), code: 0 },
+        surrounded: { stdout: AGY_OK, file: `Preface\n${aiReviewBody(1, 'antigravity')}\nClosing`, code: 0 },
+        quotaTalk: { stdout: AGY_OK, file: 'ai-review/v1 - 1 findings (antigravity)\n```json\n{"reviewer":"antigravity","verdict":"findings","findings":[{"severity":"warning","title":"Quota copy","detail":"model quota exhausted"}]}\n```', code: 0 },
+        quotaStop: { stdout: AGY_QUOTA_ERR, file: '', code: 1 },
+        ordError: { stdout: AGY_ORD_ERR, file: '', code: 1 },
+        truncated: { stdout: '{"type":"init","sessionId":"s1"}\n{"type":"resu', file: 'ai-review/v1\n```json\n{"findings":[', code: 0 },
+      },
+    ];
+
+    for (const e of engines) {
+      const runOnce = async (sample: { stdout: string; file: string; code: number }) => {
+        const core = makeCore();
+        core.setEngineSettings({ claude: { enabled: e.engine === 'claude' }, codex: { enabled: e.engine === 'codex' }, antigravity: { enabled: e.engine === 'antigravity' } });
+        const key = seedInReview(core, 'ws', `${e.engine} case`, 'implementation');
+        const { spawn, calls } = makeFakeSpawn();
+        const clock = Date.now();
+        const r = new Reviewer(
+          parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: e.engine, model: e.model, maxAttempts: 1 }),
+          { ...makeDeps(core, spawn, { now: () => clock, readOutput: () => sample.file, console: makeFakeConsole() }), host: 'pc1', agyRunner: { command: 'node', args: ['/runner.js'] }, writeFile: () => {} },
+        );
+        await r.tick();
+        expect(calls).toHaveLength(1);
+        calls[0]!.child.emitStdout(sample.stdout);
+        await calls[0]!.child.exit(sample.code);
+        return { core, key, r, calls };
+      };
+
+      // 1. Good verdict & surrounded verdict & quota-discussing review text all post as ordinary reviews (0 holds, 0 refunds)
+      for (const [label, sample, findings] of [['good', e.good, 0], ['surrounded', e.surrounded, 1], ['quotaTalk', e.quotaTalk, 1]] as const) {
+        const { core, key, r } = await runOnce(sample);
+        expect(core.getTask(key).aiReview?.findings, `${e.engine} ${label}`).toBe(findings);
+        expect(core.getTask(key).failure, `${e.engine} ${label}`).toBeNull();
+        expect(core.getRetryBudget(key, 'reviewer:implementation')?.quotaRefunds, `${e.engine} ${label}`).toBe(0);
+        expect(core.getQuota().holds, `${e.engine} ${label}`).toEqual([]);
+        r.stop();
+      }
+      // 2. Quota stop refunds, records hold, leaves failure null, next tick waits instead of relaunching
+      {
+        const { core, key, r, calls } = await runOnce(e.quotaStop);
+        expect(core.getRetryBudget(key, 'reviewer:implementation'), e.engine).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 1, exhausted: false });
+        expect(core.getTask(key).status).toBe('in_review');
+        expect(core.getTask(key).failure, e.engine).toBeNull();
+        await r.tick();
+        expect(calls, e.engine).toHaveLength(1);
+        expect(core.getQuota().holds, e.engine).toHaveLength(1);
+        expect(core.getQuota().waits, e.engine).toMatchObject([{ host: 'pc1', taskKey: key, role: 'review', engine: e.engine }]);
+        expect(core.getQuota().waits[0]?.resetsAt, e.engine).toBeTruthy();
+        r.stop();
+      }
+      // 3. Ordinary error & cut-off output spend attempt immediately (0 refunds, review_failed)
+      for (const [label, sample] of [['ordError', e.ordError], ['truncated', e.truncated]] as const) {
+        const { core, key, r } = await runOnce(sample);
+        expect(core.getRetryBudget(key, 'reviewer:implementation'), `${e.engine} ${label}`).toMatchObject({ attemptsUsed: 1, maxAttempts: 1, quotaRefunds: 0, exhausted: true });
+        expect(core.getTask(key).failure, `${e.engine} ${label}`).toMatchObject({ source: 'reviewer', reason: 'review_failed', skipListed: true });
+        r.stop();
+      }
+    }
+  });
+
+  it('bounds refunds at 3, skip-lists on 4th stop, supports Restart, and never kills another running review', async () => {
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
+    const k1 = seedInReview(core, 'ws', 'Hits cap', 'implementation');
+    const k2 = seedInReview(core, 'ws', 'Running peer', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    let clock = Date.now();
+    const r = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxConcurrent: 2, maxAttempts: 1 }),
+      { ...makeDeps(core, spawn, { now: () => clock, readOutput: () => '', console: makeFakeConsole() }), host: 'pc1' },
+    );
+
+    await r.tick();
+    expect(calls).toHaveLength(2);
+    // k1 hits quota -> k2 is NOT killed
+    calls[0]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await calls[0]!.child.exit(1);
+    expect(calls[1]!.child.killed).toBe(false);
+    // Let k2 finish cleanly so only k1 remains
+    calls[1]!.child.emitStdout(CODEX_OK);
+    await calls[1]!.child.exit(0);
+
+    // Finish 3 more quota stops on k1 (total 4): 3 refunds + 1 spent -> skip-listed
+    for (let i = 0; i < 3; i++) {
+      clock += 61 * 60_000;
+      await r.tick();
+      const last = calls.at(-1)!;
+      last.child.emitStdout(CODEX_QUOTA_ERR);
+      await last.child.exit(1);
+    }
+    expect(core.getRetryBudget(k1, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 4, maxAttempts: 4, baseMaxAttempts: 1, quotaRefunds: 3, exhausted: true });
+    expect(core.getTask(k1).failure).toMatchObject({ source: 'reviewer', skipListed: true });
+    expect(r.isSkipListed(k1)).toBe(true);
+
+    // Operator Restart resets to baseMaxAttempts=1 with 0 refunds
+    core.restartTask(k1);
+    clock += 61 * 60_000;
+    const before = calls.length;
+    await r.tick();
+    expect(calls.length).toBe(before + 1);
+    expect(core.getRetryBudget(k1, 'reviewer:implementation')).toMatchObject({ generation: 2, attemptsUsed: 1, maxAttempts: 1, quotaRefunds: 0 });
+    r.stop();
+  });
+
+  it('dual review: keeps finished member without re-running it; stopped member waits or takes non-author fallback', async () => {
+    // 1. Stopped member waits -> when hold expires, ONLY stopped member runs (member 1 is kept, not re-run)
+    const core1 = makeCore();
+    core1.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: false } });
+    const k1 = seedAuthored(core1, 'Dual wait', { engine: 'antigravity', model: 'gemini-4-neon' });
+    let codexOut = '';
+    const { spawn: s1, calls: c1 } = makeFakeSpawn();
+    let clock = Date.now();
+    const r1 = new Reviewer(
+      parseConfig({
+        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, maxAttempts: 1,
+        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
+      }),
+      { ...makeDeps(core1, s1, { now: () => clock, readOutput: () => codexOut, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r1.tick();
+    expect(c1).toHaveLength(1);
+    expect(c1[0]!.req.command).toBe('claude.exe');
+    c1[0]!.child.emitStdout(claudeOk(aiReviewBody(1, 'claude')));
+    await c1[0]!.child.exit(0);
+    // Member 2 (codex) starts and hits quota
+    expect(c1).toHaveLength(2);
+    expect(c1[1]!.req.command).toBe('codex.exe');
+    c1[1]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await c1[1]!.child.exit(1);
+
+    // Next tick: Codex waits, Claude is NOT re-run
+    await r1.tick();
+    expect(c1).toHaveLength(2);
+    expect(core1.getQuota().waits).toMatchObject([{ taskKey: k1, role: 'review', engine: 'codex' }]);
+
+    // After hold expires: ONLY Codex runs (still only 1 Claude call ever!)
+    clock += 61 * 60_000;
+    codexOut = aiReviewBody(1, 'codex');
+    await r1.tick();
+    expect(c1).toHaveLength(3);
+    expect(c1[2]!.req.command).toBe('codex.exe');
+    expect(c1.filter((c) => c.req.command === 'claude.exe')).toHaveLength(1);
+    c1[2]!.child.emitStdout(CODEX_OK);
+    await c1[2]!.child.exit(0);
+    expect(core1.getTask(k1).aiReview?.findings).toBe(2);
+    expect(core1.getTask(k1).aiReview?.reviewer).toContain('claude-sonnet-5-6');
+    expect(core1.getTask(k1).aiReview?.reviewer).toContain('gpt-6.3-astra');
+    r1.stop();
+
+    // 2. Fallback skips author model AND finished peer, picks next usable fallback without re-running member 1
+    const core2 = makeCore();
+    core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    const k2 = seedAuthored(core2, 'Dual fallback', { engine: 'antigravity', model: 'gemini-4-neon' });
+    core2.setQuotaFallbacks({
+      workspace: 'ws',
+      fallbacks: [
+        { engine: 'antigravity', model: 'gemini-4-neon' }, // author's own model -> MUST be skipped
+        { engine: 'claude', model: 'claude-sonnet-5-6' }, // already finished -> MUST be skipped
+        { engine: 'claude', model: 'claude-haiku-4-5' }, // usable fallback!
+      ],
+    });
+    const { spawn: s2, calls: c2 } = makeFakeSpawn();
+    const r2 = new Reviewer(
+      parseConfig({
+        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, maxAttempts: 1,
+        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
+      }),
+      { ...makeDeps(core2, s2, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1', agyRunner: { command: 'node', args: ['/runner.js'] }, writeFile: () => {} },
+    );
+    await r2.tick();
+    c2[0]!.child.emitStdout(claudeOk(aiReviewBody(0, 'claude')));
+    await c2[0]!.child.exit(0);
+    c2[1]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await c2[1]!.child.exit(1);
+
+    await r2.tick();
+    expect(c2).toHaveLength(3);
+    expect(c2[2]!.req.command).toBe('claude.exe');
+    expect(c2[2]!.req.args).toContain('claude-haiku-4-5');
+    c2[2]!.child.emitStdout(claudeOk(aiReviewBody(1, 'claude')));
+    await c2[2]!.child.exit(0);
+    expect(core2.getTask(k2).aiReview?.findings).toBe(1);
+    expect(core2.getTask(k2).aiReview?.reviewer).toContain('claude-sonnet-5-6');
+    expect(core2.getTask(k2).aiReview?.reviewer).toContain('claude-haiku-4-5');
+    r2.stop();
+
+    // 3. Only fallback is the author's own model -> waits, never takes author model
+    const core3 = makeCore();
+    core3.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    const k3 = seedAuthored(core3, 'Never self-review fallback', { engine: 'antigravity', model: 'gemini-4-neon' });
+    core3.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'antigravity', model: 'gemini-4-neon' }] });
+    const { spawn: s3, calls: c3 } = makeFakeSpawn();
+    const r3 = new Reviewer(
+      parseConfig({
+        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, maxAttempts: 1,
+        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
+      }),
+      { ...makeDeps(core3, s3, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1', agyRunner: { command: 'node', args: ['/runner.js'] }, writeFile: () => {} },
+    );
+    await r3.tick();
+    c3[0]!.child.emitStdout(claudeOk(aiReviewBody(0, 'claude')));
+    await c3[0]!.child.exit(0);
+    c3[1]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await c3[1]!.child.exit(1);
+    await r3.tick();
+    expect(c3).toHaveLength(2);
+    expect(core3.getQuota().waits).toMatchObject([{ taskKey: k3, role: 'review', engine: 'codex' }]);
+    r3.stop();
+  });
+
+  it('visualization quota stop skips viz log-only and spends nothing of the review budget', async () => {
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
+    const key = seedInReview(core, 'ws', 'Viz hits quota', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: true, engine: 'claude' }, engine: 'claude', maxAttempts: 1 }),
+      { ...makeDeps(core, spawn, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1' },
+    );
+
+    await r.tick(); // viz attempt 1 hits quota
+    calls[0]!.child.emitStdout(CLAUDE_QUOTA_ERR);
+    await calls[0]!.child.exit(0);
+    expect(core.getTask(key).hasVisualization).toBe(false);
+    expect(core.getTask(key).failure).toBeNull();
+    expect(core.getRetryBudget(key, 'reviewer:implementation')).toBeNull();
+    expect(core.getQuota().holds).toEqual([]);
+
+    // Next tick skips viz and runs the review cleanly
+    await r.tick();
+    expect(calls).toHaveLength(2);
+    calls[1]!.child.emitStdout(claudeOk(aiReviewBody(0, 'claude')));
+    await calls[1]!.child.exit(0);
+    expect(core.getTask(key).aiReview?.verdict).toBe('clean');
+    r.stop();
+
+    // Also confirm Claude JSON envelope works for visualization success
+    const core2 = makeCore();
+    core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
+    const key2 = seedInReview(core2, 'ws', 'Viz json ok', 'implementation');
+    const { spawn: s2, calls: c2 } = makeFakeSpawn();
+    const r2 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: true, engine: 'claude' }, engine: 'claude', maxAttempts: 1 }),
+      { ...makeDeps(core2, s2, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r2.tick();
+    c2[0]!.child.emitStdout(claudeOk(sampleHtml('json-viz')));
+    await c2[0]!.child.exit(0);
+    expect(core2.getVisualizationHtml(key2)).toBe(sampleHtml('json-viz'));
+    r2.stop();
+  });
+
+  it('handles two reviewers on same host, restart in between, newer hand-in while waiting, and older board fallback without warning spam', async () => {
+    // 1. Two reviewers on same host + restart + newer hand-in
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
+    const key = seedInReview(core, 'ws', 'Hand-in while waiting', 'implementation');
+    let clock = Date.now();
+    const { spawn: s1, calls: c1 } = makeFakeSpawn();
+    const r1 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 1 }),
+      { ...makeDeps(core, s1, { now: () => clock, console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r1.tick();
+    c1[0]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await c1[0]!.child.exit(1);
+
+    // Second reviewer process on the same host (or after restart) sees persisted hold and waits
+    const { spawn: s2, calls: c2 } = makeFakeSpawn();
+    const r2 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 1 }),
+      { ...makeDeps(core, s2, { now: () => clock, readOutput: () => aiReviewBody(0, 'codex'), console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r2.tick();
+    expect(c2).toHaveLength(0);
+    expect(core.getQuota().waits).toMatchObject([{ taskKey: key, role: 'review', engine: 'codex' }]);
+
+    // Newer hand-in while waiting bumps retry_budget to gen 2 (0 refunds) and clears wait while out of in_review
+    core.reviewRequestChanges(key, { feedback: 'rework' });
+    expect(core.getQuota().waits).toEqual([]);
+    core.claimNextTask({ workspace: 'ws', claimedBy: 'worker' });
+    core.submitResult(key, {
+      summary: 'second try',
+      revision: { headSha: SEED_HEAD, baseSha: SEED_BASE, source: 'origin' },
+      links: [{ kind: 'branch', label: 'feature/af-1', url: 'https://example.test/b' }],
+    });
+    expect(core.getRetryBudget(key, 'reviewer:implementation')).toMatchObject({ generation: 2, attemptsUsed: 0, quotaRefunds: 0 });
+    clock += 61 * 60_000;
+    await r2.tick();
+    expect(c2).toHaveLength(1);
+    c2[0]!.child.emitStdout(CODEX_OK);
+    await c2[0]!.child.exit(0);
+    expect(core.getTask(key).aiReview?.verdict).toBe('clean');
+    r1.stop();
+    r2.stop();
+
+    // 2. Older board (404 NotFoundError or 403 supervisor-only): falls back to ordinary failure, warns once, no refund
+    for (const err of [new NotFoundError('404'), new Error('board request failed (403): supervisor capability required')]) {
+      const coreOld = makeCore();
+      coreOld.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
+      const kOld = seedInReview(coreOld, 'ws', 'Old board', 'implementation');
+      const wrapped = { ...coreOld, recordQuotaStop: () => { throw err; } };
+      const log = makeFakeConsole();
+      const { spawn, calls } = makeFakeSpawn();
+      const rOld = new Reviewer(
+        parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', maxAttempts: 2 }),
+        { ...makeDeps(wrapped as never, spawn, { now: () => Date.now(), console: log }), host: 'pc1' },
+      );
+      await rOld.tick();
+      calls[0]!.child.emitStdout(CODEX_QUOTA_ERR);
+      await calls[0]!.child.exit(1);
+      await rOld.tick();
+      calls[1]!.child.emitStdout(CODEX_QUOTA_ERR);
+      await calls[1]!.child.exit(1);
+      expect(coreOld.getRetryBudget(kOld, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 2, maxAttempts: 2, quotaRefunds: 0, exhausted: true });
+      expect(coreOld.getTask(kOld).failure).toMatchObject({ source: 'reviewer', reason: 'review_failed', skipListed: true });
+      expect(log.warnings.filter((w) => w.includes('/quota-stop'))).toHaveLength(1);
+      rOld.stop();
+    }
+  });
+});

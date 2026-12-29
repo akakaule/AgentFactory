@@ -395,7 +395,7 @@ describe('posting verdicts', () => {
     expect(t.aiReview?.verdict).toBe('clean'); // still parses into a clean verdict
   });
 
-  it('claude engine: the verdict comes from stdout, args are the headless text form', async () => {
+  it('claude engine: the verdict comes from stdout, args are the headless json form', async () => {
     const core = makeCore();
     const key = seedInReview(core, 'ws', 'Build it', 'implementation');
     const { spawn, calls } = makeFakeSpawn();
@@ -404,7 +404,7 @@ describe('posting verdicts', () => {
     await r.tick();
     const req = calls[0]!.req;
     expect(req.command).toBe('claude.exe');
-    expect(req.args).toEqual(['-p', '--output-format', 'text', '--permission-mode', 'plan', '--strict-mcp-config']);
+    expect(req.args).toEqual(['-p', '--output-format', 'json', '--permission-mode', 'plan', '--strict-mcp-config']);
     expect(req.stdin).toContain('ai-review/v1');
 
     calls[0]!.child.emitStdout(aiReviewBody(0, 'claude')); // claude streams the verdict on stdout

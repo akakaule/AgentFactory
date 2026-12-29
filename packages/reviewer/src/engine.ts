@@ -85,7 +85,7 @@ const tomlStr = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g
 export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, otel }: EngineArgsOpts): string[] {
   if (engine === 'codex') {
     const args = [
-      'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--color', 'never',
+      'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--color', 'never',
       '--output-last-message', outputFile,
     ];
     if (otel) args.push('-c', codexOtelOverride(otel, otel));
@@ -94,7 +94,7 @@ export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, ot
     args.push('-'); // read the prompt from stdin
     return args;
   }
-  const args = ['-p', '--output-format', 'text', '--permission-mode', 'plan', '--strict-mcp-config'];
+  const args = ['-p', '--output-format', 'json', '--permission-mode', 'plan', '--strict-mcp-config'];
   if (model) args.push('--model', model);
   if (reasoningEffort) args.push('--effort', reasoningEffort);
   return args;

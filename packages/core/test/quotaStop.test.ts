@@ -350,4 +350,37 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     releaseClaim(db, k1, at(10), interactive.executionId, { staleBefore: '2099-01-01T00:00:00.000Z', agentSessionId: live.agentSessionId });
     expect(core.getTask(k1).status).toBe('queued');
   });
+
+  it('refunds review quota stops without touching worker budget/claim/status, ignores otherHost, honors input engine/model, and supports Restart', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    // Two healthy dispatchers on different hosts must NEVER block review refunds
+    core.recordSupervisorHeartbeat({ name: 'disp-a', kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 2, pollSeconds: 15, host: 'box-a' });
+    core.recordSupervisorHeartbeat({ name: 'disp-b', kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 2, pollSeconds: 15, host: 'box-b' });
+
+    const key = seedTask(core, { title: 'Review quota stop' });
+    const wExec = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'box-a', profile: { engine: 'claude', model: 'claude-opus-5-6' } })!;
+    core.claimNextTask({ taskKey: key, claimedBy: 'default#AF-1-a1', executionId: wExec.id, host: 'box-a' });
+    core.submitResult(key, { summary: 'done', executionId: wExec.id });
+    const workerBudgetBefore = core.getRetryBudget(key, 'dispatcher:implementation');
+
+    // 3 review quota stops refund even with two dispatchers; input engine/model records hold on member 2 (codex) instead of exec profile (claude)
+    for (let i = 1; i <= 3; i++) {
+      const rExec = core.reserveExecution(key, { operation: 'reviewer:implementation', maxAttempts: 1, owner: 'default#reviewer', startImmediately: true, profile: { engine: 'claude', model: 'claude-sonnet-5-6' } })!;
+      const res = recordQuotaStop(db, key, { executionId: rExec.id, host: 'box-a', engine: 'codex', model: 'gpt-6.3-astra', detail: 'You exceeded your current quota' }, at(i));
+      expect(res).toEqual({ applied: true, refunded: true, attempt: i, maxAttempts: 1 + i, skipListed: false });
+      expect(core.getTask(key).status).toBe('in_review');
+      expect(core.getTask(key).failure).toBeNull();
+    }
+    expect(getQuota(db, at(4)).holds).toMatchObject([{ host: 'box-a', engine: 'codex', model: 'gpt-6.3-astra' }]);
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toEqual(workerBudgetBefore);
+
+    // 4th stop exhausts budget and posts source:'reviewer' skipListed failure so restartTask resets to baseMaxAttempts=1
+    const rExec4 = core.reserveExecution(key, { operation: 'reviewer:implementation', maxAttempts: 1, owner: 'default#reviewer', startImmediately: true, profile: { engine: 'codex', model: 'gpt-6.3-astra' } })!;
+    const res4 = recordQuotaStop(db, key, { executionId: rExec4.id, host: 'box-a', detail: 'You exceeded your current quota' }, at(5));
+    expect(res4).toEqual({ applied: true, refunded: false, attempt: 4, maxAttempts: 4, skipListed: true });
+    expect(core.getTask(key).failure).toMatchObject({ source: 'reviewer', skipListed: true });
+    core.restartTask(key);
+    expect(core.getRetryBudget(key, 'reviewer:implementation')).toMatchObject({ generation: 2, attemptsUsed: 0, maxAttempts: 1, baseMaxAttempts: 1, quotaRefunds: 0 });
+  });
 });
