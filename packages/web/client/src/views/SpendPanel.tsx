@@ -68,7 +68,7 @@ export function SpendPanel({ ws: wsFilter, month, workspaces }: { ws: string; mo
     };
     api.getSpend(selected.month, selected.ws || undefined)
       .then((spend) => settle({ spend }))
-      .catch((e: unknown) => settle({ message: e instanceof Error && e.message ? e.message : 'Could not load spend.' }));
+      .catch((e: unknown) => settle({ message: e instanceof Error && e.message ? e.message : 'Could not load board spend.' }));
   }, []);
   useEffect(() => {
     sel.current = { ws, month };
@@ -111,20 +111,21 @@ export function SpendPanel({ ws: wsFilter, month, workspaces }: { ws: string; mo
 
       {err?.key === key ? (
         <div className="an-spend-error">
-          <b>Couldn't load spend for {scope}</b>
+          <b>Couldn't load board spend for {scope}</b>
           <span>{err.message}</span>
           <button className="af-btn-primary" onClick={() => { setErr(null); refetch(); }}>Retry</button>
         </div>
       ) : !view ? (
-        <div className="an-spend-loading">Loading spend for {scope}…</div>
+        <div className="an-spend-loading">Loading board spend for {scope}…</div>
       ) : (
         <>
           <div className="an-spend-head">
-            <div className="an-spend-title">{metric === 'cost' ? 'Total spend' : 'Total tokens'}, {scope}</div>
+            <div className="an-spend-title">{metric === 'cost' ? 'Spend on board tasks' : 'Tokens on board tasks'}, {scope}</div>
             <div className="an-spend-hero">
               <span className="an-spend-total">{metric === 'cost' ? formatAmount(view.total, cur) : fmtNum(view.total)}</span>
               <span className="an-spend-src">{view.series.length ? joinNames(view.series.map((s) => s.key)) : metric === 'cost' ? 'nothing priced' : 'nothing reported'}</span>
             </div>
+            <div className="an-caption an-spend-note">Work outside the board is not included.</div>
             {view.series.length > 0 && (
               <div className="an-spend-split">
                 {view.series.map((s) => (
@@ -142,7 +143,7 @@ export function SpendPanel({ ws: wsFilter, month, workspaces }: { ws: string; mo
             )}
           </div>
 
-          <div className="an-spend-chart" role="img" aria-label={`Daily ${metric === 'cost' ? 'spend' : 'tokens'} for ${scope}`}>
+          <div className="an-spend-chart" role="img" aria-label={`Daily ${metric === 'cost' ? 'board spend' : 'board tokens'} for ${scope}`}>
             <div className="an-spend-axis">
               {view.ticks.map((t) => (
                 <span key={t} style={{ bottom: `${(t / view.max) * 100}%` }}>{fmtTick(t, metric, view.max, cur)}</span>

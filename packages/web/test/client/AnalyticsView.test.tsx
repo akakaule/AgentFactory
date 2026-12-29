@@ -447,7 +447,7 @@ describe('Spend', () => {
     await openTab('Spend');
 
     const panel = screen.getByRole('region', { name: 'Spend' });
-    expect(within(panel).getByText(`Total spend, all workspaces, ${monthLabel(MONTHS[0]!)}`)).toBeInTheDocument();
+    expect(within(panel).getByText(`Spend on board tasks, all workspaces, ${monthLabel(MONTHS[0]!)}`)).toBeInTheDocument();
     await waitFor(() => expect(headline(panel)).toBe('$2.25'));
     const legend = within(panel.querySelector<HTMLElement>('.an-spend-legend')!);
     expect(legend.getByText('Anthropic')).toBeInTheDocument();
@@ -457,6 +457,45 @@ describe('Spend', () => {
     expect(within(panel).getByText(/Usage reported by UTC day/)).toBeInTheDocument();
     expect(within(panel).getByText(/Data up to/)).toBeInTheDocument();
     expect(within(panel).getByText(/Last fetched/)).toBeInTheDocument();
+  });
+
+  it('labels the spend card, note, loading text and chart for board tasks across cost, tokens and workspaces', async () => {
+    const mocked = await getApiMock();
+    const allPending = deferred<SpendMonth>();
+    const wsPending = deferred<SpendMonth>();
+    const mon = monthLabel(MONTHS[0]!);
+    mocked.getAnalytics.mockResolvedValue(analytics([]));
+    mocked.getSpend.mockReturnValueOnce(allPending.promise).mockReturnValueOnce(wsPending.promise);
+
+    const { rerender } = render(<AnalyticsView ws="all" rangeDays={7} onRange={vi.fn()} />);
+    const user = await openTab('Spend');
+    const panel = screen.getByRole('region', { name: 'Spend' });
+
+    expect(within(panel).getByText(`Loading board spend for all workspaces, ${mon}…`)).toBeInTheDocument();
+    await act(async () => { allPending.resolve(spend(2, 0.25)); });
+
+    expect(within(panel).getByText(`Spend on board tasks, all workspaces, ${mon}`)).toBeInTheDocument();
+    expect(within(panel).queryByText(/^Total (spend|tokens)/)).not.toBeInTheDocument();
+    expect(within(panel).getByText('Work outside the board is not included.')).toBeInTheDocument();
+    expect(within(panel).getByRole('img', { name: `Daily board spend for all workspaces, ${mon}` })).toBeInTheDocument();
+
+    await user.click(within(panel).getByRole('button', { name: 'Tokens' }));
+    expect(within(panel).getByText(`Tokens on board tasks, all workspaces, ${mon}`)).toBeInTheDocument();
+    expect(within(panel).getByText('Work outside the board is not included.')).toBeInTheDocument();
+    expect(within(panel).getByRole('img', { name: `Daily board tokens for all workspaces, ${mon}` })).toBeInTheDocument();
+
+    rerender(<AnalyticsView ws="alpha" rangeDays={7} onRange={vi.fn()} />);
+    expect(within(panel).getByText(`Loading board spend for alpha, ${mon}…`)).toBeInTheDocument();
+    await act(async () => { wsPending.resolve(spend(0)); });
+
+    expect(within(panel).getByText(`Tokens on board tasks, alpha, ${mon}`)).toBeInTheDocument();
+    expect(within(panel).getByText('Work outside the board is not included.')).toBeInTheDocument();
+    expect(within(panel).getByRole('img', { name: `Daily board tokens for alpha, ${mon}` })).toBeInTheDocument();
+
+    await user.click(within(panel).getByRole('button', { name: 'Cost' }));
+    expect(within(panel).getByText(`Spend on board tasks, alpha, ${mon}`)).toBeInTheDocument();
+    expect(within(panel).getByText('Work outside the board is not included.')).toBeInTheDocument();
+    expect(within(panel).getByRole('img', { name: `Daily board spend for alpha, ${mon}` })).toBeInTheDocument();
   });
 
   it('switches between cost and tokens and between provider and workspace splits without refetching', async () => {
@@ -517,7 +556,7 @@ describe('Spend', () => {
     const user = await openTab('Spend');
     const panel = screen.getByRole('region', { name: 'Spend' });
 
-    expect(await within(panel).findByText(`Couldn't load spend for alpha, ${monthLabel(MONTHS[0]!)}`)).toBeInTheDocument();
+    expect(await within(panel).findByText(`Couldn't load board spend for alpha, ${monthLabel(MONTHS[0]!)}`)).toBeInTheDocument();
     expect(within(panel).getByText('spend unavailable')).toBeInTheDocument();
     await user.click(within(panel).getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(headline(panel)).toBe('$900.00'));
