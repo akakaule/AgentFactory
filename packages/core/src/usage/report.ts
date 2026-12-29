@@ -2,8 +2,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeActiveSessions } from './active.js';
 import { ANTIGRAVITY_VERIFIED_VERSION } from './antigravity.js';
+import type { DayUsageFile } from './daily.js';
+import { PUBLIC_LIST_PRICES } from './prices.js';
 import type { ReadAllResult } from './readers.js';
-import type { CompactRecord, ModelPrice, PriceTable, RepoBranchSummaryRow, RepoSummaryRow, TokenTotals, UsageReportResult, UsageRow } from './types.js';
+import type { ModelPrice, PriceTable, RepoBranchSummaryRow, RepoSummaryRow, TokenTotals, UsageReportResult, UsageRow } from './types.js';
 
 const validRate = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
@@ -50,9 +52,15 @@ function getOrAdd<T extends TokenTotals>(map: Map<string, T>, key: string, make:
   addTotals(row, src);
 }
 
-function addRecordToRow(row: TokenTotals, r: CompactRecord, price: ModelPrice | undefined): void {
+export type UsageTokenCounts = Pick<TokenTotals, 'input' | 'cacheRead' | 'cacheWrite5m' | 'cacheWrite1h' | 'cacheWriteUnknown' | 'output'>;
+
+export function addUsageToTotals(
+  row: TokenTotals,
+  r: UsageTokenCounts & { responses?: number; unpriced?: boolean },
+  price: ModelPrice | undefined,
+): void {
   let total = 0;
-  row.responses++;
+  row.responses += r.responses ?? 1;
   for (const k of TOKEN_KEYS) { row[k] += r[k]; total += r[k]; }
   row.total += total;
   if (r.unpriced || !price) { row.unpricedTokens += total; return; }
@@ -68,6 +76,64 @@ function addRecordToRow(row: TokenTotals, r: CompactRecord, price: ModelPrice | 
   charge(r.cacheWriteUnknown, price.cacheWrite1h === undefined ? price.cacheWrite5m : undefined);
   row.unpricedTokens += unpriced;
   if (unpriced < total) row.listPriceUsd = (row.listPriceUsd ?? 0) + usd;
+}
+
+export interface LocalUsageBucket { usd: number | null; tokens: number; unpricedTokens: number }
+export interface LocalUsageProjectRow {
+  project: string; onBoard: LocalUsageBucket; outside: LocalUsageBucket;
+  totalUsd: number | null; totalTokens: number; unpricedTokens: number; costShare: number | null;
+}
+export interface LocalUsageMonthSummary {
+  priceAsOf: string; readUpTo: string | null; onBoard: LocalUsageBucket; outside: LocalUsageBucket;
+  totalUsd: number | null; totalTokens: number; projects: LocalUsageProjectRow[];
+  unpricedModels: string[]; boardRunsUncertain: number; incompleteSources: number;
+}
+const toBucket = (t: TokenTotals): LocalUsageBucket => ({ usd: t.listPriceUsd, tokens: t.total, unpricedTokens: t.unpricedTokens });
+
+export function summarizeLocalUsageMonth(days: readonly DayUsageFile[], prices: PriceTable = PUBLIC_LIST_PRICES): LocalUsageMonthSummary {
+  const onBoard = emptyTotals(), outside = emptyTotals();
+  const byProj = new Map<string, { on: TokenTotals; off: TokenTotals }>();
+  const unpricedModels = new Set<string>();
+  let readUpTo: string | null = null, boardRunsUncertain = 0, incompleteSources = 0;
+  for (const d of days) {
+    if (readUpTo === null || d.day > readUpTo) readUpTo = d.day;
+    boardRunsUncertain += d.boardRunsUncertain;
+    incompleteSources = Math.max(incompleteSources, d.incompleteSources);
+    for (const r of d.rows) {
+      const price = Object.hasOwn(prices.models, r.model) ? prices.models[r.model] : undefined;
+      let p = byProj.get(r.project);
+      if (!p) { p = { on: emptyTotals(), off: emptyTotals() }; byProj.set(r.project, p); }
+      const target = r.onBoard ? p.on : p.off;
+      const before = target.unpricedTokens;
+      addUsageToTotals(target, r, price);
+      addUsageToTotals(r.onBoard ? onBoard : outside, r, price);
+      if (target.unpricedTokens > before) unpricedModels.add(r.model);
+    }
+  }
+  const total = emptyTotals();
+  addTotals(total, onBoard);
+  addTotals(total, outside);
+  const totalUsd = total.listPriceUsd;
+  const projects: LocalUsageProjectRow[] = [...byProj.entries()].map(([project, { on, off }]) => {
+    const sum = emptyTotals();
+    addTotals(sum, on);
+    addTotals(sum, off);
+    return {
+      project, onBoard: toBucket(on), outside: toBucket(off),
+      totalUsd: sum.listPriceUsd, totalTokens: sum.total, unpricedTokens: sum.unpricedTokens,
+      costShare: sum.listPriceUsd !== null && totalUsd !== null && totalUsd > 0 ? sum.listPriceUsd / totalUsd : null,
+    };
+  }).sort((a, b) => {
+    const au = a.project === 'unknown project', bu = b.project === 'unknown project';
+    if (au !== bu) return au ? 1 : -1;
+    if ((a.totalUsd === null) !== (b.totalUsd === null)) return a.totalUsd === null ? 1 : -1;
+    return (b.totalUsd ?? 0) - (a.totalUsd ?? 0) || b.totalTokens - a.totalTokens || a.project.localeCompare(b.project);
+  });
+  return {
+    priceAsOf: prices.asOf, readUpTo, onBoard: toBucket(onBoard), outside: toBucket(outside),
+    totalUsd, totalTokens: total.total, projects, unpricedModels: [...unpricedModels].sort(),
+    boardRunsUncertain, incompleteSources,
+  };
 }
 
 export function buildUsageReport(
@@ -89,7 +155,7 @@ export function buildUsageReport(
       rowMap.set(key, row);
     }
     const price = opts.prices && Object.hasOwn(opts.prices.models, model) ? opts.prices.models[model] : undefined;
-    addRecordToRow(row, r, price);
+    addUsageToTotals(row, r, price);
   }
 
   const usageRows = [...rowMap.values()].sort(

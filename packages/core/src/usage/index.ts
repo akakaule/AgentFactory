@@ -9,7 +9,8 @@ export { ACTIVE_WINDOW_MS } from './active.js';
 export { isInsideGitWorkTree, normalizeRepoUrl } from './repo.js';
 export { formatPrUsageReport, generatePrUsageReport, verifyControlSums } from './prs.js';
 export type * from './prs.js';
-export { formatTerminalReport, loadPriceTable } from './report.js';
+export { addUsageToTotals, formatTerminalReport, loadPriceTable, summarizeLocalUsageMonth, type LocalUsageBucket, type LocalUsageMonthSummary, type LocalUsageProjectRow } from './report.js';
+export { PUBLIC_LIST_PRICES } from './prices.js';
 export * from './daily.js';
 export type * from './types.js';
 

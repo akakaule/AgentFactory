@@ -49,6 +49,12 @@ export function pickMissingDays(usageDir: string, since: string | null, nowMs = 
   return out;
 }
 
+export function hasAnyDayFile(usageDir: string): boolean {
+  try {
+    return readdirSync(usageDir).some((f) => f.endsWith('.json') && isRealUtcDay(f.slice(0, -5)) && readDayFile(usageDir, f.slice(0, -5)) !== null);
+  } catch { return false; }
+}
+
 export function readMonthUsage(usageDir: string, month: string, nowMs = Date.now()): { month: string; days: DayUsageFile[]; missingDays: string[] } {
   if (!MONTH_RE.test(month)) throw new ValidationError(`month must be YYYY-MM, got '${month}'`);
   const [y, m] = month.split('-').map(Number) as [number, number];
