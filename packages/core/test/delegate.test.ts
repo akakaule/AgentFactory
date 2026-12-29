@@ -47,6 +47,23 @@ describe('delegate tokens', () => {
     expect(tokenCount(db)).toBe(before);
   });
 
+  it('refuses a user-bound token with a service or supervisor flag, inserting no row and leaving existing reads intact', () => {
+    const db = makeTestDb();
+    const u = createUser(db, { email: 'alvin@example.com' });
+    const before = tokenCount(db);
+    expect(() => createApiToken(db, { label: 'x', userId: u.id, isService: true })).toThrow(ValidationError);
+    expect(() => createApiToken(db, { label: 'x', userId: u.id, isSupervisor: true })).toThrow(ValidationError);
+    expect(() => createApiToken(db, { label: 'x', userId: u.id, isService: true, isSupervisor: true })).toThrow(ValidationError);
+    expect(tokenCount(db)).toBe(before);
+
+    // Reading existing tokens stays unchanged.
+    db.prepare('INSERT INTO api_token(token_hash, user_id, label, is_service, is_supervisor, delegate, created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(hashToken('existing-mixed'), u.id, 'legacy', 1, 0, 0, fixedNow());
+    expect(authenticateToken(db, 'existing-mixed', fixedNow)).toMatchObject({
+      userId: u.id, label: 'legacy', isService: true, isSupervisor: false, delegate: false,
+    });
+  });
+
   it('records actor_delegate on an approve and serves it via getTask; a plain user approve stays null (AC5, AC7)', () => {
     const db = makeTestDb();
     const u = createUser(db, { email: 'alvin@example.com', displayName: 'Alvin' });
