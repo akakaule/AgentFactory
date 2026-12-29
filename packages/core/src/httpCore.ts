@@ -156,9 +156,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
     restartTaskAsAgent: async (key, reason) => (await req('POST', `/api/agent/tasks/${enc(key)}/restart`, { reason })) as never,
     releaseClaim: async (key, _now, executionId, stale) => {
       const res = await req('POST', `/api/agent/tasks/${enc(key)}/release-claim`, fenced(key, {
-        ...(executionId === undefined ? {} : { executionId }),
-        ...(stale?.staleBefore !== undefined ? { staleBefore: stale.staleBefore } : {}),
-        ...(stale?.agentSessionId !== undefined ? { agentSessionId: stale.agentSessionId } : {}),
+        ...(executionId === undefined ? {} : { executionId }), ...stale,
       }));
       executions.delete(key);
       return res as never;

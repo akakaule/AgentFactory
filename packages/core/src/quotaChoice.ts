@@ -115,7 +115,8 @@ export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[
   }
   const h = holds?.find((x) => x.host.toLowerCase() === key && x.engine === profile.engine && Date.parse(x.until) > now
     && !(fresh && Date.parse(entry!.readAt!) > Date.parse(x.recordedAt))
-    && (x.pool !== null ? poolApplies(profile.engine, profile.model, x.pool) : (x.model === null || sameModel(profile, { engine: x.engine, model: x.model }))));
+    && ((x.pool !== null && poolApplies(profile.engine, profile.model, x.pool))
+      || (x.model !== null ? sameModel(profile, { engine: x.engine, model: x.model }) : (x.pool === null || !profile.model))));
   return h ? { profile, pool: h.pool, resetsAt: h.until, reason: h.pool ? `${h.pool} quota hold` : 'quota stop hold' } : null;
 }
 

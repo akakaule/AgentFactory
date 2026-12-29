@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Status, Task } from './types.js';
 import { STATUS_LABELS, reviewCloseRevision } from './status.js';
 import { useTasks } from './useTasks.js';
@@ -12,7 +12,7 @@ import { needsYou } from './needsYou.js';
 import { DetailPanel } from './components/DetailPanel.js';
 import { ReviewStack } from './components/ReviewStack.js';
 import { isDecision, isPhone } from './phone.js';
-import { LazyBoundary } from './components/LazyBoundary.js';
+import { LazyBoundary, lazyView as lazy, readViewRecovery } from './components/LazyBoundary.js';
 import { Modal } from './components/Modal.js';
 import { TaskForm } from './components/TaskForm.js';
 import { useWorkerHosts } from './useSupervisors.js';
@@ -99,7 +99,8 @@ function writeTaskHash(key: string | null): void {
 const queryTaskKey = () => new URLSearchParams(window.location.search).get('task');
 
 export function App() {
-  const [view, setView] = useState<View>(() => (hashWorkspace() !== null ? 'workspaces' : 'board'));
+  const [recovered] = useState(readViewRecovery);
+  const [view, setView] = useState<View>(() => (hashWorkspace() !== null ? 'workspaces' : recovered && (recovered.view === 'workspaces' || NAV_VIEWS.some((v) => v.id === recovered.view)) ? (recovered.view as View) : 'board'));
   // the Workspaces page: which workspace it shows, the section to scroll to, and whether it is creating one
   const [wsPage, setWsPage] = useState<{ selected: string | null; section: WorkspaceSection | null; creating: boolean }>(
     () => ({ selected: hashWorkspace() || null, section: null, creating: false }),
@@ -115,7 +116,7 @@ export function App() {
   const workerHosts = useWorkerHosts(creating);
   const [managingPrompts, setManagingPrompts] = useState(false); // global agent system-prompt editor
   const [managingIntake, setManagingIntake] = useState(false);
-  const [wsFilter, setWsFilter] = useState('all');
+  const [wsFilter, setWsFilter] = useState(() => recovered?.wsFilter ?? 'all');
   const [query, setQuery] = useState('');
   const [lastWorkspace, setLastWorkspace] = useState('default');
   // The tasks before the workspaces: requests go out in this order, and on a fresh server the first workspaces
@@ -352,7 +353,7 @@ export function App() {
           }}
         />
       )}
-      <LazyBoundary content={view}>
+      <LazyBoundary content={view} wsFilter={wsFilter} recoveredView={recovered?.view ?? null} busy={() => !!(selectedKey || creating || managingPrompts || managingIntake || wsDirty || authNeeded)}>
         {view === 'needs' && <NeedsYouView tasks={tasks.filter((t) => wsFilter === 'all' || t.workspace === wsFilter)} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
         {view === 'list' && <ListView tasks={visible} multiWs={multiWs} onOpen={openTask} onChanged={refetch} />}
         {view === 'archive' && <ArchiveView wsFilter={wsFilter} query={query} multiWs={multiWs} onOpen={openTask} />}

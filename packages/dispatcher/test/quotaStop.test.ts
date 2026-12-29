@@ -87,6 +87,7 @@ describe('dispatcher mid-run & pre-claim quota stop', () => {
     const d = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'], maxConcurrent: 2, maxAttempts: 2 }), {
       ...makeDeps(core, fake.spawn, { host: 'pc1', now: () => Date.UTC(2026, 11, 29, 9) }),
       resolveCodex: () => ({ command: 'codex.exe', args: [] }),
+      folderGuard: { readStartTimes: () => new Map() },
     });
 
     await d.tick();
@@ -124,6 +125,7 @@ describe('dispatcher mid-run & pre-claim quota stop', () => {
     const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), {
       ...makeDeps(core, fake.spawn, { host: 'pc1', now: () => Date.UTC(2026, 11, 29, 9) }),
       resolveCodex: () => ({ command: 'codex.exe', args: [] }),
+      folderGuard: { readStartTimes: () => new Map() },
     });
 
     // Attempt 1 hits quota -> refunded (effectiveMax = 3)
@@ -175,7 +177,10 @@ describe('dispatcher mid-run & pre-claim quota stop', () => {
     // Stale reaper on another instance runs after 90m and wins first
     const fake2 = makeFakeSpawn();
     const console2 = makeFakeConsole();
-    const d2 = new Dispatcher(makeConfig({ maxAttempts: 2, staleClaimMinutes: 60 }), makeDeps(core, fake2.spawn, { host: 'pc1', now: () => t0 + 90 * 60_000, console: console2 }));
+    const d2 = new Dispatcher(makeConfig({ maxAttempts: 2, staleClaimMinutes: 60 }), {
+      ...makeDeps(core, fake2.spawn, { host: 'pc1', now: () => t0 + 90 * 60_000, console: console2 }),
+      folderGuard: { readStartTimes: () => new Map() },
+    });
     await d2.tick();
     expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2, maxAttempts: 2, quotaRefunds: 0 });
 
@@ -185,5 +190,54 @@ describe('dispatcher mid-run & pre-claim quota stop', () => {
     expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2, maxAttempts: 2, quotaRefunds: 0 });
     d1.stop();
     d2.stop();
+  });
+
+  it('Repair 1 & 4: update_status(in_progress) quota stop settles cleanly, applied:false while open falls back, and default Claude Opus hold does not immediately relaunch', async () => {
+    // 1a. Reserved worker calls update_status(in_progress) directly without claimNextTask, then hits Opus limit on default Claude
+    const core1 = makeCore('ws', '/repo/ws');
+    core1.setEngineSettings({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
+    const k1 = seedQueued(core1, 'ws', 'Direct in_progress + default Claude Opus hold');
+    const f1 = makeFakeSpawn();
+    const d1 = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core1, f1.spawn, { host: 'pc1', now: () => Date.now() }));
+    await d1.tick();
+    const e1 = f1.calls[0]!.req.env['AGENTFACTORY_EXECUTION_ID']!;
+    core1.updateStatus(k1, 'in_progress', 'agent', null, undefined, e1);
+    f1.calls[0]!.child.emitStdout(CLAUDE_QUOTA_ERR);
+    await f1.calls[0]!.child.exit(0);
+    // Execution and attempt are settled, task is back in queued
+    expect(core1.getTask(k1).status).toBe('queued');
+    expect(core1.getExecution(e1)?.state).toBe('failed');
+    // Next tick MUST hold default Claude (no immediate relaunch!)
+    await d1.tick();
+    expect(f1.calls).toHaveLength(1);
+    d1.stop();
+
+    // 1b. If recordQuotaStop returns applied:false while execution is STILL open, dispatcher falls back to ordinary failure (never leaves execution open)
+    const core2 = makeCore('ws', '/repo/ws');
+    const k2 = seedQueued(core2, 'ws', 'Applied false while open');
+    const wrapped = { ...core2, recordQuotaStop: () => ({ applied: false, refunded: false, attempt: 1, maxAttempts: 2, skipListed: false }) };
+    const f2 = makeFakeSpawn();
+    const d2 = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(wrapped as never, f2.spawn, { host: 'pc1', now: () => Date.now() }));
+    await d2.tick();
+    const e2 = f2.calls[0]!.req.env['AGENTFACTORY_EXECUTION_ID']!;
+    f2.calls[0]!.child.emitStdout(CLAUDE_QUOTA_ERR);
+    await f2.calls[0]!.child.exit(0);
+    expect(core2.getExecution(e2)?.state).toBe('failed');
+    d2.stop();
+  });
+
+  it('Repair 6: stale reaper counts compatibility claim without retry_id once so another dispatcher cannot relaunch attempt 2', async () => {
+    const core = makeCore('ws', '/repo/ws');
+    const key = seedQueued(core, 'ws', 'Compat stale claim');
+    const r1 = core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 2 })!;
+    core.settleRetry(r1.id, { state: 'failed', reason: 'crash 1' });
+    core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: `ws#${key}-a2` });
+
+    const f1 = makeFakeSpawn();
+    const d1 = new Dispatcher(makeConfig({ maxAttempts: 2, staleClaimMinutes: 60 }), makeDeps(core, f1.spawn, { host: 'pc1', now: () => Date.now() + 90 * 60_000 }));
+    await d1.tick();
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2, maxAttempts: 2, exhausted: true });
+    expect(f1.calls).toHaveLength(0);
+    d1.stop();
   });
 });

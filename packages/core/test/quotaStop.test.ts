@@ -58,6 +58,16 @@ describe('detectQuotaStop & parseClaudeResultError', () => {
     const codexMcp = '{"type":"item.completed","item":{"type":"mcp_tool_call","status":"failed","error":"quota exceeded"}}\n';
     expect(detectQuotaStop({ engine: 'codex', stdout: codexMcp, timedOut: false })).toBeNull();
     expect(detectQuotaStop({ engine: 'claude', stdout: 'random log line: model quota exhausted\n', timedOut: false })).toBeNull();
+
+    // Repair 9: Disk quota exceeded is NOT provider quota; embedded Claude JSON in log text and Codex error before turn.completed do not count
+    expect(detectQuotaStop({ engine: 'codex', stdout: '{"type":"turn.failed","error":{"message":"Disk quota exceeded"}}\n', timedOut: false })).toBeNull();
+    expect(detectQuotaStop({ engine: 'claude', stdout: `some log {"type":"result","is_error":true,"result":"You've hit your Opus limit"}\ntrailing line`, timedOut: false })).toBeNull();
+    expect(detectQuotaStop({ engine: 'codex', stdout: '{"type":"error","message":"You exceeded your current quota"}\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n', timedOut: false })).toBeNull();
+    // Recognise 5-hour and weekly limit phrasings
+    for (const msg of ["You've hit your 5-hour limit", '5-hour limit reached', 'Weekly limit reached']) {
+      const out = JSON.stringify({ type: 'result', is_error: true, result: msg });
+      expect(detectQuotaStop({ engine: 'claude', stdout: out, timedOut: false }), msg).toMatchObject({ pool: 'all models' });
+    }
   });
 });
 
@@ -74,12 +84,12 @@ describe('recordQuotaStop transaction & bounded credits', () => {
       expect(exec.maxAttempts).toBe(2 + i - 1);
       core.claimNextTask({ taskKey: key, claimedBy: `default#AF-1-a${i}`, executionId: exec.id, host: 'pc1' });
 
-      const res = recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(i));
+      const res = recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, at(i));
       expect(res).toEqual({ applied: true, refunded: true, attempt: i, maxAttempts: 2 + i, skipListed: false });
 
       // Calling a second time is an idempotent no-op (zero extra credits, zero extra comments)
       const beforeComments = core.getTask(key).activity.length;
-      expect(recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(i + 1))).toMatchObject({ applied: false });
+      expect(recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, at(i + 1))).toMatchObject({ applied: false });
       expect(core.getTask(key).activity.length).toBe(beforeComments);
       expect(core.getTask(key).status).toBe('queued');
       expect(core.getTask(key).activity.at(-2)?.body).toBe(`system-reap: stopped by quota (run ${exec.id})`);
@@ -94,14 +104,14 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     const exec4 = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
     expect(exec4).toMatchObject({ attempt: 4, maxAttempts: 5 });
     core.claimNextTask({ taskKey: key, claimedBy: 'default#AF-1-a4', executionId: exec4.id, host: 'pc1' });
-    const res4 = recordQuotaStop(db, key, { executionId: exec4.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(10));
+    const res4 = recordQuotaStop(db, key, { executionId: exec4.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, at(10));
     expect(res4).toEqual({ applied: true, refunded: false, attempt: 4, maxAttempts: 5, skipListed: false });
     expect(core.getTask(key).failure).toMatchObject({ attempt: 4, maxAttempts: 5, skipListed: false });
 
     // 5th stop hits the effective cap and skip-lists; Restart resets to immutable base (2) with 0 refunds
     const exec5 = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
     core.claimNextTask({ taskKey: key, claimedBy: 'default#AF-1-a5', executionId: exec5.id, host: 'pc1' });
-    const res5 = recordQuotaStop(db, key, { executionId: exec5.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(11));
+    const res5 = recordQuotaStop(db, key, { executionId: exec5.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, at(11));
     expect(res5).toEqual({ applied: true, refunded: false, attempt: 5, maxAttempts: 5, skipListed: true });
     expect(core.getTask(key).failure?.skipListed).toBe(true);
     expect(core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })).toBeNull();
@@ -122,7 +132,7 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     const e1 = core.reserveExecution(k1, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
     core.claimNextTask({ taskKey: k1, claimedBy: 'default#AF-1-a1', executionId: e1.id, host: 'pc1' });
     core.submitResult(k1, { summary: 'done', executionId: e1.id });
-    expect(recordQuotaStop(db, k1, { executionId: e1.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(1)).applied).toBe(false);
+    expect(recordQuotaStop(db, k1, { executionId: e1.id, host: 'pc1', detail: 'quota exceeded' }, at(1)).applied).toBe(false);
     expect(core.getTask(k1).status).toBe('in_review');
 
     // Cancelled
@@ -130,7 +140,7 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     const e2 = core.reserveExecution(k2, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-2', startImmediately: true, host: 'pc1', profile })!;
     core.claimNextTask({ taskKey: k2, claimedBy: 'default#AF-2-a1', executionId: e2.id, host: 'pc1' });
     core.updateStatus(k2, 'cancelled', 'human');
-    expect(recordQuotaStop(db, k2, { executionId: e2.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(2)).applied).toBe(false);
+    expect(recordQuotaStop(db, k2, { executionId: e2.id, host: 'pc1', detail: 'quota exceeded' }, at(2)).applied).toBe(false);
 
     // Stale-reaped first via fenced releaseClaim: attempt is spent, late quota stop is a no-op
     const k3 = seedTask(core, { title: 'Stale-reaped' });
@@ -138,14 +148,12 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     core.claimNextTask({ taskKey: k3, claimedBy: 'default#AF-3-a1', executionId: e3.id, host: 'pc1' });
     releaseClaim(db, k3, at(5), e3.id);
     expect(core.getRetryBudget(k3, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 0 });
-    expect(recordQuotaStop(db, k3, { executionId: e3.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(6)).applied).toBe(false);
+    expect(recordQuotaStop(db, k3, { executionId: e3.id, host: 'pc1', detail: 'quota exceeded' }, at(6)).applied).toBe(false);
 
-    // Wrong claimed flag (claimed:true while still queued)
+    // Unclaimed queued task settles cleanly without changing status
     const k4 = seedTask(core, { title: 'Unclaimed' });
     const e4 = core.reserveExecution(k4, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-4', startImmediately: true, host: 'pc1', profile })!;
-    expect(recordQuotaStop(db, k4, { executionId: e4.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(7)).applied).toBe(false);
-    // Unclaimed with claimed:false succeeds without changing status
-    expect(recordQuotaStop(db, k4, { executionId: e4.id, host: 'pc1', detail: 'quota exceeded', claimed: false }, at(7))).toMatchObject({ applied: true, refunded: true });
+    expect(recordQuotaStop(db, k4, { executionId: e4.id, host: 'pc1', detail: 'quota exceeded' }, at(7))).toMatchObject({ applied: true, refunded: true });
     expect(core.getTask(k4).status).toBe('queued');
   });
 
@@ -164,7 +172,7 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     core.claimNextTask({ taskKey: kUnbound, claimedBy: 'default#AF-1-a1', executionId: e1.id, host: 'box-a' });
     // End the session BEFORE calling recordQuotaStop (mirrors dispatcher reap ordering)
     core.endAgentSession(kUnbound, e1.id);
-    const r1 = recordQuotaStop(db, kUnbound, { executionId: e1.id, host: 'box-a', detail: 'quota exceeded', claimed: true });
+    const r1 = recordQuotaStop(db, kUnbound, { executionId: e1.id, host: 'box-a', detail: 'quota exceeded' });
     expect(r1).toEqual({ applied: true, refunded: false, attempt: 1, maxAttempts: 2, skipListed: false });
     expect(core.getRetryBudget(kUnbound, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 0 });
     expect(core.getTask(kUnbound).activity.at(-1)?.body.toLowerCase()).toContain('worker host');
@@ -174,8 +182,51 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     const e2 = core.reserveExecution(kBound, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-2', startImmediately: true, host: 'box-a', profile })!;
     core.claimNextTask({ taskKey: kBound, claimedBy: 'default#AF-2-a1', executionId: e2.id, host: 'box-a' });
     core.endAgentSession(kBound, e2.id);
-    const r2 = recordQuotaStop(db, kBound, { executionId: e2.id, host: 'box-a', detail: 'quota exceeded', claimed: true });
+    const r2 = recordQuotaStop(db, kBound, { executionId: e2.id, host: 'box-a', detail: 'quota exceeded' });
     expect(r2).toEqual({ applied: true, refunded: true, attempt: 1, maxAttempts: 3, skipListed: false });
+
+    // Repair 3: Unbound task stopped BEFORE claiming (status queued) also spends attempt when another host serves the workspace
+    const kPre = seedTask(core, { title: 'Unbound pre-claim two hosts' });
+    const e3 = core.reserveExecution(kPre, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-3', startImmediately: true, host: 'box-a', profile })!;
+    const r3 = recordQuotaStop(db, kPre, { executionId: e3.id, host: 'box-a', detail: 'quota exceeded' });
+    expect(r3).toEqual({ applied: true, refunded: false, attempt: 1, maxAttempts: 2, skipListed: false });
+    expect(core.getTask(kPre).activity.at(-1)?.body.toLowerCase()).toContain('worker host');
+  });
+
+  it('Repair 1 & 4 & 6: core derives claimed from row status, default-model Opus hold blocks default model, and stale release counts no-retry_id compat claim once', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+
+    // Repair 1: reserved worker moves task to in_progress via update_status (claimedAt is null) -> core sees in_progress and releases it
+    const k1 = seedTask(core, { title: 'update_status in_progress' });
+    const e1 = core.reserveExecution(k1, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile: { engine: 'claude' } })!;
+    core.updateStatus(k1, 'in_progress', 'agent', null, undefined, e1.id);
+    const r1 = recordQuotaStop(db, k1, { executionId: e1.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, at(0));
+    expect(r1).toMatchObject({ applied: true, refunded: true });
+    expect(core.getTask(k1).status).toBe('queued');
+    expect(core.getExecution(e1.id)?.state).toBe('failed');
+
+    // Repair 4: default model ({ engine: 'claude' }, no model named) hit Opus limit -> hold MUST block default Claude on next choice (while allowing Sonnet fallback)
+    const q = getQuota(db, at(1));
+    const waitDefault = chooseModelForQuota({
+      role: 'worker', configured: [{ engine: 'claude' }], engines: defaultEngineSettings(),
+      entries: q.entries, holds: q.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(1)()),
+    });
+    expect(waitDefault).toMatchObject({ kind: 'wait', engine: 'claude' });
+    const runSonnet = chooseModelForQuota({
+      role: 'worker', configured: [{ engine: 'claude' }], engines: defaultEngineSettings(),
+      entries: q.entries, holds: q.holds, host: 'pc1', fallbacks: [{ engine: 'claude', model: 'claude-sonnet-5-6' }], exclude: [], now: Date.parse(at(1)()),
+    });
+    expect(runSonnet).toMatchObject({ kind: 'run', profiles: [{ engine: 'claude', model: 'claude-sonnet-5-6' }] });
+
+    // Repair 6: compatibility claim labelled -a2 with no retry_id on execution counts attempt 2 once inside releaseClaim
+    const k2 = seedTask(core, { title: 'Compat claim no retry_id' });
+    const first = core.reserveRetry(k2, { operation: 'dispatcher:implementation', maxAttempts: 2 })!;
+    core.settleRetry(first.id, { state: 'failed', reason: 'first crash' });
+    const compat = core.claimNextTask({ taskKey: k2, claimedBy: `default#${k2}-a2` })!;
+    releaseClaim(db, k2, at(5), compat.executionId, { attempt: 2, maxAttempts: 2 });
+    expect(core.getRetryBudget(k2, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 2, maxAttempts: 2, exhausted: true });
+    expect(core.reserveExecution(k2, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-2', startImmediately: true })).toBeNull();
   });
 
   it('holds clear immediately on a newer non-out reading and show in activeWaits while active', () => {
@@ -184,7 +235,7 @@ describe('recordQuotaStop transaction & bounded credits', () => {
     const key = seedTask(core);
     const profile = { engine: 'claude' as const, model: 'claude-opus-5-6' };
     const exec = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
-    recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: false }, at(0));
+    recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, at(0));
 
     // Hold blocks Opus on pc1 and surfaces in activeWaits even with no 100% provider_quota reading
     const q1 = getQuota(db, at(1));

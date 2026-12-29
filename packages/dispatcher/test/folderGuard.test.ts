@@ -699,7 +699,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: `ws#${key}-a1`, executionId: execA.id, host: 'box-a' });
     mkdirSync(worktreePath(repo, key), { recursive: true });
     writeWorkerRecord(repo, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: execA.id });
-    core.recordQuotaStop(key, { executionId: execA.id, host: 'box-a', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true });
+    core.recordQuotaStop(key, { executionId: execA.id, host: 'box-a', detail: "You've hit your Opus limit", pool: 'Opus' });
 
     // Run B spawns (overwrites .worker.json with B's pid/execId), then fails BEFORE claiming
     const fake = makeFakeSpawn();
@@ -742,7 +742,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     const execA = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `ws#${key}`, startImmediately: true, host: 'box-a', profile: { engine: 'claude', model: 'claude-opus-5-6' } })!;
     core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: `ws#${key}-a1`, executionId: execA.id, host: 'box-a' });
     mkdirSync(worktreePath(repo, key), { recursive: true });
-    core.recordQuotaStop(key, { executionId: execA.id, host: 'box-a', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true });
+    core.recordQuotaStop(key, { executionId: execA.id, host: 'box-a', detail: "You've hit your Opus limit", pool: 'Opus' });
     // No .worker.json exists -> must STILL wait!
     const fake = makeFakeSpawn();
     const { d } = makeDispatcher(core, fake.spawn, { host: 'box-a', now: () => Date.now() + 120 * 60_000 });

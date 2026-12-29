@@ -8,9 +8,9 @@ import { endSession } from '../repo/agentSessions.js';
 import { NotFoundError, InvalidTransitionError } from '../errors.js';
 import { nowIso } from '../time.js';
 import { currentExecution, settleExecution } from '../repo/execution.js';
-import { settleRetry } from '../repo/retry.js';
+import { recordRetryFailure, settleRetry } from '../repo/retry.js';
 
-export interface ReleaseClaimOpts { staleBefore?: string | undefined; agentSessionId?: number | undefined }
+export interface ReleaseClaimOpts { staleBefore?: string | undefined; agentSessionId?: number | undefined; attempt?: number | undefined; maxAttempts?: number | undefined }
 
 /**
  * Release a stranded `in_progress` claim back to `queued` — the SYSTEM recovery action behind the
@@ -44,6 +44,7 @@ export function releaseClaim(db: DB, key: string, now: () => string = nowIso, ex
     if (current) {
       settleExecution(db, current.id, 'failed', ts, 'claim released for retry');
       if (current.retry_id) settleRetry(db, current.retry_id, 'failed', ts, 'claim released for retry');
+      else if (stale?.attempt !== undefined) recordRetryFailure(db, row.id, { operation: `dispatcher:${row.stage}`, maxAttempts: stale.maxAttempts ?? 2, attempt: stale.attempt }, ts, 'stale claim reclaimed');
     }
     appendActivity(db, {
       taskId: row.id, type: 'status_change', actor: 'human',

@@ -104,4 +104,11 @@ describe('WorkspaceSwitcher', () => {
     await user.click(menu().getByRole('button', { name: /New workspace/ }));
     expect(props.onNewWorkspace).toHaveBeenCalled();
   });
+
+  it('shows the active workspace name even when the workspaces list has not loaded', () => {
+    setup({ workspaces: [], value: 'beta', counts: {} });
+    const btn = screen.getByLabelText('Workspace filter');
+    expect(btn).toHaveTextContent('beta');
+    expect(btn).not.toHaveTextContent('All workspaces');
+  });
 });

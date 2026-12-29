@@ -561,7 +561,11 @@ export class Dispatcher {
         this.console.log(`[dispatcher] reaping stale claim ${task.key} (claimed by ${label}, no heartbeat for ${ageMinutes}m)`);
         await this.releaseClaim(task.key, {
           ...(orphanExecution ? { executionId: orphanExecution.id } : {}),
-          stale: { staleBefore: new Date(now - thresholdMs).toISOString(), ...(initial?.agentSessionId !== undefined ? { agentSessionId: initial.agentSessionId } : {}) },
+          stale: {
+            staleBefore: new Date(now - thresholdMs).toISOString(),
+            ...(initial?.agentSessionId !== undefined ? { agentSessionId: initial.agentSessionId } : {}),
+            ...(orphanAttempt !== undefined ? { attempt: orphanAttempt, maxAttempts: orphanMaxAttempts } : {}),
+          },
           reason: 'stale',
           detail: `claim by \`${label}\` looks abandoned — no heartbeat for ${ageMinutes}m (staleClaimMinutes ${this.config.staleClaimMinutes})`,
           body:
@@ -1274,7 +1278,7 @@ export class Dispatcher {
       const claudeErr = session.engine === 'claude' ? parseClaudeResultError(session.stdout) : null;
       if (denials.length > 0) {
         await this.recordDenial(session, denials);
-      } else if (await this.tryQuotaStop(session, session.predictedKey, denials, false)) {
+      } else if (await this.tryQuotaStop(session, session.predictedKey, denials)) {
         return;
       } else if (session.engine === 'codex' && (code !== 0 || codexFailed(session.stdout) || session.timedOut)) {
         // A Codex startup/model/MCP failure must not spawn forever without a claim.
@@ -1332,7 +1336,7 @@ export class Dispatcher {
     if (claimed.status === 'in_progress') {
       if (session.executionId) {
         const denials = session.engine === 'antigravity' ? agyPermissionDenials(session.stdout) : parsePermissionDenials(session.stdout);
-        if (await this.tryQuotaStop(session, claimed.key, denials, true)) return;
+        if (await this.tryQuotaStop(session, claimed.key, denials)) return;
         await this.releaseAndRetry(session, claimed.key, code);
       } else {
         if (session.reservationId) {
@@ -1349,13 +1353,16 @@ export class Dispatcher {
     }
   }
 
-  private async tryQuotaStop(session: Session, key: string, permissionDenials: readonly string[], claimed: boolean): Promise<boolean> {
+  private async tryQuotaStop(session: Session, key: string, permissionDenials: readonly string[]): Promise<boolean> {
     if (!session.executionId || !this.deps.core.recordQuotaStop) return false;
     const stop = detectQuotaStop({ engine: session.engine, stdout: session.stdout, timedOut: session.timedOut, permissionDenials, profile: session.profile, entries: this.quotaView?.entries, host: this.host, now: this.deps.now() });
     if (!stop) return false;
     try {
-      const res = await this.deps.core.recordQuotaStop(key, { executionId: session.executionId, host: this.host, ...stop, claimed });
-      if (res.applied && res.skipListed) this.skipList(key);
+      const res = await this.deps.core.recordQuotaStop(key, { executionId: session.executionId, host: this.host, ...stop });
+      if (!res.applied) {
+        const own = await Promise.resolve(this.deps.core.getExecution?.(session.executionId)).catch(() => null);
+        if (!own || own.state === 'reserved' || own.state === 'running') return false;
+      } else if (res.skipListed) this.skipList(key);
       this.console.log(`[dispatcher] ${session.label} quota stop on ${key}: ${res.applied ? (res.refunded ? 'credit granted' : 'attempt spent') : 'already settled'}`);
       return true;
     } catch (err) {
