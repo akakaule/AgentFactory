@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, AGENT_ENGINES, CI_MODES, COORDINATED_RESTART, ValidationError, buildVersion, resolveReviewers, sanitizeHost } from '@agentfactory/core';
+import { AGENT_CAPABILITIES, AGENT_CAPABILITIES_HEADER, AGENT_ENGINES, CI_MODES, COORDINATED_RESTART, ValidationError, buildVersion } from '@agentfactory/core';
 import type { Core } from '../types.js';
 import { validated } from '../validate.js';
 import { requireService, requireSupervisor, principalOf } from '../auth.js';
@@ -300,20 +300,8 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
     const { executionId, ...rest } = c.req.valid('json');
     return c.json(agentCore.releaseClaim(c.req.param('key'), undefined, executionId, Object.keys(rest).length ? rest : undefined));
   });
-  r.post('/tasks/:key/quota-stop', validated('json', quotaStopBody), (c) => {
-    const key = c.req.param('key'), b = c.req.valid('json'), p = principalOf(c);
-    if (p.kind === 'service' && p.supervisor) return c.json(agentCore.recordQuotaStop(key, b));
-    let ws = '';
-    const cur = ((): { id?: string; operation?: string; profile?: { engine: string; model?: string; host?: string | null } } | null => { try { ws = core.getTask(key).workspace; return agentCore.getCurrentExecution(key) as never; } catch { return null; } })();
-    const execHost = sanitizeHost(cur?.profile?.host ?? null), bodyHost = sanitizeHost(b.host ?? null);
-    const peers = cur ? (resolveReviewers(core.getAgentModels(), ws) ?? Object.values(core.getAgentModelDefaults()).filter((d) => d.kind === 'reviewer').flatMap((d) => d.roles.reviewers ?? [])) : [];
-    const known = [...(cur?.profile ? [cur.profile] : []), ...peers];
-    if (!cur || cur.id !== b.executionId || !cur.operation?.startsWith('reviewer:') || cur.operation === 'reviewer:feedback-eval'
-      || (bodyHost !== null && (execHost === null || bodyHost.toLowerCase() !== execHost.toLowerCase()))
-      || (b.model !== undefined && b.engine === undefined) || (b.engine !== undefined && !known.some((m) => m.engine === b.engine && (m.model ?? null) === (b.model ?? null))))
-      throw new HTTPException(403, { res: Response.json({ message: "quota-stop requires a supervisor token or the task's current reviewer execution" }, { status: 403 }) });
-    return c.json(agentCore.recordQuotaStop(key, { ...b, host: execHost }));
-  });
+  r.post('/tasks/:key/quota-stop', requireSupervisor, validated('json', quotaStopBody), (c) =>
+    c.json(agentCore.recordQuotaStop(c.req.param('key'), c.req.valid('json'))));
 
   r.post('/supervisors/heartbeat', validated('json', heartbeatBody), (c) => {
     core.recordSupervisorHeartbeat(c.req.valid('json') as Parameters<Core['recordSupervisorHeartbeat']>[0]);

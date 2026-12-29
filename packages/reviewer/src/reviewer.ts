@@ -84,7 +84,7 @@ export function sanitizeReviewEnv(
 }
 
 const LOG_TAIL_CHARS = 4000;
-const RETRY_RESERVATION_GRACE_MS = 30_000, REAP_RETRIES = 60;
+const RETRY_RESERVATION_GRACE_MS = 30_000;
 
 /**
  * The review supervisor. Polls the queue read-only for `in_review` tasks that still need a
@@ -107,7 +107,6 @@ export class Reviewer {
   private warnedQuotaWaits = false;
   private warnedQuotaStop = false;
   private reportedDefaults = false;
-  private readonly pendingReaps: Array<{ session: ReviewSession; code: number | null; tries: number }> = [];
 
   private warnedNoEngine = false;
   /** Visualization budget, keyed `${key}@${latestResultAt}` — a new submission gets a fresh
@@ -177,7 +176,6 @@ export class Reviewer {
   /** One poll cycle: enforce review timeouts, then start reviews for each workspace's free slots. */
   async tick(): Promise<void> {
     await Promise.all([...this.settling]); // exits since the last tick finish reaping first
-    await this.drainPendingReaps();
     // No execution reconcile here: review executions start running and a crashed one is superseded
     // after its lease (reserveExecution), so a reconcile from this cadence could only cancel the
     // dispatcher's healthy pre-claim executions between its touches.
@@ -465,7 +463,7 @@ export class Reviewer {
 
   private hasRunningFor(key: string): boolean {
     for (const s of this.running.values()) if (s.key === key) return true;
-    return this.pendingReaps.some((p) => p.session.key === key);
+    return false;
   }
 
   /** A delivering task needs evaluation iff its latest pr-feedback/v1 has no later feedback-eval/v1. */
@@ -880,7 +878,8 @@ export class Reviewer {
           owner: `${workspace}#reviewer`,
           // Mark it live before launch so the supervisor heartbeat can keep a slow/remote
           // pre-claim worker reservation alive; stale heartbeats are still reconciled after a crash.
-          startImmediately: true, host: this.host ?? null, ...(profile ? { profile } : {}),
+          startImmediately: true,
+          ...(profile ? { profile } : {}),
         });
       } catch (err) {
         if (err instanceof InvalidTransitionError) return 'busy';
@@ -1054,21 +1053,12 @@ export class Reviewer {
    *  The session HOLDS its `running` slot (and its hasRunningFor guard) until the reap fully
    *  settles — freeing it at entry let pollWorkspace start a same-attempt duplicate review
    *  while the verdict/failure writes were still in flight. */
-  private async drainPendingReaps(): Promise<void> {
-    for (const e of this.pendingReaps.splice(0)) try { await this.reapSettled(e.session, e.code); } catch (err) {
-      if (e.tries + 1 < REAP_RETRIES) { this.pendingReaps.push({ ...e, tries: e.tries + 1 }); this.console.warn(`[reviewer] retry reap of ${e.session.label} failed (${(err as Error).message}); retry ${e.tries + 1}/${REAP_RETRIES}`); }
-      else this.console.error(`[reviewer] reap of ${e.session.label} failed after ${REAP_RETRIES} tries: ${(err as Error).message}`);
-    }
-  }
-
   private async reap(session: ReviewSession, code: number | null): Promise<void> {
     if (session.settled) return;
     session.settled = true;
     try {
       await session.marked;
-      if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
-      session.logWriter.end();
-      try { await this.reapSettled(session, code); } catch (err) { this.pendingReaps.push({ session, code, tries: 1 }); this.console.warn(`[reviewer] reap of ${session.label} failed (${(err as Error).message}); will retry next tick (1/${REAP_RETRIES})`); }
+      await this.reapSettled(session, code);
     } finally {
       if (session.agyConfigPath) {
         try { this.deps.clearOutput(session.agyConfigPath); } catch { /* best-effort */ }
@@ -1078,6 +1068,8 @@ export class Reviewer {
   }
 
   private async reapSettled(session: ReviewSession, code: number | null): Promise<void> {
+    if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
+    session.logWriter.end();
     if (session.engine === 'antigravity') await this.recordAgyUsage(session);
     // A cancelled task is not a failed review: no failure note, no burnt attempt, no next round
     // member. Core already refunded the attempt; this settle is an idempotent no-op backstop.
@@ -1306,20 +1298,24 @@ export class Reviewer {
     if (!session.executionId || !this.deps.core.recordQuotaStop || (session.engine === 'claude' && !session.claudeJson)) return false;
     const stop = detectQuotaStop({ engine: session.engine, stdout: session.stdout, timedOut: session.timedOut, profile: session.profile, entries: this.quotaView?.entries, host: this.host, now: this.deps.now() });
     if (!stop) return false;
-    const cancel = async (): Promise<true> => { if (session.reservationId) await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'quota stop superseded' }); return true; };
-    try {
-      const res = await this.deps.core.recordQuotaStop(session.key, { executionId: session.executionId, host: this.host, engine: session.profile.engine, model: session.profile.model ?? null, ...stop });
-      if (!res.applied) return cancel();
-      if (res.skipListed) this.skipList(session.key);
-      this.console.log(`[reviewer] ${session.label} quota stop on ${session.key}: ${res.refunded ? 'credit granted' : 'attempt spent'}`);
-      return true;
-    } catch (err) {
-      const msg = (err as Error).message ?? '';
-      if (/current reviewer execution/i.test(msg)) return cancel();
-      if (!(err instanceof NotFoundError || /\(403\)|supervisor/i.test(msg))) throw err;
-      if (!this.warnedQuotaStop) { this.warnedQuotaStop = true; this.console.warn(`[reviewer] board rejected /quota-stop (${msg}); falling back to ordinary failure`); }
-      return false;
+    const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    for (let tries = 0; tries < 3; tries++) {
+      if (tries > 0) await sleep(250 * tries);
+      try {
+        const res = await this.deps.core.recordQuotaStop(session.key, { executionId: session.executionId, host: this.host, engine: session.profile.engine, model: session.profile.model ?? null, ...stop });
+        if (res.applied) { if (res.skipListed) this.skipList(session.key); this.console.log(`[reviewer] ${session.label} quota stop on ${session.key}: ${res.refunded ? 'credit granted' : 'attempt spent'}`); }
+        else if (session.reservationId) await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'quota stop superseded' });
+        return true;
+      } catch (err) {
+        const msg = (err as Error).message ?? '';
+        if (err instanceof NotFoundError || /\(403\)|supervisor/i.test(msg)) {
+          if (!this.warnedQuotaStop) { this.warnedQuotaStop = true; this.console.warn(err instanceof NotFoundError ? '[reviewer] board lacks /quota-stop route; falling back to ordinary failure' : "[reviewer] no refund for a quota stop: the reviewer's token has no supervisor right"); }
+          return false;
+        }
+        if (tries === 2) this.console.warn(`[reviewer] could not record quota stop for ${session.key} after 3 tries (${msg}); falling back to ordinary failure`);
+      }
     }
+    return false;
   }
 
   private readVerdict(session: ReviewSession): string {
