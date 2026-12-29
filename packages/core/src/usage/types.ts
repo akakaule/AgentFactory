@@ -79,7 +79,7 @@ export type UsageReportResult = {
 
 export type CompactRecord = {
   engine: Engine; kind: SessionKind; sessionIdx: number; tsMs: number;
-  repoIdx: number; branchIdx: number; modelIdx: number; fileIdx: number;
+  repoIdx: number; branchIdx: number; modelIdx: number; fileIdx: number; cwdIdx?: number;
   stopFinal: boolean; unpriced?: boolean;
   input: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number; cacheWriteUnknown: number; output: number;
 };

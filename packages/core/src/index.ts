@@ -43,6 +43,7 @@ export { detectQuotaStop, parseClaudeResult, parseClaudeResultError, recordQuota
 export { QuotaReader, type QuotaReaderDeps } from './quotaReaders.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
 export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
+export { getLocalUsageSettings, setLocalUsageSettings, hasActiveBoardWork, isRealUtcDay, DAY_GRACE_MS, type LocalUsageSettings, type UsageNameRule, type DayUsageFile, type DayUsageRow } from './usage/daily.js';
 export { isPrFeedbackMarker, parsePrFeedbackComment, buildPrFeedbackComment, isFeedbackEvalMarker, parseFeedbackEvalComment, buildFeedbackEvalComment, FEEDBACK_DISPOSITIONS, type FeedbackDisposition, type ParsedPrFeedback, type ParsedFeedbackEval } from './prFeedback.js';
 export { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 export { applyFeedbackFix } from './ops/applyFeedbackFix.js';
@@ -191,6 +192,7 @@ import { getAgentModels, setAgentModels, getAgentModelDefaults, reportAgentModel
 import { getModelPrices, setModelPrices } from './modelPrices.js';
 import { beginQuotaRead, recordQuotaRead, getQuota, setQuotaAlertAt, getQuotaFallbacks, setQuotaFallbacks, setQuotaWaits } from './quota.js';
 import { getDisplayCurrency, setDisplayCurrency } from './displayCurrency.js';
+import { getLocalUsageSettings, setLocalUsageSettings, hasActiveBoardWork } from './usage/daily.js';
 import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
 import { nowIso } from './time.js';
@@ -328,6 +330,9 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     /** The board's display currency: costs stay USD, DKK converts at one human-set rate. */
     getDisplayCurrency: () => getDisplayCurrency(db),
     setDisplayCurrency: (input: unknown) => setDisplayCurrency(db, input),
+    getLocalUsageSettings: () => getLocalUsageSettings(db),
+    setLocalUsageSettings: (input: unknown) => setLocalUsageSettings(db, input),
+    hasActiveBoardWork: () => hasActiveBoardWork(db),
     getKv: (key: string) => getKv(db, key),
     setKv: (key: string, value: string) => setKv(db, key, value),
     captureNotifications: (input: CaptureNotificationsInput) => captureNotifications(db, input),
