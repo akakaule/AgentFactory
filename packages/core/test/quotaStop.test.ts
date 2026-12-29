@@ -295,16 +295,47 @@ describe('recordQuotaStop transaction & bounded credits', () => {
       entries: q4.entries, holds: q4.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(31)()),
     })).toMatchObject({ kind: 'run', profiles: [{ engine: 'claude' }] });
 
-    // Launched Opus profile hit 'all models' limit; newer reading has all models 50% but Opus only still 100% -> NOT cleared
+    // Launched Opus profile hit 'all models' limit: without a newer reading Sonnet waits too; with a newer reading
+    // showing all models 50% and Opus only 100%, Sonnet runs while Opus and unnamed Claude wait; once good, all three run
+    const sonnet = { engine: 'claude' as const, model: 'claude-sonnet-5-6' };
+    const unnamed = { engine: 'claude' as const };
     const kOp = seedTask(core, { title: 'Opus profile still out' });
     const eOp = core.reserveExecution(kOp, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-3', startImmediately: true, host: 'pc1', profile })!;
     recordQuotaStop(db, kOp, { executionId: eOp.id, host: 'pc1', detail: "You've hit your weekly limit", pool: 'all models' }, at(40));
+    const qPre = getQuota(db, at(41));
+    expect(chooseModelForQuota({
+      role: 'worker', configured: [sonnet], engines: defaultEngineSettings(),
+      entries: qPre.entries, holds: qPre.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(41)()),
+    })).toMatchObject({ kind: 'wait', engine: 'claude', pool: 'all models' });
+
     const t4 = beginQuotaRead(db, 'pc1', at(50))!;
     recordQuotaRead(db, {
       host: 'pc1', ...t4,
       result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 50, resetsAt: at(500)() }, { pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: at(500)() }] },
     }, at(50));
-    expect(getQuota(db, at(51)).holds).toHaveLength(1);
+    const q5 = getQuota(db, at(51));
+    expect(q5.holds).toHaveLength(1);
+    const pick5 = (p: typeof profile | typeof sonnet | typeof unnamed) => chooseModelForQuota({
+      role: 'worker', configured: [p], engines: defaultEngineSettings(),
+      entries: q5.entries, holds: q5.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(51)()),
+    });
+    expect(pick5(sonnet)).toMatchObject({ kind: 'run', profiles: [sonnet] });
+    expect(pick5(profile)).toMatchObject({ kind: 'wait', engine: 'claude', pool: 'Opus only' });
+    expect(pick5(unnamed)).toMatchObject({ kind: 'wait', engine: 'claude' });
+
+    const t5 = beginQuotaRead(db, 'pc1', at(60))!;
+    recordQuotaRead(db, {
+      host: 'pc1', ...t5,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 50, resetsAt: at(500)() }, { pool: 'Opus only', minutes: 10080, usedPercent: 15, resetsAt: at(500)() }] },
+    }, at(60));
+    const q6 = getQuota(db, at(61));
+    expect(q6.holds).toEqual([]);
+    for (const p of [sonnet, profile, unnamed]) {
+      expect(chooseModelForQuota({
+        role: 'worker', configured: [p], engines: defaultEngineSettings(),
+        entries: q6.entries, holds: q6.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(61)()),
+      })).toMatchObject({ kind: 'run', profiles: [p] });
+    }
   });
 
   it('releaseClaim rechecks stale heartbeat/session inside tx and preserves interactive claims without retry rows', () => {

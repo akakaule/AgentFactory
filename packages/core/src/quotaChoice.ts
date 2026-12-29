@@ -125,10 +125,13 @@ export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[
     if (hits.length > 0) return { profile, pool: hits[0]!.pool, resetsAt: latestReset(hits, now), reason: `${hits[0]!.pool} 100% used` };
   }
   const entryUntil = fresh && entry?.readAt ? Math.min(Date.parse(entry.readAt) + STALE_MS, entry.freshUntil ? Date.parse(entry.freshUntil) : Infinity) : 0;
-  const h = holds?.find((x) => x.host.toLowerCase() === key && x.engine === profile.engine && Date.parse(x.until) > now
-    && !(fresh && entry && holdClearedByReading(x, entry, entry.readAt, entryUntil, now))
-    && ((x.pool !== null && poolApplies(profile.engine, profile.model, x.pool))
-      || (x.model !== null ? sameModel(profile, { engine: x.engine, model: x.model }) : (x.pool === null || !profile.model))));
+  const h = holds?.find((x) => {
+    const newer = Boolean(fresh && entry?.readAt && Date.parse(entry.readAt) > Date.parse(x.recordedAt) && now < entryUntil);
+    return x.host.toLowerCase() === key && x.engine === profile.engine && Date.parse(x.until) > now
+      && !(newer && holdClearedByReading(x, entry!, entry!.readAt, entryUntil, now))
+      && ((!newer && ((x.pool !== null && poolApplies(profile.engine, profile.model, x.pool)) || (x.model === null && x.pool === null)))
+        || (x.model !== null ? sameModel(profile, { engine: x.engine, model: x.model }) : !profile.model));
+  });
   return h ? { profile, pool: h.pool, resetsAt: h.until, reason: h.pool ? `${h.pool} quota hold` : 'quota stop hold' } : null;
 }
 
