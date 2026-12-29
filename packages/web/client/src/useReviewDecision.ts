@@ -21,7 +21,7 @@ function storeDraft(taskKey: string, draft: Draft): boolean {
     return true;
   } catch { return !draft.approve && !draft.changes; }
 }
-const reviewVersion = (l: LookView | null) => l?.submission && l.reviewBrief?.issues.length ? JSON.stringify([l.submission.id, l.submission.headSha, l.reviewBrief.issues.map((i) => [i.id, i.group, i.title, i.problem, i.fix])]) : null;
+const reviewVersion = (l: LookView | null) => l?.submission && l.reviewBrief?.issues.length ? JSON.stringify([l.submission.id, l.submission.headSha, l.reviewBrief.headSha, l.reviewBrief.reviewers, l.reviewBrief.issues]) : null;
 
 /** The open screens of this page: an answer may come after a task's screen was left and opened again. */
 const onAccepted = new Set<(taskKey: string, decision: Decision, text: string, ticks: Draft['ticks']) => void>();
@@ -56,6 +56,7 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
   const [signedOut, setSignedOut] = useState(false);
   const [lost, setLost] = useState(false); // no answer came, and no reading since has shown what became of it
   const [changed, setChanged] = useState(false);
+  const [reviewChanged, setReviewChanged] = useState(false);
   const [ticksReset, setTicksReset] = useState(false);
   const [draft, setDraft] = useState(() => readDraft(taskKey));
   const [stored, setStored] = useState(true);
@@ -83,12 +84,13 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
         const same = !!before.submission && before.submission.id === next.submission?.id && before.submission.headSha === next.submission?.headSha;
         if (same && before.changeText && !next.changeText) { shown.current = { ...before, changeText: null }; setLook(shown.current); }
         setChanged(facts(next) !== facts(before));
+        setReviewChanged(reviewVersion(next) !== reviewVersion(before));
         return;
       }
       const prevVer = reviewVersion(before), nextVer = reviewVersion(next), staleTicks = !!draftRef.current.ticks && draftRef.current.ticks.version !== nextVer;
       if (form.current === 'changes' && ((prevVer && prevVer !== nextVer) || staleTicks)) { setTicksReset(true); if (staleTicks) write({ ...draftRef.current, ticks: undefined }); }
       shown.current = next;
-      setLook(next); setChanged(false);
+      setLook(next); setChanged(false); setReviewChanged(false);
       setFresh(new Set(before ? next.cards.filter((c) => !before.cards.some((b) => b.id === c.id)).map((c) => c.id) : []));
     } catch (err) {
       if (mine !== generation.current) return;
@@ -114,7 +116,7 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
     : defaultDecisions(brief);
 
   const send = async (decision: Decision) => {
-    if (!look?.submission || phase !== 'ready' || sending.current) return;
+    if (!look?.submission || phase !== 'ready' || sending.current || (decision === 'changes' && reviewChanged && Object.keys(decisions).length > 0)) return;
     const raw = draft.open === decision ? draft[decision].trim() : ''; // only what the open form shows
     const text = decision === 'changes' && draft.open === 'changes' ? composeReviewFeedback(brief, decisions, raw) : raw;
     const sentTicks = decision === 'changes' && draft.open === 'changes' ? draft.ticks : undefined;
@@ -125,7 +127,7 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
       await (decision === 'approve' ? api.approve(taskKey, text || undefined, revision) : api.requestChanges(taskKey, text, revision));
       const kept = readDraft(taskKey); // may be newer than what was sent, when this screen was left and opened again
       const sameText = kept[decision].trim() === raw, sameTicks = decision === 'changes' && JSON.stringify(kept.ticks) === JSON.stringify(sentTicks);
-      if ((raw && sameText) || (sentTicks && sameTicks)) storeDraft(taskKey, { ...kept, open: null, ...(sameText ? { [decision]: '' } : {}), ...(sameTicks ? { ticks: undefined } : {}) });
+      if (sameText || (sentTicks && sameTicks)) storeDraft(taskKey, { ...kept, ...(sameText && (decision !== 'changes' || sameTicks) ? { open: null } : {}), ...(sameText ? { [decision]: '' } : {}), ...(sameTicks ? { ticks: undefined } : {}) });
       onAccepted.forEach((forget) => forget(taskKey, decision, raw, sentTicks));
       if (alive.current) events.current.onClose();
       events.current.onChanged();
@@ -149,5 +151,5 @@ export function useReviewDecision(taskKey: string, on: { onFull: () => void; onC
     : [why && (phase === 'loading' || changed ? why[0] : why.join(' ').trim()), resetNote].filter(Boolean).join(' ') || null;
   const open = (next: Decision | null) => { setWhy(null); setTicksReset(false); write({ ...draft, open: next }); if (!next && changed) reload(); };
   const toggle = (id: string) => { if (draft.open === 'changes' && !sending.current && version) { setTicksReset(false); const ids = Object.keys(decisions); write({ ...draft, ticks: { version, ids: decisions[id] ? ids.filter((x) => x !== id) : [...ids, id] } }); } };
-  return { look, fresh, phase, alert, signedOut, changed, draft, stored, decisions, open, type: (text: string) => { if (draft.open && !sending.current) write({ ...draft, [draft.open]: text }); }, toggle, send, reload };
+  return { look, fresh, phase, alert, signedOut, changed, reviewChanged, version, draft, stored, decisions, open, type: (text: string) => { if (draft.open && !sending.current) write({ ...draft, [draft.open]: text }); }, toggle, send, reload };
 }

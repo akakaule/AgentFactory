@@ -62,7 +62,7 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   /** True while signing in, which loads the page anew, would lose text that the device could not store. */
   onHoldSignIn: (hold: boolean) => void;
 }) {
-  const { look, fresh, phase, alert, signedOut, changed, draft, stored, decisions, open, type, toggle, send, reload } = useReviewDecision(taskKey, { onFull, onClose, onChanged });
+  const { look, fresh, phase, alert, signedOut, changed, reviewChanged, version, draft, stored, decisions, open, type, toggle, send, reload } = useReviewDecision(taskKey, { onFull, onClose, onChanged });
   const area = useVisibleArea();
   const hold = useRef(onHoldSignIn);
   const [ask, setAsk] = useState(false);
@@ -83,21 +83,22 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   const message = ended ? `This task is no longer in review${status && status !== 'in_review' ? ` (${STATUS_LABELS[status]})` : ''}.` : alert;
   const direct = !!look?.submission && look.cards.length === 0; // nothing to look at: Approve comes first
   const bar = ended || !look ? 'none' : asking ? 'ask' : form ?? (direct ? 'direct' : 'cards');
-  const prevBar = useRef(bar);
+  const guard = bar === 'none' ? 'none' : `${bar}:${form ? `${look?.submission?.id ?? ''}:${look?.submission?.headSha ?? ''}:${version ?? ''}` : ''}`;
+  const prevBar = useRef(guard);
   const settleUntil = useRef(0);
   useLayoutEffect(() => {
-    if (prevBar.current !== bar) {
-      if (prevBar.current !== 'none' && bar !== 'none') settleUntil.current = performance.now() + 500;
-      prevBar.current = bar;
+    if (prevBar.current !== guard) {
+      if (guard !== 'none' && (prevBar.current !== 'none' || form !== null)) settleUntil.current = performance.now() + 500;
+      prevBar.current = guard;
     }
-  }, [bar]);
+  }, [guard, form]);
   const settle = (e: MouseEvent) => {
     if (performance.now() < settleUntil.current && (e.target as Element).closest('.af-stk-reasons button, button[data-decide], .af-stk-remarks .pick, .af-stk-remarks input')) { e.preventDefault(); e.stopPropagation(); }
   };
   const switchForm = (next: 'approve' | 'changes' | null) => { setAsk(false); open(next); };
   const curApprove = draft.approve.trim();
   const pickable = !ended && phase !== 'sending' && (!curApprove || REASONS.includes(curApprove as (typeof REASONS)[number]));
-  const canSend = approving ? !!curApprove : tickCount > 0 || !!draft.changes.trim();
+  const canSend = approving ? !!curApprove : !(reviewChanged && tickCount > 0) && (tickCount > 0 || !!draft.changes.trim());
   const ic = (which: 'approve' | 'changes', size = 16) => (which === 'approve' ? I.check : I.reply)({ width: size, height: size, 'aria-hidden': true });
   const full = <button key="full" className="af-mini" onClick={onFull}>Open in full</button>;
   const retry = signedOut && !stored ? <button key="sign-in" className="af-btn-primary" onClick={() => onHoldSignIn(false)}>Sign in</button> : <button key="try-again" className="af-btn-primary" onClick={reload}>Try again</button>;
@@ -136,7 +137,7 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
       </div>
       <footer className="af-stk-foot" onClickCapture={settle}>
         {message && <div role="alert" className="af-stk-note">{message}</div>}
-        {changed && !ended && phase !== 'sending' && <div role="status" className="af-stk-note">Something changed. <button className="af-mini" onClick={reload}>Show what changed</button></div>}
+        {changed && !ended && phase !== 'sending' && <div role="status" className="af-stk-note">{reviewChanged && hasRemarks ? 'These remarks are of an older review.' : 'Something changed.'} <button className="af-mini" onClick={reload}>Show what changed</button></div>}
         {!stored && <div role="status" className="af-stk-note">
           This device cannot store your text. Copy it before you leave.
           {(['changes', 'approve'] as const).map((d) => d !== form && draft[d] && <p key={d} className="text">{draft[d]}</p>)}
