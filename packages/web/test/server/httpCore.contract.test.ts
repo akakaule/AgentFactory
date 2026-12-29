@@ -61,6 +61,13 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     expect(await http.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'watch', key: t.key, submissionId })]);
     await expect(http.reserveEarlyPr(t.key, submissionId)).rejects.toBeInstanceOf(InvalidTransitionError);
 
+    core.reviewApprove(t.key, null, null, { submissionId, headSha: 'a'.repeat(40) });
+    expect(await http.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'ready', key: t.key, mark, prId: '#43', approvedHeadSha: 'a'.repeat(40) })]);
+    const legacy = await app.request('http://board/api/agent/early-prs?watch=1', { headers: { authorization: `Bearer ${core.createApiToken({ label: 'old', isService: true, isSupervisor: true }).token}` } });
+    expect(await legacy.json()).toEqual([]);
+    await http.recordEarlyPr(t.key, { mark, state: 'left', note: 'Token lacks permission.' });
+    expect(core.getTask(t.key).activity.filter((a) => a.type === 'comment' && a.body === 'Token lacks permission.')).toHaveLength(1);
+
     const plain = client(false);
     await expect(plain.listEarlyPrWork()).rejects.toThrow(/403/);
     await expect(plain.reserveEarlyPr(t.key, submissionId)).rejects.toThrow(/403/);

@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type MarkReadyResult, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
 /**
  * GitHub via REST with a token — deliberately not the `gh` CLI: a long-lived poller wants the
@@ -11,6 +11,7 @@ import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCh
 
 interface GitHubPr {
   number: number;
+  node_id?: string;
   html_url: string;
   state: 'open' | 'closed';
   draft?: boolean;
@@ -48,6 +49,8 @@ const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'actio
 const FAILING_STATUS_STATES = new Set(['failure', 'error']);
 const CHECK_RUNS_PER_PAGE = 100;
 const CHECK_RUNS_MAX_PAGES = 10;
+const MARK_READY_MUTATION = 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}';
+const FORBIDDEN_GQL = /forbidden|insufficient_scopes|not accessible|permission|write access|scope/i;
 
 function toPr(pr: GitHubPr): PrObservation {
   const merged = pr.merged === true || pr.merged_at !== null;
@@ -265,6 +268,31 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       if (pr.state !== 'open' || pr.draft !== true || !pr.body?.includes(mark)) return false;
       await patchPr(url, { state: 'closed', body: `${pr.body}\n\n${line}` }, 'close');
       return true;
+    },
+
+    async markReady(remote, prId, mark, headSha): Promise<MarkReadyResult> {
+      const pr = (await get(prApiUrl(remote, prId))) as GitHubPr;
+      const why = pr.state !== 'open' ? `is ${pr.state}` : pr.draft !== true ? 'is already ready'
+        : !pr.body?.includes(mark) ? 'does not carry our mark'
+        : pr.head?.sha?.toLowerCase() !== headSha.toLowerCase() ? `head ${pr.head?.sha?.slice(0, 7) ?? 'unknown'} is not the approved commit ${headSha.slice(0, 7)}`
+        : !pr.node_id ? 'has no node_id' : null;
+      if (why) return { status: 'left', reason: `PR ${prId} ${why}` };
+      const url = `${apiBase.replace(/\/v3\/?$/, '').replace(/\/+$/, '')}/graphql`;
+      let res: { data?: { markPullRequestReadyForReview?: { pullRequest?: { isDraft?: boolean } } }; errors?: Array<{ type?: string; message?: string }> } | null;
+      try {
+        res = guard(await fetchJson(url, { headers, method: 'POST', body: JSON.stringify({ query: MARK_READY_MUTATION, variables: { id: pr.node_id } }) }), url, 'Pull requests: write (needed to mark the PR ready)').body as typeof res;
+      } catch (err) {
+        if (err instanceof ProviderHttpError && err.pauseUntilMs === null && (err.status === 401 || err.status === 403)) return { status: 'forbidden' };
+        throw err;
+      }
+      if (res?.errors?.length) {
+        const msg = res.errors.map((e) => `${e.type ?? ''} ${e.message ?? ''}`).join('; ').trim();
+        if (res.errors.some((e) => e.type === 'RATE_LIMITED' || e.type === 'RATE_LIMIT')) throw new ProviderHttpError(`github graphql rate limited: ${msg}`, 429, now() + 60_000);
+        if (FORBIDDEN_GQL.test(msg)) return { status: 'forbidden' };
+        throw new ProviderHttpError(`github graphql error for ${prId}: ${msg || 'unknown error'}`, 200);
+      }
+      if (res?.data?.markPullRequestReadyForReview?.pullRequest?.isDraft !== false) throw new ProviderHttpError(`github graphql did not mark ${prId} ready`, 200);
+      return { status: 'ready' };
     },
 
     async readDraftChecks(remote, prId, mark, commitSha): Promise<DraftChecksResult> {

@@ -5,20 +5,24 @@ import type { FetchJson, WatcherDeps } from '../src/types.js';
 import { GH_ORIGIN, ADO_ORIGIN, makeConfig, makeDeps } from './helpers.js';
 
 const A = 'a'.repeat(40);
+const B = 'b'.repeat(40);
 const REPO = 'https://api.github.com/repos/acme/widgets';
 
-interface Pr { number: number; state: 'open' | 'closed'; draft: boolean; body: string; title: string; ref: string; merged_at: string | null }
+interface Pr { number: number; state: 'open' | 'closed'; draft: boolean; body: string; title: string; ref: string; headSha: string; merged_at: string | null }
 
 /** A GitHub that keeps its pull requests, so a later tick sees what an earlier one did. */
 function fakeHost() {
   const prs: Pr[] = [];
   const writes: string[] = [];
+  const graphqlCalls: Array<{ url: string; query: string; variables: Record<string, unknown> }> = [];
   const host = {
-    prs, writes,
+    prs, writes, graphqlCalls,
+    runs: [] as Array<{ name: string; status: string; conclusion: string | null; html_url?: string | null; details_url?: string | null }>,
+    gqlOverride: null as ((vars: Record<string, unknown>) => { status: number; body: unknown } | undefined) | null,
     fail: null as ((method: string, url: string) => number | 'lost answer' | undefined) | null,
     before: null as ((method: string, url: string) => void) | null,
     add(pr: Partial<Pr> & { ref: string }): Pr {
-      const p: Pr = { number: 40 + prs.length + 1, state: 'open', draft: false, body: '', title: 't', merged_at: null, ...pr };
+      const p: Pr = { number: 40 + prs.length + 1, state: 'open', draft: false, body: '', title: 't', headSha: A, merged_at: null, ...pr };
       prs.push(p);
       return p;
     },
@@ -28,14 +32,32 @@ function fakeHost() {
       host.before?.(method, url);
       const outcome = host.fail?.(method, url);
       if (typeof outcome === 'number') return { status: outcome, headers: {}, body: { message: 'no' } };
-      if (method !== 'GET') writes.push(`${method} ${url.slice(REPO.length)}`);
+      if (method !== 'GET') writes.push(`${method} ${url.startsWith(REPO) ? url.slice(REPO.length) : url}`);
       const answer = (status: number, b: unknown) => {
         if (outcome === 'lost answer') throw new Error('request timed out');
         return { status, headers: {}, body: b };
       };
-      const view = (p: Pr) => ({ number: p.number, html_url: `https://github.com/acme/widgets/pull/${p.number}`, state: p.state, draft: p.draft, body: p.body, merged: p.merged_at !== null, merged_at: p.merged_at, head: { sha: A }, merge_commit_sha: null });
+      const view = (p: Pr) => ({ number: p.number, node_id: `PR_${p.number}`, html_url: `https://github.com/acme/widgets/pull/${p.number}`, state: p.state, draft: p.draft, body: p.body, merged: p.merged_at !== null, merged_at: p.merged_at, head: { sha: p.headSha }, merge_commit_sha: null });
       const at = /\/pulls\/(\d+)$/.exec(url);
       const pr = at ? prs.find((p) => p.number === Number(at[1])) : undefined;
+      if (method === 'POST' && url.endsWith('/graphql')) {
+        const vars = (body.variables ?? {}) as Record<string, unknown>;
+        graphqlCalls.push({ url, query: String(body.query ?? ''), variables: vars });
+        const custom = host.gqlOverride?.(vars);
+        if (custom) return answer(custom.status, custom.body);
+        const match = /^PR_(\d+)$/.exec(String(vars.id ?? ''));
+        const target = match ? prs.find((p) => p.number === Number(match[1])) : undefined;
+        if (!target) return answer(200, { errors: [{ type: 'NOT_FOUND', message: 'not found' }] });
+        target.draft = false;
+        return answer(200, { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } });
+      }
+      if (method === 'PUT' && /\/pulls\/(\d+)\/merge$/.test(url)) {
+        const num = Number(/\/pulls\/(\d+)\/merge$/.exec(url)![1]);
+        const target = prs.find((p) => p.number === num)!;
+        target.merged_at = '2030-01-01T00:00:00Z';
+        target.state = 'closed';
+        return answer(200, { merged: true });
+      }
       if (method === 'GET' && url === REPO) return answer(200, { default_branch: 'main' });
       if (method === 'GET' && url.startsWith(`${REPO}/pulls?head=`)) return answer(200, prs.filter((p) => url.includes(encodeURIComponent(`acme:${p.ref}`))).map(view));
       if (method === 'POST' && url === `${REPO}/pulls`) {
@@ -45,7 +67,7 @@ function fakeHost() {
       if (method === 'PATCH' && pr) { Object.assign(pr, body); return answer(200, view(pr)); }
       if (method === 'GET' && pr) return answer(200, view(pr));
       if (url.includes('/check-suites')) return answer(200, { check_suites: [] });
-      if (url.includes('/check-runs')) return answer(200, { check_runs: [] });
+      if (url.includes('/check-runs')) return answer(200, { check_runs: host.runs });
       if (url.includes('/status')) return answer(200, { statuses: [] });
       throw new Error(`unrouted ${method} ${url}`);
     }) as FetchJson,
@@ -56,6 +78,7 @@ function fakeHost() {
 let core: Core;
 let host: ReturnType<typeof fakeHost>;
 let clock: number;
+let logs: string[];
 let warnings: string[];
 
 beforeEach(() => {
@@ -63,17 +86,18 @@ beforeEach(() => {
   core.updateWorkspace('default', { draftAtReview: true });
   host = fakeHost();
   clock = Date.now();
+  logs = [];
   warnings = [];
 });
 
 const watcher = (deps: Partial<WatcherDeps> = {}, config = makeConfig()) => new Watcher(config, makeDeps(core, host.fetchJson, {
-  now: () => clock, console: { log: () => {}, warn: (m: string) => warnings.push(m), error: (...m: unknown[]) => warnings.push(m.join(' ')) }, ...deps,
+  now: () => clock, console: { log: (m: string) => logs.push(m), warn: (m: string) => warnings.push(m), error: (...m: unknown[]) => warnings.push(m.join(' ')) }, ...deps,
 }));
 
 function handIn(summary = 'The list keeps its order.'): string {
   const t = core.createTask({ title: 'Keep the order', spec: 's', acceptanceCriteria: 'a' });
   core.updateStatus(t.key, 'queued', 'human');
-  core.claimNextTask({ claimedBy: 'w' });
+  core.claimNextTask({ claimedBy: 'w', taskKey: t.key });
   core.submitResult(t.key, { summary, revision: { headSha: A, baseSha: null, source: 'origin' } });
   return t.key;
 }
@@ -157,7 +181,7 @@ describe('the draft pull request opens when a task goes to review', () => {
     await w.tick();
     host.prs[0]!.state = 'closed';
     core.reviewRequestChanges(key, { feedback: 'again' });
-    core.claimNextTask({ claimedBy: 'w' });
+    core.claimNextTask({ claimedBy: 'w', taskKey: key });
     core.submitResult(key, { summary: 'again', revision: { headSha: 'b'.repeat(40), baseSha: null, source: 'origin' } });
     await w.tick();
     await w.tick();
@@ -193,34 +217,182 @@ describe('the draft pull request opens when a task goes to review', () => {
 });
 
 describe('after the approval', () => {
-  it('the delivery follows the same pull request and never merges the draft', async () => {
+  it('sets its own early draft ready once via GraphQL without changing the PR text, and leaves merging to mergePullRequests', async () => {
     const key = handIn();
-    const w = watcher();
+    host.runs = [{ name: 'ci', status: 'completed', conclusion: 'success' }];
+    const w = watcher({}, makeConfig({ mergePullRequests: false }));
     await w.tick();
+    const bodyBefore = host.prs[0]!.body;
     approve(key);
     await w.tick();
     await w.tick();
     expect(host.prs).toHaveLength(1);
-    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: '#41', prState: 'open' } });
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.prs[0]!.body).toBe(bodyBefore);
+    expect(host.graphqlCalls).toEqual([expect.objectContaining({ url: 'https://api.github.com/graphql', variables: { id: 'PR_41' } })]);
     expect(host.writes.filter((x) => x.startsWith('PUT'))).toEqual([]);
-    expect(host.prs[0]!.draft).toBe(true);
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: '#41', prState: 'open' } });
+    // With mergePullRequests on, the ready PR merges on the next delivery poll as before.
+    await watcher({}, makeConfig({ mergePullRequests: true })).tick();
+    expect(host.writes.filter((x) => x.startsWith('PUT'))).toHaveLength(1);
   });
 
-  it('also when the approval lands while the draft is being opened', async () => {
+  it('also sets ready when the approval lands while the draft is being opened', async () => {
     const key = handIn();
     host.before = (m, u) => { if (m === 'POST' && u.endsWith('/pulls')) { host.before = null; approve(key); } };
     const w = watcher();
     await w.tick();
     await w.tick();
     expect(host.prs).toHaveLength(1);
+    expect(host.prs[0]!.draft).toBe(false);
     expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: '#41' } });
   });
 
-  it('an approval before the next poll opens a draft too: ready stays a person\'s decision', async () => {
-    const key = handIn();
-    approve(key);
+  it('an approval before the next poll opens a ready PR when draftPullRequests is off, and a draft when it is on', async () => {
+    const k1 = handIn();
+    approve(k1);
     await watcher().tick();
-    expect(host.prs).toEqual([expect.objectContaining({ draft: true })]);
+    expect(host.prs[0]!.draft).toBe(false);
+
+    const k2 = handIn();
+    approve(k2);
+    await watcher({}, makeConfig({ draftPullRequests: true })).tick();
+    expect(host.prs[1]!.draft).toBe(true);
+    // Even if draftPullRequests is later turned off, a PR opened by draftPullRequests stays a draft.
+    await watcher({}, makeConfig({ draftPullRequests: false })).tick();
+    expect(host.prs[1]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+  });
+
+  it('leaves an early draft as a draft when draftPullRequests is on', async () => {
+    const key = handIn();
+    const w = watcher({}, makeConfig({ draftPullRequests: true }));
+    await w.tick();
+    approve(key);
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+  });
+
+  it('stays a draft if a person converts it back to draft afterwards, also after a watcher restart', async () => {
+    const key = handIn();
+    const w = watcher();
+    await w.tick();
+    approve(key);
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.graphqlCalls).toHaveLength(1);
+    host.prs[0]!.draft = true;
+    await w.tick();
+    await watcher().tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toHaveLength(1);
+  });
+
+  it('never sets ready when the task was pulled back or sent back by CI', async () => {
+    const k1 = handIn();
+    const w = watcher();
+    await w.tick();
+    approve(k1);
+    core.updateStatus(k1, 'queued', 'human');
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+
+    const k2 = handIn();
+    await w.tick();
+    host.runs = [{ name: 'ci', status: 'completed', conclusion: 'failure' }];
+    approve(k2);
+    await w.tick();
+    expect(core.getTask(k2).status).toBe('queued');
+    expect(host.prs[1]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+  });
+
+  it('never sets ready if pulled back between listing work and mutating', async () => {
+    const key = handIn();
+    const w = watcher({
+      core: {
+        ...core,
+        listEarlyPrWork: (opts) => {
+          const items = core.listEarlyPrWork(opts);
+          if (items.some((i) => i.action === 'ready')) core.updateStatus(key, 'queued', 'human');
+          return items;
+        },
+      },
+    });
+    await w.tick();
+    approve(key);
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+  });
+
+  const leftCases: Array<[string, (pr: Pr) => void]> = [
+    ['head moved past the approved commit', (pr) => { pr.headSha = B; }],
+    ['our mark was removed', (pr) => { pr.body = 'rewritten by a person'; }],
+    ['it was already marked ready', (pr) => { pr.draft = false; }],
+    ['it was closed', (pr) => { pr.state = 'closed'; }],
+  ];
+  it.each(leftCases)('leaves the PR alone with one log line when %s', async (_what, mutate) => {
+    const key = handIn();
+    const w = watcher();
+    await w.tick();
+    mutate(host.prs[0]!);
+    logs.length = 0;
+    approve(key);
+    await w.tick();
+    await w.tick();
+    expect(host.graphqlCalls).toEqual([]);
+    const leftLogs = logs.filter((l) => l.includes(`${key}: left early draft PR #41`));
+    expect(leftLogs).toHaveLength(1);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    ['HTTP 403', () => ({ status: 403, body: { message: 'Resource not accessible by integration' } })],
+    ['GraphQL FORBIDDEN', () => ({ status: 200, body: { errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] } })],
+  ])('a token without permission (%s) posts one quiet note on the task and does not error every minute', async (_kind, reply) => {
+    const key = handIn();
+    const w = watcher();
+    await w.tick();
+    approve(key);
+    host.gqlOverride = reply;
+    await w.tick();
+    await w.tick();
+    await watcher().tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toHaveLength(1);
+    expect(warnings).toEqual([]);
+    const task = core.getTask(key);
+    expect(task.failure).toBeNull();
+    const notes = task.activity.filter((a) => a.type === 'comment' && a.body.includes('lacks permission'));
+    expect(notes).toHaveLength(1);
+  });
+
+  it('retries after a transient GraphQL rate limit', async () => {
+    const key = handIn();
+    const w = watcher();
+    await w.tick();
+    approve(key);
+    host.gqlOverride = () => ({ status: 200, body: { errors: [{ type: 'RATE_LIMITED', message: 'slow down' }] } });
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    host.gqlOverride = null;
+    clock += 120_000;
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+  });
+
+  it('posts GraphQL to /api/graphql on GitHub Enterprise (/api/v3)', async () => {
+    const key = handIn();
+    const ghe = makeConfig({ github: { apiBase: 'https://ghe.example.com/api/v3', tokenEnv: 'GITHUB_TOKEN', tokenCommands: {}, tokenCommandTtlSeconds: 3000 } });
+    const gheFetch: FetchJson = (url, init) => host.fetchJson(url.replace('https://ghe.example.com/api/v3', 'https://api.github.com'), init);
+    const w = watcher({ fetchJson: gheFetch }, ghe);
+    await w.tick();
+    approve(key);
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.graphqlCalls).toEqual([expect.objectContaining({ url: 'https://ghe.example.com/api/graphql' })]);
   });
 
   it('a draft that a person closed before the approval does not send the task back', async () => {
@@ -231,6 +403,7 @@ describe('after the approval', () => {
     approve(key);
     await w.tick();
     expect(core.getTask(key)).toMatchObject({ status: 'delivering', failure: null, delivery: { prId: '#42', prState: 'open' } });
+    expect(host.graphqlCalls).toEqual([]);
   });
 });
 
@@ -328,7 +501,7 @@ describe('a cancelled task', () => {
     await w.tick();
     host.fail = null;
     core.updateStatus(key, 'queued', 'human');
-    core.claimNextTask({ claimedBy: 'w' });
+    core.claimNextTask({ claimedBy: 'w', taskKey: key });
     core.submitResult(key, { summary: 'again', revision: { headSha: 'b'.repeat(40), baseSha: null, source: 'origin' } });
     clock += 3_600_000;
     const writes = host.writes.length;
@@ -341,7 +514,7 @@ describe('a cancelled task', () => {
 
   const again = (key: string, sha: string) => {
     core.updateStatus(key, 'queued', 'human');
-    core.claimNextTask({ claimedBy: 'w' });
+    core.claimNextTask({ claimedBy: 'w', taskKey: key });
     core.submitResult(key, { summary: 'again', revision: { headSha: sha.repeat(40), baseSha: null, source: 'origin' } });
   };
 

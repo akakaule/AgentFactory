@@ -267,6 +267,7 @@ export class Watcher {
       const backoffKey = work.action === 'watch' ? `early-ci:${work.key}` : `early:${work.key}`;
       if (!served.has(work.workspace) || (this.backoffUntil.get(backoffKey) ?? 0) > now()) continue;
       if (work.action === 'open' && !(this.workspaceProfiles.get(work.workspace)?.createPullRequests ?? this.config.createPullRequests)) continue;
+      if (work.action === 'ready' && this.config.draftPullRequests) continue;
       const remote = this.remoteFor(this.repoFor(work));
       if (remote?.provider !== 'github' || this.isScopePaused(this.pauseScopeFor(remote))) continue;
       let cred: ReturnType<typeof resolveCredential>;
@@ -278,12 +279,15 @@ export class Watcher {
         continue;
       }
       try {
-        await (work.action === 'open' ? this.openEarlyDraft(work, provider, remote) : this.closeEarlyDraft(work, provider, remote));
+        await (work.action === 'open' ? this.openEarlyDraft(work, provider, remote)
+          : work.action === 'close' ? this.closeEarlyDraft(work, provider, remote)
+          : this.readyEarlyDraft(work, provider, remote));
         this.backoffUntil.delete(backoffKey);
         this.backoffLevel.delete(backoffKey);
       } catch (err) {
+        const verb = work.action === 'open' ? 'opening' : work.action === 'close' ? 'closing' : 'marking ready';
         if (err instanceof InvalidTransitionError) console.log(`[watcher] ${work.key}: the early draft no longer applies (${err.message})`);
-        else this.noteFailure(backoffKey, err, cred, `${work.action === 'open' ? 'opening' : 'closing'} the early draft`, { scope: this.pauseScopeFor(remote), workspace: work.workspace });
+        else this.noteFailure(backoffKey, err, cred, `${verb} the early draft`, { scope: this.pauseScopeFor(remote), workspace: work.workspace });
       }
     }
   }
@@ -357,6 +361,21 @@ export class Watcher {
     const closed = before || ((prId === null || pr.id === prId) && await provider.closeDraft!(remote, pr.id, earlyMark(mark), cancelledLine(key)));
     await core.recordEarlyPr(key, { mark, state: closed ? 'closed' : 'left' });
     console.log(`[watcher] ${key}: cancelled — ${closed ? 'its early draft is closed' : `PR ${pr!.id} is not the watcher's own open draft, left as it is`}`);
+  }
+
+  /** Set our own early draft ready once after an approval, only while still our open draft at the approved commit. */
+  private async readyEarlyDraft(work: Extract<EarlyPrWork, { action: 'ready' }>, provider: DeliveryProviderApi, remote: RemoteRef): Promise<void> {
+    const { core, console } = this.deps;
+    if (!provider.markReady) return;
+    const detail = await core.getTask(work.key);
+    if (detail.status !== 'delivering' || detail.delivery?.approvedHeadSha?.toLowerCase() !== work.approvedHeadSha.toLowerCase()) return;
+    const res = await provider.markReady(remote, work.prId, earlyMark(work.mark), work.approvedHeadSha);
+    const note = res.status === 'forbidden'
+      ? `Could not set early draft PR ${work.prId} ready for review: the GitHub token lacks permission. Mark it ready on GitHub.` : undefined;
+    await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', ...(note ? { note } : {}) });
+    console.log(`[watcher] ${work.key}: ${res.status === 'ready' ? `set early draft PR ${work.prId} ready for review`
+      : res.status === 'forbidden' ? `left early draft PR ${work.prId} as a draft (GitHub token lacks permission)`
+      : `left early draft PR ${work.prId} as it is (${res.reason})`}`);
   }
 
   /** One workspace's Azure DevOps work-item import + write-back (see adoSync.ts). Never throws. */
@@ -695,8 +714,7 @@ export class Watcher {
         base,
         title: `${key}: ${detail.title}`,
         body: withSection(`${summary}\n\n---\nOpened by AgentFactory for ${key} after its implementation review was approved.`, renderSection(detail) ?? ''),
-        // with a draft at review, ready is a person's decision, also when the approval came before the draft did
-        ...(this.config.draftPullRequests || (remote.provider === 'github' && ws?.draftAtReview) ? { draft: true } : {}),
+        ...(this.config.draftPullRequests ? { draft: true } : {}),
         ...(workItemIds.length > 0 ? { workItemIds } : {}),
       });
       this.deps.console.log(opened

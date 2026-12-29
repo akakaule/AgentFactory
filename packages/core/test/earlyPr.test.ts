@@ -25,7 +25,7 @@ beforeEach(() => {
 function handIn(headSha = A, source: 'origin' | 'local' = 'origin'): string {
   const t = core.createTask({ title: 'Ship the widget', spec: 's', acceptanceCriteria: 'a' });
   core.updateStatus(t.key, 'queued', 'human');
-  core.claimNextTask({ claimedBy: 'w' });
+  core.claimNextTask({ claimedBy: 'w', taskKey: t.key });
   core.submitResult(t.key, { summary: 'done', revision: { headSha, baseSha: null, source } });
   return t.key;
 }
@@ -144,7 +144,57 @@ describe('one early draft per task', () => {
     core.reviewApprove(key, null, null, { submissionId: s.id, headSha: s.headSha });
     core.recordEarlyPr(key, { mark: r.mark, state: 'open', ...PR });
     expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null } });
-    expect(work()).toEqual([]);
+    expect(work()).toEqual([`ready ${key}`]);
+    expect(core.listEarlyPrWork({ includeReady: false })).toEqual([]);
+  });
+});
+
+describe('setting ready after an approval', () => {
+  const approve = (key: string) => { const s = core.getTask(key).submission!; core.reviewApprove(key, null, null, { submissionId: s.id, headSha: s.headSha }); };
+
+  it('asks for ready once approved, with the mark, recorded PR, and approved head', () => {
+    const key = handIn();
+    const { mark } = open(key);
+    approve(key);
+    expect(core.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'ready', key, mark, ...PR, approvedHeadSha: A })]);
+  });
+
+  it('never asks for ready after a pull-back, send-back, archive, unknown head, or left state', () => {
+    for (const mutate of [
+      (key: string) => { core.updateStatus(key, 'queued', 'human'); },
+      (key: string) => { core.failDelivery(key, { reason: 'ci_failed', detail: 'red' }); },
+      (key: string) => { db.prepare("UPDATE task SET archived_at = '2030-01-01' WHERE key = ?").run(key); },
+      (key: string) => { db.prepare('UPDATE task_delivery SET approved_head_sha = NULL WHERE task_id = (SELECT id FROM task WHERE key = ?)').run(key); },
+      (key: string, mark: string) => { core.recordEarlyPr(key, { mark, state: 'left' }); },
+    ]) {
+      const key = handIn();
+      const { mark } = open(key);
+      approve(key);
+      mutate(key, mark);
+      expect(work()).toEqual([]);
+    }
+  });
+
+  it('records a quiet note at most once when leaving an open draft', () => {
+    const key = handIn();
+    const { mark } = open(key);
+    approve(key);
+    core.recordEarlyPr(key, { mark, state: 'left', note: 'Token lacks permission.' });
+    core.recordEarlyPr(key, { mark, state: 'left', note: 'Token lacks permission.' });
+    const comments = core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body === 'Token lacks permission.');
+    expect(comments).toHaveLength(1);
+    expect(core.getTask(key).failure).toBeNull();
+  });
+
+  it('allows a fresh early draft after the ready PR merges and the task is reopened', () => {
+    const key = handIn();
+    const { mark } = open(key);
+    approve(key);
+    core.recordEarlyPr(key, { mark, state: 'left' });
+    core.recordDeliveryCheck(key, { prId: PR.prId, prUrl: PR.prUrl, prState: 'merged', checksState: 'passing', failing: [] });
+    core.updateStatus(key, 'queued', 'human');
+    handInAgain(key, B);
+    expect(work()).toEqual([`open ${key}`]);
   });
 });
 

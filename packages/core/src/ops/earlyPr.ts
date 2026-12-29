@@ -4,7 +4,8 @@ import type { SubmissionRow } from '../repo/submissions.js';
 import { freshnessOf, latestSubmissionFor } from '../repo/submissions.js';
 import { deliveryRowFor, isSpentPr, spentPrsFor } from '../repo/delivery.js';
 import { latestPrLinkUrl } from '../repo/links.js';
-import { findRowByKey, type TaskRow } from '../repo/tasks.js';
+import { findRowByKey, touch, type TaskRow } from '../repo/tasks.js';
+import { appendActivity } from '../repo/activity.js';
 import { findWorkspaceByName } from '../repo/workspaces.js';
 import { InvalidTransitionError, NotFoundError } from '../errors.js';
 import { parseRemoteUrl } from '../remote.js';
@@ -31,11 +32,12 @@ interface EarlyPrRow { task_id: number; mark: string; state: EarlyPrState; submi
 export type EarlyPrWork = { key: string; workspace: string; repoPath: string; branch: string } & (
   | { action: 'open'; submissionId: number }
   | { action: 'close'; mark: string; prId: string | null; prUrl: string | null; spentPrs: string[] }
-  | { action: 'watch'; submissionId: number; headSha: string; mark: string; prId: string; prUrl: string });
+  | { action: 'watch'; submissionId: number; headSha: string; mark: string; prId: string; prUrl: string }
+  | { action: 'ready'; mark: string; prId: string; prUrl: string; approvedHeadSha: string });
 
 /** `mark` goes into the pull request's text; `spentPrs` already completed the task once (it was reopened since). */
 export interface EarlyPrReservation { mark: string; branch: string; spentPrs: string[] }
-export interface RecordEarlyPrInput { mark: string; state: Exclude<EarlyPrState, 'opening'>; prId?: string | undefined; prUrl?: string | undefined }
+export interface RecordEarlyPrInput { mark: string; state: Exclude<EarlyPrState, 'opening'>; prId?: string | undefined; prUrl?: string | undefined; note?: string | undefined }
 
 type ResolveOrigin = (repoPath: string) => string | null;
 
@@ -55,7 +57,7 @@ function openableSubmission(db: DB, task: TaskRow): SubmissionRow | null {
   const row = rowFor(db, task.id);
   if (!row || row.state === 'opening') return s;
   // over: closed by us after an earlier cancel, or merged before the task was reopened
-  const ended = row.state === 'closed' || (row.state === 'open' && isSpentPr(spent, { id: row.pr_id, url: row.pr_url }));
+  const ended = row.state === 'closed' || (row.pr_id !== null && isSpentPr(spent, { id: row.pr_id, url: row.pr_url }));
   return ended && row.submission_id !== s.id ? s : null;
 }
 
@@ -78,14 +80,24 @@ function watchableDraft(db: DB, task: TaskRow, nowMs: number): { submissionId: n
   return { submissionId: s.id, headSha: s.head_sha, mark: row.mark, prId: row.pr_id, prUrl: row.pr_url };
 }
 
-/** What the watcher has to open, close, or watch for CI. A close is due after a cancel only. */
-export function listEarlyPrWork(db: DB, resolveOrigin: ResolveOrigin, opts: { includeWatch?: boolean; now?: () => string } = {}): EarlyPrWork[] {
+/** Our open early draft on an approved delivering task with a known approved head. */
+function readyableDraft(db: DB, task: TaskRow): { mark: string; prId: string; prUrl: string; approvedHeadSha: string } | null {
+  const row = !task.archived_at && task.kind === 'code' && task.stage === 'implementation' && task.branch ? rowFor(db, task.id) : undefined;
+  const d = row?.state === 'open' && row.pr_id && row.pr_url ? deliveryRowFor(db, task.id) : undefined;
+  if (!d || d.provider !== 'github' || !d.approved_head_sha || isSpentPr(spentPrsFor(db, task.id, task.status), { id: row!.pr_id, url: row!.pr_url })) return null;
+  return { mark: row!.mark, prId: row!.pr_id!, prUrl: row!.pr_url!, approvedHeadSha: d.approved_head_sha };
+}
+
+/** What the watcher has to open, close, watch for CI, or set ready after an approval. */
+export function listEarlyPrWork(db: DB, resolveOrigin: ResolveOrigin, opts: { includeWatch?: boolean; includeReady?: boolean; now?: () => string } = {}): EarlyPrWork[] {
   const includeWatch = opts.includeWatch ?? true;
+  const includeReady = opts.includeReady ?? true;
   const nowMs = Date.parse((opts.now ?? nowIso)());
   const keys = db.prepare(`
     SELECT t.key FROM task t JOIN workspace w ON w.id = t.workspace_id LEFT JOIN task_early_pr e ON e.task_id = t.id
      WHERE (t.status = 'in_review' AND (w.draft_at_review = 1 OR e.state = 'open'))
         OR (t.status = 'cancelled' AND e.state IN ('opening','open'))
+        OR (t.status = 'delivering' AND e.state = 'open')
      ORDER BY t.id`).all() as Array<{ key: string }>;
   const github = new Map<string, boolean>();
   const isGitHub = (repoPath: string): boolean => {
@@ -100,6 +112,11 @@ export function listEarlyPrWork(db: DB, resolveOrigin: ResolveOrigin, opts: { in
     if (task.status === 'cancelled') {
       const row = rowFor(db, task.id);
       if (row && task.branch) work.push({ ...at, branch: task.branch, action: 'close', mark: row.mark, prId: row.pr_id, prUrl: row.pr_url, spentPrs: spentPrsFor(db, task.id, task.status) });
+      continue;
+    }
+    if (task.status === 'delivering') {
+      const r = includeReady ? readyableDraft(db, task) : null;
+      if (r && isGitHub(at.repoPath)) work.push({ ...at, branch: task.branch!, action: 'ready', ...r });
       continue;
     }
     const s = openableSubmission(db, task);
@@ -156,6 +173,10 @@ export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, no
     // Leaving an open draft hides any stored pre-approval CI result: bump changed_at so SSE refreshes.
     if (row.state === 'open' && input.state === 'left') {
       db.prepare('UPDATE submission_checks SET changed_at = ? WHERE submission_id IN (SELECT id FROM task_submission WHERE task_id = ?) AND checked_at IS NOT NULL').run(ts, task.id);
+    }
+    if (input.note?.trim() && row.state !== 'left') {
+      appendActivity(db, { taskId: task.id, type: 'comment', actor: 'agent', body: input.note.trim(), createdAt: ts });
+      touch(db, task.id, ts);
     }
     return { recorded: true };
   });

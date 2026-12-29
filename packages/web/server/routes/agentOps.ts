@@ -56,7 +56,7 @@ const deliveryCheckBody = z.object({
 const deliveryCheckFailedBody = z.object({ error: z.string().min(1).max(2000), expected: deliveryEpisode.optional(), submissionId: z.number().int().positive().nullable().optional(), readStartedAt: z.string().datetime().optional(), readTicket: readTicket.optional() });
 const readTicketBody = z.object({ submissionId: z.number().int().positive().optional() });
 const earlyPrReserveBody = z.object({ submissionId: z.number().int().positive() });
-const earlyPrRecordBody = z.object({ mark: z.string().min(1), state: z.enum(['open', 'closed', 'left']), prId: z.string().optional(), prUrl: z.string().optional() });
+const earlyPrRecordBody = z.object({ mark: z.string().min(1), state: z.enum(['open', 'closed', 'left']), prId: z.string().optional(), prUrl: z.string().optional(), note: z.string().min(1).max(500).optional() });
 const submissionCheckTicketBody = z.object({ submissionId: z.number().int().positive() });
 const submissionChecksRecordBody = z.object({
   submissionId: z.number().int().positive(),
@@ -403,8 +403,8 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
   r.post('/tasks/:key/delivery/fail', requireSupervisor, validated('json', deliveryFailBody), (c) =>
     c.json(core.failDelivery(c.req.param('key'), c.req.valid('json') as Parameters<Core['failDelivery']>[1])));
   // The draft PR opened while an implementation is in review: what to do, and what was done.
-  // Older watchers omit `?watch=1` and receive only open/close so they never misroute watch.
-  r.get('/early-prs', requireSupervisor, (c) => c.json(core.listEarlyPrWork({ includeWatch: c.req.query('watch') === '1' })));
+  // Older watchers omit `?watch=1` / `?ready=1` so they never misroute newer actions.
+  r.get('/early-prs', requireSupervisor, (c) => c.json(core.listEarlyPrWork({ includeWatch: c.req.query('watch') === '1', includeReady: c.req.query('ready') === '1' })));
   r.post('/tasks/:key/early-pr/reserve', requireSupervisor, validated('json', earlyPrReserveBody), (c) =>
     c.json(core.reserveEarlyPr(c.req.param('key'), c.req.valid('json').submissionId)));
   r.post('/tasks/:key/early-pr/record', requireSupervisor, validated('json', earlyPrRecordBody), (c) =>
