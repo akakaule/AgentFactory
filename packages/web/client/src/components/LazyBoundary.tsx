@@ -27,7 +27,13 @@ async function boardUp(outer: AbortSignal): Promise<boolean> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 5000);
   outer.addEventListener('abort', () => ctrl.abort(), { once: true });
-  try { return (await fetch('/health', { cache: 'no-store', signal: ctrl.signal })).ok; } catch { return false; } finally { clearTimeout(t); }
+  try {
+    const [h, p] = await Promise.all([
+      fetch('/health', { cache: 'no-store', signal: ctrl.signal }),
+      fetch('/', { cache: 'no-store', signal: ctrl.signal }),
+    ]);
+    return h.ok && p.ok && (p.headers.get('content-type') ?? '').toLowerCase().includes('text/html');
+  } catch { return false; } finally { clearTimeout(t); }
 }
 function resetFailed(): void { for (const r of failed) r(); failed.clear(); }
 function Ready({ onReady }: { onReady: () => void }) { useEffect(onReady, [onReady]); return null; }

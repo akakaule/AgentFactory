@@ -58,6 +58,7 @@ describe('serving the client folder', () => {
 
   it('answers 404 (never index.html) for a missing file under /assets/, while keeping the SPA fallback elsewhere', async () => {
     for (const [method, path] of [
+      ['GET', '/assets/'],
       ['GET', '/assets/AnalyticsView-old12345.js'],
       ['HEAD', '/assets/AnalyticsView-old12345.js'],
       ['GET', '/assets/missing.css'],
@@ -67,9 +68,11 @@ describe('serving the client folder', () => {
       expect(res.status, `${method} ${path}`).toBe(404);
       expect(await res.text()).not.toContain('<!doctype html>');
     }
-    const spa = await app.request('/some/client/route');
-    expect(spa.status).toBe(200);
-    expect(await spa.text()).toBe('<!doctype html>');
+    for (const path of ['/some/client/route', '/assets']) {
+      const spa = await app.request(path);
+      expect(spa.status, path).toBe(200);
+      expect(await spa.text()).toBe('<!doctype html>');
+    }
   });
 
   it.each([

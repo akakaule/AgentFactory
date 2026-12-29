@@ -19,6 +19,9 @@ vi.mock('../../client/src/views/LiveView.js', () => {
 vi.mock('../../client/src/views/ArchiveView.js', () => ({
   ArchiveView: () => { throw new Error('render crash'); },
 }));
+vi.mock('../../client/src/components/Markdown.js', () => {
+  throw new Error('Failed to fetch dynamically imported module');
+});
 vi.mock('../../client/src/views/ListView.js', () => {
   if (viewState.list === 'missing') throw new Error('Failed to fetch dynamically imported module');
   return {
@@ -39,7 +42,7 @@ const memoryStorage = (): Storage => {
   };
 };
 
-function setupEnv(opts: { health?: () => Promise<Response> } = {}) {
+function setupEnv(opts: { health?: () => Promise<Response>; page?: () => Promise<Response>; workspacesFail?: boolean } = {}) {
   const reload = vi.fn();
   vi.stubGlobal('location', { ...window.location, reload });
   vi.stubGlobal('localStorage', memoryStorage());
@@ -49,8 +52,22 @@ function setupEnv(opts: { health?: () => Promise<Response> } = {}) {
   })) as unknown as typeof EventSource;
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === '/') return opts.page ? opts.page() : new Response('<!doctype html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
     if (url === '/health') return opts.health ? opts.health() : new Response('{"ok":true}', { status: 200 });
     if (url === '/api/quota') return new Response('{"engines":[],"alertAt":[80,95],"entries":[]}', { status: 200 });
+    if (url === '/api/tasks/AF-1') {
+      return new Response(JSON.stringify({
+        id: 1, key: 'AF-1', title: 'Alpha task', status: 'backlog', stage: 'implementation', kind: 'code', branch: null, plan: null,
+        spec: '## Plain spec\nKeep this readable after an update.', acceptanceCriteria: 'Stays visible', resultSummary: null,
+        seq: 1, workspace: 'alpha', repoPath: '.', unmetDependencyCount: 0, claimedBy: null, claimedAt: null, archivedAt: null,
+        aiReview: null, failure: null, delivery: null, originalSpec: null, originalAcceptanceCriteria: null, policy: null, verifyCommand: null,
+        hasVisualization: false, visualizationGeneratedAt: null, createdAt: '2024-01-01T00:00:00Z', updatedAt: '2024-01-01T00:00:00Z',
+        activity: [], links: [], attachments: [], dependencies: [], dependents: [],
+        metrics: { queueMin: 0, workMin: 0, reviewMin: 0, blockedMin: 0, deliveringMin: 0, rounds: 0, reopened: false, claimCount: 0, doneAt: null, model: null, tokensIn: null, tokensOut: null, costUsd: null },
+      }), { status: 200 });
+    }
+    if (url === '/api/tasks/AF-1/transcript') return new Response('{"state":"none","engine":null,"attempt":null,"bytes":null,"blocks":[]}', { status: 200 });
+    if (url.startsWith('/api/attention')) return new Response('{"occurrences":[],"outbox":[]}', { status: 200 });
     if (url === '/api/tasks') {
       return new Response(JSON.stringify([
         { id: 1, key: 'AF-1', title: 'Alpha task', status: 'backlog', stage: 'implementation', kind: 'code', branch: null, plan: null, spec: '', acceptanceCriteria: '', resultSummary: null, seq: 1, workspace: 'alpha', repoPath: '.', unmetDependencyCount: 0, claimedBy: null, claimedAt: null, archivedAt: null, aiReview: null, failure: null, delivery: null, createdAt: '2024-01-01T00:00:00Z', updatedAt: '2024-01-01T00:00:00Z' },
@@ -58,6 +75,7 @@ function setupEnv(opts: { health?: () => Promise<Response> } = {}) {
       ]), { status: 200 });
     }
     if (url === '/api/workspaces') {
+      if (opts.workspacesFail) return new Response('500', { status: 500 });
       return new Response(JSON.stringify([
         { id: 1, name: 'alpha', repoPath: '.', policy: null, verifyCommand: null, hasPat: false, promptOverrides: {}, createdAt: '2024-01-01T00:00:00Z' },
         { id: 2, name: 'beta', repoPath: '.', policy: null, verifyCommand: null, hasPat: false, promptOverrides: {}, createdAt: '2024-01-01T00:00:00Z' },
@@ -294,5 +312,57 @@ describe('lazy view recovery after an update', () => {
     expect(reload).toHaveBeenCalledTimes(1);
     expect(JSON.parse(sessionStorage.getItem('af_view_reload')!)).toEqual({ view: 'live', wsFilter: 'all' });
     app2.unmount();
+  });
+
+  it('does not reload during an in-place build when /health is 200 but / is 404 or non-HTML, and retries once / serves HTML', async () => {
+    vi.useFakeTimers();
+    let pageStatus = 404;
+    let pageType = 'text/plain';
+    const { reload } = setupEnv({
+      page: () => Promise.resolve(new Response(pageStatus === 200 ? '<!doctype html>' : 'Not Found', {
+        status: pageStatus,
+        headers: { 'content-type': pageType },
+      })),
+    });
+
+    const Broken = lazyView(() => Promise.reject(new Error('404')));
+    render(<LazyBoundary content="analytics" wsFilter="beta"><Broken /></LazyBoundary>);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be loaded');
+    expect(reload).not.toHaveBeenCalled();
+
+    // Still 200 non-HTML -> still must not reload
+    pageStatus = 200;
+    pageType = 'text/plain';
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(reload).not.toHaveBeenCalled();
+
+    // Once / serves 200 text/html again, recovery retries and reloads once
+    pageType = 'text/html; charset=utf-8';
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps showing the restored workspace filter name when /api/workspaces fails after reload', async () => {
+    setupEnv({ workspacesFail: true });
+    sessionStorage.setItem('af_view_reload', JSON.stringify({ view: 'list', wsFilter: 'beta' }));
+    viewState.list = 'ok';
+    render(<App />);
+    expect(await screen.findByText('List ready · AF-2:beta')).toBeInTheDocument();
+    const btn = screen.getByLabelText('Workspace filter');
+    expect(btn).toHaveTextContent('beta');
+    expect(btn).not.toHaveTextContent('All workspaces');
+  });
+
+  it('keeps plain text and the board intact with no reload when opening a task whose Markdown chunk is missing after an update', async () => {
+    const { reload } = setupEnv();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByText('Alpha task'));
+    expect(await screen.findByRole('dialog', { name: /AF-1: Alpha task/ })).toBeInTheDocument();
+    expect(await screen.findByText(/Keep this readable after an update/)).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('heading', { name: /AgentFactory/ })).toBeInTheDocument();
+    expect(reload).not.toHaveBeenCalled();
   });
 });
