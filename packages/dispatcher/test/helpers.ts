@@ -3,9 +3,11 @@ import { openCore, type Core, type Stage } from '@agentfactory/core';
 import type { DispatcherConfig } from '../src/config.js';
 import type { DispatcherDeps, LogWriter, SpawnFn, SpawnRequest } from '../src/types.js';
 
+/** Above Linux PID_MAX_LIMIT (4,194,304) and Windows handle-table PIDs, still a positive 32-bit int. */
+export const DEAD_PID = 999_999_991;
 /** A fake `claude` child the test drives: push stdout/stderr, then exit or fail. */
 export class FakeChild extends EventEmitter {
-  readonly pid = 4321;
+  readonly pid = DEAD_PID;
   readonly stdout = new EventEmitter();
   readonly stderr = new EventEmitter();
   killed = false;

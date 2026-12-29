@@ -13,7 +13,7 @@ import {
   writeWorkerRecord,
   type FolderGuardDeps,
 } from '../src/folderGuard.js';
-import { makeConfig, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedQueued, seedQueuedStage } from './helpers.js';
+import { DEAD_PID, FakeChild, makeConfig, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedQueued, seedQueuedStage } from './helpers.js';
 
 const roots: string[] = [];
 const liveChildren: ChildProcess[] = [];
@@ -100,7 +100,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     });
 
     mkdirSync(worktreePath(repo, key), { recursive: true });
-    writeWorkerRecord(repo, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T10:00:00.000Z', executionId: 'exec-1' });
+    writeWorkerRecord(repo, key, { host: 'box-a', pid: DEAD_PID, startedAt: '2026-12-27T10:00:00.000Z', executionId: 'exec-1' });
 
     await d.tick();
     expect(calls).toHaveLength(1);
@@ -143,7 +143,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     const key = seedQueued(core, 'ws', 'Person reuses folder after dead worker');
     mkdirSync(worktreePath(repo, key), { recursive: true });
     // Previous dispatcher worker left a dead-PID record for exec-old.
-    writeWorkerRecord(repo, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old' });
+    writeWorkerRecord(repo, key, { host: 'box-a', pid: DEAD_PID, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old' });
 
     // A person claims the task interactively (different executionId) and goes stale.
     const claimed = core.claimNextTask({ workspace: 'ws', claimedBy: 'person-1' })!;
@@ -439,7 +439,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     const core = makeCore('ws', repo);
     const key = seedQueued(core, 'ws', 'Dead record plus reassigned person');
     mkdirSync(worktreePath(repo, key), { recursive: true });
-    writeWorkerRecord(repo, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old-disp' });
+    writeWorkerRecord(repo, key, { host: 'box-a', pid: DEAD_PID, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old-disp' });
 
     core.claimNextTask({ workspace: 'ws', claimedBy: 'person-live' });
     const live = core.listLiveAgents().find((a) => a.key === key)!;
@@ -486,7 +486,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     const core1 = makeCore('ws', repo1);
     const key1 = seedQueued(core1, 'ws', 'Adopted dispatcher reservation');
     mkdirSync(worktreePath(repo1, key1), { recursive: true });
-    writeWorkerRecord(repo1, key1, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old' });
+    writeWorkerRecord(repo1, key1, { host: 'box-a', pid: DEAD_PID, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old' });
 
     const reserved = core1.reserveExecution(key1, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: null, startImmediately: true, host: 'box-a' })!;
     core1.claimNextTask({ workspace: 'ws', claimedBy: 'person-adopter' });
@@ -642,7 +642,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     const core = makeCore('ws', repoA);
     const key = seedQueued(core, 'ws', 'Cross-host stale reap');
     mkdirSync(worktreePath(repoA, key), { recursive: true });
-    writeWorkerRecord(repoA, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old-a' });
+    writeWorkerRecord(repoA, key, { host: 'box-a', pid: DEAD_PID, startedAt: '2026-12-27T09:00:00.000Z', executionId: 'exec-old-a' });
     const interactive = core.claimNextTask({ workspace: 'ws', claimedBy: 'person-on-a' })!;
 
     // Host B sees no local folder on its machine and releases the stale claim.
@@ -663,7 +663,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     const key2 = seedQueued(core2, 'ws', 'Same-host stale reap');
     const c2 = core2.claimNextTask({ workspace: 'ws', claimedBy: `ws#${key2}-a1` })!;
     mkdirSync(worktreePath(repo2, key2), { recursive: true });
-    writeWorkerRecord(repo2, key2, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: c2.executionId });
+    writeWorkerRecord(repo2, key2, { host: 'box-a', pid: DEAD_PID, startedAt: '2026-12-27T09:00:00.000Z', executionId: c2.executionId });
     core2.releaseClaim(key2, undefined, c2.executionId);
 
     const s2 = makeFakeSpawn();
@@ -698,7 +698,7 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     const execA = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `ws#${key}`, startImmediately: true, host: 'box-a', profile: { engine: 'claude', model: 'claude-opus-5-6' } })!;
     core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: `ws#${key}-a1`, executionId: execA.id, host: 'box-a' });
     mkdirSync(worktreePath(repo, key), { recursive: true });
-    writeWorkerRecord(repo, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: execA.id });
+    writeWorkerRecord(repo, key, { host: 'box-a', pid: DEAD_PID, startedAt: '2026-12-27T09:00:00.000Z', executionId: execA.id });
     core.recordQuotaStop(key, { executionId: execA.id, host: 'box-a', detail: "You've hit your Opus limit", pool: 'Opus' });
 
     // Run B spawns (overwrites .worker.json with B's pid/execId), then fails BEFORE claiming
@@ -711,10 +711,9 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(recB.kind).toBe('ok');
     if (recB.kind === 'ok') expect(recB.record.executionId).toBe(execB);
 
-    // Run B exits before claiming (fake pid 4321 -> simulate dead pid 999_998 via record overwrite keeping replaces)
+    // Run B exits before claiming; FakeChild uses DEAD_PID which is never alive on Linux or Windows
+    expect(isPidAlive(new FakeChild().pid)).toBe(false);
     await fake.calls[0]!.child.exit(1);
-    const afterB = readWorkerRecord(workerRecordPath(repo, key));
-    if (afterB.kind === 'ok') writeWorkerRecord(repo, key, { ...afterB.record, pid: 999_998 });
 
     // Run C must NOT deadlock: sees B replaced verified A, checks B's PID (dead), and spawns C!
     await d.tick();
