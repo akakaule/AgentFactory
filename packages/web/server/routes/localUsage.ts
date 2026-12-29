@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
-import { ValidationError } from '@agentfactory/core';
+import { summarizeLocalUsageMonth, ValidationError } from '@agentfactory/core';
 import type { Core } from '../types.js';
 import { rejectServiceOrDelegate } from '../auth.js';
-import { readMonthUsage } from '../usageScheduler.js';
+import { hasAnyDayFile, readMonthUsage } from '../usageScheduler.js';
 
 export function localUsageRoutes(core: Core, opts: { usageDir: string; onChange?: (() => void) | undefined; now?: (() => number) | undefined }): Hono {
   const r = new Hono();
@@ -17,7 +17,8 @@ export function localUsageRoutes(core: Core, opts: { usageDir: string; onChange?
   });
   r.get('/', (c) => {
     const nowMs = (opts.now ?? Date.now)();
-    return c.json(readMonthUsage(opts.usageDir, c.req.query('month') ?? new Date(nowMs).toISOString().slice(0, 7), nowMs));
+    const data = readMonthUsage(opts.usageDir, c.req.query('month') ?? new Date(nowMs).toISOString().slice(0, 7), nowMs);
+    return c.json({ ...data, hasAnyFiles: hasAnyDayFile(opts.usageDir), summary: summarizeLocalUsageMonth(data.days) });
   });
   return r;
 }

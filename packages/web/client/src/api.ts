@@ -1,5 +1,9 @@
 import type { Task, TaskDetail, TaskDetailView, Activity, Status, Stage, Workspace, Attachment, AgentSessionView, SupervisorView, TelemetryEvent, TranscriptResponse, AgentPrompts, EngineSettings, IntakeSettings, FailureTriageFeedbackInput, FailureTriageHistoryPage, AdoSyncSettings, AgentModels, AgentModelsView, ModelProfile, ModelPrices, DisplayCurrency, CiMode, WorkspaceDiagnosis, CredentialHealthView, QuotaView, LookView } from './types.js';
+import type { DayUsageFile, LocalUsageBucket, LocalUsageMonthSummary, LocalUsageProjectRow, LocalUsageSettings, UsageNameRule } from '@agentfactory/core';
 import type { AnalyticsData, SpendMonth } from './metrics.js';
+
+export type { DayUsageFile, LocalUsageBucket, LocalUsageMonthSummary, LocalUsageProjectRow, LocalUsageSettings, UsageNameRule };
+export interface LocalUsageMonth { month: string; days: DayUsageFile[]; missingDays: string[]; hasAnyFiles: boolean; summary: LocalUsageMonthSummary }
 
 export interface TaskDiff {
   branch: string; baseRef: string; diff: string; commits: number;
@@ -102,6 +106,9 @@ export const api = {
     if (workspace) q.set('workspace', workspace);
     return req<SpendMonth>(`/api/analytics/spend?${q.toString()}`);
   },
+  getLocalUsageSettings: () => req<LocalUsageSettings>('/api/local-usage/settings'),
+  setLocalUsageSettings: (settings: LocalUsageSettings) => req<LocalUsageSettings>('/api/local-usage/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+  getLocalUsage: (month: string) => req<LocalUsageMonth>(`/api/local-usage?month=${encodeURIComponent(month)}`),
   whoami: () => req<WhoAmI>('/auth/whoami'),
   // the version of the build the board runs (not the change signal the event stream carries)
   getBuild: () => req<{ version: string }>('/api/build'),

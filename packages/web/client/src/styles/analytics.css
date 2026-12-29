@@ -62,6 +62,19 @@
 .an-spend-error span { color: var(--ink-3); }
 .an-spend-error button { margin-top: 3px; }
 
+/* On and outside the board (local daily usage) */
+.an-lu-totals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.an-lu-lead { font-size: 13.5px; line-height: 1.55; color: var(--ink); margin: 0 0 12px; max-width: 78ch; }
+.an-lu-form, .an-lu-actions { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.an-lu-settings { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; margin-bottom: 14px; background: var(--bg-deep); border: 1px solid var(--line-soft); border-radius: 9px; }
+.an-lu-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); }
+.an-lu-field input, .an-lu-row input { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--ink); font-size: 12.5px; min-width: 210px; }
+.an-lu-group { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 12.5px; }
+.an-lu-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+.an-lu-row input { flex: 1; min-width: 150px; }
+.an-lu-row .an-more, .an-lu-actions .an-more, .an-ph .an-more { margin-top: 0; }
+@container (max-width: 520px) { .an-lu-totals { grid-template-columns: minmax(0, 1fr); } }
+
 /* Wide tables scroll inside their panel instead of dragging the whole view sideways */
 .an-tablewrap { min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
 .an-tablewrap .an-table th, .an-tablewrap .an-table td.r, .an-tablewrap .an-table td.mono { white-space: nowrap; }

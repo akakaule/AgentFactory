@@ -4,6 +4,7 @@ import type { Workspace } from '../../types.js';
 import { wsColor } from '../../wsColor.js';
 import { I } from '../../icons.js';
 import { SpendPanel } from '../SpendPanel.js';
+import { LocalUsagePanel } from './LocalUsagePanel.js';
 
 type TokGroup = 'model' | 'workspace' | 'branch' | 'stage';
 const TASK_ROWS = 20;
@@ -23,6 +24,7 @@ export function SpendTab({ ws, month, workspaces, a, status, onOpen, money }: Pr
   const label = monthLabel(month);
   return (<>
     <SpendPanel ws={ws} month={month} workspaces={workspaces} />
+    <LocalUsagePanel month={month} money={money} />
     {!a ? status : (<>
       {a.resultCosts && <CostPerResult a={a} label={label} money={money} />}
       {a.hasData

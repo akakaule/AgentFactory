@@ -77,17 +77,39 @@ describe('local usage routes (people only)', () => {
     expect(nudged).toHaveBeenCalledTimes(1);
     expect((await req('/api/local-usage/settings', person, 'PUT', { enabled: true, since: null, nameRules: [], boardFolders: ['rel/path'] })).status).toBe(400);
 
-    // Write one valid day file, damaged day files (rows:[null], truncated JSON), and a .tmp file -> only valid day is returned; damaged + .tmp are missing
-    const dayDoc = { version: 1, day: '2026-12-12', readAt: '2026-12-13T02:00:00.000Z', rows: [], incompleteSources: 0, unknownProjectResponses: 0, boardRunsUncertain: 0 };
+    // Write one valid day file (no prices on disk), damaged day files (rows:[null], truncated JSON), and a .tmp file -> only valid day is returned with server-computed summary; damaged + .tmp are missing
+    const dayDoc = {
+      version: 1, day: '2026-12-12', readAt: '2026-12-13T02:00:00.000Z',
+      rows: [
+        { project: 'Harbour', program: 'claude', model: 'claude-sonnet-5-6', onBoard: true, input: 1_000_000, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: 100_000, responses: 1 },
+        { project: 'Quarry', program: 'codex', model: 'mystery-model-1', onBoard: false, input: 500_000, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: 0, responses: 1 },
+      ],
+      incompleteSources: 1, unknownProjectResponses: 0, boardRunsUncertain: 2,
+    };
     writeFileSync(join(usageDir, '2026-12-12.json'), JSON.stringify(dayDoc));
     writeFileSync(join(usageDir, '2026-12-11.json'), JSON.stringify({ ...dayDoc, day: '2026-12-11', rows: [null] }));
     writeFileSync(join(usageDir, '2026-12-10.json'), '{"version":1,"day":"2026-12-10","rows":[');
     writeFileSync(join(usageDir, '2026-12-09.json.1234.tmp'), JSON.stringify({ ...dayDoc, day: '2026-12-09' }));
     const monthRes = await req('/api/local-usage?month=2026-12', person);
     expect(monthRes.status).toBe(200);
-    const body = await monthRes.json() as { month: string; days: unknown[]; missingDays: string[] };
+    const body = await monthRes.json() as {
+      month: string; days: unknown[]; missingDays: string[]; hasAnyFiles: boolean;
+      summary: { priceAsOf: string; readUpTo: string | null; onBoard: { usd: number | null; tokens: number }; outside: { usd: number | null; tokens: number }; unpricedModels: string[]; boardRunsUncertain: number; incompleteSources: number; projects: Array<{ project: string; totalUsd: number | null; costShare: number | null }> };
+    };
     expect(body.month).toBe('2026-12');
     expect(body.days).toEqual([dayDoc]);
+    expect(body.hasAnyFiles).toBe(true);
+    expect(body.summary.priceAsOf).toBe('2026-12-29');
+    expect(body.summary.readUpTo).toBe('2026-12-12');
+    expect(body.summary.onBoard.usd).toBeCloseTo(3.0, 6);
+    expect(body.summary.outside.usd).toBeNull();
+    expect(body.summary.outside.tokens).toBe(500_000);
+    expect(body.summary.unpricedModels).toEqual(['mystery-model-1']);
+    expect(body.summary.boardRunsUncertain).toBe(2);
+    expect(body.summary.incompleteSources).toBe(1);
+    expect(body.summary.projects.map((p) => p.project)).toEqual(['Harbour', 'Quarry']);
+    // Day file on disk still carries no price fields
+    expect(readFileSync(join(usageDir, '2026-12-12.json'), 'utf8')).not.toContain('price');
     expect(body.missingDays).not.toContain('2026-12-12');
     expect(body.missingDays).toContain('2026-12-11');
     expect(body.missingDays).toContain('2026-12-10');
