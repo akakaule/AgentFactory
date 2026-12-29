@@ -50,6 +50,7 @@ export function createApiToken(
   const delegate = input.delegate ?? false;
   if (delegate && userId == null) throw new ValidationError('a delegate token must be bound to a user');
   if (delegate && (isService || isSupervisor)) throw new ValidationError('a delegate token cannot be a service or supervisor token');
+  if (userId != null && (isService || isSupervisor)) throw new ValidationError('a token cannot be bound to a user and also be a service or supervisor token');
   const id = insertToken(db, { tokenHash: hashToken(token), userId, label: input.label, isService, isSupervisor, delegate, createdAt: now() });
   return { token, id, label: input.label, userId, isService, isSupervisor, delegate };
 }

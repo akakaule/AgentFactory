@@ -3,7 +3,7 @@ import { runMintToken } from './mintTokenCli.js';
 
 /**
  * Mint an API bearer token. The raw token prints once to stdout (JSON) — store it now,
- * it is never recoverable. Bind it to a human with --email, or mint a --service token.
+ * it is never recoverable. Bind it to a human with --email, or mint a --service/--supervisor token — never both.
  *
  *   npm run token -- --label "Alvin's phone" --email alvin@example.com --name "Alvin"
  *   npm run token -- --label "ado-bridge" --service

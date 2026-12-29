@@ -35,6 +35,10 @@ export function runMintToken(
     io.err('--delegate cannot be combined with --service or --supervisor');
     return 1;
   }
+  if (has('--email') && isService) {
+    io.err('--email cannot be combined with --service or --supervisor');
+    return 1;
+  }
 
   const core = openCore();
   try {

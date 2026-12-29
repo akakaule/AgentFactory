@@ -31,6 +31,21 @@ describe('mint token CLI', () => {
     expect(count('app_user')).toBe(users);
   });
 
+  it.each([
+    [['--email', 'alvin@example.com', '--service']],
+    [['--email', 'alvin@example.com', '--supervisor']],
+    [['--email', 'alvin@example.com', '--service', '--supervisor']],
+  ])('refuses %j: non-zero exit, no token printed, no user or token row added', (argv) => {
+    const tokens = count('api_token');
+    const users = count('app_user');
+    expect(run('--label', 'mixed', ...argv)).not.toBe(0);
+    expect(out).toEqual([]);
+    expect(err.join('\n')).toMatch(/--email/);
+    expect(err.join('\n')).toMatch(/--service|--supervisor/);
+    expect(count('api_token')).toBe(tokens);
+    expect(count('app_user')).toBe(users);
+  });
+
   it('mints a delegate token bound to the user', () => {
     expect(run('--label', 'Claude Code', '--email', 'alvin@example.com', '--delegate')).toBe(0);
     const printed = JSON.parse(out.join('\n')) as { delegate: boolean; userId: number; token: string; isService: boolean };
@@ -38,10 +53,14 @@ describe('mint token CLI', () => {
     expect(createCore(db).authenticateToken(printed.token)).toMatchObject({ userId: printed.userId, delegate: true, label: 'Claude Code' });
   });
 
-  it('keeps minting plain user and service tokens with delegate false', () => {
-    expect(run('--label', 'phone', '--email', 'alvin@example.com')).toBe(0);
-    expect(JSON.parse(out.pop()!)).toMatchObject({ delegate: false, isService: false });
+  it('keeps minting plain user, service, and supervisor tokens with delegate false', () => {
+    expect(run('--label', 'phone', '--email', 'alvin@example.com', '--name', 'Alvin')).toBe(0);
+    expect(JSON.parse(out.pop()!)).toMatchObject({ delegate: false, isService: false, isSupervisor: false });
+    expect(run('--label', 'bridge', '--service')).toBe(0);
+    expect(JSON.parse(out.pop()!)).toMatchObject({ delegate: false, isService: true, isSupervisor: false, userId: null });
     expect(run('--label', 'dispatcher', '--supervisor')).toBe(0);
+    expect(JSON.parse(out.pop()!)).toMatchObject({ delegate: false, isService: true, isSupervisor: true, userId: null });
+    expect(run('--label', 'watcher', '--service', '--supervisor')).toBe(0);
     expect(JSON.parse(out.pop()!)).toMatchObject({ delegate: false, isService: true, isSupervisor: true, userId: null });
   });
 
@@ -57,6 +76,8 @@ describe('mint token CLI', () => {
     expect(close).toHaveBeenCalledTimes(2);
 
     expect(runMintToken(['--delegate'], open, io)).toBe(1);
+    expect(runMintToken(['--email', 'alvin@example.com', '--service'], open, io)).toBe(1);
+    expect(runMintToken(['--email', 'alvin@example.com', '--supervisor'], open, io)).toBe(1);
     expect(open).toHaveBeenCalledTimes(2);
   });
 });
