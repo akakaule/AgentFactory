@@ -122,10 +122,14 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
     writeFileSync(join(usageDir, '2026-12-17.json'), JSON.stringify({ ...valid16, day: '2026-12-17', rows: [null] }));
     writeFileSync(join(usageDir, '2026-12-18.json'), '{"version":1');
     writeFileSync(join(usageDir, '2026-12-19.json.999.tmp'), JSON.stringify({ ...valid16, day: '2026-12-19' }));
+    writeFileSync(join(usageDir, '2026-12-15.json'), JSON.stringify({ ...valid16, day: '2026-12-15', rows: [{ ...valid16.rows[0], program: ['codex'] }] }));
+    writeFileSync(join(usageDir, '2026-12-14.json'), JSON.stringify({ ...valid16, day: '2026-12-14', readAt: '2026-02-30T00:00:00.000Z' }));
     expect(readDayFile(usageDir, '2026-12-16')).toEqual(valid16);
     expect(readDayFile(usageDir, '2026-12-17')).toBeNull();
     expect(readDayFile(usageDir, '2026-12-18')).toBeNull();
-    expect(pickMissingDays(usageDir, null, nowMs)).toEqual(['2026-12-19', '2026-12-18', '2026-12-17']);
+    expect(readDayFile(usageDir, '2026-12-15')).toBeNull();
+    expect(readDayFile(usageDir, '2026-12-14')).toBeNull();
+    expect(pickMissingDays(usageDir, '2026-12-14', nowMs)).toEqual(['2026-12-19', '2026-12-18', '2026-12-17', '2026-12-15', '2026-12-14']);
     expect(readMonthUsage(usageDir, '2027-01', nowMs)).toEqual({ month: '2027-01', days: [], missingDays: [] });
   });
 
@@ -344,19 +348,33 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
     await vi.waitFor(() => { let alive = true; try { process.kill(pidLast, 0); } catch { alive = false; } expect(alive).toBe(false); }, { timeout: 5_000 });
     s4.stop();
 
-    // stop() terminates a running worker cleanly via killProcessTree
+    // stop() terminates BOTH a running worker AND its child process (e.g. stalled git) without blocking
     core.setLocalUsageSettings({ enabled: true, since: '2026-12-19', nameRules: [], boardFolders: [] });
+    const childPidFile = join(base, 'grandchild.pid');
+    const treeWorker = join(base, 'tree-worker.mjs');
+    writeFileSync(treeWorker, [
+      `import { spawn } from 'node:child_process';`,
+      `import { writeFileSync } from 'node:fs';`,
+      `const code = 'require("node:fs").writeFileSync(' + ${JSON.stringify(JSON.stringify(childPidFile))} + ', String(process.pid)); setInterval(() => {}, 10000);';`,
+      `spawn(process.execPath, ['-e', code], { stdio: 'ignore', windowsHide: true });`,
+      `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      `setInterval(() => {}, 10_000);`,
+    ].join('\n'));
     rmSync(pidFile, { force: true });
-    const s5 = new UsageScheduler(core, { dbPath, usageDir: intDir, workerEntry: hangWorker, now: () => nowMs, missingIntervalMs: 60_000, idleIntervalMs: 60_000 });
+    rmSync(childPidFile, { force: true });
+    const s5 = new UsageScheduler(core, { dbPath, usageDir: intDir, workerEntry: treeWorker, now: () => nowMs, missingIntervalMs: 60_000, idleIntervalMs: 60_000 });
     schedulers.push(s5);
     s5.start();
-    await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000 });
+    await vi.waitFor(() => { expect(existsSync(pidFile)).toBe(true); expect(existsSync(childPidFile)).toBe(true); }, { timeout: 5_000 });
     const pid2 = Number(readFileSync(pidFile, 'utf8'));
+    const gpid = Number(readFileSync(childPidFile, 'utf8'));
     s5.stop();
     await vi.waitFor(() => {
-      let alive = true;
-      try { process.kill(pid2, 0); } catch { alive = false; }
-      expect(alive).toBe(false);
+      let a1 = true, a2 = true;
+      try { process.kill(pid2, 0); } catch { a1 = false; }
+      try { process.kill(gpid, 0); } catch { a2 = false; }
+      expect(a1).toBe(false);
+      expect(a2).toBe(false);
     }, { timeout: 5_000 });
   }, 15_000);
 });

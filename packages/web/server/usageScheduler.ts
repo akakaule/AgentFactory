@@ -8,6 +8,8 @@ const require = createRequire(import.meta.url);
 const DAY_MS = 86_400_000, MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/, PROGRAMS = new Set(['claude', 'codex', 'antigravity']);
 const ROW_NUMS = ['input', 'cacheRead', 'cacheWrite5m', 'cacheWrite1h', 'cacheWriteUnknown', 'output', 'responses'] as const;
 const isFin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const isIso = (v: unknown): boolean => typeof v === 'string' && ISO_RE.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().startsWith(v.slice(0, 19));
 export const MAX_LOOKBACK_DAYS = 400, MISSING_INTERVAL_MS = 30 * 60_000, IDLE_INTERVAL_MS = 60 * 60_000, WATCH_INTERVAL_MS = 2_000, MAX_DAY_FAILURES = 3;
 export const defaultUsageDir = (root = process.cwd()): string => join(root, '.agentfactory', 'usage');
 export interface UsageSchedulerCore { getLocalUsageSettings(): LocalUsageSettings; hasActiveBoardWork(): boolean }
@@ -22,8 +24,8 @@ const shiftDay = (day: string, delta: number) => new Date(Date.parse(`${day}T00:
 export function readDayFile(usageDir: string, day: string): DayUsageFile | null {
   try {
     const d = JSON.parse(readFileSync(join(usageDir, `${day}.json`), 'utf8')) as Record<string, unknown>;
-    if (!d || typeof d !== 'object' || d['version'] !== 1 || d['day'] !== day || typeof d['readAt'] !== 'string' || !Array.isArray(d['rows']) || !isFin(d['incompleteSources']) || !isFin(d['unknownProjectResponses']) || !isFin(d['boardRunsUncertain'])) return null;
-    const okRow = (r: unknown): boolean => Boolean(r && typeof r === 'object' && !Array.isArray(r) && typeof (r as Record<string, unknown>)['project'] === 'string' && PROGRAMS.has(String((r as Record<string, unknown>)['program'])) && typeof (r as Record<string, unknown>)['model'] === 'string' && typeof (r as Record<string, unknown>)['onBoard'] === 'boolean' && ROW_NUMS.every((k) => isFin((r as Record<string, unknown>)[k])));
+    if (!d || typeof d !== 'object' || d['version'] !== 1 || d['day'] !== day || !isIso(d['readAt']) || !Array.isArray(d['rows']) || !isFin(d['incompleteSources']) || !isFin(d['unknownProjectResponses']) || !isFin(d['boardRunsUncertain'])) return null;
+    const okRow = (r: unknown): boolean => Boolean(r && typeof r === 'object' && !Array.isArray(r) && typeof (r as Record<string, unknown>)['project'] === 'string' && typeof (r as Record<string, unknown>)['program'] === 'string' && PROGRAMS.has((r as Record<string, unknown>)['program'] as string) && typeof (r as Record<string, unknown>)['model'] === 'string' && typeof (r as Record<string, unknown>)['onBoard'] === 'boolean' && ROW_NUMS.every((k) => isFin((r as Record<string, unknown>)[k])));
     return (d['rows'] as unknown[]).every(okRow) ? (d as unknown as DayUsageFile) : null;
   } catch { return null; }
 }
@@ -74,7 +76,19 @@ export class UsageScheduler {
   private nowMs(): number { return (this.opts.now ?? Date.now)(); }
   private skipSet = () => new Set([...this.failures.entries()].filter(([, n]) => n >= MAX_DAY_FAILURES).map(([d]) => d));
   private stopWatch(): void { if (this.watch) clearInterval(this.watch); this.watch = null; }
-  private safeKill(child: ChildProcess): void { try { child.kill('SIGKILL'); } catch { this.warn('[usage] could not stop worker'); } }
+  private safeKill(child: ChildProcess): void {
+    const fallback = () => { try { child.kill('SIGKILL'); } catch { this.warn('[usage] could not stop worker'); } };
+    if (!child.pid) return fallback();
+    if (process.platform === 'win32') {
+      try {
+        const tk = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        tk.once('error', fallback);
+        tk.unref();
+      } catch { fallback(); }
+      return;
+    }
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { fallback(); }
+  }
   private schedule(ms: number): void {
     if (this.stopped) return;
     if (this.timer) clearTimeout(this.timer);
@@ -114,7 +128,7 @@ export class UsageScheduler {
       const entry = this.opts.workerEntry ?? require.resolve('@agentfactory/core/usage-worker');
       const args = [entry, '--db', this.opts.dbPath, '--out', this.opts.usageDir, '--days', days.join(','), ...(this.opts.reviewerLogDirs ?? []).flatMap((d) => ['--reviewer-log', d])];
       let child: ChildProcess;
-      try { child = (this.opts.spawnFn ?? spawn)(process.execPath, args, { windowsHide: true, stdio: 'ignore', env: this.opts.env ?? process.env }); }
+      try { child = (this.opts.spawnFn ?? spawn)(process.execPath, args, { windowsHide: true, stdio: 'ignore', env: this.opts.env ?? process.env, detached: process.platform !== 'win32' }); }
       catch { this.recordFailure(days); return this.reschedule(missingMs, idleMs); }
       this.child = child;
       this.interrupt = null;
