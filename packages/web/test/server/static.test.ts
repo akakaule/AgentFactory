@@ -56,9 +56,25 @@ describe('serving the client folder', () => {
     expect(await get()).toBe('worker two');
   });
 
+  it('answers 404 (never index.html) for a missing file under /assets/, while keeping the SPA fallback elsewhere', async () => {
+    for (const [method, path] of [
+      ['GET', '/assets/AnalyticsView-old12345.js'],
+      ['HEAD', '/assets/AnalyticsView-old12345.js'],
+      ['GET', '/assets/missing.css'],
+      ['GET', '/assets/sub/missing-AbCd1234.js'],
+    ] as const) {
+      const res = await app.request(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(404);
+      expect(await res.text()).not.toContain('<!doctype html>');
+    }
+    const spa = await app.request('/some/client/route');
+    expect(spa.status).toBe(200);
+    expect(await spa.text()).toBe('<!doctype html>');
+  });
+
   it.each([
     ['GET', '/'], ['GET', '/index.html'], ['GET', '/some/client/route'], ['GET', '/path%99'], ['GET', '/sw.js'], ['GET', '/icon.svg'],
-    ['GET', '/manifest.webmanifest'], ['GET', '/assets/logo.svg'], ['GET', '/assets/missing-AbCd1234.js'], ['HEAD', '/sw.js'],
+    ['GET', '/manifest.webmanifest'], ['GET', '/assets/logo.svg'], ['HEAD', '/sw.js'],
     ['POST', '/'], ['DELETE', '/sw.js'], ['OPTIONS', '/sw.js'], ['OPTIONS', HASHED], ['POST', HASHED],
     ['GET', '/sw.js', 'bytes=0-3'], ['GET', HASHED, 'bytes=0-3'],
   ])('answers %s %s %s as the plain file handler does', async (method, path, range?: string) => {
