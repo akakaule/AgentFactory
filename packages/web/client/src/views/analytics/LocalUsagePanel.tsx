@@ -212,7 +212,7 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
           {s.unpricedModels.length > 0 && <div className="an-caption">Some tokens of {s.unpricedModels.join(', ')} have no price. They are counted; a + marks a cost that is missing them.</div>}
           {s.boardRunsUncertain > 0 && <div className="an-caption">Up to {s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
           {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read, so these numbers may be too low.</div>}
-          <div className="an-caption">These figures differ a little from the chart above because they are counted from the programs' own files.</div>
+          <div className="an-caption">These figures can differ a lot from the chart above: the chart also counts the board's work on other computers, and these figures are counted from the programs' own files.</div>
         </>
       )}
     </section>

@@ -576,8 +576,13 @@ describe('App', () => {
         width(390); inReview(over); vi.mocked(api.getLook).mockClear();
         window.history.replaceState(null, '', '/?task=AF-12');
         render(<App />);
-        if (decide) await stack(); else await waitFor(() => expect(drawerKey()).toBe('AF-12'));
-        expect(vi.mocked(api.getLook).mock.calls.length > 0).toBe(decide);
+        if (decide) {
+          await stack();
+          await waitFor(() => expect(api.getLook).toHaveBeenCalledWith('AF-12'));
+        } else {
+          await waitFor(() => expect(drawerKey()).toBe('AF-12'));
+          expect(api.getLook).not.toHaveBeenCalled();
+        }
       });
 
       it.each([['a wide window', 769, {}], ['a spec', 390, { stage: 'description' }], ['a pull request of somebody else', 390, { kind: 'pr-review' }], ['a task that is not in review', 390, { status: 'queued' }]])(

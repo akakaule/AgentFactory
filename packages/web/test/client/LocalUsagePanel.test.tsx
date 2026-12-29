@@ -91,6 +91,7 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).toContain('Claude Code, Codex and Antigravity');
     expect(panel.textContent).toContain('nothing is sent to any service; only this board shows it, and only numbers per project are kept');
     expect(panel.textContent).not.toContain('nothing leaves this computer');
+    expect(panel.textContent).not.toContain('chart above');
     expect(panel.textContent).toContain('empty = from the last finished day; if days were read before, missing days since the first of them are read too');
 
     const lastFinished = new Date(Date.parse(`${new Date(Date.now() - 3_600_000).toISOString().slice(0, 10)}T00:00:00.000Z`) - 86_400_000).toISOString().slice(0, 10);
@@ -168,6 +169,7 @@ describe('LocalUsagePanel', () => {
     let panel = screen.getByRole('region', { name: 'On and outside the board' });
     expect(panel.textContent).toContain('1–3 Nov');
     expect(panel.textContent).not.toContain('$0.00');
+    expect(panel.textContent).not.toContain('chart above');
     expect(screen.queryByRole('table')).toBeNull();
 
     // Day file read with rows: [] and incompleteSources: 1 -> "No use counted", no "0 tokens" tiles, keeps unreadable note
@@ -184,6 +186,7 @@ describe('LocalUsagePanel', () => {
     panel = screen.getByRole('region', { name: 'On and outside the board' });
     expect(panel.textContent).not.toContain('0 tokens');
     expect(panel.textContent).toContain('Some local files could not be read, so these numbers may be too low.');
+    expect(panel.textContent).not.toContain('chart above');
     expect(screen.queryByRole('table')).toBeNull();
   });
 
@@ -294,7 +297,8 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).toContain('Some local files could not be read, so these numbers may be too low.');
     expect(panel.textContent).not.toContain('could not be read (');
     expect(panel.textContent).toContain('Some tokens of mystery-1 have no price. They are counted; a + marks a cost that is missing them.');
-    expect(panel.textContent).toContain("counted from the programs' own files");
+    expect(panel.textContent).toContain("These figures can differ a lot from the chart above: the chart also counts the board's work on other computers, and these figures are counted from the programs' own files.");
+    expect(panel.textContent).not.toContain('differ a little');
 
     expect(within(panel).getByRole('columnheader', { name: 'Share of cost' })).toBeTruthy();
     expect(panel.textContent).toContain('$20.00+');
@@ -325,6 +329,7 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).not.toContain('could not be recognised for certain');
     expect(panel.textContent).not.toContain('Some local files could not be read');
     expect(panel.textContent).not.toContain('have no price.');
+    expect(panel.textContent).toContain("These figures can differ a lot from the chart above: the chart also counts the board's work on other computers, and these figures are counted from the programs' own files.");
   });
 
   it('refuses half-completed rules at the rule, keeps edits when switching off, and preserves unknown fields on save', async () => {
