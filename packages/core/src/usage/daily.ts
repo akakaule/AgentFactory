@@ -1,8 +1,9 @@
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { z } from 'zod';
+import { MODEL_ID_PATTERN } from '../agentModels.js';
 import type { DB } from '../db.js';
 import { ValidationError } from '../errors.js';
 import { listSupervisors } from '../ops/supervisorHeartbeat.js';
@@ -13,29 +14,31 @@ import { parse } from '../validate.js';
 import { readAllSessions, type SessionMeta } from './readers.js';
 import type { Engine, ResolvedRepo } from './types.js';
 
-export const LOCAL_USAGE_KV_KEY = 'local_usage', DAY_GRACE_MS = 3_600_000, MAX_NAME_RULES = 100, MAX_SETTING_BYTES = 32_768;
-const DAY_MS = 86_400_000, DAY_RE = /^\d{4}-\d{2}-\d{2}$/, TMP_RE = /^\d{4}-\d{2}-\d{2}\.json\.\d+\.tmp$/, DRIVE_RE = /^[a-zA-Z]:$/;
-const WIN_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']), WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+export const LOCAL_USAGE_KV_KEY = 'local_usage', DAY_GRACE_MS = 3_600_000, MAX_NAME_RULES = 100, MAX_BOARD_FOLDERS = 10, MAX_SETTING_BYTES = 32_768;
+const DAY_MS = 86_400_000, DAY_RE = /^\d{4}-\d{2}-\d{2}$/, TMP_RE = /^\d{4}-\d{2}-\d{2}\.json\.\d+\.tmp$/, AGY_TMP_RE = /^af-agy-[A-Za-z0-9]{6}$/, DRIVE_RE = /^[a-zA-Z]:$/;
+const USER_HOME_RE = /^(?:[a-z]:\/users|\/(?:users|home))\/[^/]+$/i, WIN_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']), WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 export interface UsageNameRule { pattern: string; project: string }
-export interface LocalUsageSettings { enabled: boolean; since: string | null; nameRules: UsageNameRule[] }
+export interface LocalUsageSettings { enabled: boolean; since: string | null; nameRules: UsageNameRule[]; boardFolders: string[] }
 export interface DayUsageRow {
   project: string; program: Engine; model: string; onBoard: boolean;
   input: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number; cacheWriteUnknown: number; output: number; responses: number;
 }
-export interface DayUsageFile { version: 1; day: string; readAt: string; rows: DayUsageRow[]; unreadableFiles: number; unknownProjectResponses: number; boardSessionsWithoutId: number }
+export interface DayUsageFile { version: 1; day: string; readAt: string; rows: DayUsageRow[]; incompleteSources: number; unknownProjectResponses: number; boardSessionsWithoutId: number }
 export interface ReadDayUsageOptions {
-  db: DB; outDir: string; reviewerLogDirs?: readonly string[]; nameRules?: readonly UsageNameRule[];
+  db: DB; outDir: string; reviewerLogDirs?: readonly string[]; boardFolders?: readonly string[]; nameRules?: readonly UsageNameRule[];
   claudeDir?: string; codexSessionsDir?: string; codexArchivedDir?: string; antigravityDir?: string; now?: () => string;
 }
 
 export const isRealUtcDay = (v: string): boolean => DAY_RE.test(v) && Number.isFinite(Date.parse(`${v}T00:00:00.000Z`)) && new Date(`${v}T00:00:00.000Z`).toISOString().slice(0, 10) === v;
+export const latestEligibleUtcDay = (nowMs = Date.now()): string => new Date(Date.parse(`${new Date(nowMs - DAY_GRACE_MS).toISOString().slice(0, 10)}T00:00:00.000Z`) - DAY_MS).toISOString().slice(0, 10);
 const settingsSchema = z.object({
   enabled: z.boolean(),
   since: z.string().refine(isRealUtcDay, 'since must be a valid YYYY-MM-DD date').nullable(),
   nameRules: z.array(z.object({ pattern: z.string().trim().min(1).max(200), project: z.string().trim().min(1).max(200) }).strict()).max(MAX_NAME_RULES),
+  boardFolders: z.array(z.string().trim().min(1).max(400).refine(isAbsolute, 'board folder must be an absolute path')).max(MAX_BOARD_FOLDERS).default([]),
 }).strict();
-const defaultSettings = (): LocalUsageSettings => ({ enabled: false, since: null, nameRules: [] });
+const defaultSettings = (): LocalUsageSettings => ({ enabled: false, since: null, nameRules: [], boardFolders: [] });
 
 export function getLocalUsageSettings(db: DB): LocalUsageSettings {
   const raw = getKv(db, LOCAL_USAGE_KV_KEY);
@@ -65,14 +68,22 @@ export function wildcardMatch(pattern: string, text: string): boolean {
   return pi === p.length;
 }
 
-export function resolveProjectName(repo: ResolvedRepo, cwd: string | undefined, rules: readonly UsageNameRule[]): string {
+const normRawPath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+export function resolveProjectName(repo: ResolvedRepo, cwd: string | undefined, rules: readonly UsageNameRule[], homeDir = homedir()): string {
   const localPath = repo.repo.startsWith('local:') ? repo.repo.slice(6) : undefined;
   const targets = [cwd, repo.source !== 'unknown' ? repo.repo : undefined, localPath].filter((x): x is string => Boolean(x));
   for (const r of rules) if (targets.some((t) => wildcardMatch(r.pattern, t))) return r.project;
   if (repo.source === 'unknown') return 'unknown project';
-  if (localPath === undefined) return repo.repo;
-  const last = localPath.replace(/[\\/]+$/, '').split(/[\\/]+/).pop() ?? '';
-  return !last || DRIVE_RE.test(last) ? 'unknown project' : `local:${last}`;
+  if (localPath !== undefined) {
+    const clean = normRawPath(localPath);
+    if (!clean || clean === normRawPath(homeDir) || USER_HOME_RE.test(clean)) return 'unknown project';
+    const last = localPath.replace(/[\\/]+$/, '').split(/[\\/]+/).pop() ?? '';
+    return !last || DRIVE_RE.test(last) ? 'unknown project' : `local:${last}`;
+  }
+  if (repo.repo.startsWith('github.com/') || repo.repo.startsWith('dev.azure.com/')) return repo.repo;
+  const parts = repo.repo.split('/').filter(Boolean);
+  return parts.length >= 2 ? `${parts[0]}/${parts[parts.length - 1]}` : 'unknown project';
 }
 
 export function hasActiveBoardWork(db: DB, now: () => string = nowIso): boolean {
@@ -112,25 +123,32 @@ function transcriptRealId(r: TrRow): string | null {
   return raw ? extractStartEventSessionId(r.engine, raw) : null;
 }
 
-export function collectBoardSessions(db: DB, dayStartMs: number): { ids: Set<string>; boardSessionsWithoutId: number } {
-  const dayStart = new Date(dayStartMs).toISOString(), dayEnd = new Date(dayStartMs + DAY_MS).toISOString(), prevStart = new Date(dayStartMs - DAY_MS).toISOString();
+export function collectBoardSessions(db: DB, minStartMs: number, maxEndMs: number, days: readonly string[]): { ids: Set<string>; withoutIdByDay: Map<string, number> } {
+  const winStart = new Date(minStartMs - 7 * DAY_MS).toISOString(), winEnd = new Date(maxEndMs + DAY_MS).toISOString();
+  const minIso = new Date(minStartMs).toISOString(), maxIso = new Date(maxEndMs).toISOString();
   const claudeRows = db.prepare("SELECT DISTINCT session_id FROM task_transcript WHERE engine = 'claude' AND session_id IS NOT NULL").all() as { session_id: string }[];
   const ids = new Set<string>(claudeRows.map((r) => r.session_id.trim()).filter(Boolean));
-  const dayTrs = db.prepare('SELECT id, task_id, attempt, engine, session_id, state, raw_gz, live_buf, started_at, updated_at FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(dayEnd, prevStart) as unknown as TrRow[];
+  const winTrs = db.prepare('SELECT id, task_id, attempt, engine, session_id, state, raw_gz, live_buf, started_at, updated_at FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(winEnd, winStart) as unknown as TrRow[];
   const trIds = new Map<number, string | null>();
-  for (const tr of dayTrs) { const rid = transcriptRealId(tr); trIds.set(tr.id, rid); if (rid) ids.add(rid); }
-  const runs = db.prepare('SELECT s.task_id, s.label, s.started_at, s.ended_at, e.attempt FROM agent_session s LEFT JOIN task_execution e ON e.id = s.execution_id WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at >= ?)').all(dayEnd, dayStart) as { task_id: number; label: string | null; started_at: string; ended_at: string | null; attempt: number | null }[];
-  const seen = new Set<number>();
-  let withoutId = 0;
-  for (const s of runs) {
-    const att = s.attempt ?? (s.label ? Number(/-a(\d+)$/.exec(s.label)?.[1] ?? NaN) : NaN);
-    const hit = dayTrs.find((t) => t.task_id === s.task_id && (Number.isInteger(att) ? t.attempt === att : t.started_at <= (s.ended_at ?? dayEnd) && t.updated_at >= s.started_at));
-    if (!hit) { withoutId++; continue; }
-    seen.add(hit.id);
-    if (!trIds.get(hit.id)) withoutId++;
+  for (const tr of winTrs) { const rid = transcriptRealId(tr); trIds.set(tr.id, rid); if (rid) ids.add(rid); }
+  const allRuns = db.prepare('SELECT s.task_id, s.label, s.started_at, s.ended_at, e.attempt FROM agent_session s LEFT JOIN task_execution e ON e.id = s.execution_id WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at >= ?)').all(maxIso, minIso) as { task_id: number; label: string | null; started_at: string; ended_at: string | null; attempt: number | null }[];
+  const withoutIdByDay = new Map<string, number>();
+  for (const day of days) {
+    const dayStart = `${day}T00:00:00.000Z`, dayEnd = new Date(Date.parse(dayStart) + DAY_MS).toISOString();
+    const seen = new Set<number>();
+    let withoutId = 0;
+    for (const s of allRuns) {
+      if (s.started_at >= dayEnd || (s.ended_at !== null && s.ended_at < dayStart)) continue;
+      const att = s.attempt ?? (s.label ? Number(/-a(\d+)$/.exec(s.label)?.[1] ?? NaN) : NaN);
+      const hit = winTrs.find((t) => t.task_id === s.task_id && (Number.isInteger(att) ? t.attempt === att : t.started_at <= (s.ended_at ?? dayEnd) && t.updated_at >= s.started_at));
+      if (!hit) { withoutId++; continue; }
+      seen.add(hit.id);
+      if (!trIds.get(hit.id)) withoutId++;
+    }
+    for (const tr of winTrs) if (!seen.has(tr.id) && tr.updated_at >= dayStart && tr.started_at < dayEnd && !trIds.get(tr.id)) withoutId++;
+    withoutIdByDay.set(day, withoutId);
   }
-  for (const tr of dayTrs) if (!seen.has(tr.id) && tr.updated_at >= dayStart && tr.started_at < dayEnd && !trIds.get(tr.id)) withoutId++;
-  return { ids, boardSessionsWithoutId: withoutId };
+  return { ids, withoutIdByDay };
 }
 
 const normDir = (p: string): string => { const s = resolve(p).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? s.toLowerCase() : s; };
@@ -155,29 +173,37 @@ export function atomicWriteJson(filePath: string, data: unknown): void {
 }
 
 export function cleanupStaleTemps(usageDir: string, tmpRoot = tmpdir(), maxAgeMs = DAY_GRACE_MS, nowMs = Date.now()): void {
-  for (const [dir, match] of [[tmpRoot, (n: string) => n.startsWith('af-agy-')], [usageDir, (n: string) => TMP_RE.test(n)]] as const) {
+  const sweep = (dir: string, ok: (e: { name: string; isDirectory(): boolean; isFile(): boolean }) => boolean) => {
     let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (!match(e.name)) continue;
+      if (!ok(e)) continue;
       const p = join(dir, e.name);
-      try { if (nowMs - statSync(p).mtimeMs >= maxAgeMs) rmSync(p, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { if (nowMs - statSync(p).mtimeMs >= maxAgeMs) rmSync(p, { recursive: e.isDirectory(), force: true }); } catch { /* ignore */ }
     }
-  }
+  };
+  sweep(tmpRoot, (e) => e.isDirectory() && AGY_TMP_RE.test(e.name));
+  sweep(usageDir, (e) => e.isFile() && TMP_RE.test(e.name));
 }
 
-export async function readDayUsage(day: string, opts: ReadDayUsageOptions): Promise<DayUsageFile> {
-  if (!isRealUtcDay(day)) throw new ValidationError(`invalid UTC day "${day}"`);
-  const dayStartMs = Date.parse(`${day}T00:00:00.000Z`), dayEndMs = dayStartMs + DAY_MS, home = homedir();
-  const { ids: boardIds, boardSessionsWithoutId } = collectBoardSessions(opts.db, dayStartMs);
+export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageOptions): Promise<DayUsageFile[]> {
+  const uniqueDays = [...new Set(days)];
+  if (uniqueDays.length === 0) throw new ValidationError('at least one UTC day is required');
+  const readAt = (opts.now ?? nowIso)(), latestEligible = latestEligibleUtcDay(Date.parse(readAt));
+  for (const d of uniqueDays) {
+    if (!isRealUtcDay(d)) throw new ValidationError(`invalid UTC day "${d}"`);
+    if (d > latestEligible) throw new ValidationError(`UTC day "${d}" has not finished with the 1-hour grace window`);
+  }
+  const sorted = [...uniqueDays].sort(), minStartMs = Date.parse(`${sorted[0]!}T00:00:00.000Z`), maxEndMs = Date.parse(`${sorted[sorted.length - 1]!}T00:00:00.000Z`) + DAY_MS;
+  const home = homedir(), { ids: boardIds, withoutIdByDay } = collectBoardSessions(opts.db, minStartMs, maxEndMs, uniqueDays);
   const read = await readAllSessions({
     claudeDir: opts.claudeDir ?? join(home, '.claude', 'projects'),
     codexSessionsDir: opts.codexSessionsDir ?? join(home, '.codex', 'sessions'),
     codexArchivedDir: opts.codexArchivedDir ?? join(home, '.codex', 'archived_sessions'),
     antigravityDir: opts.antigravityDir ?? join(home, '.gemini', 'antigravity-cli'),
-    sinceStartMs: dayStartMs, collectMeta: true,
+    sinceStartMs: minStartMs, collectMeta: true,
   });
-  const revDirs = (opts.reviewerLogDirs ?? []).map(normDir), rules = opts.nameRules ?? [];
+  const revDirs = [...(opts.reviewerLogDirs ?? []), ...(opts.boardFolders ?? [])].map(normDir), rules = opts.nameRules ?? [];
   const sessions = read.meta?.sessions ?? [], cwds = read.meta?.cwds ?? [];
   const byId = new Map<string, SessionMeta>(sessions.filter(Boolean).map((s) => [`${s.engine}:${s.id}`, s]));
   const onBoardCache = new Map<number, boolean>();
@@ -198,22 +224,32 @@ export async function readDayUsage(day: string, opts: ReadDayUsageOptions): Prom
     onBoardCache.set(idx, res);
     return res;
   };
-  const rowMap = new Map<string, DayUsageRow>();
-  let unknownProjectResponses = 0;
+  const buckets = new Map<string, { rows: Map<string, DayUsageRow>; unknown: number }>(uniqueDays.map((d) => [d, { rows: new Map(), unknown: 0 }]));
   for (const r of read.records) {
-    if (r.tsMs < dayStartMs || r.tsMs >= dayEndMs) continue;
+    if (r.tsMs < minStartMs || r.tsMs >= maxEndMs) continue;
+    const bucket = buckets.get(new Date(r.tsMs).toISOString().slice(0, 10));
+    if (!bucket) continue;
     const repo = read.pools.repos[r.repoIdx] ?? { repo: 'unknown project', source: 'unknown' as const };
-    const project = resolveProjectName(repo, r.cwdIdx !== undefined ? cwds[r.cwdIdx] : undefined, rules);
-    const model = read.pools.models[r.modelIdx] ?? 'unknown', onBoard = isOnBoard(r.sessionIdx);
-    if (project === 'unknown project') unknownProjectResponses++;
+    const project = resolveProjectName(repo, r.cwdIdx !== undefined ? cwds[r.cwdIdx] : undefined, rules, home);
+    const rawModel = read.pools.models[r.modelIdx] ?? '', model = MODEL_ID_PATTERN.test(rawModel) ? rawModel : 'other model';
+    const onBoard = isOnBoard(r.sessionIdx);
+    if (project === 'unknown project') bucket.unknown++;
     const key = `${project}\0${r.engine}\0${model}\0${onBoard ? 1 : 0}`;
-    const row = rowMap.get(key) ?? { project, program: r.engine, model, onBoard, input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: 0, responses: 0 };
-    rowMap.set(key, row);
+    const row = bucket.rows.get(key) ?? { project, program: r.engine, model, onBoard, input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: 0, responses: 0 };
+    bucket.rows.set(key, row);
     row.input += r.input; row.cacheRead += r.cacheRead; row.cacheWrite5m += r.cacheWrite5m;
     row.cacheWrite1h += r.cacheWrite1h; row.cacheWriteUnknown += r.cacheWriteUnknown; row.output += r.output; row.responses++;
   }
-  const rows = [...rowMap.values()].sort((a, b) => a.project.localeCompare(b.project) || a.program.localeCompare(b.program) || a.model.localeCompare(b.model) || Number(b.onBoard) - Number(a.onBoard));
-  const doc: DayUsageFile = { version: 1, day, readAt: (opts.now ?? nowIso)(), rows, unreadableFiles: read.stats.unreadableFiles, unknownProjectResponses, boardSessionsWithoutId };
-  atomicWriteJson(join(opts.outDir, `${day}.json`), doc);
-  return doc;
+  const incompleteSources = read.stats.fileIssues.filter((i) => i.kind !== 'bad_json_line' && i.kind !== 'tmp_cleanup_failed').length;
+  return uniqueDays.map((day) => {
+    const b = buckets.get(day)!;
+    const rows = [...b.rows.values()].sort((a, c) => a.project.localeCompare(c.project) || a.program.localeCompare(c.program) || a.model.localeCompare(c.model) || Number(c.onBoard) - Number(a.onBoard));
+    const doc: DayUsageFile = { version: 1, day, readAt, rows, incompleteSources, unknownProjectResponses: b.unknown, boardSessionsWithoutId: withoutIdByDay.get(day) ?? 0 };
+    atomicWriteJson(join(opts.outDir, `${day}.json`), doc);
+    return doc;
+  });
+}
+
+export async function readDayUsage(day: string, opts: ReadDayUsageOptions): Promise<DayUsageFile> {
+  return (await readDaysUsage([day], opts))[0]!;
 }

@@ -13,6 +13,7 @@ import {
   getLocalUsageSettings,
   hasActiveBoardWork,
   LOCAL_USAGE_KV_KEY,
+  readDaysUsage,
   readDayUsage,
   resolveProjectName,
   setLocalUsageSettings,
@@ -120,15 +121,22 @@ afterEach(() => {
 });
 
 describe('local usage settings and wildcard rules', () => {
-  it('defaults to off, validates schema/size/count, and falls back on corrupt app_kv', () => {
+  it('defaults to off, validates schema/size/count/boardFolders, and falls back on corrupt app_kv', () => {
     const db = makeBoardDb();
-    expect(getLocalUsageSettings(db)).toEqual({ enabled: false, since: null, nameRules: [] });
+    expect(getLocalUsageSettings(db)).toEqual({ enabled: false, since: null, nameRules: [], boardFolders: [] });
 
+    const absDir = resolve(tmpdir(), 'demo-old-reviews');
     const saved = setLocalUsageSettings(db, {
-      enabled: true, since: '2026-12-01', nameRules: [{ pattern: '*acme-old*', project: 'acme-app' }],
+      enabled: true, since: '2026-12-01', nameRules: [{ pattern: '*acme-old*', project: 'acme-app' }], boardFolders: [absDir],
     });
-    expect(saved).toEqual({ enabled: true, since: '2026-12-01', nameRules: [{ pattern: '*acme-old*', project: 'acme-app' }] });
+    expect(saved).toEqual({ enabled: true, since: '2026-12-01', nameRules: [{ pattern: '*acme-old*', project: 'acme-app' }], boardFolders: [absDir] });
     expect(getLocalUsageSettings(db)).toEqual(saved);
+
+    // Rejects relative boardFolders and >10 boardFolders
+    expect(() => setLocalUsageSettings(db, { enabled: true, since: null, nameRules: [], boardFolders: ['relative/logs'] })).toThrow();
+    expect(() => setLocalUsageSettings(db, {
+      enabled: true, since: null, nameRules: [], boardFolders: Array.from({ length: 11 }, (_, i) => resolve(tmpdir(), `f${i}`)),
+    })).toThrow();
 
     expect(() => setLocalUsageSettings(db, { enabled: true, since: '2026-02-30', nameRules: [] })).toThrow();
     expect(() => setLocalUsageSettings(db, {
@@ -139,10 +147,10 @@ describe('local usage settings and wildcard rules', () => {
     })).toThrow(/32768 bytes/);
 
     db.prepare('UPDATE app_kv SET value = ? WHERE key = ?').run('{broken', LOCAL_USAGE_KV_KEY);
-    expect(getLocalUsageSettings(db)).toEqual({ enabled: false, since: null, nameRules: [] });
+    expect(getLocalUsageSettings(db)).toEqual({ enabled: false, since: null, nameRules: [], boardFolders: [] });
   });
 
-  it('matches plain wildcards without regex hang and sanitizes local drive letters', () => {
+  it('matches plain wildcards without regex hang and sanitizes home dirs, drive letters, and non-GitHub/AzDO remotes', () => {
     expect(wildcardMatch('*acme-tmp-*', 'C:\\work\\acme-tmp-42\\sub')).toBe(true);
     expect(wildcardMatch('github.com/acme/*', 'GITHUB.COM/ACME/DEMO')).toBe(true);
     expect(wildcardMatch('*acme*', 'other-project')).toBe(false);
@@ -154,7 +162,13 @@ describe('local usage settings and wildcard rules', () => {
     expect(resolveProjectName({ repo: 'local:C:\\', source: 'inferred' }, undefined, [])).toBe('unknown project');
     expect(resolveProjectName({ repo: 'local:D:', source: 'inferred' }, undefined, [])).toBe('unknown project');
     expect(resolveProjectName({ repo: 'local:/', source: 'inferred' }, undefined, [])).toBe('unknown project');
+    expect(resolveProjectName({ repo: 'local:C:\\Users\\alice', source: 'inferred' }, undefined, [])).toBe('unknown project');
+    expect(resolveProjectName({ repo: 'local:/home/alice', source: 'inferred' }, undefined, [])).toBe('unknown project');
     expect(resolveProjectName({ repo: 'local:/srv/secret/demo-repo/', source: 'inferred' }, undefined, [])).toBe('local:demo-repo');
+    expect(resolveProjectName({ repo: 'mybox.example/home/alice/app', source: 'file' }, undefined, [])).toBe('mybox.example/app');
+    expect(resolveProjectName({ repo: 'gitlab.example.org/team/sub/service', source: 'file' }, undefined, [])).toBe('gitlab.example.org/service');
+    expect(resolveProjectName({ repo: 'github.com/acme/demo', source: 'file' }, undefined, [])).toBe('github.com/acme/demo');
+    expect(resolveProjectName({ repo: 'dev.azure.com/contoso/Proj/web', source: 'file' }, undefined, [])).toBe('dev.azure.com/contoso/Proj/web');
     expect(resolveProjectName({ repo: 'unknown repository (missing_folder: C:\\secret\\dir)', source: 'unknown', unknownReason: 'missing_folder' }, 'C:\\secret\\dir', [])).toBe('unknown project');
   });
 });
@@ -187,7 +201,7 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     ]);
 
     createAgyConvDb(join(agyDir, 'conversations', 'CANARY_AGY_ID_000.db'), {
-      cwd: missingFolder, branch: 'CANARY_AGY_BRANCH', tsSec, model: 'demo-agy-1',
+      cwd: missingFolder, branch: 'CANARY_AGY_BRANCH', tsSec, model: '/home/CANARY_MODEL_USER/models/q.gguf',
       respId: 'CANARY_RESP_ID', input: 50, cacheRead: 10, output: 15, payloadText: 'CANARY_AGY_PAYLOAD',
     });
 
@@ -199,13 +213,14 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     const rawText = readFileSync(join(outDir, `${day}.json`), 'utf8');
     expect(rawText).not.toContain('CANARY_');
     expect(Object.keys(doc).sort()).toEqual([
-      'boardSessionsWithoutId', 'day', 'readAt', 'rows', 'unknownProjectResponses', 'unreadableFiles', 'version',
+      'boardSessionsWithoutId', 'day', 'incompleteSources', 'readAt', 'rows', 'unknownProjectResponses', 'version',
     ]);
     for (const r of doc.rows) {
       expect(Object.keys(r).sort()).toEqual([
         'cacheRead', 'cacheWrite1h', 'cacheWrite5m', 'cacheWriteUnknown', 'input', 'model', 'onBoard', 'output', 'program', 'project', 'responses',
       ]);
     }
+    expect(doc.rows.find((r) => r.program === 'antigravity')).toMatchObject({ model: 'other model', project: 'unknown project' });
     expect(doc.rows.find((r) => r.project === 'local:demo-local-app')).toMatchObject({
       program: 'claude', model: 'demo-claude-1', onBoard: false, input: 100, cacheRead: 200, cacheWrite5m: 30, cacheWrite1h: 20, cacheWriteUnknown: 0, output: 40, responses: 1,
     });
@@ -366,8 +381,65 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
       codexArchivedDir: join(base, 'none-ca'), antigravityDir: join(base, 'none-a'),
     });
     expect(emptyDoc.rows).toEqual([]);
-    expect(emptyDoc.unreadableFiles).toBe(0);
+    expect(emptyDoc.incompleteSources).toBe(0);
     expect(emptyDoc.unknownProjectResponses).toBe(0);
+  });
+
+  it('reads multiple days in one pass, supports boardFolders, 7d-before/1d-after transcripts, incompleteSources, and refuses unfinished days (with 1h grace)', async () => {
+    const base = makeTempDir('af-daily-multi-');
+    const db = makeBoardDb();
+    const core = createCore(db);
+    const repo = join(base, 'acme-multi');
+    const oldReviewDir = join(base, 'old-reviewer-logs');
+    initGitRepo(repo, 'https://github.com/acme/multi.git');
+    mkdirSync(oldReviewDir, { recursive: true });
+
+    const claudeDir = join(base, 'claude'), codexDir = join(base, 'codex'), outDir = join(base, 'out');
+    // Refuses today, future, and yesterday inside the 1h grace window
+    await expect(readDaysUsage(['2026-12-20'], { db, outDir, claudeDir, codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'), now: () => '2026-12-20T12:00:00.000Z' })).rejects.toThrow();
+    await expect(readDaysUsage(['2026-12-19'], { db, outDir, claudeDir, codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'), now: () => '2026-12-20T00:59:59.000Z' })).rejects.toThrow();
+
+    // 1. Codex transcript saved 00:01 the next day for a 23:59 response (1 day after)
+    const tLate = core.createTask({ title: 'Late', spec: 's', acceptanceCriteria: 'a' });
+    const tLateId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tLate.key) as { id: number }).id;
+    const lateRaw = '{"type":"thread.started","thread_id":"codex-late-save"}\n';
+    db.prepare("INSERT INTO task_transcript(task_id, attempt, session_id, engine, format, raw_gz, bytes, state, started_at, updated_at) VALUES (?,1,'r1','codex','claude-jsonl-gz',?,?,'final',?,?)")
+      .run(tLateId, gzipSync(Buffer.from(lateRaw)), lateRaw.length, '2026-12-12T00:01:00.000Z', '2026-12-12T00:02:00.000Z');
+
+    // 2. Codex transcript from 5 days earlier resumed on Dec 11 (within 7 days before)
+    const tOld = core.createTask({ title: 'Resumed', spec: 's', acceptanceCriteria: 'a' });
+    const tOldId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tOld.key) as { id: number }).id;
+    const oldRaw = '{"type":"thread.started","thread_id":"codex-resumed-5d"}\n';
+    db.prepare("INSERT INTO task_transcript(task_id, attempt, session_id, engine, format, raw_gz, bytes, state, started_at, updated_at) VALUES (?,1,'r2','codex','claude-jsonl-gz',?,?,'final',?,?)")
+      .run(tOldId, gzipSync(Buffer.from(oldRaw)), oldRaw.length, '2026-12-05T10:00:00.000Z', '2026-12-05T10:30:00.000Z');
+
+    // Sessions across Dec 10 (boardFolders) and Dec 11 (late-save + resumed-5d) + a truncated file -> incompleteSources >= 1
+    writeJsonl(join(claudeDir, 'p', 'old-rev.jsonl'), [
+      claudeLine({ ts: '2026-12-10T10:00:00.000Z', cwd: oldReviewDir, branch: 'main', sessionId: 'old-rev-1', msgId: 'or1', reqId: 'orr1', model: 'demo-c', input: 33, output: 3 }),
+    ]);
+    writeFileSync(join(claudeDir, 'p', 'broken.jsonl'), '{"type":"assistant","truncated":true', 'utf8');
+    writeJsonl(join(codexDir, 'rollout-late.jsonl'), [
+      { type: 'session_meta', payload: { session_id: 'codex-late-save', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/multi.git', branch: 'main' } } },
+      { type: 'token_usage_record', timestamp: '2026-12-11T23:59:00.000Z', payload: { response_id: 'late-r1', model: 'demo-x', usage: { input_tokens: 44, output_tokens: 4 } } },
+    ]);
+    writeJsonl(join(codexDir, 'rollout-resumed.jsonl'), [
+      { type: 'session_meta', payload: { session_id: 'codex-resumed-5d', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/multi.git', branch: 'main' } } },
+      { type: 'token_usage_record', timestamp: '2026-12-11T12:00:00.000Z', payload: { response_id: 'res-r1', model: 'demo-x', usage: { input_tokens: 55, output_tokens: 5 } } },
+    ]);
+    // Pass an existing file as codexArchivedDir so readdirSync fails with ENOTDIR -> counts in incompleteSources
+    const notADir = join(base, 'not-a-dir');
+    writeFileSync(notADir, 'x');
+
+    const docs = await readDaysUsage(['2026-12-11', '2026-12-10'], {
+      db, outDir, claudeDir, codexSessionsDir: codexDir, codexArchivedDir: notADir, antigravityDir: join(base, 'no-a'),
+      boardFolders: [oldReviewDir], now: () => '2026-12-12T01:00:00.000Z',
+    });
+    expect(docs.map((d) => d.day)).toEqual(['2026-12-11', '2026-12-10']);
+    expect(docs[0]!.rows).toEqual([expect.objectContaining({ project: 'github.com/acme/multi', program: 'codex', onBoard: true, input: 99, responses: 2 })]);
+    expect(docs[0]!.incompleteSources).toBe(2); // truncated file + unreadable dir (ENOTDIR)
+    expect(docs[1]!.rows).toEqual([expect.objectContaining({ project: 'unknown project', program: 'claude', onBoard: true, input: 33, responses: 1 })]);
+    expect(existsSync(join(outDir, '2026-12-10.json'))).toBe(true);
+    expect(existsSync(join(outDir, '2026-12-11.json'))).toBe(true);
   });
 
   it('extracts start-event session ids from real Codex and Antigravity shapes and handles missing/truncated lines', () => {
@@ -379,23 +451,32 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
 });
 
 describe('usageWorker subprocess, board idle check, lock contention, cleanup, and gitignore', () => {
-  it('cleans only stale own temp copies/files and leaves fresh or unrelated entries intact', () => {
+  it('cleans only stale exact mkdtemp directories and .tmp files, never unrelated files or non-mkdtemp names', () => {
     const base = makeTempDir('af-daily-clean-');
     const fakeTmp = join(base, 'tmp'), usageDir = join(base, 'usage');
-    mkdirSync(join(fakeTmp, 'af-agy-old'), { recursive: true });
-    mkdirSync(join(fakeTmp, 'af-agy-fresh'), { recursive: true });
+    mkdirSync(join(fakeTmp, 'af-agy-Ab12Cd'), { recursive: true });
+    mkdirSync(join(fakeTmp, 'af-agy-Xy98Zw'), { recursive: true });
+    mkdirSync(join(fakeTmp, 'af-agy-old-custom'), { recursive: true });
     mkdirSync(join(fakeTmp, 'unrelated-old'), { recursive: true });
+    writeFileSync(join(fakeTmp, 'af-agy-notes.txt'), 'keep');
+    writeFileSync(join(fakeTmp, 'af-agy-Ab12Ce'), 'file-not-dir');
     mkdirSync(usageDir, { recursive: true });
     writeFileSync(join(usageDir, '2026-12-10.json.111.tmp'), 'half');
     writeFileSync(join(usageDir, '2026-12-10.json.222.tmp'), 'fresh');
     writeFileSync(join(usageDir, '2026-12-10.json'), '{}');
 
     const now = Date.now(), old = new Date(now - 2 * 3_600_000);
-    for (const p of [join(fakeTmp, 'af-agy-old'), join(fakeTmp, 'unrelated-old'), join(usageDir, '2026-12-10.json.111.tmp')]) utimesSync(p, old, old);
+    for (const p of [
+      join(fakeTmp, 'af-agy-Ab12Cd'), join(fakeTmp, 'af-agy-old-custom'), join(fakeTmp, 'unrelated-old'),
+      join(fakeTmp, 'af-agy-notes.txt'), join(fakeTmp, 'af-agy-Ab12Ce'), join(usageDir, '2026-12-10.json.111.tmp'),
+    ]) utimesSync(p, old, old);
 
     cleanupStaleTemps(usageDir, fakeTmp, 3_600_000, now);
-    expect(existsSync(join(fakeTmp, 'af-agy-old'))).toBe(false);
-    expect(existsSync(join(fakeTmp, 'af-agy-fresh'))).toBe(true);
+    expect(existsSync(join(fakeTmp, 'af-agy-Ab12Cd'))).toBe(false);
+    expect(existsSync(join(fakeTmp, 'af-agy-Xy98Zw'))).toBe(true);
+    expect(existsSync(join(fakeTmp, 'af-agy-old-custom'))).toBe(true);
+    expect(existsSync(join(fakeTmp, 'af-agy-notes.txt'))).toBe(true);
+    expect(existsSync(join(fakeTmp, 'af-agy-Ab12Ce'))).toBe(true);
     expect(existsSync(join(fakeTmp, 'unrelated-old'))).toBe(true);
     expect(existsSync(join(usageDir, '2026-12-10.json.111.tmp'))).toBe(false);
     expect(existsSync(join(usageDir, '2026-12-10.json.222.tmp'))).toBe(true);

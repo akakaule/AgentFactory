@@ -4,7 +4,7 @@ import { constants, setPriority } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
-import { cleanupStaleTemps, getLocalUsageSettings, hasActiveBoardWork, readDayUsage } from '../usage/daily.js';
+import { cleanupStaleTemps, getLocalUsageSettings, hasActiveBoardWork, readDaysUsage } from '../usage/daily.js';
 
 try { setPriority(constants.priority.PRIORITY_LOW); } catch { /* best-effort */ }
 
@@ -25,11 +25,10 @@ try {
   try {
     const env = process.env;
     const now = env['AF_USAGE_NOW_MS'] ? () => new Date(Number(env['AF_USAGE_NOW_MS'])).toISOString() : undefined;
-    for (const day of days) {
-      const settings = getLocalUsageSettings(db);
-      if (!settings.enabled || hasActiveBoardWork(db, now)) break;
-      await readDayUsage(day, {
-        db, outDir, nameRules: settings.nameRules, reviewerLogDirs: values['reviewer-log'] ?? [],
+    const settings = getLocalUsageSettings(db);
+    if (settings.enabled && !hasActiveBoardWork(db, now)) {
+      await readDaysUsage(days, {
+        db, outDir, nameRules: settings.nameRules, reviewerLogDirs: values['reviewer-log'] ?? [], boardFolders: settings.boardFolders,
         ...(env['AF_USAGE_CLAUDE_DIR'] ? { claudeDir: env['AF_USAGE_CLAUDE_DIR'] } : {}),
         ...(env['AF_USAGE_CODEX_DIR'] ? { codexSessionsDir: env['AF_USAGE_CODEX_DIR'] } : {}),
         ...(env['AF_USAGE_CODEX_ARCHIVED_DIR'] ? { codexArchivedDir: env['AF_USAGE_CODEX_ARCHIVED_DIR'] } : {}),
