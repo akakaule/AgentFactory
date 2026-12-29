@@ -2,14 +2,14 @@ import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
 import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, AgentModelDefaults, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
 import { formatReviewRevision, formatChangeText, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type ChangeText, type OtelSession } from '@agentfactory/core';
-import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota, isResolvedExecutable, formatModelProfile, toExecutionProfile, quotaSwitchNote } from '@agentfactory/core';
+import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota, isResolvedExecutable, formatModelProfile, toExecutionProfile, quotaSwitchNote, detectQuotaStop, parseClaudeResult, parseClaudeResultError } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
 import { collectReview, combinedReview, reviewFingerprint, selectRoundChangeText, validateReview, type ReviewRound } from './reviewRound.js';
 import { createConsensus, collectBallot, consensusReview } from './consensus.js';
 import { buildConsensusPrompt } from './consensusPrompt.js';
 import type { ReviewerDeps, SpawnedChild, LogWriter } from './types.js';
-import { buildEngineArgs, buildAgyReviewConfig } from './engine.js';
+import { buildEngineArgs, buildAgyReviewConfig, claudeOutputFormat } from './engine.js';
 import { buildReviewPrompt, buildFeedbackEvalPrompt, ensureFeedbackEvalMarker } from './review.js';
 import { buildVisualizationPrompt, extractHtml, sanitizeMermaid, MAX_VISUALIZATION_BYTES } from './viz.js';
 import type { BranchDiff } from '@agentfactory/core';
@@ -34,6 +34,7 @@ interface ReviewSession {
   reservationId: string;
   executionId: string | null;
   engine: ReviewEngine;
+  profile: ModelProfile; claudeJson?: boolean | undefined;
   child: SpawnedChild;
   logPath: string;
   logWriter: LogWriter;
@@ -104,6 +105,7 @@ export class Reviewer {
   private quotaView: QuotaView | null = null;
   private warnedQuotaRead = false;
   private warnedQuotaWaits = false;
+  private warnedQuotaStop = false;
   private reportedDefaults = false;
 
   private warnedNoEngine = false;
@@ -676,7 +678,7 @@ export class Reviewer {
         : [{ engine: this.config.engine, ...(this.config.model ? { model: this.config.model } : {}) }];
       const choice = chooseModelForQuota({
         role: 'review', configured, isReviewerList: !!list, engines: this.engineSettings, available: this.availableEngines(),
-        entries: this.quotaView?.entries ?? [], host: this.host,
+        entries: this.quotaView?.entries ?? [], holds: this.quotaView?.holds, host: this.host,
         fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
         exclude: this.authorModelsFor(detail, workspace),
         switchedExclude: detail.authorModels?.switched,
@@ -944,6 +946,7 @@ export class Reviewer {
       reasoningEffort: opts.reasoningEffort,
       outputFile: outputFile ?? '',
       otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
+      existingArgs: resolved.args,
     })];
     const env: NodeJS.ProcessEnv = sanitizeReviewEnv(this.deps.baseEnv, this.config.board);
     if (this.config.otel) this.applyOtel(env, engine, otelSession);
@@ -970,7 +973,7 @@ export class Reviewer {
       maxAttempts,
       reservationId,
       executionId,
-      engine,
+      engine, profile: { engine, ...(model ? { model } : {}) }, ...(engine === 'claude' ? { claudeJson: claudeOutputFormat(args) === 'json' } : {}),
       child,
       logPath,
       logWriter,
@@ -1040,7 +1043,7 @@ export class Reviewer {
       return `antigravity ${code === 0 ? 'failed' : `exited code ${code ?? 'null'}`}${error ? `: ${error.slice(0, 500)}` : ''}`;
     }
     if (session.engine !== 'claude') return null;
-    const errorLine = output.trimStart().match(/^Error:[^\r\n]*/i)?.[0];
+    const errorLine = (session.claudeJson ? parseClaudeResultError(session.stdout) : null) ?? output.trimStart().match(/^Error:[^\r\n]*/i)?.[0];
     if (code === 0 && !errorLine) return null;
     const detail = errorLine ?? session.logTail.match(/^Error:[^\r\n]*/im)?.[0];
     return `claude ${code === 0 ? 'failed' : `exited code ${code ?? 'null'}`}${detail ? `: ${detail.slice(0,500)}` : ''}`;
@@ -1106,6 +1109,7 @@ export class Reviewer {
       await this.burnAttempt(session.key, session.attempt, session.maxAttempts, `timed out after ${this.config.reviewMinutes}m`, session.reservationId, session.executionId);
       return;
     }
+    if (session.mode === 'review' && !session.timedOut && await this.tryQuotaStop(session)) return;
 
     if (session.round?.deadlineMs !== undefined && code !== 0 && !session.timedOut) {
       await this.burnAttempt(session.key, session.attempt, session.maxAttempts, `${session.engine} exited code ${code ?? 'null'} during consensus`, session.reservationId, session.executionId);
@@ -1290,9 +1294,36 @@ export class Reviewer {
     }
   }
 
+  private async tryQuotaStop(session: ReviewSession): Promise<boolean> {
+    if (!session.executionId || !this.deps.core.recordQuotaStop || (session.engine === 'claude' && !session.claudeJson)) return false;
+    const stop = detectQuotaStop({ engine: session.engine, stdout: session.stdout, timedOut: session.timedOut, profile: session.profile, entries: this.quotaView?.entries, host: this.host, now: this.deps.now() });
+    if (!stop) return false;
+    const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    for (let tries = 0; tries < 3; tries++) {
+      if (tries > 0) await sleep(250 * tries);
+      try {
+        const res = await this.deps.core.recordQuotaStop(session.key, { executionId: session.executionId, host: this.host, engine: session.profile.engine, model: session.profile.model ?? null, ...stop });
+        if (res.applied) { if (res.skipListed) this.skipList(session.key); this.console.log(`[reviewer] ${session.label} quota stop on ${session.key}: ${res.refunded ? 'credit granted' : 'attempt spent'}`); }
+        return true;
+      } catch (err) {
+        const msg = (err as Error).message ?? '';
+        if (err instanceof NotFoundError || /\(403\)|supervisor/i.test(msg)) {
+          if (!this.warnedQuotaStop) { this.warnedQuotaStop = true; this.console.warn(err instanceof NotFoundError ? '[reviewer] board lacks /quota-stop route; falling back to ordinary failure' : "[reviewer] no refund for a quota stop: the reviewer's token has no supervisor right"); }
+          return false;
+        }
+        if (tries === 2) this.console.warn(`[reviewer] could not record quota stop for ${session.key} after 3 tries (${msg}); falling back to ordinary failure`);
+      }
+    }
+    try {
+      if (!session.reservationId || !(await this.deps.core.settleRetry(session.reservationId, { state: 'running' }))) return true;
+      return !(await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: 'quota stop not recorded' }));
+    } catch { return true; }
+  }
+
   private readVerdict(session: ReviewSession): string {
     if (session.outputFile) return this.deps.readOutput(session.outputFile);
-    return session.stdout;
+    const parsed = session.claudeJson ? parseClaudeResult(session.stdout) : null;
+    return parsed ? (parsed.isError ? '' : parsed.text) : session.stdout;
   }
 
   /**

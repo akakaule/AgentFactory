@@ -25,16 +25,15 @@ const asObj = (s: string): Record<string, unknown> | null => {
   try { const v = JSON.parse(s); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
 };
 
-/** Claude `type:'result'` envelope with `is_error:true` (whole stdout or last whole line that is a `type:'result'` object). */
-export function parseClaudeResultError(stdout: string): string | null {
+export function parseClaudeResult(stdout: string): { isError: boolean; text: string } | null {
   const s = stdout.trim();
   if (!s) return null;
   const whole = asObj(s);
   const obj = whole?.['type'] === 'result' ? whole : s.split(/\r?\n/).reverse().map((l) => l.trim())
     .filter((l) => l.startsWith('{') && l.endsWith('}')).map(asObj).find((o) => o?.['type'] === 'result') ?? null;
-  return obj?.['is_error'] === true
-    ? ((typeof obj['result'] === 'string' && obj['result'].trim()) || 'Claude returned an error result') : null;
+  return obj ? { isError: obj['is_error'] === true, text: typeof obj['result'] === 'string' ? obj['result'] : '' } : null;
 }
+export const parseClaudeResultError = (stdout: string): string | null => { const r = parseClaudeResult(stdout); return r?.isError ? (r.text.trim() || 'Claude returned an error result') : null; };
 
 function parseCodexError(stdout: string): string | null {
   for (const line of stdout.split('\n').reverse()) {
@@ -59,7 +58,7 @@ export function detectQuotaStop(input: DetectQuotaStopInput): { detail: string; 
   return { detail: text.slice(0, 300), pool, resetsAt: reading?.resetsAt ?? null };
 }
 
-export interface QuotaStopInput { executionId: string; host?: string | null | undefined; pool?: string | null | undefined; resetsAt?: string | null | undefined; detail: string }
+export interface QuotaStopInput { executionId: string; host?: string | null | undefined; engine?: AgentEngine | undefined; model?: string | null | undefined; pool?: string | null | undefined; resetsAt?: string | null | undefined; detail: string }
 export interface QuotaStopResult { applied: boolean; refunded: boolean; attempt: number; maxAttempts: number; skipListed: boolean }
 const noop = (attempt = 0, maxAttempts = 0): QuotaStopResult => ({ applied: false, refunded: false, attempt, maxAttempts, skipListed: false });
 
@@ -84,12 +83,13 @@ export function recordQuotaStop(db: DB, key: string, input: QuotaStopInput, now:
         || db.prepare(`UPDATE task_execution SET state = 'failed', terminal_reason = ?, heartbeat_at = COALESCE(heartbeat_at, ?) WHERE id = ? AND state IN ('reserved','running')`).run(reason, ts, exec.id).changes !== 1)
       return noop(exec.attempt, exec.max_attempts);
 
-    let profile: ExecutionProfile | null = null;
-    try { if (exec.model_profile) profile = JSON.parse(exec.model_profile) as ExecutionProfile; } catch { /* ignore */ }
+    let profile: { engine: AgentEngine; model?: string | null | undefined } | null = input.engine ? { engine: input.engine, model: input.model ?? null } : null;
+    if (!profile) { try { if (exec.model_profile) profile = JSON.parse(exec.model_profile) as ExecutionProfile; } catch { /* ignore */ } }
     const until = input.resetsAt && Date.parse(input.resetsAt) > Date.parse(ts) ? input.resetsAt : new Date(Date.parse(ts) + DEFAULT_HOLD_MS).toISOString();
     if (profile) recordQuotaHold(db, { host, engine: profile.engine, model: profile.model ?? null, pool: input.pool ?? null, until, recordedAt: ts });
 
-    const otherHost = workerHostOf(row) === null && listSupervisors(db, () => ts).some((s) =>
+    const isReview = exec.operation.startsWith('reviewer:');
+    const otherHost = phase === 'queued' && workerHostOf(row) === null && listSupervisors(db, () => ts).some((s) =>
       s.kind === 'dispatcher' && s.healthy && (s.workspaces.length === 0 || s.workspaces.includes(row.workspace_name)) && (s.host?.toLowerCase() ?? '') !== (host?.toLowerCase() ?? ''));
     const refunded = !otherHost && db.prepare('UPDATE retry_budget SET quota_refunds = quota_refunds + 1 WHERE id = ? AND quota_refunds < ?').run(r.bid, MAX_QUOTA_REFUNDS).changes === 1;
     const effectiveMax = r.max_attempts + r.quota_refunds + (refunded ? 1 : 0), skipListed = !refunded && r.attempts_used >= effectiveMax;
@@ -102,9 +102,10 @@ export function recordQuotaStop(db: DB, key: string, input: QuotaStopInput, now:
     if (refunded) {
       appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', createdAt: ts, body: `Quota stop (attempt ${exec.attempt}/${effectiveMax}, credit granted): ${label} — ${input.detail}; ${claimed ? 'work kept, ' : ''}hold until ${until}` });
     } else {
+      const source = isReview ? 'reviewer' : 'dispatcher';
       const body = otherHost ? 'Attempt spent: another healthy dispatcher serves this workspace with no Worker host bound; set a Worker host to keep work on its computer.' : `Quota refund limit reached (${MAX_QUOTA_REFUNDS} per budget); attempt spent.`;
-      appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', createdAt: ts, body: buildFailureComment({ source: 'dispatcher', reason: 'crashed', detail: `stopped by quota: ${input.detail}`, attempt: exec.attempt, maxAttempts: effectiveMax, body }) });
-      if (skipListed) appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', createdAt: ts, body: buildFailureComment({ source: 'dispatcher', reason: 'max_attempts', detail: `reached maxAttempts (${effectiveMax}) and is skip-listed`, attempt: exec.attempt, maxAttempts: effectiveMax, body: 'No further sessions will be spawned until a human intervenes.' }) });
+      appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', createdAt: ts, body: buildFailureComment({ source, reason: isReview ? 'review_failed' : 'crashed', detail: `stopped by quota: ${input.detail}`, attempt: exec.attempt, maxAttempts: effectiveMax, body }) });
+      if (skipListed) appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', createdAt: ts, body: buildFailureComment({ source, reason: 'max_attempts', detail: `reached maxAttempts (${effectiveMax}) and is skip-listed`, attempt: exec.attempt, maxAttempts: effectiveMax, body: 'No further sessions will be spawned until a human intervenes.' }) });
     }
     touch(db, row.id, ts);
     return { applied: true, refunded, attempt: exec.attempt, maxAttempts: effectiveMax, skipListed };

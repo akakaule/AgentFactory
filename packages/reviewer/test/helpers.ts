@@ -212,6 +212,7 @@ export function makeDeps(core: Core, spawn: SpawnFn, overrides: DepsOverrides = 
     terminateProcessTree: overrides.terminateProcessTree ?? ((child, signal) => void child.kill(signal)),
     logDir: '/logs',
     now: overrides.now ?? (() => 0),
+    sleep: async () => {},
     baseEnv: overrides.baseEnv ?? {},
     console: overrides.console,
   };

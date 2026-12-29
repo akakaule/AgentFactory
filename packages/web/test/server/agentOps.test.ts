@@ -57,9 +57,20 @@ describe('agent ops — authorization boundary', () => {
     // the supervisor token passes the guard
     expect((await post(app, `/api/agent/tasks/${t.key}/release-claim`, {}, supervisor)).status).toBe(200);
     const exec = core.reserveExecution(t.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, profile: { engine: 'claude', model: 'claude-opus-5-6' } })!;
+    expect((await post(app, `/api/agent/tasks/${t.key}/quota-stop`, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit" }, service)).status).toBe(403);
     const qs = await post(app, `/api/agent/tasks/${t.key}/quota-stop`, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, supervisor);
     expect(qs.status).toBe(200);
     expect(await qs.json()).toMatchObject({ applied: true, refunded: true, attempt: 1, maxAttempts: 3 });
+
+    // POST /quota-stop remains supervisor-only: plain service token gets 403 even for a current review execution
+    core.claimNextTask({ taskKey: t.key, claimedBy: 'w1' });
+    core.submitResult(t.key, { summary: 'done' });
+    const revExec = core.reserveExecution(t.key, { operation: 'reviewer:implementation', maxAttempts: 2, owner: 'default#reviewer', startImmediately: true, profile: { engine: 'claude', model: 'claude-sonnet-5-6' } })!;
+    expect((await post(app, `/api/agent/tasks/${t.key}/quota-stop`, { executionId: revExec.id, host: 'pc1', engine: 'codex', model: 'gpt-6.3-astra', detail: 'You exceeded your current quota' }, service)).status).toBe(403);
+    const rqs = await post(app, `/api/agent/tasks/${t.key}/quota-stop`, { executionId: revExec.id, host: 'pc1', engine: 'codex', model: 'gpt-6.3-astra', detail: 'You exceeded your current quota' }, supervisor);
+    expect(rqs.status).toBe(200);
+    expect(await rqs.json()).toMatchObject({ applied: true, refunded: true, attempt: 1, maxAttempts: 3 });
+    expect(core.getQuota().holds).toEqual(expect.arrayContaining([expect.objectContaining({ host: 'pc1', engine: 'codex', model: 'gpt-6.3-astra' })]));
   });
 
   it('agent routes require a service token: user → 403, missing → 401, service → 200', async () => {
