@@ -83,19 +83,19 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   const settleUntil = useRef(0);
   useLayoutEffect(() => {
     if (prevBar.current !== bar) {
-      if (prevBar.current !== 'none' && bar !== 'none') settleUntil.current = Date.now() + 500;
+      if (prevBar.current !== 'none' && bar !== 'none') settleUntil.current = performance.now() + 500;
       prevBar.current = bar;
     }
   }, [bar]);
   const settle = (e: MouseEvent) => {
-    if (Date.now() < settleUntil.current && (e.target as Element).closest('.af-stk-reasons button, button[data-decide]')) { e.preventDefault(); e.stopPropagation(); }
+    if (performance.now() < settleUntil.current && (e.target as Element).closest('.af-stk-reasons button, button[data-decide]')) { e.preventDefault(); e.stopPropagation(); }
   };
   const switchForm = (next: 'approve' | 'changes' | null) => { setAsk(false); open(next); };
   const curApprove = draft.approve.trim();
   const pickable = !ended && phase !== 'sending' && (!curApprove || REASONS.includes(curApprove as (typeof REASONS)[number]));
   const ic = (which: 'approve' | 'changes', size = 16) => (which === 'approve' ? I.check : I.reply)({ width: size, height: size, 'aria-hidden': true });
-  const full = <button className="af-mini" onClick={onFull}>Open in full</button>;
-  const retry = signedOut && !stored ? <button className="af-btn-primary" onClick={() => onHoldSignIn(false)}>Sign in</button> : <button className="af-btn-primary" onClick={reload}>Try again</button>;
+  const full = <button key="full" className="af-mini" onClick={onFull}>Open in full</button>;
+  const retry = signedOut && !stored ? <button key="sign-in" className="af-btn-primary" onClick={() => onHoldSignIn(false)}>Sign in</button> : <button key="try-again" className="af-btn-primary" onClick={reload}>Try again</button>;
   const submit = () => { if (form === 'changes' && isAgreementOnly(draft.changes)) setAsk(true); else if (form) void send(form); };
 
   return (
@@ -146,31 +146,31 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
         )}
         {form && <>
           <label htmlFor="af-stk-text">{approving ? 'Your reason for approving' : 'What should change?'}</label>
-          <textarea key={form} id="af-stk-text" rows={2} autoFocus={!approving} maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => { setAsk(false); type(e.target.value); }} />
+          <textarea key={form} id="af-stk-text" rows={2} autoFocus={!approving} maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => { setAsk(false); settleUntil.current = 0; type(e.target.value); }} />
         </>}
         {asking ? (
           <div ref={askRef} tabIndex={-1} role="alert" className="af-stk-ask">
             <p>Did you mean to approve?</p>
             <div className="af-stk-actions">
               {phase === 'uncertain' && retry}
-              {!moved && <button data-decide="" className="af-mini af-stk-go-approve" onClick={() => switchForm(direct ? null : 'approve')}>{ic('approve')}Go to approve</button>}
-              <button data-decide="" className="af-mini af-stk-send-changes" disabled={!sure || !draft.changes.trim()} onClick={() => { setAsk(false); void send('changes'); }}>{ic('changes')}Send back anyway</button>
-              <button className="af-mini" onClick={() => setAsk(false)}>Cancel</button>
+              {!moved && <button key="go-approve" data-decide="" className="af-mini af-stk-go-approve" onClick={() => switchForm(direct ? null : 'approve')}>{ic('approve')}Go to approve</button>}
+              <button key="send-back-anyway" data-decide="" className="af-mini af-stk-send-changes" disabled={!sure || !draft.changes.trim()} onClick={() => { setAsk(false); void send('changes'); }}>{ic('changes')}Send back anyway</button>
+              <button key="ask-cancel" className="af-mini" onClick={() => setAsk(false)}>Cancel</button>
             </div>
           </div>
         ) : (
           <div className="af-stk-actions">
             {phase === 'uncertain' && retry}
             {ended || !look ? full : form ? <>
-              <button data-decide="" className={`af-mini ${approving ? 'af-stk-send-approve' : 'af-stk-send-changes'}`} disabled={!sure || !draft[form].trim()} onClick={submit}>{phase === 'sending' ? 'Sending…' : <>{ic(form)}{approving ? 'Approve' : 'Send back'}</>}</button>
-              <button className="af-mini" disabled={phase === 'sending'} onClick={() => switchForm(null)}>Cancel</button>
+              <button key={`send-${form}`} data-decide="" className={`af-mini ${approving ? 'af-stk-send-approve' : 'af-stk-send-changes'}`} disabled={!sure || !draft[form].trim()} onClick={submit}>{phase === 'sending' ? 'Sending…' : <>{ic(form)}{approving ? 'Approve' : 'Send back'}</>}</button>
+              <button key="form-cancel" className="af-mini" disabled={phase === 'sending'} onClick={() => switchForm(null)}>Cancel</button>
             </> : direct ? <>
-              <button data-decide="" className="af-btn-primary" disabled={!sure} onClick={() => void send('approve')}>Approve</button>
+              <button key="direct-approve" data-decide="" className="af-btn-primary" disabled={!sure} onClick={() => void send('approve')}>Approve</button>
               {full}
-              <button data-decide="" className="af-mini" disabled={!sure} onClick={() => switchForm('changes')}>Request changes</button>
+              <button key="direct-changes" data-decide="" className="af-mini" disabled={!sure} onClick={() => switchForm('changes')}>Request changes</button>
             </> : <>
-              {look.submission && !moved && <button data-decide="" className="af-mini af-stk-go-approve" disabled={!sure} onClick={() => switchForm('approve')}>{ic('approve')}Approve anyway</button>}
-              {look.submission && <button data-decide="" className="af-mini af-stk-go-changes" disabled={!sure} onClick={() => switchForm('changes')}>{ic('changes')}Request changes</button>}
+              {look.submission && !moved && <button key="approve-anyway" data-decide="" className="af-mini af-stk-go-approve" disabled={!sure} onClick={() => switchForm('approve')}>{ic('approve')}Approve anyway</button>}
+              {look.submission && <button key="request-changes" data-decide="" className="af-mini af-stk-go-changes" disabled={!sure} onClick={() => switchForm('changes')}>{ic('changes')}Request changes</button>}
               {full}
             </>}
           </div>

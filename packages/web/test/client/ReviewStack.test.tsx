@@ -37,8 +37,8 @@ async function open(which: 'Approve anyway' | 'Request changes', text = '') {
 const device = new Map<string, string>();
 beforeEach(() => {
   elapsed = 0;
-  const realNow = Date.now;
-  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + elapsed);
+  const realPerf = performance.now.bind(performance);
+  vi.spyOn(performance, 'now').mockImplementation(() => realPerf() + elapsed);
   device.clear();
   vi.stubGlobal('localStorage', { getItem: (k: string) => device.get(k) ?? null, setItem: (k: string, v: string) => { device.set(k, v); }, removeItem: (k: string) => { device.delete(k); } });
   for (const fn of [...Object.values(calls), ...Object.values(api)]) vi.mocked(fn).mockReset();
@@ -812,5 +812,32 @@ describe('clear phone decision forms and agreement guard', () => {
     button('Approve').focus();
     await userEvent.keyboard('{Enter}');
     expect(api.approve).toHaveBeenCalledWith('AF-7', undefined, { submissionId: 3, headSha: A, cards: [] });
+  });
+
+  it('gives every action its own DOM button so holding Enter on Approve anyway never sends Approve in place', async () => {
+    device.set('af_decision:AF-7', JSON.stringify({ open: null, approve: 'Checked earlier', changes: '' }));
+    show();
+    const approveAnyway = await screen.findByRole('button', { name: 'Approve anyway' });
+    approveAnyway.focus();
+    await userEvent.keyboard('{Enter}');
+    const approveBtn = button('Approve');
+    expect(approveBtn).not.toBe(approveAnyway);
+    expect(approveBtn).not.toHaveFocus();
+    settle();
+    await userEvent.keyboard('{Enter}');
+    expect(api.approve).not.toHaveBeenCalled();
+  });
+
+  it('measures the half-second guard with monotonic time so a wall clock set back never blocks buttons', async () => {
+    let clockShift = 0;
+    const realDateNow = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => realDateNow() + clockShift);
+    show();
+    await open('Request changes', 'Yes');
+    await userEvent.click(button('Send back'));
+    clockShift = -3_600_000; // system clock jumps back 1 hour
+    settle();
+    await userEvent.click(button('Send back anyway'));
+    expect(api.requestChanges).toHaveBeenCalledTimes(1);
   });
 });
