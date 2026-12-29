@@ -19,6 +19,7 @@ import {
   setLocalUsageSettings,
   wildcardMatch,
 } from '../src/usage/daily.js';
+import { summarizeLocalUsageMonth } from '../src/usage/report.js';
 
 const tempDirs: string[] = [];
 const openDbs: DatabaseSync[] = [];
@@ -232,6 +233,41 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     });
     expect(doc.unknownProjectResponses).toBe(2);
     expect(doc.rows.filter((r) => r.project === 'unknown project')).toHaveLength(2);
+  });
+
+  it('places unpriced Codex responses (cached > input) into "other model" so tokens count and no wrong price is made', async () => {
+    const base = makeTempDir('af-daily-unpriced-');
+    const db = makeBoardDb();
+    const repo = join(base, 'harbour-app');
+    initGitRepo(repo, 'https://github.com/acme/harbour.git');
+    const codexDir = join(base, 'codex');
+    const outDir = join(base, 'out');
+    const day = '2026-12-10';
+    writeJsonl(join(codexDir, 'rollout-1.jsonl'), [
+      { timestamp: '2026-12-10T10:00:00.000Z', type: 'session_meta', payload: { id: 'cx-unpriced', cwd: repo, git: { repository_url: 'https://github.com/acme/harbour.git', branch: 'main' } } },
+      { timestamp: '2026-12-10T10:00:01.000Z', type: 'turn_context', payload: { model: 'gpt-6.3-astra', cwd: repo } },
+      {
+        timestamp: '2026-12-10T10:00:02.000Z', type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 10_000, cached_input_tokens: 12_000, output_tokens: 5_000, total_tokens: 15_000 },
+            total_token_usage: { input_tokens: 10_000, cached_input_tokens: 12_000, output_tokens: 5_000, total_tokens: 15_000 },
+          },
+        },
+      },
+    ]);
+    const doc = await readDayUsage(day, {
+      db, outDir, claudeDir: join(base, 'no-c'), codexSessionsDir: codexDir,
+      codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'),
+      now: () => '2026-12-11T02:00:00.000Z',
+    });
+    expect(doc.rows).toHaveLength(1);
+    expect(doc.rows[0]).toMatchObject({ project: 'github.com/acme/harbour', program: 'codex', model: 'other model', input: 10_000, output: 5_000 });
+    const summary = summarizeLocalUsageMonth([doc]);
+    expect(summary.totalUsd).toBeNull();
+    expect(summary.totalTokens).toBe(15_000);
+    expect(summary.unpricedModels).toEqual(['other model']);
   });
 
   it('sorts sessions across Claude/Codex/Antigravity, subagents, reviewer log dir, nameRules, live/shortened transcripts, and boardRunsUncertain', async () => {

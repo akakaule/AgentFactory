@@ -246,7 +246,7 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
     if (!bucket) continue;
     const repo = read.pools.repos[r.repoIdx] ?? { repo: 'unknown project', source: 'unknown' as const };
     const project = resolveProjectName(repo, r.cwdIdx !== undefined ? cwds[r.cwdIdx] : undefined, rules, home);
-    const rawModel = read.pools.models[r.modelIdx] ?? '', model = MODEL_ID_PATTERN.test(rawModel) ? rawModel : 'other model';
+    const rawModel = read.pools.models[r.modelIdx] ?? '', model = !r.unpriced && MODEL_ID_PATTERN.test(rawModel) ? rawModel : 'other model';
     const { rootId, onBoard } = resolveSess(r.sessionIdx);
     for (const dr of runsByDayId.get(`${day}\0${rootId}`) ?? []) if (r.tsMs >= dr.startMs && r.tsMs <= dr.endMs) dr.matched = true;
     if (project === 'unknown project') bucket.unknown++;

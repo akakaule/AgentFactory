@@ -5,6 +5,7 @@ import { fmtNum, monthLabel } from '../../metrics.js';
 const TOP_ROWS = 10, DAY_MS = 86_400_000, UNKNOWN = 'unknown project';
 const shortMon = (iso: string) => new Date(`${iso}T00:00:00.000Z`).toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' });
 const longDate = (iso: string) => new Date(`${iso}T00:00:00.000Z`).toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const yesterdayUtc = () => new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
 
 /** Joins sorted YYYY-MM-DD strings into compact ranges like "1 Dec, 3–5 Dec, 19 Dec". */
 export function formatDayRanges(days: readonly string[]): string {
@@ -34,30 +35,37 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
   const [settings, setSettings] = useState<LocalUsageSettings | null>(null);
   const [hidden, setHidden] = useState(false);
   const [data, setData] = useState<LocalUsageMonth | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [openSettings, setOpenSettings] = useState(false);
   const [since, setSince] = useState('');
   const [rules, setRules] = useState<UsageNameRule[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
+  const [badRules, setBadRules] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
-  const gen = useRef(0);
+  const gen = useRef(0), monthRef = useRef(month);
+  monthRef.current = month;
 
-  const syncDraft = (s: LocalUsageSettings) => { setSince(s.since ?? ''); setRules(s.nameRules.map((r) => ({ ...r }))); setFolders([...s.boardFolders]); };
   useEffect(() => {
     if (!api.getLocalUsageSettings) { setHidden(true); return; }
     let alive = true;
     api.getLocalUsageSettings()
-      .then((s) => { if (alive) { setSettings(s); syncDraft(s); } })
+      .then((s) => { if (alive) { setSettings(s); setSince(s.since ?? ''); setRules(s.nameRules.map((r) => ({ ...r }))); setFolders([...s.boardFolders]); } })
       .catch(() => { if (alive) setHidden(true); });
     return () => { alive = false; };
   }, []);
 
   const loadMonth = useCallback((m: string) => {
     const id = ++gen.current;
+    setLoadErr(null);
     api.getLocalUsage(m)
-      .then((res) => { if (gen.current === id) setData(res); })
-      .catch((e: { status?: number }) => { if (gen.current === id && (e?.status === 401 || e?.status === 403)) setHidden(true); });
+      .then((res) => { if (gen.current === id && res.month === monthRef.current) setData(res); })
+      .catch((e: { status?: number }) => {
+        if (gen.current !== id) return;
+        if (e?.status === 401 || e?.status === 403) setHidden(true);
+        else setLoadErr('Could not load this month.');
+      });
   }, []);
 
   useEffect(() => {
@@ -67,38 +75,78 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
 
   if (hidden || !settings) return null;
 
-  const save = async (next: LocalUsageSettings) => {
+  const maxStart = yesterdayUtc();
+  const buildDraft = (enabled: boolean): LocalUsageSettings | null => {
+    const bad = rules.flatMap((r, i) => (Boolean(r.pattern.trim()) !== Boolean(r.project.trim()) ? [i] : []));
+    setBadRules(bad);
+    if (bad.length > 0) return null;
+    if (since.trim() && since.trim() > maxStart) { setSaveErr('Start day must be yesterday or earlier.'); return null; }
+    return {
+      ...settings, enabled, since: since.trim() || null,
+      nameRules: rules.map((r) => ({ pattern: r.pattern.trim(), project: r.project.trim() })).filter((r) => r.pattern && r.project),
+      boardFolders: folders.map((f) => f.trim()).filter(Boolean),
+    };
+  };
+
+  const save = async (next: LocalUsageSettings | null) => {
+    if (!next) return;
     setSaving(true); setSaveErr(null);
     try {
       const saved = await api.setLocalUsageSettings(next);
-      setSettings(saved); syncDraft(saved);
-      if (saved.enabled) loadMonth(month);
+      setSettings(saved);
+      if (saved.enabled) loadMonth(monthRef.current);
     } catch (e: unknown) { setSaveErr(e instanceof Error ? e.message : 'Could not save settings.'); }
     finally { setSaving(false); }
   };
 
   const wsNote = ws && ws !== 'all' ? ` · all projects, not only ${ws}` : '';
-  if (!settings.enabled) {
-    return (
-      <section className="an-panel span" aria-label="On and outside the board">
-        <div className="an-ph"><h3>On and outside the board</h3>{wsNote && <small>{wsNote}</small>}</div>
-        <p className="an-lu-lead">Reads the local files of Claude Code, Codex and Antigravity once a day to split your work into on the board and everything else; nothing leaves this computer and only numbers per project are kept.</p>
-        <div className="an-lu-form">
-          <label className="an-lu-field">
-            <span>Start day</span>
-            <span className="an-lu-date">
-              <input type="date" aria-label="Start day" value={since} onChange={(e) => setSince(e.target.value)} />
-              <span className="an-minor">empty = from yesterday</span>
-            </span>
-          </label>
-          <button className="af-btn-primary" disabled={saving} onClick={() => save({ ...settings, enabled: true, since: since.trim() || null })}>Switch on</button>
-        </div>
-        {saveErr && <div className="an-caption">{saveErr}</div>}
-      </section>
-    );
-  }
+  const startField = (
+    <label className="an-lu-field">
+      <span>Start day</span>
+      <span className="an-lu-date">
+        <input type="date" aria-label="Start day" max={maxStart} value={since} onChange={(e) => setSince(e.target.value)} />
+        <span className="an-minor">empty = from yesterday</span>
+      </span>
+    </label>
+  );
+  const settingsBox = openSettings && (
+    <fieldset disabled={saving} className="an-lu-settings">
+      {startField}
+      <div className="an-lu-group">
+        <b>Project names</b>
+        <span className="an-minor">The pattern has to match the whole folder or address; * stands for anything, for example *harbour*. Applies to days read from now on.</span>
+        {rules.map((r, i) => (
+          <div className="an-lu-rule" key={i}>
+            <div className="an-lu-row">
+              <input value={r.pattern} placeholder="Pattern (e.g. *harbour*)" onChange={(e) => { setBadRules(badRules.filter((x) => x !== i)); setRules(rules.map((x, j) => j === i ? { ...x, pattern: e.target.value } : x)); }} />
+              <input value={r.project} placeholder="Project name" onChange={(e) => { setBadRules(badRules.filter((x) => x !== i)); setRules(rules.map((x, j) => j === i ? { ...x, project: e.target.value } : x)); }} />
+              <button className="an-more" onClick={() => { setBadRules(badRules.filter((x) => x !== i).map((x) => x > i ? x - 1 : x)); setRules(rules.filter((_, j) => j !== i)); }}>Remove</button>
+            </div>
+            {badRules.includes(i) && <div className="an-caption">Fill in both pattern and project name, or remove this rule.</div>}
+          </div>
+        ))}
+        <button className="an-more" onClick={() => setRules([...rules, { pattern: '', project: '' }])}>Add rule</button>
+      </div>
+      <div className="an-lu-group">
+        <b>Board folders</b>
+        <span className="an-minor">Work in these folders counts as work of the board, for example the folder of the board's own workers. Applies to days read from now on.</span>
+        {folders.map((f, i) => (
+          <div className="an-lu-row" key={i}>
+            <input value={f} placeholder="Absolute folder path" onChange={(e) => setFolders(folders.map((x, j) => j === i ? e.target.value : x))} />
+            <button className="an-more" onClick={() => setFolders(folders.filter((_, j) => j !== i))}>Remove</button>
+          </div>
+        ))}
+        <button className="an-more" onClick={() => setFolders([...folders, ''])}>Add folder</button>
+      </div>
+      <div className="an-lu-actions">
+        <button className="af-btn-primary" onClick={() => save(buildDraft(settings.enabled))}>Save settings</button>
+        {settings.enabled && <><button className="an-more" onClick={() => save({ ...settings, enabled: false })}>Switch off</button><span className="an-minor">Switching off keeps existing day files.</span></>}
+      </div>
+      {saveErr && <div className="an-caption">{saveErr}</div>}
+    </fieldset>
+  );
 
-  const s = data?.summary;
+  const cur = data?.month === month ? data : null, s = cur?.summary;
   const named = s ? s.projects.filter((p) => p.project !== UNKNOWN) : [];
   const unknownRow = s?.projects.find((p) => p.project === UNKNOWN);
   const shown = [...(showAll ? named : named.slice(0, TOP_ROWS)), ...(unknownRow ? [unknownRow] : [])];
@@ -106,53 +154,35 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
   return (
     <section className="an-panel span" aria-label="On and outside the board">
       <div className="an-ph">
-        <h3>On and outside the board</h3><small>· {monthLabel(month)} (UTC){wsNote}</small>
-        <button className="an-more right" onClick={() => { syncDraft(settings); setOpenSettings((v) => !v); }}>Settings</button>
+        <h3>On and outside the board</h3>
+        {settings.enabled ? <small>· {monthLabel(month)} (UTC){wsNote}</small> : wsNote && <small>{wsNote}</small>}
+        <button className="an-more right" onClick={() => setOpenSettings((v) => !v)}>Settings</button>
       </div>
-      {openSettings && (
-        <div className="an-lu-settings">
-          <label className="an-lu-field">
-            <span>Start day</span>
-            <span className="an-lu-date">
-              <input type="date" aria-label="Start day" value={since} onChange={(e) => setSince(e.target.value)} />
-              <span className="an-minor">empty = from yesterday</span>
-            </span>
-          </label>
-          <div className="an-lu-group">
-            <b>Project names</b>
-            <span className="an-minor">Folder or address contains a pattern, * stands for anything.</span>
-            {rules.map((r, i) => (
-              <div className="an-lu-row" key={i}>
-                <input value={r.pattern} placeholder="Pattern (e.g. *harbour*)" onChange={(e) => setRules(rules.map((x, j) => j === i ? { ...x, pattern: e.target.value } : x))} />
-                <input value={r.project} placeholder="Project name" onChange={(e) => setRules(rules.map((x, j) => j === i ? { ...x, project: e.target.value } : x))} />
-                <button className="an-more" onClick={() => setRules(rules.filter((_, j) => j !== i))}>Remove</button>
-              </div>
-            ))}
-            <button className="an-more" onClick={() => setRules([...rules, { pattern: '', project: '' }])}>Add rule</button>
-          </div>
-          <div className="an-lu-group">
-            <b>Board folders</b>
-            <span className="an-minor">Work in these folders counts as work of the board, for example the folder of the board's own workers.</span>
-            {folders.map((f, i) => (
-              <div className="an-lu-row" key={i}>
-                <input value={f} placeholder="Absolute folder path" onChange={(e) => setFolders(folders.map((x, j) => j === i ? e.target.value : x))} />
-                <button className="an-more" onClick={() => setFolders(folders.filter((_, j) => j !== i))}>Remove</button>
-              </div>
-            ))}
-            <button className="an-more" onClick={() => setFolders([...folders, ''])}>Add folder</button>
-          </div>
-          <div className="an-lu-actions">
-            <button className="af-btn-primary" disabled={saving} onClick={() => save({ ...settings, enabled: true, since: since.trim() || null, nameRules: rules.map((r) => ({ pattern: r.pattern.trim(), project: r.project.trim() })).filter((r) => r.pattern && r.project), boardFolders: folders.map((f) => f.trim()).filter(Boolean) })}>Save settings</button>
-            <button className="an-more" disabled={saving} onClick={() => save({ ...settings, enabled: false })}>Switch off</button>
-            <span className="an-minor">Switching off keeps existing day files.</span>
-          </div>
-          {saveErr && <div className="an-caption">{saveErr}</div>}
-        </div>
-      )}
-      {!data ? <p className="an-lu-lead">Loading local usage…</p> : data.days.length === 0 ? (
+      {settingsBox}
+      {!settings.enabled ? (
         <>
-          <p className="an-lu-lead">{data.hasAnyFiles ? `No days read for ${monthLabel(month)} (UTC).` : 'The first day is read within half an hour, when no agent is working.'}</p>
-          {data.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(data.missingDays)}.</div>}
+          <p className="an-lu-lead">Reads the local files of Claude Code, Codex and Antigravity once a day to split your work into on the board and everything else; nothing is sent to any service; only this board shows it, and only numbers per project are kept.</p>
+          <fieldset disabled={saving} className="an-lu-form">
+            {!openSettings && startField}
+            <button className="af-btn-primary" onClick={() => save(buildDraft(true))}>Switch on</button>
+          </fieldset>
+          {!openSettings && saveErr && <div className="an-caption">{saveErr}</div>}
+        </>
+      ) : loadErr ? (
+        <div className="an-lu-actions"><p className="an-lu-lead">{loadErr}</p><button className="an-more" onClick={() => loadMonth(month)}>Try again</button></div>
+      ) : !cur ? (
+        <p className="an-lu-lead">Loading local usage…</p>
+      ) : cur.days.length === 0 ? (
+        <>
+          <p className="an-lu-lead">{cur.hasAnyFiles ? `No days read for ${monthLabel(month)} (UTC).` : 'The first day is read within half an hour, when no agent is working.'}</p>
+          {cur.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(cur.missingDays)}.</div>}
+        </>
+      ) : s && s.totalTokens === 0 ? (
+        <>
+          <p className="an-lu-lead">No use counted for {monthLabel(month)} (UTC).</p>
+          {cur.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(cur.missingDays)}.</div>}
+          {s.boardRunsUncertain > 0 && <div className="an-caption">Up to {s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
+          {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read, so these numbers may be too low.</div>}
         </>
       ) : s && (
         <>
@@ -178,9 +208,9 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
             </table>
           </div>
           {named.length > TOP_ROWS && <button className="an-more" onClick={() => setShowAll((v) => !v)}>{showAll ? 'Show top 10' : `Show all ${named.length} projects`}</button>}
-          {data.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(data.missingDays)}.</div>}
+          {cur.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(cur.missingDays)}.</div>}
           {s.unpricedModels.length > 0 && <div className="an-caption">No price for {s.unpricedModels.join(', ')}. {s.unpricedModels.length === 1 ? 'Its' : 'Their'} tokens are counted; a + marks a cost that is missing them.</div>}
-          {s.boardRunsUncertain > 0 && <div className="an-caption">{s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
+          {s.boardRunsUncertain > 0 && <div className="an-caption">Up to {s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
           {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read, so these numbers may be too low.</div>}
           <div className="an-caption">These figures differ a little from the chart above because they are counted from the programs' own files.</div>
         </>

@@ -26,6 +26,12 @@ async function getApiMock() {
   };
 }
 
+function deferred<T>() {
+  let resolve!: (v: T) => void, reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 const money = (usd: number) => `$${usd.toFixed(2)}`;
 
 function makeMonth(over: Partial<LocalUsageMonth> = {}): LocalUsageMonth {
@@ -71,11 +77,11 @@ describe('formatDayRanges', () => {
 });
 
 describe('LocalUsagePanel', () => {
-  it('shows off state with plain explanation and switches on while preserving hidden setting fields', async () => {
+  it('allows opening/saving Settings while OFF, caps start day at yesterday, and Switch on saves everything entered', async () => {
     const mocked = await getApiMock();
     const initial = { enabled: false, since: null, nameRules: [], boardFolders: [], extraFutureFlag: 'keep-me' } as LocalUsageSettings & { extraFutureFlag: string };
     mocked.getLocalUsageSettings.mockResolvedValue(initial);
-    mocked.setLocalUsageSettings.mockResolvedValue({ ...initial, enabled: true, since: '2026-12-01' });
+    mocked.setLocalUsageSettings.mockImplementation(async (s) => s);
     mocked.getLocalUsage.mockResolvedValue(makeMonth({ days: [], hasAnyFiles: false }));
 
     const user = userEvent.setup();
@@ -83,39 +89,121 @@ describe('LocalUsagePanel', () => {
 
     const panel = await screen.findByRole('region', { name: 'On and outside the board' });
     expect(panel.textContent).toContain('Claude Code, Codex and Antigravity');
-    expect(panel.textContent).toContain('nothing leaves this computer');
-    expect(panel.textContent).toContain('only numbers per project');
+    expect(panel.textContent).toContain('nothing is sent to any service; only this board shows it, and only numbers per project are kept');
+    expect(panel.textContent).not.toContain('nothing leaves this computer');
     expect(panel.textContent).toContain('empty = from yesterday');
 
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
     const dateInput = screen.getByLabelText('Start day') as HTMLInputElement;
     expect(dateInput.type).toBe('date');
-    await user.type(dateInput, '2026-12-01');
-    await user.click(screen.getByRole('button', { name: 'Switch on' }));
+    expect(dateInput.max).toBe(yesterday);
 
+    // Open Settings while OFF, enter start day + rule + folder, close & re-open Settings -> nothing lost
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(panel.textContent).toContain('The pattern has to match the whole folder or address; * stands for anything, for example *harbour*.');
+    expect(panel.textContent).toContain('Applies to days read from now on.');
+    await user.click(screen.getByRole('button', { name: 'Add rule' }));
+    await user.type(screen.getByPlaceholderText('Pattern (e.g. *harbour*)'), '*harbour*');
+    await user.type(screen.getByPlaceholderText('Project name'), 'Harbour');
+    await user.click(screen.getByRole('button', { name: 'Add folder' }));
+    await user.type(screen.getByPlaceholderText('Absolute folder path'), '/srv/board');
+    await user.click(screen.getByRole('button', { name: 'Settings' })); // close
+    await user.click(screen.getByRole('button', { name: 'Settings' })); // reopen
+    expect((screen.getByPlaceholderText('Pattern (e.g. *harbour*)') as HTMLInputElement).value).toBe('*harbour*');
+
+    // Save settings while OFF keeps enabled=false
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
     await waitFor(() => expect(mocked.setLocalUsageSettings).toHaveBeenCalledWith({
-      enabled: true, since: '2026-12-01', nameRules: [], boardFolders: [], extraFutureFlag: 'keep-me',
+      enabled: false, since: null, nameRules: [{ pattern: '*harbour*', project: 'Harbour' }], boardFolders: ['/srv/board'], extraFutureFlag: 'keep-me',
     }));
-    // On without any data read yet -> plain half-hour note, no zeros or table
+
+    // Switch on saves everything entered (including start day + rules + folders)
+    await user.type(screen.getByLabelText('Start day'), '2026-12-01');
+    await user.click(screen.getByRole('button', { name: 'Switch on' }));
+    await waitFor(() => expect(mocked.setLocalUsageSettings).toHaveBeenLastCalledWith({
+      enabled: true, since: '2026-12-01', nameRules: [{ pattern: '*harbour*', project: 'Harbour' }], boardFolders: ['/srv/board'], extraFutureFlag: 'keep-me',
+    }));
     expect(await screen.findByText('The first day is read within half an hour, when no agent is working.')).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
   });
 
-  it('shows empty-month message without zeros when other months have data but this month does not', async () => {
+  it('shows empty-month message without zeros, and shows "No use counted" when days were read with zero rows', async () => {
     const mocked = await getApiMock();
     mocked.getLocalUsageSettings.mockResolvedValue({ enabled: true, since: '2026-11-01', nameRules: [], boardFolders: [] });
-    mocked.getLocalUsage.mockResolvedValue(makeMonth({
-      month: '2026-11',
-      days: [],
-      missingDays: ['2026-11-01', '2026-11-02', '2026-11-03'],
-      hasAnyFiles: true,
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({
+      month: '2026-11', days: [], missingDays: ['2026-11-01', '2026-11-02', '2026-11-03'], hasAnyFiles: true,
     }));
 
-    render(<LocalUsagePanel month="2026-11" money={money} />);
+    const { rerender } = render(<LocalUsagePanel month="2026-11" money={money} />);
     await screen.findByText(/No days read for Nov 2026/);
-    const panel = screen.getByRole('region', { name: 'On and outside the board' });
+    let panel = screen.getByRole('region', { name: 'On and outside the board' });
     expect(panel.textContent).toContain('1–3 Nov');
     expect(panel.textContent).not.toContain('$0.00');
     expect(screen.queryByRole('table')).toBeNull();
+
+    // Day file read with rows: [] and incompleteSources: 1 -> "No use counted", no "0 tokens" tiles, keeps unreadable note
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({
+      month: '2026-12',
+      summary: {
+        priceAsOf: '2026-12-29', readUpTo: '2026-12-10',
+        onBoard: { usd: null, tokens: 0, unpricedTokens: 0 }, outside: { usd: null, tokens: 0, unpricedTokens: 0 },
+        totalUsd: null, totalTokens: 0, projects: [], unpricedModels: [], boardRunsUncertain: 0, incompleteSources: 1,
+      },
+    }));
+    rerender(<LocalUsagePanel month="2026-12" money={money} />);
+    await screen.findByText(/No use counted/);
+    panel = screen.getByRole('region', { name: 'On and outside the board' });
+    expect(panel.textContent).not.toContain('0 tokens');
+    expect(panel.textContent).toContain('Some local files could not be read, so these numbers may be too low.');
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('never shows stale month totals after a failed load or a save while changing months, and offers Try again', async () => {
+    const mocked = await getApiMock();
+    mocked.getLocalUsageSettings.mockResolvedValue({ enabled: true, since: '2026-11-01', nameRules: [], boardFolders: [] });
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({ month: '2026-12' }));
+
+    const user = userEvent.setup();
+    const { rerender } = render(<LocalUsagePanel month="2026-12" money={money} />);
+    await screen.findByText('$60.00');
+
+    // Switch to November and fail -> must NOT retain December's $60.00, must show error + Try again
+    mocked.getLocalUsage.mockRejectedValueOnce(new Error('network error'));
+    rerender(<LocalUsagePanel month="2026-11" money={money} />);
+    await screen.findByText('Could not load this month.');
+    expect(screen.queryByText('$60.00')).toBeNull();
+
+    // Clicking Try again loads November cleanly
+    const novData = makeMonth({
+      month: '2026-11',
+      summary: { ...makeMonth().summary, onBoard: { usd: 16, tokens: 800_000, unpricedTokens: 0 }, outside: { usd: 0, tokens: 0, unpricedTokens: 0 }, totalUsd: 16, totalTokens: 800_000 },
+    });
+    mocked.getLocalUsage.mockResolvedValueOnce(novData);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByText('$16.00');
+
+    // Save in December, switch to November BEFORE save finishes -> save completion fetches November, never overwrites with December
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({ month: '2026-12' }));
+    rerender(<LocalUsagePanel month="2026-12" money={money} />);
+    await screen.findByText('$60.00');
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    const saveDef = deferred<LocalUsageSettings>();
+    mocked.setLocalUsageSettings.mockReturnValueOnce(saveDef.promise);
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
+    // Inputs are locked while saving (fieldset disabled blocks edits)
+    expect(screen.getByLabelText('Start day').matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Save settings' }).matches(':disabled')).toBe(true);
+
+    // Switch to November while save is in flight
+    mocked.getLocalUsage.mockResolvedValueOnce(novData);
+    rerender(<LocalUsagePanel month="2026-11" money={money} />);
+    await screen.findByText('$16.00');
+
+    // Resolve the save -> must fetch 2026-11 (current month), never 2026-12
+    mocked.getLocalUsage.mockResolvedValueOnce(novData);
+    saveDef.resolve({ enabled: true, since: '2026-11-01', nameRules: [], boardFolders: [] });
+    await waitFor(() => expect(mocked.getLocalUsage).toHaveBeenLastCalledWith('2026-11'));
+    expect(screen.getByText('$16.00')).toBeTruthy();
   });
 
   it('renders totals, top 10 + always-last Project not known + show all, partial "+", unpriced "no price", and conditional sentences', async () => {
@@ -169,30 +257,25 @@ describe('LocalUsagePanel', () => {
 
     await screen.findByText(/This is not a bill:/);
     const panel = screen.getByRole('region', { name: 'On and outside the board' });
-    // Workspace filter scope note + required sentences
     expect(panel.textContent).toContain('all projects, not only Harbour');
     expect(panel.textContent).toContain('This is not a bill: it is what these tokens would cost at public list prices of 29 December 2026.');
     expect(panel.textContent).toContain('Read up to 20 December 2026. Only this computer: work done on other computers is missing.');
     expect(panel.textContent).toContain('Missing days: 3–5 Dec, 19 Dec.');
-    expect(panel.textContent).toContain("3 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
+    expect(panel.textContent).toContain("Up to 3 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
     expect(panel.textContent).toContain('Some local files could not be read, so these numbers may be too low.');
     expect(panel.textContent).not.toContain('could not be read (');
     expect(panel.textContent).toContain('No price for mystery-1. Its tokens are counted; a + marks a cost that is missing them.');
     expect(panel.textContent).toContain("counted from the programs' own files");
 
-    // Column header says Share of cost
     expect(within(panel).getByRole('columnheader', { name: 'Share of cost' })).toBeTruthy();
-    // Partially unpriced total/cell shows '+'
     expect(panel.textContent).toContain('$20.00+');
 
-    // Collapsed: 10 named rows + always-last "Project not known" = 11 body rows; Project-11 and Quarry hidden behind Show all
     const bodyRows = () => within(panel).getAllByRole('row').slice(1);
     expect(bodyRows()).toHaveLength(11);
     expect(bodyRows().at(-1)!.textContent).toContain('Project not known');
     expect(within(panel).queryByText('Project-11')).toBeNull();
     expect(within(panel).queryByText('Quarry')).toBeNull();
 
-    // Expand Show all -> all 13 rows, Quarry shows 'no price', Project not known still last
     await user.click(screen.getByRole('button', { name: /Show all 12/ }));
     expect(bodyRows()).toHaveLength(13);
     const quarryRow = bodyRows().find((r) => r.textContent?.includes('Quarry'))!;
@@ -200,7 +283,7 @@ describe('LocalUsagePanel', () => {
     expect(bodyRows().at(-1)!.textContent).toContain('Project not known');
   });
 
-  it('omits conditional notes when there are no missing days, uncertain runs, incomplete sources, or unpriced models', async () => {
+  it('omits conditional notes when none apply', async () => {
     const mocked = await getApiMock();
     mocked.getLocalUsageSettings.mockResolvedValue({ enabled: true, since: null, nameRules: [], boardFolders: [] });
     mocked.getLocalUsage.mockResolvedValue(makeMonth());
@@ -208,7 +291,6 @@ describe('LocalUsagePanel', () => {
     render(<LocalUsagePanel ws="all" month="2026-12" money={money} />);
     await screen.findByText(/This is not a bill:/);
     const panel = screen.getByRole('region', { name: 'On and outside the board' });
-    expect(panel.textContent).toContain('This is not a bill: it is what these tokens would cost at public list prices of 29 December 2026.');
     expect(panel.textContent).not.toContain('all projects, not only');
     expect(panel.textContent).not.toContain('Missing days');
     expect(panel.textContent).not.toContain('could not be recognised for certain');
@@ -216,7 +298,7 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).not.toContain('No price for');
   });
 
-  it('edits settings (name rules with plain hint, board folders, switch off) and preserves unknown fields on save', async () => {
+  it('refuses half-completed rules at the rule, keeps edits when switching off, and preserves unknown fields on save', async () => {
     const mocked = await getApiMock();
     const initial = {
       enabled: true, since: '2026-12-01',
@@ -233,13 +315,18 @@ describe('LocalUsagePanel', () => {
 
     await screen.findByRole('region', { name: 'On and outside the board' });
     await user.click(screen.getByRole('button', { name: 'Settings' }));
-    expect(screen.getByText(/folder or address contains a pattern, \* stands for anything/i)).toBeTruthy();
     expect(screen.getByText(/Work in these folders counts as work of the board, for example the folder of the board's own workers\./)).toBeTruthy();
 
+    // Half-completed rule is refused with a sentence at the rule (NOT silently dropped)
     await user.click(screen.getByRole('button', { name: 'Add rule' }));
     const patterns = screen.getAllByPlaceholderText('Pattern (e.g. *harbour*)');
-    const projects = screen.getAllByPlaceholderText('Project name');
     await user.type(patterns[1]!, '*lantern*');
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
+    expect(mocked.setLocalUsageSettings).not.toHaveBeenCalled();
+    expect(screen.getByText('Fill in both pattern and project name, or remove this rule.')).toBeTruthy();
+
+    // Completing the rule lets Save succeed
+    const projects = screen.getAllByPlaceholderText('Project name');
     await user.type(projects[1]!, 'Lantern');
     await user.click(screen.getByRole('button', { name: 'Add folder' }));
     const folders = screen.getAllByPlaceholderText('Absolute folder path');
@@ -257,12 +344,16 @@ describe('LocalUsagePanel', () => {
       preservedKey: 42,
     }));
 
-    // Switch off keeps files
+    // Unsaved typing is kept when switching off
+    await user.click(screen.getByRole('button', { name: 'Add folder' }));
+    const folders2 = screen.getAllByPlaceholderText('Absolute folder path');
+    await user.type(folders2[2]!, '/srv/unsaved');
     await user.click(screen.getByRole('button', { name: 'Switch off' }));
     await waitFor(() => expect(mocked.setLocalUsageSettings).toHaveBeenLastCalledWith(expect.objectContaining({
       enabled: false,
       preservedKey: 42,
     })));
+    expect((screen.getAllByPlaceholderText('Absolute folder path')[2] as HTMLInputElement).value).toBe('/srv/unsaved');
   });
 
   it('hides panel silently on 401 and 403, and leaves SpendPanel intact when local usage errors', async () => {
@@ -275,7 +366,6 @@ describe('LocalUsagePanel', () => {
       unmount();
     }
 
-    // API error (500) on local usage leaves the rest of SpendTab (SpendPanel) working
     mocked.getSpend.mockResolvedValue({
       month: '2026-12', dataUpTo: '2026-12-05T10:00:00.000Z',
       rows: [{ date: '2026-12-05', workspace: 'alpha', model: 'claude-opus-5-6', costUsd: 12.5, tokens: 1000, unpricedTokens: 0 }],
