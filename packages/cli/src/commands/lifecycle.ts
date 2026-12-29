@@ -7,7 +7,9 @@ import {
   openSync,
   readFileSync,
   readSync,
+  rmSync,
   statSync,
+  writeFileSync,
   writeSync,
   type WriteStream,
 } from 'node:fs';
@@ -385,6 +387,11 @@ export function readLastLines(filePath: string, count: number): string[] {
 }
 
 const LOG_DRAIN_TIMEOUT_MS = 500;
+const logOpenMarker = (rootDir: string, name: ManagedProcessName, pid: number): string => `${serviceLogPath(rootDir, name)}.${pid}.open`;
+async function waitForLogMarkers(markers: readonly string[], launcherPid: number): Promise<void> {
+  const deadline = Date.now() + LOG_DRAIN_TIMEOUT_MS + 1_000;
+  while (markers.some((m) => existsSync(m)) && isPidAlive(launcherPid) && Date.now() < deadline) await sleep(25);
+}
 
 export interface PipeHandle {
   done: Promise<void>;
@@ -574,7 +581,8 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
   type ExitInfo = { spec: CommandSpec; entry: ManagedProcessState; why: string; at: number };
 
   const children = new Map<ManagedProcessName, ActivePart>();
-  const pendingLogs = new Set<Promise<void>>();
+  const pendingLogs = new Map<ManagedProcessName, Promise<void>>();
+  const drainLogs = (names?: readonly ManagedProcessName[]): Promise<unknown> => Promise.all(names ? names.map((n) => pendingLogs.get(n)).filter(Boolean) : [...pendingLogs.values()]);
   const earlyExited = new Set<ManagedProcessState>();
   const trackers = new Map<ManagedProcessName, PartRestartTracker>();
   const waiting = new Map<ManagedProcessName, WaitEntry>();
@@ -661,6 +669,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     });
     const outPipe = pipePrefixed(child.stdout, spec.name, logStream, background ? undefined : log, () => clock.now());
     const errPipe = pipePrefixed(child.stderr, spec.name, logStream, background ? undefined : errLog, () => clock.now());
+    let marker: string | undefined;
     let closingLog: Promise<void> | undefined;
     const closeLog = (): Promise<void> => {
       if (closingLog) return closingLog;
@@ -679,9 +688,12 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
         child.stdout?.destroy();
         child.stderr?.destroy();
         await endWriteStream(logStream);
-      })().finally(() => { pendingLogs.delete(p); });
+      })().finally(() => {
+        if (marker) { try { rmSync(marker, { force: true }); } catch { /* best effort */ } }
+        if (pendingLogs.get(spec.name) === p) pendingLogs.delete(spec.name);
+      });
       closingLog = p;
-      pendingLogs.add(p);
+      pendingLogs.set(spec.name, p);
       return p;
     };
 
@@ -704,6 +716,8 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       void closeLog();
       throw new Error(`Failed to spawn ${spec.name}`);
     }
+    marker = logOpenMarker(opts.rootDir, spec.name, child.pid);
+    try { writeFileSync(marker, '', 'utf8'); } catch { /* best effort */ }
     const entry: ManagedProcessState = {
       name: spec.name,
       pid: child.pid,
@@ -828,7 +842,8 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
         saveReq('failed', `${stopErrs.join('\n') || 'Could not stop existing process(es).'}\nNothing was started.`, stopNames.find((n) => curState.processes[n] !== undefined));
         return;
       }
-      await Promise.all([...saved.values()].map((old) => old.closeLog()));
+      for (const old of saved.values()) void old.closeLog();
+      await drainLogs(stopNames);
       for (const name of stopNames) {
         const old = saved.get(name);
         if (old && children.get(name)?.child === old.child) children.delete(name);
@@ -844,10 +859,12 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       let res: Awaited<ReturnType<typeof startServices>>;
       try { res = await startServices(curState, reqPlan, reqEnv, batch); }
       catch (err) {
+        const closing: Promise<void>[] = [];
         for (const p of batch) {
           if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) { if (curState.processes[p.entry.name]?.osStart) newlySpawned.push(p); }
-          else { if (children.get(p.entry.name)?.child === p.child) children.delete(p.entry.name); void p.closeLog(); }
+          else { if (children.get(p.entry.name)?.child === p.child) children.delete(p.entry.name); closing.push(p.closeLog()); }
         }
+        await Promise.all(closing);
         if (!shuttingDown) {
           const failedPart = batch.find((p) => !curState.processes[p.entry.name]?.osStart)?.entry.name
             ?? reqPlan.services.find((s) => !curState.processes[s]?.osStart)
@@ -953,6 +970,8 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
             if (!sameWaitingEntry(curState.processes[name], w.entry)) continue;
             const tracker = trackers.get(name)!;
             const attemptSpawned: ActivePart[] = [];
+            await drainLogs([name]);
+            if (shuttingDown) continue;
             try {
               await startAndRecord(opts.rootDir, curState, [w.spec], (s) => {
                 const part = spawnForeground(s, tracker.restarts + 1, w.entry.configPath);
@@ -1008,7 +1027,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
           else errLog(`${servicePrefix(entry.name)} still alive (PID ${entry.pid})`);
         }),
       );
-      await Promise.all([...pendingLogs]);
+      await drainLogs();
       forget(launcher);
       resolveDone?.();
     })();
@@ -1055,7 +1074,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     if (wasShuttingDown) return 0;
     throw err;
   } finally {
-    await Promise.all([...pendingLogs]);
+    await drainLogs();
     for (const entry of dropWaits()) forget(entry);
     forget(launcher);
     process.off('SIGINT', onSigint);
@@ -1258,9 +1277,12 @@ export async function runStop(opts: StopOptions): Promise<number> {
   const errLog = opts.errorLog ?? console.error;
   return locked(opts.rootDir, errLog, async (state) => {
     const named = opts.services?.length ? expandStopTargets(opts.services) : undefined;
-    if (named && state.launcher && refuseStartingBackground(opts.rootDir, judgeOne(state.launcher), errLog)) return 1;
+    const launcherFound = named && state.launcher ? judgeOne(state.launcher) : undefined;
+    if (refuseStartingBackground(opts.rootDir, launcherFound, errLog)) return 1;
     if (!cancelPendingRequest(opts.rootDir, state, opts.services, log, errLog)) return 1;
+    const stopped = launcherFound?.verdict === 'ours' ? Object.values(state.processes).filter((e) => named!.includes(e.name) && e.foreground && isProcessEntry(e)) : [];
     const settled = await stopParts(opts.rootDir, state, named, log, errLog);
+    if (stopped.length > 0) await waitForLogMarkers(stopped.filter((e) => !sameRecordedProcess(state.processes[e.name], e)).map((e) => logOpenMarker(opts.rootDir, e.name, e.pid)), state.launcher!.pid);
     return (named ? settled : await stopLauncher(opts.rootDir, state, settled, log, errLog)) ? 0 : 1;
   });
 }

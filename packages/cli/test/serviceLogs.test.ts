@@ -4,30 +4,69 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pipePrefixed, runLogs, runRestart, runStart, runStop, runUp } from '../src/commands/lifecycle.js';
 import { servicePrefix } from '../src/format.js';
+import { readStartTimes } from '../src/processStart.js';
 import { sleep, terminatePid } from '../src/runtime.js';
-import { serviceLogPath } from '../src/state.js';
+import { isPidAlive, judge, readRuntimeState, serviceLogPath } from '../src/state.js';
+import type { RecordedProcess } from '../src/types.js';
 import { checkout, cleanUp, waitForCopy } from './checkout.js';
+
+const mocks = vi.hoisted(() => ({
+  terminate: undefined as ((args: Parameters<typeof import('../src/runtime.js').terminatePid>, real: typeof import('../src/runtime.js').terminatePid) => Promise<boolean>) | undefined,
+  readStartTimes: undefined as ((pids: readonly number[], real: typeof import('../src/processStart.js').readStartTimes) => Map<number, string | null>) | undefined,
+}));
+
+vi.mock('../src/runtime.js', async (original) => {
+  const real = await original<typeof import('../src/runtime.js')>();
+  return {
+    ...real,
+    terminatePid: (...args: Parameters<typeof real.terminatePid>) =>
+      mocks.terminate ? mocks.terminate(args, real.terminatePid) : real.terminatePid(...args),
+  };
+});
+
+vi.mock('../src/processStart.js', async (original) => {
+  const real = await original<typeof import('../src/processStart.js')>();
+  return {
+    ...real,
+    readStartTimes: (pids: readonly number[]) =>
+      mocks.readStartTimes ? mocks.readStartTimes(pids, real.readStartTimes) : real.readStartTimes(pids),
+  };
+});
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const ISO_LINE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) (.*)$/;
 
 const temps: string[] = [];
-const extraPids: number[] = [];
+const extraProcs: RecordedProcess[] = [];
 const activeRoots: string[] = [];
 
 afterEach(async () => {
+  mocks.terminate = undefined;
+  mocks.readStartTimes = undefined;
   for (const root of activeRoots.splice(0)) {
     await runStop({ rootDir: root, log: () => {}, errorLog: () => {} }).catch(() => {});
   }
-  for (const pid of extraPids.splice(0)) {
-    await terminatePid(pid, 2000).catch(() => {});
+  for (const proc of extraProcs.splice(0)) {
+    if (judge([proc])[0]?.verdict === 'ours') {
+      await terminatePid(proc.pid, 4000, () => judge([proc])[0]?.verdict === 'ours');
+    }
   }
   await cleanUp();
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 }, 30_000);
+
+async function trackDescendant(pidFile: string): Promise<number> {
+  const raw = await waitForFileContent(pidFile, (t) => /^\d+$/.test(t.trim()));
+  const pid = Number(raw.trim());
+  if (pid > 0) {
+    const osStart = readStartTimes([pid]).get(pid);
+    if (osStart) extraProcs.push({ pid, startedAt: new Date().toISOString(), osStart });
+  }
+  return pid;
+}
 
 function writePart(root: string, name: 'intake' | 'watcher', script: string): void {
   writeFileSync(join(root, `packages/${name}/dist/index.js`), script, 'utf8');
@@ -54,6 +93,20 @@ function finishStream(stream: ReturnType<typeof createWriteStream>): Promise<voi
     stream.once('close', () => done());
     stream.end();
   });
+}
+
+function pipeHolderCode(descendantPidFile: string, onReady: string): string {
+  return `import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const helper = spawn(process.execPath, ['-e', ${JSON.stringify(`const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { cwd: tmpdir(), detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+writeFileSync(${JSON.stringify(descendantPidFile)}, String(gc.pid), 'utf8');
+gc.unref();`)}], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+helper.on('exit', () => {
+  ${onReady}
+});`;
 }
 
 describe('pipePrefixed unit behavior', () => {
@@ -316,9 +369,9 @@ setInterval(() => {}, 1000);
 
     expect(await runStart({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
     await waitForCopy(root, 'intake', 1);
+    await trackDescendant(descendantPidFile);
     await sleep(200);
-    const descPid1 = Number(readFileSync(descendantPidFile, 'utf8').trim());
-    if (descPid1 > 0) extraPids.push(descPid1);
+    rmSync(descendantPidFile, { force: true });
 
     const restartStart = Date.now();
     expect(await runRestart({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
@@ -326,9 +379,8 @@ setInterval(() => {}, 1000);
     expect(restartElapsed).toBeLessThan(8_000);
 
     await waitForCopy(root, 'intake', 2);
+    await trackDescendant(descendantPidFile);
     await sleep(200);
-    const descPid2 = Number(readFileSync(descendantPidFile, 'utf8').trim());
-    if (descPid2 > 0) extraPids.push(descPid2);
 
     const stopStart = Date.now();
     expect(await runStop({ rootDir: root, log: () => {}, errorLog: () => {} })).toBe(0);
@@ -373,33 +425,36 @@ await runLogs({ rootDir: ${JSON.stringify(root)}, service: 'intake', lines: 10, 
     let followOut = '';
     follower.stdout.on('data', (c) => (followOut += String(c)));
 
-    // Wait for follower to print the initial line, then trigger a failed restart that writes a fatal line
-    const followReadyDeadline = Date.now() + 10_000;
-    while (Date.now() < followReadyDeadline && !followOut.includes('initial-log-line')) await sleep(50);
+    const restartErrors: string[] = [];
+    try {
+      // Wait for follower to print the initial line, then trigger a failed restart that writes a fatal line
+      const followReadyDeadline = Date.now() + 10_000;
+      while (Date.now() < followReadyDeadline && !followOut.includes('initial-log-line')) await sleep(50);
 
-    // Replace intake script with one that prints a fatal error and exits immediately
-    writePart(
-      root,
-      'intake',
-      `process.stderr.write('fatal-restart-boom\\n');
+      // Replace intake script with one that prints a fatal error and exits immediately
+      writePart(
+        root,
+        'intake',
+        `process.stderr.write('fatal-restart-boom\\n');
 process.exit(1);
 `,
-    );
-    const restartErrors: string[] = [];
-    const restartCode = await runRestart({
-      rootDir: root,
-      only: ['intake'],
-      noBuild: true,
-      env: {},
-      log: () => {},
-      errorLog: (l) => restartErrors.push(stripAnsi(l)),
-    });
-    expect(restartCode).toBe(1);
+      );
+      const restartCode = await runRestart({
+        rootDir: root,
+        only: ['intake'],
+        noBuild: true,
+        env: {},
+        log: () => {},
+        errorLog: (l) => restartErrors.push(stripAnsi(l)),
+      });
+      expect(restartCode).toBe(1);
 
-    // Wait for follower to see the new line
-    const followNewDeadline = Date.now() + 5_000;
-    while (Date.now() < followNewDeadline && !followOut.includes('fatal-restart-boom')) await sleep(50);
-    follower.kill();
+      // Wait for follower to see the new line
+      const followNewDeadline = Date.now() + 5_000;
+      while (Date.now() < followNewDeadline && !followOut.includes('fatal-restart-boom')) await sleep(50);
+    } finally {
+      follower.kill();
+    }
 
     const followLines = stripAnsi(followOut).split(/\r?\n/);
     expect(followLines.some((l) => ISO_LINE.test(l) && l.endsWith(' initial-log-line'))).toBe(true);
@@ -408,5 +463,207 @@ process.exit(1);
     // Failed restart tail contains the timestamped fatal line
     const tailLines = restartErrors.join('\n').split(/\r?\n/).map((l) => l.trim());
     expect(tailLines.some((l) => ISO_LINE.test(l) && l.endsWith(' fatal-restart-boom'))).toBe(true);
+  });
+
+  it('waits (bounded) for the last log line on a named stop while another service runs, and starts a replacement only after that log ends', async () => {
+    const root = checkout();
+    activeRoots.push(root);
+    const descendantPidFile = join(root, 'named-stop-desc.pid');
+    const readyFlag = join(root, 'named-stop-ready.flag');
+    writePart(
+      root,
+      'intake',
+      `import { appendFileSync } from 'node:fs';
+${pipeHolderCode(
+  descendantPidFile,
+  `process.stdout.write('before-named-stop-no-nl');
+  appendFileSync(process.argv[2] + '.pids', process.pid + '\\n');
+  writeFileSync(${JSON.stringify(readyFlag)}, '1', 'utf8');`,
+)}
+setInterval(() => {}, 1000);
+`,
+    );
+
+    expect(await runStart({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
+    await waitForCopy(root, 'intake', 1);
+    const watcherPid = await waitForCopy(root, 'watcher', 1);
+    await waitForFileContent(readyFlag, (t) => t === '1');
+    await trackDescendant(descendantPidFile);
+    await sleep(150);
+    rmSync(descendantPidFile, { force: true });
+    rmSync(readyFlag, { force: true });
+
+    // Named stop while watcher keeps running: must wait (bounded) until the last line is in the log
+    const stopStart = Date.now();
+    expect(await runStop({ rootDir: root, services: ['intake'], log: () => {}, errorLog: () => {} })).toBe(0);
+    expect(Date.now() - stopStart).toBeLessThan(8_000);
+    expect(isPidAlive(watcherPid)).toBe(true);
+
+    const afterStop = readFileSync(serviceLogPath(root, 'intake'), 'utf8');
+    expect(afterStop.split('\n').some((l) => ISO_LINE.test(l) && l.endsWith(' before-named-stop-no-nl'))).toBe(true);
+
+    // Immediate replacement after named stop: new started header comes AFTER the old run's last line
+    expect(await runRestart({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
+    await waitForCopy(root, 'intake', 2);
+    await waitForFileContent(readyFlag, (t) => t === '1');
+    await trackDescendant(descendantPidFile);
+
+    const afterReplace = readFileSync(serviceLogPath(root, 'intake'), 'utf8').split('\n');
+    const headers = afterReplace.map((l, i) => (l.startsWith('--- started ') ? i : -1)).filter((i) => i >= 0);
+    expect(headers).toHaveLength(2);
+    const run1Lines = afterReplace.slice(headers[0]! + 1, headers[1]!);
+    expect(run1Lines.some((l) => ISO_LINE.test(l) && l.endsWith(' before-named-stop-no-nl'))).toBe(true);
+  });
+
+  it('waits for a draining log before starting a replacement right after a service exits on its own', async () => {
+    const root = checkout();
+    const descendantPidFile = join(root, 'crash-replace-desc.pid');
+    const readyFlag = join(root, 'crash-replace-ready.flag');
+    const crashFlag = join(root, 'crash-replace.flag');
+    writePart(
+      root,
+      'intake',
+      `import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
+${pipeHolderCode(
+  descendantPidFile,
+  `process.stdout.write('before-crash-replace-no-nl');
+  appendFileSync(process.argv[2] + '.pids', process.pid + '\\n');
+  writeFileSync(${JSON.stringify(readyFlag)}, '1', 'utf8');`,
+)}
+setInterval(() => {
+  if (existsSync(${JSON.stringify(crashFlag)})) {
+    try { unlinkSync(${JSON.stringify(crashFlag)}); } catch {}
+    process.exit(1);
+  }
+}, 20);
+`,
+    );
+
+    const abort = new AbortController();
+    const clock = { now: () => Date.now(), pollMs: 20 };
+    const up = runUp({ rootDir: root, only: ['intake', 'watcher'], noBuild: true, env: {}, clock, signal: abort.signal, log: () => {}, errorLog: () => {} });
+    try {
+      const intake1Pid = await waitForCopy(root, 'intake', 1);
+      await waitForCopy(root, 'watcher', 1);
+      await waitForFileContent(readyFlag, (t) => t === '1');
+      await trackDescendant(descendantPidFile);
+      const readyDeadline = Date.now() + 10_000;
+      while (Date.now() < readyDeadline && !readRuntimeState(root).processes['intake']?.osStart) await sleep(20);
+      await sleep(150);
+      rmSync(descendantPidFile, { force: true });
+      rmSync(readyFlag, { force: true });
+
+      // Replace intake script for copy 2 with a simple script so it starts cleanly
+      writePart(
+        root,
+        'intake',
+        `import { appendFileSync } from 'node:fs';
+appendFileSync(process.argv[2] + '.pids', process.pid + '\\n');
+setInterval(() => {}, 1000);
+`,
+      );
+
+      // Crash intake1 (grandchild still holds stdout open for 500ms!), then immediately trigger a replacement
+      // while the prior log is still draining (caching known start times avoids Windows WMI latency masking the race).
+      const cachedStarts = new Map<number, string>();
+      const curState = readRuntimeState(root);
+      if (curState.launcher?.osStart) cachedStarts.set(curState.launcher.pid, curState.launcher.osStart);
+      if (curState.processes['watcher']?.osStart) cachedStarts.set(curState.processes['watcher'].pid, curState.processes['watcher'].osStart);
+      const fastStart = curState.launcher?.osStart ?? new Date().toISOString();
+      mocks.readStartTimes = (pids) =>
+        new Map(pids.map((p) => [p, p === intake1Pid || !isPidAlive(p) ? null : (cachedStarts.get(p) ?? fastStart)]));
+
+      writeFileSync(crashFlag, '1', 'utf8');
+      const exitDeadline = Date.now() + 5_000;
+      while (Date.now() < exitDeadline && isPidAlive(intake1Pid)) await sleep(15);
+      expect(isPidAlive(intake1Pid)).toBe(false);
+
+      expect(await runRestart({ rootDir: root, only: ['intake'], noBuild: true, env: {}, log: () => {}, errorLog: () => {} })).toBe(0);
+      await waitForCopy(root, 'intake', 2);
+
+      const lines = readFileSync(serviceLogPath(root, 'intake'), 'utf8').split('\n');
+      const headers = lines.map((l, i) => (l.startsWith('--- started ') ? i : -1)).filter((i) => i >= 0);
+      expect(headers).toHaveLength(2);
+      const run1Lines = lines.slice(headers[0]! + 1, headers[1]!);
+      expect(run1Lines.some((l) => ISO_LINE.test(l) && l.endsWith(' before-crash-replace-no-nl'))).toBe(true);
+    } finally {
+      mocks.readStartTimes = undefined;
+      abort.abort();
+      await up;
+    }
+  });
+
+  it('waits (bounded) for the log tail before reporting a restart that fails during setup', async () => {
+    const root = checkout();
+    const descendantPidFile = join(root, 'setup-fail-desc.pid');
+    const readyFlag = join(root, 'setup-fail-ready.flag');
+    writePart(
+      root,
+      'intake',
+      `import { appendFileSync } from 'node:fs';
+appendFileSync(process.argv[2] + '.pids', process.pid + '\\n');
+setInterval(() => {}, 1000);
+`,
+    );
+
+    const abort = new AbortController();
+    const up = runUp({ rootDir: root, only: ['intake'], noBuild: true, env: {}, signal: abort.signal, log: () => {}, errorLog: () => {} });
+    try {
+      const firstPid = await waitForCopy(root, 'intake', 1);
+      const readyDeadline = Date.now() + 10_000;
+      while (Date.now() < readyDeadline && !readRuntimeState(root).processes['intake']?.osStart) await sleep(25);
+      expect(readRuntimeState(root).processes['intake']?.osStart).toBeDefined();
+
+      // Replace intake with a real child whose grandchild holds stdout/stderr open and writes a trailing line without newline
+      writePart(
+        root,
+        'intake',
+        `${pipeHolderCode(
+  descendantPidFile,
+  `process.stderr.write('setup-failure-tail-line');
+  writeFileSync(${JSON.stringify(readyFlag)}, 'ready', 'utf8');`,
+)}
+setInterval(() => {}, 1000);
+`,
+      );
+
+      let setupFailPid = 0;
+      mocks.readStartTimes = (pids, real) => {
+        if (setupFailPid === 0 && pids.length === 1 && pids[0] !== process.pid && pids[0] !== firstPid) {
+          setupFailPid = pids[0]!;
+          throw new Error('simulated start-time failure');
+        }
+        return real(pids);
+      };
+      mocks.terminate = async (args, real) => {
+        if (setupFailPid > 0 && args[0] === setupFailPid) {
+          const waitReady = Date.now() + 10_000;
+          while (Date.now() < waitReady && !existsSync(readyFlag)) await sleep(25);
+          await trackDescendant(descendantPidFile);
+          await sleep(150);
+        }
+        return real(...args);
+      };
+
+      const restartErrors: string[] = [];
+      const restartStart = Date.now();
+      const code = await runRestart({
+        rootDir: root,
+        only: ['intake'],
+        noBuild: true,
+        env: {},
+        log: () => {},
+        errorLog: (l) => restartErrors.push(stripAnsi(l)),
+      });
+      expect(code).toBe(1);
+      expect(Date.now() - restartStart).toBeLessThan(8_000);
+      const tailLines = restartErrors.join('\n').split(/\r?\n/).map((l) => l.trim());
+      expect(tailLines.some((l) => ISO_LINE.test(l) && l.endsWith(' setup-failure-tail-line'))).toBe(true);
+    } finally {
+      mocks.readStartTimes = undefined;
+      mocks.terminate = undefined;
+      abort.abort();
+      await up;
+    }
   });
 });
