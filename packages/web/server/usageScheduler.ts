@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { isRealUtcDay, latestEligibleUtcDay, ValidationError, type DayUsageFile, type LocalUsageSettings } from '@agentfactory/core';
+import { isRealUtcDay, killProcessTree, latestEligibleUtcDay, ValidationError, type DayUsageFile, type LocalUsageSettings, type ProcessTreeOptions } from '@agentfactory/core';
 
 const require = createRequire(import.meta.url);
 const DAY_MS = 86_400_000, MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/, PROGRAMS = new Set(['claude', 'codex', 'antigravity']);
@@ -17,6 +17,7 @@ export interface UsageSchedulerOptions {
   dbPath: string; usageDir: string; reviewerLogDirs?: readonly string[]; workerEntry?: string;
   missingIntervalMs?: number; idleIntervalMs?: number; watchIntervalMs?: number;
   console?: Pick<Console, 'warn'>; now?: () => number; env?: NodeJS.ProcessEnv; spawnFn?: typeof spawn;
+  taskkillSpawn?: typeof spawn; killTreeOpts?: Partial<ProcessTreeOptions>;
 }
 
 const shiftDay = (day: string, delta: number) => new Date(Date.parse(`${day}T00:00:00.000Z`) + delta * DAY_MS).toISOString().slice(0, 10);
@@ -82,13 +83,16 @@ export class UsageScheduler {
   private nowMs(): number { return (this.opts.now ?? Date.now)(); }
   private skipSet = () => new Set([...this.failures.entries()].filter(([, n]) => n >= MAX_DAY_FAILURES).map(([d]) => d));
   private stopWatch(): void { if (this.watch) clearInterval(this.watch); this.watch = null; }
-  private safeKill(child: ChildProcess): void {
+  private safeKill(child: ChildProcess, wait = false): void {
     const fallback = () => { try { child.kill('SIGKILL'); } catch { this.warn('[usage] could not stop worker'); } };
     if (!child.pid) return fallback();
-    if (process.platform === 'win32') {
+    const win = (this.opts.killTreeOpts?.platform ?? process.platform) === 'win32';
+    if (wait && win) { try { killProcessTree(child, 'SIGKILL', this.opts.killTreeOpts); } catch { fallback(); } return; }
+    if (win) {
       try {
-        const tk = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        const tk = (this.opts.taskkillSpawn ?? spawn)('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
         tk.once('error', fallback);
+        tk.once('exit', (code) => { if (code !== 0 && child.exitCode === null && child.signalCode === null) fallback(); });
         tk.unref();
       } catch { fallback(); }
       return;
@@ -177,6 +181,6 @@ export class UsageScheduler {
     this.stopWatch();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    if (this.child) { const c = this.child; this.child = null; this.safeKill(c); }
+    if (this.child) { const c = this.child; this.child = null; this.safeKill(c, true); }
   }
 }

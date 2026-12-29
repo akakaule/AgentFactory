@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -398,5 +399,36 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
       expect(a1).toBe(false);
       expect(a2).toBe(false);
     }, { timeout: 5_000 });
+
+    // Refused taskkill (starts and exits 1): while running (enabled=false) falls back asynchronously; on stop() uses killProcessTree and falls back synchronously
+    const refusedAsync = (() => spawn(process.execPath, ['-e', 'process.exit(1)'], { windowsHide: true, stdio: 'ignore' })) as unknown as typeof spawn;
+    const refusedSync = () => execFileSync(process.execPath, ['-e', 'process.exit(1)'], { windowsHide: true, stdio: 'ignore' });
+    rmSync(pidFile, { force: true });
+    core.setLocalUsageSettings({ enabled: true, since: '2026-12-19', nameRules: [], boardFolders: [] });
+    const s6 = new UsageScheduler(core, {
+      dbPath, usageDir: intDir, workerEntry: hangWorker, now: () => nowMs,
+      missingIntervalMs: 60_000, idleIntervalMs: 60_000, taskkillSpawn: refusedAsync, killTreeOpts: { platform: 'win32', execFile: refusedSync },
+    });
+    schedulers.push(s6);
+    s6.start();
+    await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000 });
+    const pidRefused1 = Number(readFileSync(pidFile, 'utf8'));
+    core.setLocalUsageSettings({ enabled: false, since: '2026-12-19', nameRules: [], boardFolders: [] });
+    s6.nudge();
+    await vi.waitFor(() => { let alive = true; try { process.kill(pidRefused1, 0); } catch { alive = false; } expect(alive).toBe(false); }, { timeout: 5_000 });
+    s6.stop();
+
+    rmSync(pidFile, { force: true });
+    core.setLocalUsageSettings({ enabled: true, since: '2026-12-19', nameRules: [], boardFolders: [] });
+    const s7 = new UsageScheduler(core, {
+      dbPath, usageDir: intDir, workerEntry: hangWorker, now: () => nowMs,
+      missingIntervalMs: 60_000, idleIntervalMs: 60_000, taskkillSpawn: refusedAsync, killTreeOpts: { platform: 'win32', execFile: refusedSync },
+    });
+    schedulers.push(s7);
+    s7.start();
+    await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000 });
+    const pidRefused2 = Number(readFileSync(pidFile, 'utf8'));
+    s7.stop();
+    await vi.waitFor(() => { let alive = true; try { process.kill(pidRefused2, 0); } catch { alive = false; } expect(alive).toBe(false); }, { timeout: 5_000 });
   }, 15_000);
 });
