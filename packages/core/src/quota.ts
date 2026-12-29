@@ -16,6 +16,7 @@ import { aiReviewFor } from './repo/tasks.js';
 import { EXECUTION_LEASE_MS } from './repo/execution.js';
 import { ValidationError } from './errors.js';
 import { sanitizeHost } from './host.js';
+import { holdClearedByReading } from './quotaChoice.js';
 import { nowIso } from './time.js';
 import { transaction } from './transaction.js';
 import { parse } from './validate.js';
@@ -41,15 +42,17 @@ export interface QuotaWait {
   host: string; taskKey: string; role: 'worker' | 'review'; engine: AgentEngine;
   pool: string | null; resetsAt: string | null; freshUntil: string;
 }
+export interface QuotaHold { host: string; engine: AgentEngine; model: string | null; pool: string | null; until: string; recordedAt: string }
 export interface QuotaView {
   engines: AgentEngine[]; alertAt: [number, number]; entries: QuotaEntry[];
-  fallbacks: Record<string, ModelProfile[]>; waits: QuotaWait[];
+  fallbacks: Record<string, ModelProfile[]>; waits: QuotaWait[]; holds?: QuotaHold[];
 }
 
 const KV_KEY = 'provider_quota';
 const SETTINGS_KEY = 'quota_settings';
 const FALLBACKS_KEY = 'quota_fallbacks';
 const WAITS_KEY = 'quota_waits';
+const HOLDS_KEY = 'quota_holds';
 export const MAX_QUOTA_FALLBACKS = 6;
 export const QUOTA_READ_MINUTES = 10;
 const MINUTE = 60_000;
@@ -105,6 +108,19 @@ function readJsonObject<T extends object>(db: DB, key: string): T {
   } catch { return {} as T; }
 }
 const readDoc = (db: DB): Doc => readJsonObject<Doc>(db, KV_KEY);
+const readHolds = (db: DB): QuotaHold[] => {
+  try { const v = JSON.parse(getKv(db, HOLDS_KEY) ?? '[]') as unknown; return Array.isArray(v) ? v as QuotaHold[] : []; } catch { return []; }
+};
+const holdSuperseded = (h: QuotaHold, rec: HostRecord | undefined, at: number): boolean => {
+  const r = rec?.engines[h.engine];
+  return Boolean(r && r.error === null && r.reading && holdClearedByReading(h, r.reading, r.readAt, freshUntil(r, at), at));
+};
+export function recordQuotaHold(db: DB, input: { host: string | null; engine: AgentEngine; model?: string | null; pool?: string | null; until: string; recordedAt: string }): QuotaHold {
+  const hold: QuotaHold = { host: hostKey(input.host), engine: input.engine, model: input.model ?? null, pool: input.pool ?? null, until: input.until, recordedAt: input.recordedAt };
+  const kept = readHolds(db).filter((h) => Date.parse(h.until) > Date.parse(input.recordedAt) && !(h.host === hold.host && h.engine === hold.engine && h.model === hold.model && h.pool === hold.pool));
+  setKv(db, HOLDS_KEY, JSON.stringify([...kept, hold]));
+  return hold;
+}
 
 const hostKey = (host: string | null): string => sanitizeHost(host)?.toLowerCase() ?? 'unnamed';
 /** A window that has been reset since it was read: its figure says nothing any more. */
@@ -165,11 +181,15 @@ export function recordQuotaRead(db: DB, input: unknown, now: () => string = nowI
     };
     rec.pending = null;
     setKv(db, KV_KEY, JSON.stringify(doc));
+    if (!('error' in result)) {
+      const holds = readHolds(db), nextHolds = holds.filter((h) => Date.parse(h.until) > Date.parse(at) && (h.host !== hostKey(host) || h.engine !== engine || !holdSuperseded(h, rec, Date.parse(at))));
+      if (nextHolds.length !== holds.length) setKv(db, HOLDS_KEY, JSON.stringify(nextHolds));
+    }
     return true;
   });
 }
 
-function activeWaits(db: DB, doc: Doc, engines: readonly AgentEngine[], at: number): QuotaWait[] {
+function activeWaits(db: DB, doc: Doc, holds: readonly QuotaHold[], engines: readonly AgentEngine[], at: number): QuotaWait[] {
   const buckets = Object.values(readJsonObject<WaitsDoc>(db, WAITS_KEY));
   if (buckets.length === 0) return [];
   const taskMap = new Map<string, { id: number; status: string }>();
@@ -202,12 +222,11 @@ function activeWaits(db: DB, doc: Doc, engines: readonly AgentEngine[], at: numb
       let reportUntil = bucketAt + STALE_MS;
       if (!sameModelWait) {
         const r = rec?.engines[w.engine];
-        if (!r || r.error !== null || !r.reading || r.readAt === null) continue;
-        reportUntil = Date.parse(r.readAt) + STALE_MS;
-        if (at >= reportUntil) continue;
-        const stillOut = r.reading.allowed === false
-          || (w.pool !== null && r.reading.windows.some((win) => win.pool === w.pool && win.usedPercent >= 100 && (win.resetsAt === null || Date.parse(win.resetsAt) > at)));
-        if (!stillOut) continue;
+        const holdHit = holds.find((h) => h.host === hostKey(b.host) && h.engine === w.engine && Date.parse(h.until) > at && (h.pool === null || w.pool === null || h.pool === w.pool));
+        if (!r || r.error !== null || !r.reading || r.readAt === null || at >= Date.parse(r.readAt) + STALE_MS || !(r.reading.allowed === false || (w.pool !== null && r.reading.windows.some((win) => win.pool === w.pool && win.usedPercent >= 100 && (win.resetsAt === null || Date.parse(win.resetsAt) > at))))) {
+          if (!holdHit) continue;
+          reportUntil = Date.parse(holdHit.until);
+        } else reportUntil = Date.parse(r.readAt) + STALE_MS;
       }
       const task = taskMap.get(w.taskKey);
       if (!task || livePhases.has(`${task.id}:${b.role}`)) continue;
@@ -244,7 +263,8 @@ export function getQuota(db: DB, now: () => string = nowIso): QuotaView {
         freshUntil: until ? new Date(until).toISOString() : null, allowed: r.reading?.allowed ?? null, windows,
         loginExpiresAt: loginOk ? exp : null, loginFreshUntil: loginOk && loginUntil ? new Date(loginUntil).toISOString() : null }];
     }));
-  return { engines, alertAt: getQuotaAlertAt(db), entries, fallbacks: getQuotaFallbacks(db), waits: activeWaits(db, doc, engines, at) };
+  const holds = readHolds(db).filter((h) => engines.includes(h.engine) && Date.parse(h.until) > at && !holdSuperseded(h, doc[h.host], at));
+  return { engines, alertAt: getQuotaAlertAt(db), entries, fallbacks: getQuotaFallbacks(db), waits: activeWaits(db, doc, holds, engines, at), holds };
 }
 
 export function getQuotaAlertAt(db: DB): [number, number] {

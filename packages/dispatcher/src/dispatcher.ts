@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
-import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, AgentModelDefaults, ModelProfile, ReportedRoles, QuotaView, QuotaSkip } from '@agentfactory/core';
-import { defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, chooseModelForQuota, isResolvedExecutable, toExecutionProfile, quotaSwitchNote } from '@agentfactory/core';
+import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, AgentModelDefaults, ModelProfile, ReportedRoles, QuotaView, QuotaSkip, ReleaseClaimOpts } from '@agentfactory/core';
+import { defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, chooseModelForQuota, isResolvedExecutable, toExecutionProfile, quotaSwitchNote, detectQuotaStop, parseClaudeResultError } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { DispatcherConfig, WorkerEngine } from './config.js';
 import type { DispatcherDeps, SpawnedChild, LogWriter, RetryReservationLike, ExecutionLike } from './types.js';
@@ -14,6 +14,7 @@ import { ensureFolderFree, recordWorkerStart, removeWorkerRecordIfMatches, workt
 /** Live state for one spawned worker session. */
 interface Session {
   engine: WorkerEngine;
+  profile: ModelProfile;
   label: string;
   workspace: string;
   /** The queued key this session's MCP claim is pinned to. */
@@ -85,7 +86,7 @@ const RETRY_RESERVATION_GRACE_MS = 30_000;
 const CANCEL_CLEANUP_EVERY_TICKS = 20;
 
 /** What a release posts to the board alongside the recovery edge. */
-interface ReleaseOpts { reason: FailureReason | string; detail: string; body: string; attempt?: number | undefined; maxAttempts?: number | undefined; reservationId?: string | undefined; executionId?: string | undefined; }
+interface ReleaseOpts { reason: FailureReason | string; detail: string; body: string; attempt?: number | undefined; maxAttempts?: number | undefined; reservationId?: string | undefined; executionId?: string | undefined; stale?: ReleaseClaimOpts | undefined }
 
 type LaunchReservation = RetryReservationLike & { executionId?: string | undefined };
 
@@ -121,6 +122,7 @@ export class Dispatcher {
   private quotaView: QuotaView | null = null;
   private warnedQuotaRead = false;
   private warnedQuotaWaits = false;
+  private warnedQuotaStop = false;
   private reportedDefaults = false;
 
   private warnedNoEngine = false;
@@ -321,7 +323,7 @@ export class Dispatcher {
     const configured = board ?? fileToProfile(fileEngine, this.config.stageArgs?.[stage] ?? []);
     const choice = chooseModelForQuota({
       role: 'worker', configured: [configured], engines: this.engineSettings, available: this.availableEngines(),
-      entries: this.quotaView?.entries ?? [], host: this.host, fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
+      entries: this.quotaView?.entries ?? [], holds: this.quotaView?.holds, host: this.host, fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
       exclude: this.effectiveReviewers(workspace), engineDefault: (e) => fileToProfile(e, []), now: this.deps.now(),
     });
     if (choice.kind !== 'run') return choice;
@@ -535,7 +537,7 @@ export class Dispatcher {
         const freshSeen = freshLive?.heartbeatAt ?? fresh.claimedAt;
         const freshSeenMs = Date.parse(freshSeen);
         if (!Number.isFinite(freshSeenMs) || now - freshSeenMs <= thresholdMs) continue;
-        if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, async () => fresh, orphanExecution?.id ?? null))) continue;
+        if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, async () => fresh, orphanExecution?.id ?? null)).ok) continue;
 
         const ageMinutes = Math.round((now - freshSeenMs) / 60_000);
         const label = task.claimedBy ?? 'unknown';
@@ -549,7 +551,7 @@ export class Dispatcher {
           // If the label names another task (worker claimed a different task than predicted),
           // trust this task's recorded retry budget instead of the other task's attempt number.
           orphanAttempt ??= budget && budget.attemptsUsed > 0 ? budget.attemptsUsed : 1;
-          await this.deps.core.recordRetryFailure(task.key, {
+          if (!orphanExecution) await this.deps.core.recordRetryFailure(task.key, {
             operation: retryOperation,
             maxAttempts: orphanMaxAttempts,
             attempt: orphanAttempt,
@@ -559,6 +561,11 @@ export class Dispatcher {
         this.console.log(`[dispatcher] reaping stale claim ${task.key} (claimed by ${label}, no heartbeat for ${ageMinutes}m)`);
         await this.releaseClaim(task.key, {
           ...(orphanExecution ? { executionId: orphanExecution.id } : {}),
+          stale: {
+            staleBefore: new Date(now - thresholdMs).toISOString(),
+            ...(initial?.agentSessionId !== undefined ? { agentSessionId: initial.agentSessionId } : {}),
+            ...(orphanAttempt !== undefined ? { attempt: orphanAttempt, maxAttempts: orphanMaxAttempts } : {}),
+          },
           reason: 'stale',
           detail: `claim by \`${label}\` looks abandoned — no heartbeat for ${ageMinutes}m (staleClaimMinutes ${this.config.staleClaimMinutes})`,
           body:
@@ -828,7 +835,8 @@ export class Dispatcher {
         waits.push({ taskKey: task.key, engine: launch.engine, pool: launch.pool, resetsAt: launch.resetsAt });
         continue;
       }
-      if (task.stage === 'implementation' && !(await this.guardTaskFolder(workspace, task.key, () => this.tryGetTask(task.key)))) continue;
+      const folder = task.stage === 'implementation' ? await this.guardTaskFolder(workspace, task.key, () => this.tryGetTask(task.key)) : { ok: true };
+      if (!folder.ok) continue;
       const execProfile = toExecutionProfile(launch.profile, launch.switchedFrom);
       let reservation: LaunchReservation | null;
       if (this.deps.core.reserveExecution) {
@@ -854,7 +862,7 @@ export class Dispatcher {
         continue;
       }
       try {
-        const launched = await this.spawnSession(workspace, task.key, task.stage, reservation, launch);
+        const launched = await this.spawnSession(workspace, task.key, task.stage, reservation, launch, folder.replaces);
         if (launched === true) {
           spawned += 1;
           if (launch.switchedFrom) {
@@ -901,16 +909,16 @@ export class Dispatcher {
     return false;
   }
 
-  private async guardTaskFolder(workspace: string, key: string, getDetail: () => Promise<TaskDetail | null>, expectedExecutionId?: string | null): Promise<boolean> {
+  private async guardTaskFolder(workspace: string, key: string, getDetail: () => Promise<TaskDetail | null>, expectedExecutionId?: string | null): Promise<{ ok: boolean; replaces?: string | undefined }> {
     const repo = await this.repoPath(workspace);
-    if (!repo) return true;
+    if (!repo) return { ok: true };
     const res = await ensureFolderFree({ repo, key, host: this.host, now: this.deps.now(), probedAt: this.folderProbedAt, lastNoted: this.notedFolderWait.get(key), expectedExecutionId, getDetail, deps: this.deps.folderGuard });
-    if (res.ok) { this.notedFolderWait.delete(key); return true; }
+    if (res.ok) { this.notedFolderWait.delete(key); return { ok: true, ...(res.replaces ? { replaces: res.replaces } : {}) }; }
     if (!res.silent && !res.alreadyNoted) {
       this.console.warn(`[dispatcher] ${key}: ${res.note}`);
       try { await this.deps.core.addComment(key, { actor: 'agent', body: res.note, ...(expectedExecutionId ? { executionId: expectedExecutionId } : {}) }); this.notedFolderWait.set(key, res.noteKey); } catch { /* retry next tick */ }
     }
-    return false;
+    return { ok: false };
   }
 
   private async repoPath(workspace: string): Promise<string | undefined> {
@@ -957,7 +965,8 @@ export class Dispatcher {
   /** Spawn one session using the pre-resolved launch plan; false = workspace cannot be launched; 'failed' = launch failure spending the attempt. */
   private async spawnSession(
     workspace: string, key: string, stage: Stage, reservation: LaunchReservation,
-    launch: { engine: WorkerEngine; globalArgs: string[]; stageArgs: string[]; engineFallbackFrom?: WorkerEngine | undefined },
+    launch: { engine: WorkerEngine; profile: ModelProfile; globalArgs: string[]; stageArgs: string[]; engineFallbackFrom?: WorkerEngine | undefined },
+    replaces?: string,
   ): Promise<boolean | 'failed'> {
     const attempt = reservation.attempt;
     const cwd = await this.repoPath(workspace);
@@ -1088,6 +1097,7 @@ export class Dispatcher {
     }
     const session: Session = {
       engine,
+      profile: launch.profile,
       label,
       workspace,
       predictedKey: key,
@@ -1116,7 +1126,7 @@ export class Dispatcher {
     };
     this.running.set(label, session);
     if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)
-        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard))
+        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard, replaces))
       session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId };
     // Listen before awaiting the board: a worker that exits during that call must still be reaped.
     session.marked = Promise.resolve(this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
@@ -1265,8 +1275,11 @@ export class Dispatcher {
       // or a crash before claim. A denial is a misconfiguration — respawning would
       // burn a session per poll forever, so it consumes an attempt like a crash.
       const denials = session.engine === 'antigravity' ? agyPermissionDenials(session.stdout) : parsePermissionDenials(session.stdout);
+      const claudeErr = session.engine === 'claude' ? parseClaudeResultError(session.stdout) : null;
       if (denials.length > 0) {
         await this.recordDenial(session, denials);
+      } else if (await this.tryQuotaStop(session, session.predictedKey, denials)) {
+        return;
       } else if (session.engine === 'codex' && (code !== 0 || codexFailed(session.stdout) || session.timedOut)) {
         // A Codex startup/model/MCP failure must not spawn forever without a claim.
         // Reuse the existing bounded pre-claim failure path.
@@ -1276,10 +1289,10 @@ export class Dispatcher {
         const error = agyError(session.stdout);
         await this.recordUnclaimedFailure(session,
           `Antigravity exited before claiming its task${error ? `: ${error}` : ''}; inspect the worker log`, 'antigravity exited before claiming');
-      } else if (code !== 0 || session.timedOut) {
+      } else if (claudeErr || code !== 0 || session.timedOut) {
         await this.recordUnclaimedFailure(session,
-          `Claude exited (code ${code ?? 'null'}) before claiming its task; inspect the worker log`,
-          `claude exited code ${code ?? 'null'} without claiming`);
+          claudeErr ? `Claude returned an error before claiming: ${claudeErr.slice(0, 300)}` : `Claude exited (code ${code ?? 'null'}) before claiming its task; inspect the worker log`,
+          claudeErr ? 'claude returned error before claiming' : `claude exited code ${code ?? 'null'} without claiming`);
       } else {
         if (session.reservationId) {
           await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'exited clean without claiming' });
@@ -1322,6 +1335,8 @@ export class Dispatcher {
 
     if (claimed.status === 'in_progress') {
       if (session.executionId) {
+        const denials = session.engine === 'antigravity' ? agyPermissionDenials(session.stdout) : parsePermissionDenials(session.stdout);
+        if (await this.tryQuotaStop(session, claimed.key, denials)) return;
         await this.releaseAndRetry(session, claimed.key, code);
       } else {
         if (session.reservationId) {
@@ -1335,6 +1350,24 @@ export class Dispatcher {
       }
       const note = code === 0 ? '' : ` (exited code ${code ?? 'null'} after advancing)`;
       this.console.log(`[dispatcher] ${session.label} finished ${claimed.key} -> ${claimed.status}${note}`);
+    }
+  }
+
+  private async tryQuotaStop(session: Session, key: string, permissionDenials: readonly string[]): Promise<boolean> {
+    if (!session.executionId || !this.deps.core.recordQuotaStop) return false;
+    const stop = detectQuotaStop({ engine: session.engine, stdout: session.stdout, timedOut: session.timedOut, permissionDenials, profile: session.profile, entries: this.quotaView?.entries, host: this.host, now: this.deps.now() });
+    if (!stop) return false;
+    try {
+      const res = await this.deps.core.recordQuotaStop(key, { executionId: session.executionId, host: this.host, ...stop });
+      if (!res.applied) {
+        const own = await Promise.resolve(this.deps.core.getExecution?.(session.executionId)).catch(() => null);
+        if (!own || own.state === 'reserved' || own.state === 'running') return false;
+      } else if (res.skipListed) this.skipList(key);
+      this.console.log(`[dispatcher] ${session.label} quota stop on ${key}: ${res.applied ? (res.refunded ? 'credit granted' : 'attempt spent') : 'already settled'}`);
+      return true;
+    } catch (err) {
+      if (err instanceof NotFoundError) { if (!this.warnedQuotaStop) { this.warnedQuotaStop = true; this.console.warn('[dispatcher] board lacks /quota-stop route; falling back to ordinary failure'); } return false; }
+      throw err;
     }
   }
 
@@ -1542,7 +1575,7 @@ export class Dispatcher {
    */
   private async releaseClaim(key: string, opts: ReleaseOpts, tries = 0): Promise<void> {
     try {
-      await this.deps.core.releaseClaim(key, undefined, opts.executionId); // the system recovery edge (stamped system-reap in activity)
+      await this.deps.core.releaseClaim(key, undefined, opts.executionId, opts.stale); // the system recovery edge (stamped system-reap in activity)
     } catch (err) {
       if (err instanceof InvalidTransitionError) {
         if (opts.reservationId) await this.deps.core.settleRetry(opts.reservationId, { state: 'succeeded', reason: 'claim already advanced' });

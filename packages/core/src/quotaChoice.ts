@@ -1,7 +1,7 @@
 import { resolveEngine, type AgentEngine, type EngineSettings } from './engineSettings.js';
 import type { ModelProfile } from './agentModels.js';
 import { sanitizeHost } from './host.js';
-import type { QuotaEntry, QuotaWindow } from './quota.js';
+import type { QuotaEntry, QuotaHold, QuotaWindow } from './quota.js';
 import type { ExecutionProfile } from './types.js';
 
 const STALE_MS = 30 * 60_000;
@@ -13,6 +13,7 @@ export interface QuotaChoiceInput {
   engines: EngineSettings;
   available?: ReadonlySet<AgentEngine> | undefined;
   entries: readonly QuotaEntry[];
+  holds?: readonly QuotaHold[] | undefined;
   host: string | null;
   fallbacks: readonly ModelProfile[];
   exclude: readonly ModelProfile[];
@@ -73,7 +74,7 @@ export function sameModel(a: ModelProfile, b: ModelProfile): boolean {
   return (fa !== null && nb.split('-').includes(fa)) || (fb !== null && na.split('-').includes(fb));
 }
 
-function poolApplies(engine: AgentEngine, model: string | undefined, pool: string): boolean {
+export function poolApplies(engine: AgentEngine, model: string | undefined, pool: string): boolean {
   const p = pool.trim().toLowerCase();
   const m = model ? normalizeModelId(model) : null;
   if (engine === 'claude') {
@@ -101,19 +102,37 @@ function latestReset(windows: readonly QuotaWindow[], now: number): string | nul
   return best === null ? null : new Date(best).toISOString();
 }
 
+/** True iff a fresh reading newer than `h` proves nothing `h` covers (named pool or launched profile) is still out. */
+export function holdClearedByReading(
+  h: QuotaHold, reading: { allowed: boolean | null; windows: readonly QuotaWindow[] },
+  readAt: string | null, freshUntilMs: number, now: number,
+): boolean {
+  if (readAt === null || Date.parse(readAt) <= Date.parse(h.recordedAt) || now >= freshUntilMs || reading.allowed === false) return false;
+  return !reading.windows.some((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now)
+    && ((h.pool !== null && (w.pool.toLowerCase() === h.pool.toLowerCase() || poolApplies(h.engine, h.pool, w.pool)))
+      || (h.model !== null ? poolApplies(h.engine, h.model, w.pool) : (h.pool === null || poolApplies(h.engine, undefined, w.pool)))));
+}
+
 /** Whether `profile` is out of quota on `host` at `now`; null when usable or unknown (unknown never blocks). */
-export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[], host: string | null, now: number): QuotaSkip | null {
+export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[], host: string | null, now: number, holds?: readonly QuotaHold[]): QuotaSkip | null {
   const key = sanitizeHost(host)?.toLowerCase() ?? 'unnamed';
   const entry = entries.find((e) => e.engine === profile.engine && e.host.toLowerCase() === key);
-  if (!entry || entry.state !== 'ok' || entry.readAt === null) return null;
-  if (now - Date.parse(entry.readAt) >= STALE_MS) return null;
-  if (entry.allowed === false) {
-    if (entry.freshUntil !== null && now >= Date.parse(entry.freshUntil)) return null;
-    return { profile, pool: null, resetsAt: latestReset(entry.windows, now), reason: 'refused included use' };
+  const fresh = Boolean(entry && entry.state === 'ok' && entry.readAt !== null && now - Date.parse(entry.readAt) < STALE_MS);
+  if (fresh && entry) {
+    if (entry.allowed === false && (entry.freshUntil === null || now < Date.parse(entry.freshUntil)))
+      return { profile, pool: null, resetsAt: latestReset(entry.windows, now), reason: 'refused included use' };
+    const hits = entry.windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now) && poolApplies(profile.engine, profile.model, w.pool));
+    if (hits.length > 0) return { profile, pool: hits[0]!.pool, resetsAt: latestReset(hits, now), reason: `${hits[0]!.pool} 100% used` };
   }
-  const hits = entry.windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now) && poolApplies(profile.engine, profile.model, w.pool));
-  if (hits.length === 0) return null;
-  return { profile, pool: hits[0]!.pool, resetsAt: latestReset(hits, now), reason: `${hits[0]!.pool} 100% used` };
+  const entryUntil = fresh && entry?.readAt ? Math.min(Date.parse(entry.readAt) + STALE_MS, entry.freshUntil ? Date.parse(entry.freshUntil) : Infinity) : 0;
+  const h = holds?.find((x) => {
+    const newer = Boolean(fresh && entry?.readAt && Date.parse(entry.readAt) > Date.parse(x.recordedAt) && now < entryUntil);
+    return x.host.toLowerCase() === key && x.engine === profile.engine && Date.parse(x.until) > now
+      && !(newer && holdClearedByReading(x, entry!, entry!.readAt, entryUntil, now))
+      && ((!newer && ((x.pool !== null && poolApplies(profile.engine, profile.model, x.pool)) || (x.model === null && x.pool === null)))
+        || (x.model !== null ? sameModel(profile, { engine: x.engine, model: x.model }) : !profile.model));
+  });
+  return h ? { profile, pool: h.pool, resetsAt: h.until, reason: h.pool ? `${h.pool} quota hold` : 'quota stop hold' } : null;
 }
 
 /**
@@ -122,7 +141,7 @@ export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[
  * while avoiding the other side's model (configured equal pairs are left alone).
  */
 export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
-  const { configured, isReviewerList, engines, available, entries, host, fallbacks, exclude, now } = input;
+  const { configured, isReviewerList, engines, available, entries, holds, host, fallbacks, exclude, now } = input;
   const engineOn = (e: AgentEngine): boolean => engines[e]?.enabled === true;
   const engineUsable = (e: AgentEngine): boolean => engineOn(e) && (!available || available.has(e));
 
@@ -148,14 +167,14 @@ export function chooseModelForQuota(input: QuotaChoiceInput): QuotaChoice {
   const out: QuotaSkip[] = [];
   const swEx = input.switchedExclude ?? [];
   for (const p of active) {
-    const blocked = quotaOutFor(p, entries, host, now)
+    const blocked = quotaOutFor(p, entries, host, now, holds)
       ?? (swEx.some((ex) => sameModel(p, ex)) ? { profile: p, pool: null, resetsAt: null, reason: 'same model as switched author' } : null);
     if (blocked) out.push(blocked);
     else usable.push(p);
   }
   if (usable.length > 0) return { kind: 'run', profiles: usable, ...(out.length > 0 ? { skipped: out } : {}), ...(engineFallbackFrom ? { engineFallbackFrom } : {}) };
   const trigger = out.find((s) => s.reason !== 'same model as switched author') ?? out[0]!;
-  const chosen = fallbacks.find((cand) => engineUsable(cand.engine) && quotaOutFor(cand, entries, host, now) === null && !exclude.some((ex) => sameModel(cand, ex)));
+  const chosen = fallbacks.find((cand) => engineUsable(cand.engine) && quotaOutFor(cand, entries, host, now, holds) === null && !exclude.some((ex) => sameModel(cand, ex)));
   if (chosen) return { kind: 'run', profiles: [chosen], switchedFrom: trigger, ...(engineFallbackFrom ? { engineFallbackFrom } : {}) };
   return { kind: 'wait', engine: trigger.profile.engine, pool: trigger.pool, resetsAt: trigger.resetsAt, reason: trigger.reason, skipped: out };
 }

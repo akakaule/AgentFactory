@@ -688,4 +688,67 @@ describe('task folder guard (never ends processes; one worker per task folder)',
     expect(waitNotes(core, key)).toHaveLength(0);
     expect(readFileSync(workerRecordPath(repo, key), 'utf8')).toBe('{broken');
   });
+
+  it('pre-claim retry preserves verified execution link so next worker checks latest PID without deadlocking', async () => {
+    const repo = makeRepoDir();
+    const core = makeCore('ws', repo);
+    const key = seedQueued(core, 'ws', 'Pre-claim retry keeps folder guard unblocked');
+
+    // Run A claims, creates folder, hits quota -> system-reap: stopped by quota (run A), dead record for A
+    const execA = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `ws#${key}`, startImmediately: true, host: 'box-a', profile: { engine: 'claude', model: 'claude-opus-5-6' } })!;
+    core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: `ws#${key}-a1`, executionId: execA.id, host: 'box-a' });
+    mkdirSync(worktreePath(repo, key), { recursive: true });
+    writeWorkerRecord(repo, key, { host: 'box-a', pid: 999_999, startedAt: '2026-12-27T09:00:00.000Z', executionId: execA.id });
+    core.recordQuotaStop(key, { executionId: execA.id, host: 'box-a', detail: "You've hit your Opus limit", pool: 'Opus' });
+
+    // Run B spawns (overwrites .worker.json with B's pid/execId), then fails BEFORE claiming
+    const fake = makeFakeSpawn();
+    const { d } = makeDispatcher(core, fake.spawn, { host: 'box-a', now: () => Date.now() + 120 * 60_000 });
+    await d.tick();
+    expect(fake.calls).toHaveLength(1);
+    const execB = fake.calls[0]!.req.env['AGENTFACTORY_EXECUTION_ID']!;
+    const recB = readWorkerRecord(workerRecordPath(repo, key));
+    expect(recB.kind).toBe('ok');
+    if (recB.kind === 'ok') expect(recB.record.executionId).toBe(execB);
+
+    // Run B exits before claiming (fake pid 4321 -> simulate dead pid 999_998 via record overwrite keeping replaces)
+    await fake.calls[0]!.child.exit(1);
+    const afterB = readWorkerRecord(workerRecordPath(repo, key));
+    if (afterB.kind === 'ok') writeWorkerRecord(repo, key, { ...afterB.record, pid: 999_998 });
+
+    // Run C must NOT deadlock: sees B replaced verified A, checks B's PID (dead), and spawns C!
+    await d.tick();
+    expect(fake.calls).toHaveLength(2);
+    expect(waitNotes(core, key)).toHaveLength(0);
+
+    // If Run C's worker record instead names a LIVING PID, a second dispatcher MUST still wait!
+    const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore', windowsHide: true });
+    liveChildren.push(sleeper);
+    const recC = readWorkerRecord(workerRecordPath(repo, key));
+    if (recC.kind === 'ok') writeWorkerRecord(repo, key, { ...recC.record, pid: sleeper.pid!, startedAt: new Date(Date.now() + 5_000).toISOString() });
+    await fake.calls[1]!.child.exit(1);
+    const fake2 = makeFakeSpawn();
+    const { d: d2 } = makeDispatcher(core, fake2.spawn, { host: 'box-a', now: () => Date.now() + 180 * 60_000 });
+    await d2.tick();
+    expect(fake2.calls).toHaveLength(0);
+    expect(waitNotes(core, key)).toHaveLength(1);
+    expect(waitNotes(core, key)[0]!.body).toContain(String(sleeper.pid));
+  });
+
+  it('missing worker record after quota-stop marker still waits', async () => {
+    const repo = makeRepoDir();
+    const core = makeCore('ws', repo);
+    const key = seedQueued(core, 'ws', 'Missing record after quota stop');
+    const execA = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `ws#${key}`, startImmediately: true, host: 'box-a', profile: { engine: 'claude', model: 'claude-opus-5-6' } })!;
+    core.claimNextTask({ workspace: 'ws', taskKey: key, claimedBy: `ws#${key}-a1`, executionId: execA.id, host: 'box-a' });
+    mkdirSync(worktreePath(repo, key), { recursive: true });
+    core.recordQuotaStop(key, { executionId: execA.id, host: 'box-a', detail: "You've hit your Opus limit", pool: 'Opus' });
+    // No .worker.json exists -> must STILL wait!
+    const fake = makeFakeSpawn();
+    const { d } = makeDispatcher(core, fake.spawn, { host: 'box-a', now: () => Date.now() + 120 * 60_000 });
+    await d.tick();
+    expect(fake.calls).toHaveLength(0);
+    expect(waitNotes(core, key)).toHaveLength(1);
+    expect(waitNotes(core, key)[0]!.body).toContain('no matching worker record');
+  });
 });

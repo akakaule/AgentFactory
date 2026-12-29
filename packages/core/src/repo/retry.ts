@@ -4,10 +4,14 @@ import type { RetryAttemptState, RetryBudget, RetryOperation, RetryReservation }
 import { latestAiReviewComments, latestFailureComments, latestRestartMarkerIds, latestResultIds } from './activity.js';
 import { parseFailureComment } from '../failure.js';
 
+export const MAX_QUOTA_REFUNDS = 3;
+
 interface BudgetRow {
   id: number; task_id: number; operation: string; generation: number; max_attempts: number;
-  attempts_used: number; created_at: string;
+  quota_refunds: number; attempts_used: number; created_at: string;
 }
+
+const effectiveMax = (r: Pick<BudgetRow, 'max_attempts' | 'quota_refunds'>): number => r.max_attempts + (r.quota_refunds ?? 0);
 
 export interface AttemptRow {
   id: string; task_id: number; operation: string; generation: number; attempt: number;
@@ -23,7 +27,7 @@ function reservationFromRow(row: AttemptRow, taskKey: string): RetryReservation 
 
 export function activeRetryAttempt(db: DB, taskId: number, operation: RetryOperation): AttemptRow | null {
   const row = db.prepare(
-    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, b.max_attempts, a.state, a.reserved_at
+    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, (b.max_attempts + b.quota_refunds) AS max_attempts, a.state, a.reserved_at
        FROM retry_attempt a JOIN retry_budget b ON b.id = a.budget_id
       WHERE b.task_id = ? AND b.operation = ? AND a.state IN ('reserved','running') ORDER BY a.attempt DESC LIMIT 1`,
   ).get(taskId, operation) as AttemptRow | undefined;
@@ -99,11 +103,13 @@ export function ensureRetryBudget(
 export function budgetByTask(db: DB, taskId: number, operation: RetryOperation): RetryBudget | null {
   const row = currentBudgetRow(db, taskId, operation);
   if (!row) return null;
+  const max = effectiveMax(row);
   return {
     taskKey: String(taskId), operation: row.operation, generation: row.generation,
-    maxAttempts: row.max_attempts, attemptsUsed: row.attempts_used,
-    remaining: Math.max(0, row.max_attempts - row.attempts_used),
-    exhausted: row.attempts_used >= row.max_attempts,
+    maxAttempts: max, baseMaxAttempts: row.max_attempts, quotaRefunds: row.quota_refunds,
+    attemptsUsed: row.attempts_used,
+    remaining: Math.max(0, max - row.attempts_used),
+    exhausted: row.attempts_used >= max,
   };
 }
 
@@ -118,7 +124,7 @@ export function reserveRetry(
   const budget = ensureRetryBudget(db, taskId, input.operation, input.maxAttempts, now);
   const updated = db.prepare(
     `UPDATE retry_budget SET attempts_used = attempts_used + 1
-     WHERE id = ? AND attempts_used < max_attempts`,
+     WHERE id = ? AND attempts_used < (max_attempts + quota_refunds)`,
   ).run(budget.id);
   if (updated.changes === 0) return null;
   const after = db.prepare('SELECT * FROM retry_budget WHERE id = ?').get(budget.id) as unknown as BudgetRow;
@@ -130,7 +136,7 @@ export function reserveRetry(
   ).run(id, budget.id, attempt, now);
   return {
     id, taskKey, operation: after.operation, generation: after.generation,
-    attempt, maxAttempts: after.max_attempts, state: 'reserved', reservedAt: now,
+    attempt, maxAttempts: effectiveMax(after), state: 'reserved', reservedAt: now,
   };
 }
 
@@ -144,7 +150,7 @@ export function reconcileRetry(
   now: string,
 ): RetryReservation | null {
   const row = db.prepare(
-    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, b.max_attempts, a.state, a.reserved_at
+    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, (b.max_attempts + b.quota_refunds) AS max_attempts, a.state, a.reserved_at
        FROM retry_attempt a JOIN retry_budget b ON b.id = a.budget_id WHERE a.id = ?`,
   ).get(id) as AttemptRow | undefined;
   if (!row || (row.state !== 'reserved' && row.state !== 'running')) return null;
@@ -165,7 +171,7 @@ export function reconcileRetry(
   const targetBudget = ensureRetryBudget(db, taskId, input.operation, input.maxAttempts, now);
   const targetUpdated = db.prepare(
     `UPDATE retry_budget SET attempts_used = attempts_used + 1
-     WHERE id = ? AND attempts_used < max_attempts`,
+     WHERE id = ? AND attempts_used < (max_attempts + quota_refunds)`,
   ).run(targetBudget.id);
   if (targetUpdated.changes === 0) {
     db.prepare('UPDATE retry_budget SET attempts_used = MAX(0, attempts_used - 1) WHERE id = ?').run(sourceBudget.id);
@@ -176,7 +182,7 @@ export function reconcileRetry(
   db.prepare('UPDATE retry_budget SET attempts_used = MAX(0, attempts_used - 1) WHERE id = ?').run(sourceBudget.id);
   db.prepare('UPDATE retry_attempt SET budget_id = ?, attempt = ? WHERE id = ?').run(targetBudget.id, attempt, id);
   const moved = db.prepare(
-    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, b.max_attempts, a.state, a.reserved_at
+    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, (b.max_attempts + b.quota_refunds) AS max_attempts, a.state, a.reserved_at
        FROM retry_attempt a JOIN retry_budget b ON b.id = a.budget_id WHERE a.id = ?`,
   ).get(id) as unknown as AttemptRow;
   return reservationFromRow(moved, taskKey);
@@ -229,7 +235,7 @@ export function recordRetryFailure(
 
 export function settleRetry(db: DB, id: string, state: Extract<RetryAttemptState, 'running' | 'succeeded' | 'failed' | 'cancelled'>, now: string, reason?: string): boolean {
   const row = db.prepare(
-    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, b.max_attempts, a.state, a.reserved_at
+    `SELECT a.id, b.task_id, b.operation, b.generation, a.attempt, (b.max_attempts + b.quota_refunds) AS max_attempts, a.state, a.reserved_at
        FROM retry_attempt a JOIN retry_budget b ON b.id = a.budget_id WHERE a.id = ?`,
   ).get(id) as AttemptRow | undefined;
   if (!row) return false;
@@ -321,7 +327,7 @@ export function deliveryExhaustionReportedByTaskIds(db: DB, taskIds: number[]): 
        WHERE operation = 'delivery' AND task_id IN (${placeholders})
        GROUP BY task_id
      ) l ON l.task_id = b.task_id AND l.max_gen = b.generation
-     WHERE b.operation = 'delivery' AND b.attempts_used >= b.max_attempts`,
+     WHERE b.operation = 'delivery' AND b.attempts_used >= (b.max_attempts + b.quota_refunds)`,
   ).all(...unique) as Array<{ taskId: number; createdAt: string }>;
   if (spent.length === 0) return reported;
   const sinceByTask = new Map(spent.map((r) => [r.taskId, r.createdAt]));
@@ -345,5 +351,5 @@ export function deliveryExhaustionReportedByTaskIds(db: DB, taskIds: number[]): 
 
 export function deliveryBudgetExhausted(db: DB, taskId: number): boolean {
   const row = currentBudgetRow(db, taskId, 'delivery');
-  return row !== undefined && row.attempts_used >= row.max_attempts;
+  return row !== undefined && row.attempts_used >= effectiveMax(row);
 }

@@ -37,8 +37,9 @@ export { buildVersion, versionLabel, buildMismatchNote, normalizeVersion, resolv
 export { adoSyncSettingsSchema, defaultAdoSyncSettings, parseAdoSyncSettings, buildInboundWiql, htmlToText, adoIdFromTitle, ADO_IMPORT_MARKER, type AdoSyncSettings, type AdoSyncSettingsInput } from './adoSync.js';
 export { AGENT_ENGINES, isAgentEngine, resolveEngine, normalizeEngineSettings, defaultEngineSettings, type AgentEngine, type EngineSettings } from './engineSettings.js';
 export { EFFORTS, MODEL_CATALOG, MODEL_ID_PATTERN, MAX_REVIEWERS, emptyAgentModels, normalizeAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, type Effort, type ModelCatalogEntry, type ModelProfile, type AgentModelStages, type AgentModelLayer, type WorkspaceModelLayer, type AgentModels, type AgentModelRole, type ReportedProfile, type ReportedRoles, type AgentModelDefaultsReport, type AgentModelDefaults } from './agentModels.js';
-export { MAX_QUOTA_FALLBACKS, type QuotaError, type QuotaWindow, type QuotaResult, type QuotaTicket, type QuotaEntry, type QuotaWait, type QuotaView } from './quota.js';
+export { MAX_QUOTA_FALLBACKS, type QuotaError, type QuotaWindow, type QuotaResult, type QuotaTicket, type QuotaEntry, type QuotaWait, type QuotaHold, type QuotaView } from './quota.js';
 export { chooseModelForQuota, normalizeModelId, sameModel, quotaOutFor, isResolvedExecutable, formatModelProfile, toExecutionProfile, quotaSwitchNote, type QuotaChoiceInput, type QuotaChoice, type QuotaSkip } from './quotaChoice.js';
+export { detectQuotaStop, parseClaudeResultError, recordQuotaStop, type DetectQuotaStopInput, type QuotaStopInput, type QuotaStopResult } from './ops/quotaStop.js';
 export { QuotaReader, type QuotaReaderDeps } from './quotaReaders.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
 export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
@@ -59,7 +60,7 @@ export { isSpentPr, type DeliveryObservation, type DeliveryChecksTarget } from '
 export { addComment } from './ops/addComment.js';
 export { submitResult } from './ops/submitResult.js';
 export { updateStatus } from './ops/updateStatus.js';
-export { releaseClaim } from './ops/releaseClaim.js';
+export { releaseClaim, type ReleaseClaimOpts } from './ops/releaseClaim.js';
 export { createHttpCore, assertBoardCapabilities, type HttpCore, type HttpCoreOptions, type BoardIdentity } from './httpCore.js';
 export { otelConfigSchema, claudeOtelEnv, codexOtelOverride, type OtelConfig, type OtelSession } from './otel.js';
 export {
@@ -134,7 +135,8 @@ import { claimNextTask, type ClaimOptions } from './ops/claimNextTask.js';
 import { addComment } from './ops/addComment.js';
 import { submitResult } from './ops/submitResult.js';
 import { updateStatus } from './ops/updateStatus.js';
-import { releaseClaim } from './ops/releaseClaim.js';
+import { releaseClaim, type ReleaseClaimOpts } from './ops/releaseClaim.js';
+import { recordQuotaStop, type QuotaStopInput } from './ops/quotaStop.js';
 import { restartTask } from './ops/restartTask.js';
 import { reserveRetry, settleRetry, reconcileRetry, reconcileAbandonedRetryReservations, recordRetryFailure, getRetryBudget, resetRetryBudget } from './ops/retry.js';
 import { reserveExecution, reconcileExecutions, touchExecution, getCurrentExecution, getExecution } from './ops/execution.js';
@@ -339,7 +341,8 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     addComment: (key: string, input: AddCommentInput) => addComment(db, key, fenced(key, input)),
     submitResult: (key: string, input: SubmitResultInput) => submitResult(db, key, fenced(key, input)),
     updateStatus: (key: string, status: Status, actor: Actor, actorUserId: number | null = null, note?: string, executionId?: string, expected?: ExpectedRevision | null, actorDelegate: string | null = null, agentSessionId: number | null = null) => updateStatus(db, key, status, actor, nowIso, actorUserId, note, fenced(key, { executionId }).executionId, expected ?? null, actorDelegate, agentSessionId),
-    releaseClaim: (key: string, now?: () => string, executionId?: string) => releaseClaim(db, key, now, fenced(key, { executionId }).executionId),
+    releaseClaim: (key: string, now?: () => string, executionId?: string, stale?: ReleaseClaimOpts) => releaseClaim(db, key, now, fenced(key, { executionId }).executionId, stale),
+    recordQuotaStop: (key: string, input: QuotaStopInput) => recordQuotaStop(db, key, input),
     restartTask: (key: string, actorUserId: number | null = null, actorDelegate: string | null = null) => restartTask(db, key, actorUserId, nowIso, { actor: 'human' }, actorDelegate),
     // A separate binding, so no caller can turn a human restart into an agent's (or back) by an argument.
     restartTaskAsAgent: (key: string, reason: string) => restartTask(db, key, null, nowIso, { actor: 'agent', reason }),

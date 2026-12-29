@@ -50,11 +50,16 @@ describe('agent ops — authorization boundary', () => {
     core.claimNextTask({ claimedBy: 'w1' });
 
     expect((await post(app, `/api/agent/tasks/${t.key}/release-claim`, {}, service)).status).toBe(403);
+    expect((await post(app, `/api/agent/tasks/${t.key}/quota-stop`, { executionId: 'e1', detail: 'quota' }, service)).status).toBe(403);
     expect((await post(app, `/api/agent/tasks/${t.key}/delivery/complete`, { note: 'x' }, service)).status).toBe(403);
     expect((await get(app, '/api/agent/workspaces/default/pat', service)).status).toBe(403);
     expect((await post(app, '/api/agent/import-task', { workspace: 'default', title: 'AB#1: x', spec: 's', stage: 'description', dedupPrefix: 'AB#1:', note: 'n' }, service)).status).toBe(403);
     // the supervisor token passes the guard
     expect((await post(app, `/api/agent/tasks/${t.key}/release-claim`, {}, supervisor)).status).toBe(200);
+    const exec = core.reserveExecution(t.key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, profile: { engine: 'claude', model: 'claude-opus-5-6' } })!;
+    const qs = await post(app, `/api/agent/tasks/${t.key}/quota-stop`, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, supervisor);
+    expect(qs.status).toBe(200);
+    expect(await qs.json()).toMatchObject({ applied: true, refunded: true, attempt: 1, maxAttempts: 3 });
   });
 
   it('agent routes require a service token: user → 403, missing → 401, service → 200', async () => {
