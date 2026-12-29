@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { Modal } from './Modal.js';
 import { I } from '../icons.js';
 import { STATUS_LABELS } from '../status.js';
+import { GROUP_LABEL, locationOf } from '../reviewText.js';
 import { useReviewDecision } from '../useReviewDecision.js';
 import type { LookView, Status } from '../types.js';
 
@@ -61,11 +62,12 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   /** True while signing in, which loads the page anew, would lose text that the device could not store. */
   onHoldSignIn: (hold: boolean) => void;
 }) {
-  const { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type, send, reload } = useReviewDecision(taskKey, { onFull, onClose, onChanged });
+  const { look, fresh, phase, alert, signedOut, changed, reviewChanged, version, draft, stored, decisions, open, type, toggle, send, reload } = useReviewDecision(taskKey, { onFull, onClose, onChanged });
   const area = useVisibleArea();
   const hold = useRef(onHoldSignIn);
   const [ask, setAsk] = useState(false);
   const askRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => { hold.current(!stored); }, [stored]);
   useEffect(() => () => hold.current(false), []);
   const moved = look?.cards.some((c) => c.kind === 'branch_moved') ?? false;
@@ -74,25 +76,29 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   const ended = phase === 'ended';
   const sure = phase === 'ready';
   const asking = ask && form === 'changes' && !ended;
+  const remarks = look?.reviewBrief?.issues ?? [], hasRemarks = remarks.length > 0, tickCount = Object.keys(decisions).length;
   useEffect(() => { if (asking) { askRef.current?.focus(); askRef.current?.scrollIntoView?.({ block: 'nearest' }); } }, [asking]);
+  useEffect(() => { if (form === 'changes' && hasRemarks && !ended) headRef.current?.focus(); }, [form, hasRemarks, ended]);
   const sha = look?.submission?.headSha?.slice(0, 7);
   const message = ended ? `This task is no longer in review${status && status !== 'in_review' ? ` (${STATUS_LABELS[status]})` : ''}.` : alert;
   const direct = !!look?.submission && look.cards.length === 0; // nothing to look at: Approve comes first
   const bar = ended || !look ? 'none' : asking ? 'ask' : form ?? (direct ? 'direct' : 'cards');
-  const prevBar = useRef(bar);
+  const guard = bar === 'none' ? 'none' : `${bar}:${form ? `${look?.submission?.id ?? ''}:${look?.submission?.headSha ?? ''}:${look?.cards.map((c) => c.id).join(',') ?? ''}:${version ?? ''}` : ''}`;
+  const prevBar = useRef(guard);
   const settleUntil = useRef(0);
   useLayoutEffect(() => {
-    if (prevBar.current !== bar) {
-      if (prevBar.current !== 'none' && bar !== 'none') settleUntil.current = performance.now() + 500;
-      prevBar.current = bar;
+    if (prevBar.current !== guard) {
+      if (guard !== 'none' && (prevBar.current !== 'none' || form !== null)) settleUntil.current = performance.now() + 500;
+      prevBar.current = guard;
     }
-  }, [bar]);
+  }, [guard, form]);
   const settle = (e: MouseEvent) => {
-    if (performance.now() < settleUntil.current && (e.target as Element).closest('.af-stk-reasons button, button[data-decide]')) { e.preventDefault(); e.stopPropagation(); }
+    if (performance.now() < settleUntil.current && (e.target as Element).closest('.af-stk-reasons button, button[data-decide], .af-stk-remarks .pick, .af-stk-remarks input')) { e.preventDefault(); e.stopPropagation(); }
   };
   const switchForm = (next: 'approve' | 'changes' | null) => { setAsk(false); open(next); };
   const curApprove = draft.approve.trim();
   const pickable = !ended && phase !== 'sending' && (!curApprove || REASONS.includes(curApprove as (typeof REASONS)[number]));
+  const canSend = approving ? !!curApprove : !(reviewChanged && tickCount > 0) && (tickCount > 0 || !!draft.changes.trim());
   const ic = (which: 'approve' | 'changes', size = 16) => (which === 'approve' ? I.check : I.reply)({ width: size, height: size, 'aria-hidden': true });
   const full = <button key="full" className="af-mini" onClick={onFull}>Open in full</button>;
   const retry = signedOut && !stored ? <button key="sign-in" className="af-btn-primary" onClick={() => onHoldSignIn(false)}>Sign in</button> : <button key="try-again" className="af-btn-primary" onClick={reload}>Try again</button>;
@@ -131,22 +137,39 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
       </div>
       <footer className="af-stk-foot" onClickCapture={settle}>
         {message && <div role="alert" className="af-stk-note">{message}</div>}
-        {changed && !ended && phase !== 'sending' && <div role="status" className="af-stk-note">Something changed. <button className="af-mini" onClick={reload}>Show what changed</button></div>}
+        {changed && !ended && phase !== 'sending' && <div role="status" className="af-stk-note">{reviewChanged && hasRemarks ? 'These remarks are of an older review.' : 'Something changed.'} <button className="af-mini" onClick={reload}>Show what changed</button></div>}
         {!stored && <div role="status" className="af-stk-note">
           This device cannot store your text. Copy it before you leave.
           {(['changes', 'approve'] as const).map((d) => d !== form && draft[d] && <p key={d} className="text">{draft[d]}</p>)}
         </div>}
         <div className="af-stk-live" aria-live="polite" aria-atomic="true">
-          {form && !ended && <h3 className={`af-stk-mode ${form}`}><span className="sign" aria-hidden="true">{ic(form, 14)}</span>{approving ? 'You are approving' : 'You are sending it back to the agent'}</h3>}
+          {form && !ended && <h3 ref={headRef} tabIndex={-1} className={`af-stk-mode ${form}`}><span className="sign" aria-hidden="true">{ic(form, 14)}</span>{approving ? 'You are approving' : 'You are sending it back to the agent'}</h3>}
         </div>
         {approving && !ended && (
           <div className="af-stk-reasons" role="group" aria-label="Ready-made reasons">
             {REASONS.map((r) => <button key={r} type="button" aria-pressed={curApprove === r} disabled={!pickable} onClick={() => { if (pickable) type(r); }}>{r}</button>)}
           </div>
         )}
+        {form === 'changes' && !ended && hasRemarks && <>
+          <p className="af-stk-rhead">Review remarks to send along ({tickCount} of {remarks.length})</p>
+          <ul className="af-stk-remarks" aria-label="Review remarks">
+            {remarks.map((r) => {
+              const on = !!decisions[r.id], meta = [...(r.criteria ?? []), locationOf(r)].filter(Boolean).join(' · ');
+              return (
+                <li key={r.id} className={`af-stk-remark ${r.group}${on ? ' on' : ''}`}>
+                  <label className="pick"><input type="checkbox" aria-label={r.title} checked={on} disabled={phase === 'sending'} onChange={() => { setAsk(false); settleUntil.current = 0; toggle(r.id); }} /></label>
+                  <details>
+                    <summary><span className="rm-hd"><span className={`af-rv-badge ${r.group}`}>{GROUP_LABEL[r.group]}</span><span className="rm-title">{r.title}</span></span></summary>
+                    <div className="more">{meta && <span className="meta mono">{meta}</span>}{r.problem && <p>{r.problem}</p>}{r.fix && <p><strong>Fix:</strong> {r.fix}</p>}{!meta && !r.problem && !r.fix && <p>No further detail.</p>}</div>
+                  </details>
+                </li>
+              );
+            })}
+          </ul>
+        </>}
         {form && <>
-          <label htmlFor="af-stk-text">{approving ? 'Your reason for approving' : 'What should change?'}</label>
-          <textarea key={form} id="af-stk-text" rows={2} autoFocus={!approving} maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => { setAsk(false); settleUntil.current = 0; type(e.target.value); }} />
+          <label htmlFor="af-stk-text">{approving ? 'Your reason for approving' : hasRemarks ? 'What should change? (optional)' : 'What should change?'}</label>
+          <textarea key={form} id="af-stk-text" rows={2} autoFocus={!approving && !hasRemarks} maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => { setAsk(false); settleUntil.current = 0; type(e.target.value); }} />
         </>}
         {asking ? (
           <div ref={askRef} tabIndex={-1} role="alert" className="af-stk-ask">
@@ -154,7 +177,7 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
             <div className="af-stk-actions">
               {phase === 'uncertain' && retry}
               {!moved && <button key="go-approve" data-decide="" className="af-mini af-stk-go-approve" onClick={() => switchForm(direct ? null : 'approve')}>{ic('approve')}Go to approve</button>}
-              <button key="send-back-anyway" data-decide="" className="af-mini af-stk-send-changes" disabled={!sure || !draft.changes.trim()} onClick={() => { setAsk(false); void send('changes'); }}>{ic('changes')}Send back anyway</button>
+              <button key="send-back-anyway" data-decide="" className="af-mini af-stk-send-changes" disabled={!sure || !canSend} onClick={() => { setAsk(false); void send('changes'); }}>{ic('changes')}Send back anyway</button>
               <button key="ask-cancel" className="af-mini" onClick={() => setAsk(false)}>Cancel</button>
             </div>
           </div>
@@ -162,7 +185,7 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
           <div className="af-stk-actions">
             {phase === 'uncertain' && retry}
             {ended || !look ? full : form ? <>
-              <button key={`send-${form}`} data-decide="" className={`af-mini ${approving ? 'af-stk-send-approve' : 'af-stk-send-changes'}`} disabled={!sure || !draft[form].trim()} onClick={submit}>{phase === 'sending' ? 'Sending…' : <>{ic(form)}{approving ? 'Approve' : 'Send back'}</>}</button>
+              <button key={`send-${form}`} data-decide="" className={`af-mini ${approving ? 'af-stk-send-approve' : 'af-stk-send-changes'}`} disabled={!sure || !canSend} onClick={submit}>{phase === 'sending' ? 'Sending…' : <>{ic(form)}{approving ? 'Approve' : 'Send back'}</>}</button>
               <button key="form-cancel" className="af-mini" disabled={phase === 'sending'} onClick={() => switchForm(null)}>Cancel</button>
             </> : direct ? <>
               <button key="direct-approve" data-decide="" className="af-btn-primary" disabled={!sure} onClick={() => void send('approve')}>Approve</button>
