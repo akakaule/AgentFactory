@@ -91,12 +91,12 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).toContain('Claude Code, Codex and Antigravity');
     expect(panel.textContent).toContain('nothing is sent to any service; only this board shows it, and only numbers per project are kept');
     expect(panel.textContent).not.toContain('nothing leaves this computer');
-    expect(panel.textContent).toContain('empty = from yesterday');
+    expect(panel.textContent).toContain('empty = from the last finished day');
 
-    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const lastFinished = new Date(Date.parse(`${new Date(Date.now() - 3_600_000).toISOString().slice(0, 10)}T00:00:00.000Z`) - 86_400_000).toISOString().slice(0, 10);
     const dateInput = screen.getByLabelText('Start day') as HTMLInputElement;
     expect(dateInput.type).toBe('date');
-    expect(dateInput.max).toBe(yesterday);
+    expect(dateInput.max).toBe(lastFinished);
 
     // Open Settings while OFF, enter start day + rule + folder, close & re-open Settings -> nothing lost
     await user.click(screen.getByRole('button', { name: 'Settings' }));
@@ -123,8 +123,36 @@ describe('LocalUsagePanel', () => {
     await waitFor(() => expect(mocked.setLocalUsageSettings).toHaveBeenLastCalledWith({
       enabled: true, since: '2026-12-01', nameRules: [{ pattern: '*harbour*', project: 'Harbour' }], boardFolders: ['/srv/board'], extraFutureFlag: 'keep-me',
     }));
-    expect(await screen.findByText('The first day is read within half an hour, when no agent is working.')).toBeTruthy();
+    expect(await screen.findByText('The first finished day is read soon, when no agent is working.')).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('uses the 1-hour UTC grace window for Start day max and opens Settings when Switch on hits a half-filled rule while closed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date('2026-12-20T00:05:00.000Z'));
+      const mocked = await getApiMock();
+      mocked.getLocalUsageSettings.mockResolvedValue({ enabled: false, since: null, nameRules: [], boardFolders: [] });
+      const user = userEvent.setup();
+      render(<LocalUsagePanel month="2026-12" money={money} />);
+
+      const dateInput = (await screen.findByLabelText('Start day')) as HTMLInputElement;
+      expect(dateInput.max).toBe('2026-12-18');
+
+      // Add half-filled rule, close Settings, click Switch on -> opens Settings so error at rule is visible
+      await user.click(screen.getByRole('button', { name: 'Settings' }));
+      await user.click(screen.getByRole('button', { name: 'Add rule' }));
+      await user.type(screen.getByPlaceholderText('Pattern (e.g. *harbour*)'), '*quarry*');
+      await user.click(screen.getByRole('button', { name: 'Settings' }));
+      expect(screen.queryByPlaceholderText('Pattern (e.g. *harbour*)')).toBeNull();
+
+      await user.click(screen.getByRole('button', { name: 'Switch on' }));
+      expect(mocked.setLocalUsageSettings).not.toHaveBeenCalled();
+      expect(screen.getByText('Fill in both pattern and project name, or remove this rule.')).toBeTruthy();
+      expect(screen.getByPlaceholderText('Pattern (e.g. *harbour*)')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows empty-month message without zeros, and shows "No use counted" when days were read with zero rows', async () => {
@@ -264,7 +292,7 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).toContain("Up to 3 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
     expect(panel.textContent).toContain('Some local files could not be read, so these numbers may be too low.');
     expect(panel.textContent).not.toContain('could not be read (');
-    expect(panel.textContent).toContain('No price for mystery-1. Its tokens are counted; a + marks a cost that is missing them.');
+    expect(panel.textContent).toContain('Some tokens of mystery-1 have no price. They are counted; a + marks a cost that is missing them.');
     expect(panel.textContent).toContain("counted from the programs' own files");
 
     expect(within(panel).getByRole('columnheader', { name: 'Share of cost' })).toBeTruthy();
@@ -295,7 +323,7 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).not.toContain('Missing days');
     expect(panel.textContent).not.toContain('could not be recognised for certain');
     expect(panel.textContent).not.toContain('Some local files could not be read');
-    expect(panel.textContent).not.toContain('No price for');
+    expect(panel.textContent).not.toContain('have no price.');
   });
 
   it('refuses half-completed rules at the rule, keeps edits when switching off, and preserves unknown fields on save', async () => {

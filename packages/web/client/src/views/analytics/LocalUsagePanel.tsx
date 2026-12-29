@@ -5,7 +5,7 @@ import { fmtNum, monthLabel } from '../../metrics.js';
 const TOP_ROWS = 10, DAY_MS = 86_400_000, UNKNOWN = 'unknown project';
 const shortMon = (iso: string) => new Date(`${iso}T00:00:00.000Z`).toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' });
 const longDate = (iso: string) => new Date(`${iso}T00:00:00.000Z`).toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-const yesterdayUtc = () => new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
+const lastFinishedUtcDay = (nowMs = Date.now()) => new Date(Date.parse(`${new Date(nowMs - 3_600_000).toISOString().slice(0, 10)}T00:00:00.000Z`) - DAY_MS).toISOString().slice(0, 10);
 
 /** Joins sorted YYYY-MM-DD strings into compact ranges like "1 Dec, 3–5 Dec, 19 Dec". */
 export function formatDayRanges(days: readonly string[]): string {
@@ -75,12 +75,12 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
 
   if (hidden || !settings) return null;
 
-  const maxStart = yesterdayUtc();
+  const maxStart = lastFinishedUtcDay();
   const buildDraft = (enabled: boolean): LocalUsageSettings | null => {
     const bad = rules.flatMap((r, i) => (Boolean(r.pattern.trim()) !== Boolean(r.project.trim()) ? [i] : []));
     setBadRules(bad);
-    if (bad.length > 0) return null;
-    if (since.trim() && since.trim() > maxStart) { setSaveErr('Start day must be yesterday or earlier.'); return null; }
+    if (bad.length > 0) { setOpenSettings(true); return null; }
+    if (since.trim() && since.trim() > maxStart) { setSaveErr('Start day must be the last finished day or earlier.'); return null; }
     return {
       ...settings, enabled, since: since.trim() || null,
       nameRules: rules.map((r) => ({ pattern: r.pattern.trim(), project: r.project.trim() })).filter((r) => r.pattern && r.project),
@@ -105,7 +105,7 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
       <span>Start day</span>
       <span className="an-lu-date">
         <input type="date" aria-label="Start day" max={maxStart} value={since} onChange={(e) => setSince(e.target.value)} />
-        <span className="an-minor">empty = from yesterday</span>
+        <span className="an-minor">empty = from the last finished day</span>
       </span>
     </label>
   );
@@ -174,7 +174,7 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
         <p className="an-lu-lead">Loading local usage…</p>
       ) : cur.days.length === 0 ? (
         <>
-          <p className="an-lu-lead">{cur.hasAnyFiles ? `No days read for ${monthLabel(month)} (UTC).` : 'The first day is read within half an hour, when no agent is working.'}</p>
+          <p className="an-lu-lead">{cur.hasAnyFiles ? `No days read for ${monthLabel(month)} (UTC).` : 'The first finished day is read soon, when no agent is working.'}</p>
           {cur.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(cur.missingDays)}.</div>}
         </>
       ) : s && s.totalTokens === 0 ? (
@@ -209,7 +209,7 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
           </div>
           {named.length > TOP_ROWS && <button className="an-more" onClick={() => setShowAll((v) => !v)}>{showAll ? 'Show top 10' : `Show all ${named.length} projects`}</button>}
           {cur.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(cur.missingDays)}.</div>}
-          {s.unpricedModels.length > 0 && <div className="an-caption">No price for {s.unpricedModels.join(', ')}. {s.unpricedModels.length === 1 ? 'Its' : 'Their'} tokens are counted; a + marks a cost that is missing them.</div>}
+          {s.unpricedModels.length > 0 && <div className="an-caption">Some tokens of {s.unpricedModels.join(', ')} have no price. They are counted; a + marks a cost that is missing them.</div>}
           {s.boardRunsUncertain > 0 && <div className="an-caption">Up to {s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
           {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read, so these numbers may be too low.</div>}
           <div className="an-caption">These figures differ a little from the chart above because they are counted from the programs' own files.</div>
