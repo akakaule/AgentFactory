@@ -35,9 +35,9 @@ notifier?.start();
 const credentialIntervalMs = credentialCheckIntervalMs(process.env);
 const credentialMonitor = new CredentialMonitor(core, { intervalMs: credentialIntervalMs });
 credentialMonitor.start();
-usageScheduler.start();
 
 const server = serve({ fetch: app.fetch, port }, (info) => {
+  usageScheduler.start();
   console.log(`[agentfactory-web] AgentFactory ${versionLabel(buildVersion())}`);
   console.log(`[agentfactory-web] http://localhost:${info.port}  (db: ${dbPath}, auth: ${authMode})`);
   console.log(`[agentfactory-web] credential monitor ${credentialIntervalMs > 0 ? `on — every ${credentialIntervalMs / 60_000} min` : 'off'}`);

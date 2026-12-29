@@ -8,6 +8,7 @@ import {
   defaultUsageDir,
   MAX_LOOKBACK_DAYS,
   pickMissingDays,
+  readDayFile,
   readMonthUsage,
   UsageScheduler,
 } from '../../server/usageScheduler.js';
@@ -76,15 +77,21 @@ describe('local usage routes (people only)', () => {
     expect(nudged).toHaveBeenCalledTimes(1);
     expect((await req('/api/local-usage/settings', person, 'PUT', { enabled: true, since: null, nameRules: [], boardFolders: ['rel/path'] })).status).toBe(400);
 
-    // Write one day file and check month API returns it + names missing finished days
+    // Write one valid day file, damaged day files (rows:[null], truncated JSON), and a .tmp file -> only valid day is returned; damaged + .tmp are missing
     const dayDoc = { version: 1, day: '2026-12-12', readAt: '2026-12-13T02:00:00.000Z', rows: [], incompleteSources: 0, unknownProjectResponses: 0, boardRunsUncertain: 0 };
     writeFileSync(join(usageDir, '2026-12-12.json'), JSON.stringify(dayDoc));
+    writeFileSync(join(usageDir, '2026-12-11.json'), JSON.stringify({ ...dayDoc, day: '2026-12-11', rows: [null] }));
+    writeFileSync(join(usageDir, '2026-12-10.json'), '{"version":1,"day":"2026-12-10","rows":[');
+    writeFileSync(join(usageDir, '2026-12-09.json.1234.tmp'), JSON.stringify({ ...dayDoc, day: '2026-12-09' }));
     const monthRes = await req('/api/local-usage?month=2026-12', person);
     expect(monthRes.status).toBe(200);
     const body = await monthRes.json() as { month: string; days: unknown[]; missingDays: string[] };
     expect(body.month).toBe('2026-12');
     expect(body.days).toEqual([dayDoc]);
     expect(body.missingDays).not.toContain('2026-12-12');
+    expect(body.missingDays).toContain('2026-12-11');
+    expect(body.missingDays).toContain('2026-12-10');
+    expect(body.missingDays).toContain('2026-12-09');
     expect(body.missingDays).not.toContain('2026-12-15');
     expect(body.missingDays).toContain('2026-12-14');
     expect(body.missingDays).toHaveLength(13);
@@ -109,8 +116,15 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
     expect(capped[0]).toBe('2026-12-19');
     // With since set -> all missing past days newest first
     expect(pickMissingDays(usageDir, '2026-12-16', nowMs)).toEqual(['2026-12-19', '2026-12-18', '2026-12-17', '2026-12-16']);
-    // Existing Dec 16 + since=null -> fills gaps Dec 19, 18, 17
-    writeFileSync(join(usageDir, '2026-12-16.json'), '{}');
+    // Existing valid Dec 16 + damaged Dec 17 (rows:[null]) + truncated Dec 18 + .tmp file -> all damaged/missing are picked to be re-read
+    const valid16 = { version: 1, day: '2026-12-16', readAt: '2026-12-17T02:00:00.000Z', rows: [{ project: 'acme', program: 'claude', model: 'demo-m', onBoard: true, input: 1, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: 1, responses: 1 }], incompleteSources: 0, unknownProjectResponses: 0, boardRunsUncertain: 0 };
+    writeFileSync(join(usageDir, '2026-12-16.json'), JSON.stringify(valid16));
+    writeFileSync(join(usageDir, '2026-12-17.json'), JSON.stringify({ ...valid16, day: '2026-12-17', rows: [null] }));
+    writeFileSync(join(usageDir, '2026-12-18.json'), '{"version":1');
+    writeFileSync(join(usageDir, '2026-12-19.json.999.tmp'), JSON.stringify({ ...valid16, day: '2026-12-19' }));
+    expect(readDayFile(usageDir, '2026-12-16')).toEqual(valid16);
+    expect(readDayFile(usageDir, '2026-12-17')).toBeNull();
+    expect(readDayFile(usageDir, '2026-12-18')).toBeNull();
     expect(pickMissingDays(usageDir, null, nowMs)).toEqual(['2026-12-19', '2026-12-18', '2026-12-17']);
     expect(readMonthUsage(usageDir, '2027-01', nowMs)).toEqual({ month: '2027-01', days: [], missingDays: [] });
   });
@@ -228,25 +242,51 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
 
     const okCore = makeCore(join(base, 'ok.db'));
     okCore.setLocalUsageSettings({ enabled: true, since: '2026-12-19', nameRules: [], boardFolders: [] });
+    // Single-day throwing spawn counts toward the 3-attempt cap and stops retrying
     const spawnWarns: string[] = [];
     const sSpawn = new UsageScheduler(okCore, {
       dbPath: join(base, 'ok.db'), usageDir: join(base, 'u2'), now: () => nowMs,
-      missingIntervalMs: 60_000, idleIntervalMs: 60_000, console: { warn: (m) => spawnWarns.push(String(m)) },
+      missingIntervalMs: 15, idleIntervalMs: 60_000, console: { warn: (m) => spawnWarns.push(String(m)) },
       spawnFn: () => { throw new Error('E2BIG /secret/rule'); },
     });
     schedulers.push(sSpawn);
     expect(() => sSpawn.start()).not.toThrow();
-    expect(spawnWarns).toHaveLength(1);
-    expect(spawnWarns[0]).not.toContain('secret');
+    await vi.waitFor(() => expect(spawnWarns).toHaveLength(3), { timeout: 5_000 });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(spawnWarns).toEqual([
+      '[usage] failed to read 2026-12-19 (attempt 1/3)',
+      '[usage] failed to read 2026-12-19 (attempt 2/3)',
+      '[usage] failed to read 2026-12-19 (attempt 3/3)',
+    ]);
+    sSpawn.stop();
 
-    // stop() still finishes without throwing if killProcessTree throws
-    const hangWorker = join(base, 'hang2.mjs');
-    writeFileSync(hangWorker, 'setInterval(() => {}, 10_000);\n');
+    // Multi-day throwing spawn counts toward the 3-failure backfill pause
+    const uPast = join(base, 'u2-past');
+    mkdirSync(uPast, { recursive: true });
+    writeFileSync(join(uPast, '2026-12-19.json'), JSON.stringify({ version: 1, day: '2026-12-19', readAt: '2026-12-20T02:00:00.000Z', rows: [], incompleteSources: 0, unknownProjectResponses: 0, boardRunsUncertain: 0 }));
+    okCore.setLocalUsageSettings({ enabled: true, since: '2026-12-17', nameRules: [], boardFolders: [] });
+    const pastSpawnWarns: string[] = [];
+    const sSpawnPast = new UsageScheduler(okCore, {
+      dbPath: join(base, 'ok.db'), usageDir: uPast, now: () => nowMs,
+      missingIntervalMs: 15, idleIntervalMs: 60_000, console: { warn: (m) => pastSpawnWarns.push(String(m)) },
+      spawnFn: () => { throw new Error('E2BIG /secret/rule'); },
+    });
+    schedulers.push(sSpawnPast);
+    sSpawnPast.start();
+    await vi.waitFor(() => expect(pastSpawnWarns).toHaveLength(3), { timeout: 5_000 });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(pastSpawnWarns[2]).toContain('paused past backfill');
+    expect(pastSpawnWarns.join('\n')).not.toContain('secret');
+    sSpawnPast.stop();
+
+    // stop() still finishes without throwing if child.kill throws
+    okCore.setLocalUsageSettings({ enabled: true, since: '2026-12-19', nameRules: [], boardFolders: [] });
     const stopWarns: string[] = [];
+    const stubChild = { once: () => stubChild, kill: () => { throw new Error('kill failed'); } } as unknown as ReturnType<typeof import('node:child_process').spawn>;
     const sKill = new UsageScheduler(okCore, {
-      dbPath: join(base, 'ok.db'), usageDir: join(base, 'u3'), workerEntry: hangWorker, now: () => nowMs,
+      dbPath: join(base, 'ok.db'), usageDir: join(base, 'u3'), now: () => nowMs,
       missingIntervalMs: 60_000, idleIntervalMs: 60_000, console: { warn: (m) => stopWarns.push(String(m)) },
-      killTree: (c) => { try { c.kill(); } catch { /* cleanup */ } throw new Error('kill failed'); },
+      spawnFn: () => stubChild,
     });
     schedulers.push(sKill);
     sKill.start();
