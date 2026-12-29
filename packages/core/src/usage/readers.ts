@@ -4,10 +4,12 @@ import { StringDecoder } from 'node:string_decoder';
 import { createZstdDecompress } from 'node:zlib';
 import { readAntigravitySessions } from './antigravity.js';
 import { RepoResolver } from './repo.js';
-import type { CompactRecord, FileIssue, ReadStats, ResolvedRepo, SessionKind } from './types.js';
+import type { CompactRecord, Engine, FileIssue, ReadStats, ResolvedRepo, SessionKind } from './types.js';
 
 export type Pools = { repos: ResolvedRepo[]; branches: string[]; models: string[] };
-export type ReadAllResult = { records: CompactRecord[]; pools: Pools; stats: ReadStats };
+export type SessionMeta = { engine: Engine; id: string; parentId?: string; cwd?: string };
+export type ReadMeta = { cwds: string[]; sessions: SessionMeta[] };
+export type ReadAllResult = { records: CompactRecord[]; pools: Pools; stats: ReadStats; meta?: ReadMeta };
 type StreamStatus = { badLines: number; incomplete: boolean; incompleteKind?: string; unreadableKind?: string };
 
 const reqNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
@@ -129,9 +131,18 @@ export async function readAllSessions(opts: {
   codexArchivedDir: string;
   antigravityDir: string;
   sinceStartMs?: number;
+  collectMeta?: boolean;
 }): Promise<ReadAllResult> {
   const pools: Pools = { repos: [], branches: [], models: [] };
-  const repoIdxMap = new Map<string, number>(), branchMap = new Map<string, number>(), modelMap = new Map<string, number>(), sessionMap = new Map<string, number>();
+  const meta: ReadMeta | undefined = opts.collectMeta ? { cwds: [], sessions: [] } : undefined;
+  const repoIdxMap = new Map<string, number>(), branchMap = new Map<string, number>(), modelMap = new Map<string, number>(), sessionMap = new Map<string, number>(), cwdMap = new Map<string, number>();
+  const internCwd = (c?: string): number | undefined => (meta && c ? internStr(cwdMap, meta.cwds, c) : undefined);
+  const trackSession = (idx: number, engine: Engine, id: string, parentId?: string, cwd?: string): void => {
+    if (!meta) return;
+    const cur = meta.sessions[idx];
+    if (!cur) meta.sessions[idx] = { engine, id, ...(parentId ? { parentId } : {}), ...(cwd ? { cwd } : {}) };
+    else { if (parentId && !cur.parentId) cur.parentId = parentId; if (cwd && !cur.cwd) cur.cwd = cwd; }
+  };
   const internRepo = (r: ResolvedRepo): number => {
     const k = `${r.source}\0${r.unknownReason ?? ''}\0${r.repo}`;
     const cur = repoIdxMap.get(k);
@@ -175,7 +186,10 @@ export async function readAllSessions(opts: {
   for (const filePath of claudeFiles) {
     if (!shouldRead(filePath)) continue;
     const fileIdx = ++fileSeq;
-    const kind: SessionKind = filePath.split(/[\\/]/).includes('subagents') ? 'subagent' : 'main';
+    const parts = filePath.split(/[\\/]/);
+    const subAt = parts.indexOf('subagents');
+    const kind: SessionKind = subAt >= 0 ? 'subagent' : 'main';
+    const pathParent = subAt > 0 ? parts[subAt - 1] : undefined;
     recordIssues(filePath, await streamJsonLines(filePath, (obj) => {
       if (obj.type !== 'assistant') return;
       const msg = rec(obj.message);
@@ -197,11 +211,15 @@ export async function readAllSessions(opts: {
       if (!key) { stats.withoutId++; return; }
       const [input, output, cacheRead, cwTotal] = vals as [number, number, number, number];
       if (hasSplit && cwTotal > 0 && cw5 + cw1 !== cwTotal) stats.conflicts++;
-      const sidKey = kind === 'subagent' ? `claude:sub:${filePath}` : `claude:${str(obj.sessionId) ?? filePath}`;
+      const sid = str(obj.sessionId);
+      const cwd = str(obj.cwd);
+      const sidKey = kind === 'subagent' ? `claude:sub:${filePath}` : `claude:${sid ?? filePath}`;
+      const sessionIdx = internStr(sessionMap, null, sidKey);
+      trackSession(sessionIdx, 'claude', kind === 'subagent' ? filePath : (sid ?? filePath), kind === 'subagent' ? (sid ?? pathParent) : undefined, cwd);
+      const cwdIdx = internCwd(cwd);
       dedupeRecord(claudeMap, key, {
-        engine: 'claude', kind, fileIdx, tsMs,
-        sessionIdx: internStr(sessionMap, null, sidKey),
-        repoIdx: internRepo(resolver.fromCwd(str(obj.cwd))),
+        engine: 'claude', kind, fileIdx, tsMs, sessionIdx, ...(cwdIdx !== undefined ? { cwdIdx } : {}),
+        repoIdx: internRepo(resolver.fromCwd(cwd)),
         branchIdx: internStr(branchMap, pools.branches, normBranch(obj.gitBranch)),
         modelIdx: internStr(modelMap, pools.models, model),
         stopFinal: msg.stop_reason !== null && msg.stop_reason !== undefined,
@@ -222,6 +240,7 @@ export async function readAllSessions(opts: {
     if (!shouldRead(filePath)) continue;
     const fileIdx = ++fileSeq;
     let sessionIdx = internStr(sessionMap, null, `codex:${filePath}`);
+    let codexSid = filePath, codexParent: string | undefined;
     let kind: SessionKind = 'main', branch = 'unknown', lastModel = 'unknown';
     let cwd: string | undefined, repoUrl: string | undefined;
     let hasRecords = false, prevTotal: number | null = null, fileLegacyRepeats = 0, fileLegacyConflicts = 0;
@@ -232,8 +251,10 @@ export async function readAllSessions(opts: {
       const [rawIn, output, cr, cw] = vals as [number, number, number, number];
       const badSplit = cr + cw > rawIn;
       if (badSplit) { if (isLegacy) fileLegacyConflicts++; else stats.conflicts++; }
+      const cwdIdx = internCwd(cwd);
+      trackSession(sessionIdx, 'codex', codexSid, codexParent, cwd);
       const r: CompactRecord = {
-        engine: 'codex', kind, sessionIdx, tsMs, fileIdx, stopFinal: true,
+        engine: 'codex', kind, sessionIdx, tsMs, fileIdx, stopFinal: true, ...(cwdIdx !== undefined ? { cwdIdx } : {}),
         repoIdx: internRepo(resolver.fromUrlOrCwd(repoUrl, cwd)),
         branchIdx: internStr(branchMap, pools.branches, branch),
         modelIdx: internStr(modelMap, pools.models, model),
@@ -249,9 +270,12 @@ export async function readAllSessions(opts: {
       if (!p) return;
       if (obj.type === 'session_meta') {
         const sid = str(p.session_id) ?? str(p.id);
-        if (sid) sessionIdx = internStr(sessionMap, null, `codex:${sid}`);
+        if (sid) { codexSid = sid; sessionIdx = internStr(sessionMap, null, `codex:${sid}`); }
         cwd = str(p.cwd) ?? cwd;
         kind = codexKind(p.source);
+        const sub = rec(rec(p.source)?.subagent);
+        codexParent = str(rec(sub?.thread_spawn)?.parent_thread_id) ?? str(sub?.parent_thread_id) ?? str(sub?.parent) ?? codexParent;
+        trackSession(sessionIdx, 'codex', codexSid, codexParent, cwd);
         const g = rec(p.git);
         repoUrl = str(g?.repository_url) ?? repoUrl;
         if (g?.branch !== undefined) branch = normBranch(g.branch);
@@ -313,13 +337,17 @@ export async function readAllSessions(opts: {
   await readAntigravitySessions({
     antigravityDir: opts.antigravityDir, ...(mtimeCutoff !== undefined ? { mtimeCutoff } : {}),
     stats, resolver, nextFileIdx: () => ++fileSeq,
-    emit: (r) => dedupeRecord(agyMap, r.respId, {
-      engine: 'antigravity', kind: r.kind, fileIdx: r.fileIdx, tsMs: r.tsMs, stopFinal: true,
-      sessionIdx: internStr(sessionMap, null, r.kind === 'subagent' ? `antigravity:sub:${r.convId}` : `antigravity:${r.convId}`),
-      repoIdx: internRepo(r.repo), branchIdx: internStr(branchMap, pools.branches, normBranch(r.branch)),
-      modelIdx: internStr(modelMap, pools.models, r.model),
-      input: r.input, cacheRead: r.cacheRead, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: r.output,
-    }, stats, false),
+    emit: (r) => {
+      const sessionIdx = internStr(sessionMap, null, r.kind === 'subagent' ? `antigravity:sub:${r.convId}` : `antigravity:${r.convId}`);
+      trackSession(sessionIdx, 'antigravity', r.convId, r.parentId, r.cwd);
+      const cwdIdx = internCwd(r.cwd);
+      dedupeRecord(agyMap, r.respId, {
+        engine: 'antigravity', kind: r.kind, fileIdx: r.fileIdx, tsMs: r.tsMs, stopFinal: true, sessionIdx, ...(cwdIdx !== undefined ? { cwdIdx } : {}),
+        repoIdx: internRepo(r.repo), branchIdx: internStr(branchMap, pools.branches, normBranch(r.branch)),
+        modelIdx: internStr(modelMap, pools.models, r.model),
+        input: r.input, cacheRead: r.cacheRead, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: r.output,
+      }, stats, false);
+    },
   });
 
   const records: CompactRecord[] = [...claudeMap.values(), ...codexRecords.values(), ...agyMap.values()];
@@ -327,5 +355,5 @@ export async function readAllSessions(opts: {
     if (codexRecordSessions.has(r.sessionIdx)) stats.notCountedEvents++;
     else records.push(r);
   }
-  return { records, pools, stats };
+  return meta ? { records, pools, stats, meta } : { records, pools, stats };
 }

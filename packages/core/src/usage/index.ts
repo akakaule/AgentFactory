@@ -10,6 +10,7 @@ export { isInsideGitWorkTree, normalizeRepoUrl } from './repo.js';
 export { formatPrUsageReport, generatePrUsageReport, verifyControlSums } from './prs.js';
 export type * from './prs.js';
 export { formatTerminalReport, loadPriceTable } from './report.js';
+export * from './daily.js';
 export type * from './types.js';
 
 export function parseUtcDateMs(value: string, label: string): number {

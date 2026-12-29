@@ -165,7 +165,7 @@ function parseConvDb(db: DatabaseSync) {
 }
 export async function readAntigravitySessions(opts: {
   antigravityDir: string; mtimeCutoff?: number; stats: ReadStats; resolver: RepoResolver; nextFileIdx: () => number;
-  emit: (r: UsageRow & { kind: SessionKind; convId: string; repo: ResolvedRepo; branch?: string; fileIdx: number }) => void;
+  emit: (r: UsageRow & { kind: SessionKind; convId: string; parentId?: string; cwd?: string; repo: ResolvedRepo; branch?: string; fileIdx: number }) => void;
 }): Promise<void> {
   const convDir = join(opts.antigravityDir, 'conversations');
   const issue = (file: string, kind: string) => opts.stats.fileIssues.push({ file, kind, count: 1 });
@@ -204,6 +204,6 @@ export async function readAntigravitySessions(opts: {
     opts.stats.filesRead++;
     opts.stats.withoutUsage += v.withoutUsage;
     opts.stats.notCountedEvents += v.compactions;
-    for (const r of v.rows) opts.emit({ ...r, kind, convId: basename(fp, '.db'), repo, ...(v.branch ? { branch: v.branch } : {}), fileIdx });
+    for (const r of v.rows) opts.emit({ ...r, kind, convId: basename(fp, '.db'), ...(v.parentId ? { parentId: v.parentId } : {}), ...(v.cwd ? { cwd: v.cwd } : {}), repo, ...(v.branch ? { branch: v.branch } : {}), fileIdx });
   }
 }
