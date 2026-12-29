@@ -267,7 +267,6 @@ export class Watcher {
       const backoffKey = work.action === 'watch' ? `early-ci:${work.key}` : `early:${work.key}`;
       if (!served.has(work.workspace) || (this.backoffUntil.get(backoffKey) ?? 0) > now()) continue;
       if (work.action === 'open' && !(this.workspaceProfiles.get(work.workspace)?.createPullRequests ?? this.config.createPullRequests)) continue;
-      if (work.action === 'ready' && this.config.draftPullRequests) continue;
       const remote = this.remoteFor(this.repoFor(work));
       if (remote?.provider !== 'github' || this.isScopePaused(this.pauseScopeFor(remote))) continue;
       let cred: ReturnType<typeof resolveCredential>;

@@ -206,7 +206,7 @@ export function PrCreationField(props: FieldProps) {
             <span className="af-wsf-label">Open a draft at review</span>
             <SourceBadge kind={workspace.draftAtReview == null ? 'default' : 'set'} testId="source-draftAtReview" />
           </div>
-          <div className="af-wsf-hint">The watcher opens a draft PR as soon as an implementation is handed in for review, so CI runs before you decide. After your approval it stays a draft, and nothing merges, until a person marks it ready on GitHub.</div>
+          <div className="af-wsf-hint">The watcher opens a draft PR as soon as an implementation is handed in for review, so CI runs before you decide. After your approval the watcher marks it ready for exactly the approved commit. It merges only when the watcher is set to merge.</div>
         </div>
       </div>
     )}

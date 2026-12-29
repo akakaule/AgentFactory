@@ -217,10 +217,10 @@ describe('the draft pull request opens when a task goes to review', () => {
 });
 
 describe('after the approval', () => {
-  it('sets its own early draft ready once via GraphQL without changing the PR text, and leaves merging to mergePullRequests', async () => {
+  it('sets its own early draft ready once via GraphQL without changing the PR text, waits for checks, and leaves merging to mergePullRequests', async () => {
     const key = handIn();
-    host.runs = [{ name: 'ci', status: 'completed', conclusion: 'success' }];
-    const w = watcher({}, makeConfig({ mergePullRequests: false }));
+    host.runs = [{ name: 'ci', status: 'in_progress', conclusion: null }];
+    const w = watcher({}, makeConfig({ mergePullRequests: true }));
     await w.tick();
     const bodyBefore = host.prs[0]!.body;
     approve(key);
@@ -230,10 +230,12 @@ describe('after the approval', () => {
     expect(host.prs[0]!.draft).toBe(false);
     expect(host.prs[0]!.body).toBe(bodyBefore);
     expect(host.graphqlCalls).toEqual([expect.objectContaining({ url: 'https://api.github.com/graphql', variables: { id: 'PR_41' } })]);
+    // Ready PR still waits for checks to pass before merging.
     expect(host.writes.filter((x) => x.startsWith('PUT'))).toEqual([]);
-    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: '#41', prState: 'open' } });
-    // With mergePullRequests on, the ready PR merges on the next delivery poll as before.
-    await watcher({}, makeConfig({ mergePullRequests: true })).tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: '#41', prState: 'open', checksState: 'pending' } });
+    // Once checks pass, mergePullRequests: true merges on the next delivery poll.
+    host.runs = [{ name: 'ci', status: 'completed', conclusion: 'success' }];
+    await w.tick();
     expect(host.writes.filter((x) => x.startsWith('PUT'))).toHaveLength(1);
   });
 
@@ -264,14 +266,75 @@ describe('after the approval', () => {
     expect(host.graphqlCalls).toEqual([]);
   });
 
-  it('leaves an early draft as a draft when draftPullRequests is on', async () => {
+  it('with draftPullRequests on, sets the early draft ready after approval while a PR opened after approval stays a draft, and never merges when mergePullRequests is off', async () => {
+    host.runs = [{ name: 'ci', status: 'completed', conclusion: 'success' }];
+    const w = watcher({}, makeConfig({ draftPullRequests: true, mergePullRequests: false }));
+    // Early draft opened at review -> set ready after approval, never merged with mergePullRequests off.
+    const kEarly = handIn();
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    approve(kEarly);
+    await w.tick();
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.graphqlCalls).toEqual([expect.objectContaining({ variables: { id: 'PR_41' } })]);
+    expect(host.writes.filter((x) => x.startsWith('PUT'))).toEqual([]);
+
+    // PR opened AFTER approval under draftPullRequests -> stays a draft, never marked ready or merged.
+    const kLate = handIn();
+    approve(kLate);
+    await w.tick();
+    await w.tick();
+    expect(host.prs[1]!.draft).toBe(true);
+    expect(host.graphqlCalls).toHaveLength(1);
+    expect(host.writes.filter((x) => x.startsWith('PUT'))).toEqual([]);
+  });
+
+  it('an error between setting ready on GitHub and recording it does not post a note or set it ready a second time', async () => {
     const key = handIn();
-    const w = watcher({}, makeConfig({ draftPullRequests: true }));
+    let failRecord = false;
+    const w = watcher({
+      core: {
+        ...core,
+        recordEarlyPr: (k, input) => {
+          if (failRecord && input.state === 'left') { failRecord = false; throw new Error('transient board write error'); }
+          return core.recordEarlyPr(k, input);
+        },
+      },
+    });
     await w.tick();
     approve(key);
+    failRecord = true;
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.graphqlCalls).toHaveLength(1);
+    // Retry after backoff: sees PR is already ready, records left without another GraphQL call or note.
+    clock += 3_600_000;
+    await w.tick();
+    expect(host.graphqlCalls).toHaveLength(1);
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('lacks permission'))).toEqual([]);
+    expect(core.listEarlyPrWork()).toEqual([]);
+  });
+
+  it('leaves a person\'s draft PR on the branch alone after approval, and leaves our ready PR open if the task is later cancelled', async () => {
+    const kPerson = handIn();
+    host.add({ ref: branchOf(kPerson), draft: true, body: 'opened by human' });
+    const w = watcher({}, makeConfig({ mergePullRequests: false }));
+    await w.tick();
+    approve(kPerson);
     await w.tick();
     expect(host.prs[0]!.draft).toBe(true);
     expect(host.graphqlCalls).toEqual([]);
+
+    const kCancel = handIn();
+    await w.tick();
+    approve(kCancel);
+    await w.tick();
+    expect(host.prs[1]!.draft).toBe(false);
+    cancel(kCancel);
+    await w.tick();
+    expect(host.prs[1]!.state).toBe('open');
   });
 
   it('stays a draft if a person converts it back to draft afterwards, also after a watcher restart', async () => {
