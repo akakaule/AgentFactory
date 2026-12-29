@@ -29,7 +29,7 @@ export interface DayUsageFile {
   version: 1; day: string; readAt: string; rows: DayUsageRow[];
   /** Incomplete/unreadable sources across the whole pass (not scoped to one day). */
   incompleteSources: number; unknownProjectResponses: number;
-  /** Board runs on this host that could not be matched for certain; uncertain does not mean wrong, and boardFolders with the board's worker clone recognises such runs anyway. */
+  /** Board runs on this host without a read response matching a stored transcript of that task in their window (a run with no response that day also counts); uncertain does not mean wrong, and boardFolders with the board's worker clone recognises such runs anyway. */
   boardRunsUncertain: number;
 }
 export interface ReadDayUsageOptions {
@@ -121,7 +121,8 @@ export function extractStartEventSessionId(engine: string, raw: string): string 
   return null;
 }
 
-interface TrRow { id: number; task_id: number; attempt: number; engine: string; session_id: string | null; state: string; raw_gz: Uint8Array | null; live_buf: string | null; started_at: string; updated_at: string }
+interface TrRow { task_id: number; engine: string; session_id: string | null; state: string; raw_gz: Uint8Array | null; live_buf: string | null }
+interface BoardRun { taskId: number; startMs: number; endMs: number }
 
 function transcriptRealId(r: TrRow): string | null {
   if (r.engine === 'claude') return r.session_id?.trim() || null;
@@ -132,42 +133,25 @@ function transcriptRealId(r: TrRow): string | null {
   return raw ? extractStartEventSessionId(r.engine, raw) : null;
 }
 
-export function collectBoardSessions(db: DB, minStartMs: number, maxEndMs: number, days: readonly string[], host: string | null = resolveHost()): { ids: Set<string>; uncertainByDay: Map<string, number> } {
+export function collectBoardSessions(db: DB, minStartMs: number, maxEndMs: number, nowMs: number, host: string | null = resolveHost()): { ids: Set<string>; idsByTask: Map<number, Set<string>>; runs: BoardRun[] } {
   const winStart = new Date(minStartMs - 7 * DAY_MS).toISOString(), winEnd = new Date(maxEndMs + DAY_MS).toISOString();
   const minIso = new Date(minStartMs).toISOString(), maxIso = new Date(maxEndMs).toISOString(), myHost = host?.toLowerCase() ?? null;
-  const claudeRows = db.prepare("SELECT DISTINCT session_id FROM task_transcript WHERE engine = 'claude' AND session_id IS NOT NULL").all() as { session_id: string }[];
-  const ids = new Set<string>(claudeRows.map((r) => r.session_id.trim()).filter(Boolean));
-  const winTrs = db.prepare('SELECT id, task_id, attempt, engine, session_id, state, raw_gz, live_buf, started_at, updated_at FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(winEnd, winStart) as unknown as TrRow[];
-  const trIds = new Map<number, string | null>();
-  for (const tr of winTrs) { const rid = transcriptRealId(tr); trIds.set(tr.id, rid); if (rid) ids.add(rid); }
-  const allRuns = db.prepare(
-    'SELECT s.id, s.task_id, s.label, s.host, s.started_at, s.ended_at, e.attempt FROM agent_session s LEFT JOIN task_execution e ON e.id = s.execution_id WHERE (s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at >= ?)) OR s.task_id IN (SELECT DISTINCT task_id FROM task_transcript WHERE started_at < ? AND updated_at >= ?)',
-  ).all(maxIso, minIso, winEnd, winStart) as { id: number; task_id: number; label: string | null; host: string | null; started_at: string; ended_at: string | null; attempt: number | null }[];
-  const runAtt = (s: { attempt: number | null; label: string | null }) => s.attempt ?? (s.label ? Number(/-a(\d+)$/.exec(s.label)?.[1] ?? NaN) : NaN);
-  const byAtt = new Map<string, number>();
-  for (const s of allRuns) { const a = runAtt(s); if (Number.isInteger(a)) byAtt.set(`${s.task_id}:${a}`, (byAtt.get(`${s.task_id}:${a}`) ?? 0) + 1); }
-  const certainRuns = new Set<number>(), matchedTr = new Set<number>();
-  for (const tr of winTrs) {
-    const matches = allRuns.filter((s) => s.task_id === tr.task_id && (Number.isInteger(runAtt(s)) ? runAtt(s) === tr.attempt : tr.started_at <= (s.ended_at ?? winEnd) && tr.updated_at >= s.started_at));
-    if (matches.length > 0) matchedTr.add(tr.id);
-    if (matches.length === 1 && trIds.get(tr.id)) {
-      const only = matches[0]!, a = runAtt(only);
-      if (!Number.isInteger(a) || byAtt.get(`${only.task_id}:${a}`) === 1) certainRuns.add(only.id);
-    }
-  }
-  const uncertainByDay = new Map<string, number>();
-  for (const day of days) {
-    const dayStart = `${day}T00:00:00.000Z`, dayEnd = new Date(Date.parse(dayStart) + DAY_MS).toISOString();
-    let uncertain = 0;
-    for (const s of allRuns) {
-      if (s.started_at >= dayEnd || (s.ended_at !== null && s.ended_at < dayStart)) continue;
-      if (s.host !== null && (myHost === null || s.host.toLowerCase() !== myHost)) continue;
-      if (!certainRuns.has(s.id)) uncertain++;
-    }
-    for (const tr of winTrs) if (!matchedTr.has(tr.id) && tr.updated_at >= dayStart && tr.started_at < dayEnd && !trIds.get(tr.id)) uncertain++;
-    uncertainByDay.set(day, uncertain);
-  }
-  return { ids, uncertainByDay };
+  const ids = new Set<string>(), idsByTask = new Map<number, Set<string>>();
+  const addId = (taskId: number, raw: string | null) => {
+    const id = raw?.trim();
+    if (!id) return;
+    ids.add(id);
+    const s = idsByTask.get(taskId) ?? new Set<string>();
+    s.add(id);
+    idsByTask.set(taskId, s);
+  };
+  for (const r of db.prepare("SELECT task_id, session_id FROM task_transcript WHERE engine = 'claude' AND session_id IS NOT NULL").all() as { task_id: number; session_id: string }[]) addId(r.task_id, r.session_id);
+  for (const tr of db.prepare('SELECT task_id, engine, session_id, state, raw_gz, live_buf FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(winEnd, winStart) as unknown as TrRow[]) addId(tr.task_id, transcriptRealId(tr));
+  const rows = db.prepare('SELECT task_id, host, started_at, ended_at FROM agent_session WHERE started_at < ? AND (ended_at IS NULL OR ended_at >= ?)').all(maxIso, minIso) as { task_id: number; host: string | null; started_at: string; ended_at: string | null }[];
+  const runs = rows
+    .filter((s) => s.host === null || (myHost !== null && s.host.toLowerCase() === myHost))
+    .map((s) => ({ taskId: s.task_id, startMs: Date.parse(s.started_at), endMs: s.ended_at ? Date.parse(s.ended_at) : nowMs }));
+  return { ids, idsByTask, runs };
 }
 
 const normDir = (p: string): string => { const s = resolve(p).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? s.toLowerCase() : s; };
@@ -208,13 +192,13 @@ export function cleanupStaleTemps(usageDir: string, tmpRoot = tmpdir(), maxAgeMs
 export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageOptions): Promise<DayUsageFile[]> {
   const uniqueDays = [...new Set(days)];
   if (uniqueDays.length === 0) throw new ValidationError('at least one UTC day is required');
-  const readAt = (opts.now ?? nowIso)(), latestEligible = latestEligibleUtcDay(Date.parse(readAt));
+  const readAt = (opts.now ?? nowIso)(), nowMs = Date.parse(readAt), latestEligible = latestEligibleUtcDay(nowMs);
   for (const d of uniqueDays) {
     if (!isRealUtcDay(d)) throw new ValidationError(`invalid UTC day "${d}"`);
     if (d > latestEligible) throw new ValidationError(`UTC day "${d}" has not finished with the 1-hour grace window`);
   }
   const sorted = [...uniqueDays].sort(), minStartMs = Date.parse(`${sorted[0]!}T00:00:00.000Z`), maxEndMs = Date.parse(`${sorted[sorted.length - 1]!}T00:00:00.000Z`) + DAY_MS;
-  const home = homedir(), { ids: boardIds, uncertainByDay } = collectBoardSessions(opts.db, minStartMs, maxEndMs, uniqueDays, opts.host);
+  const home = homedir(), { ids: boardIds, idsByTask, runs } = collectBoardSessions(opts.db, minStartMs, maxEndMs, nowMs, opts.host);
   const read = await readAllSessions({
     claudeDir: opts.claudeDir ?? join(home, '.claude', 'projects'),
     codexSessionsDir: opts.codexSessionsDir ?? join(home, '.codex', 'sessions'),
@@ -225,12 +209,12 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
   const revDirs = [...(opts.reviewerLogDirs ?? []), ...(opts.boardFolders ?? [])].map(normDir), rules = opts.nameRules ?? [];
   const sessions = read.meta?.sessions ?? [], cwds = read.meta?.cwds ?? [];
   const byId = new Map<string, SessionMeta>(sessions.filter(Boolean).map((s) => [`${s.engine}:${s.id}`, s]));
-  const onBoardCache = new Map<number, boolean>();
-  const isOnBoard = (idx: number): boolean => {
-    const hit = onBoardCache.get(idx);
-    if (hit !== undefined) return hit;
+  const sessCache = new Map<number, { rootId: string; onBoard: boolean }>();
+  const resolveSess = (idx: number): { rootId: string; onBoard: boolean } => {
+    const hit = sessCache.get(idx);
+    if (hit) return hit;
     const s = sessions[idx];
-    if (!s) return false;
+    if (!s) return { rootId: '', onBoard: false };
     let cur: SessionMeta | undefined = s, rootId = s.parentId ?? s.id, rootCwd = s.cwd;
     const seen = new Set<string>([s.id]);
     while (cur?.parentId && !seen.has(cur.parentId)) {
@@ -239,19 +223,32 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
       if (!next) break;
       cur = next; rootId = cur.id; rootCwd = cur.cwd;
     }
-    const res = boardIds.has(rootId) || inAnyDir(rootCwd, revDirs);
-    onBoardCache.set(idx, res);
+    const res = { rootId, onBoard: boardIds.has(rootId) || inAnyDir(rootCwd, revDirs) };
+    sessCache.set(idx, res);
     return res;
   };
-  const buckets = new Map<string, { rows: Map<string, DayUsageRow>; unknown: number }>(uniqueDays.map((d) => [d, { rows: new Map(), unknown: 0 }]));
+  type TrackedRun = { startMs: number; endMs: number; matched: boolean };
+  const buckets = new Map<string, { rows: Map<string, DayUsageRow>; unknown: number; runs: TrackedRun[] }>();
+  const runsByDayId = new Map<string, TrackedRun[]>();
+  for (const day of uniqueDays) {
+    const dStart = Date.parse(`${day}T00:00:00.000Z`), dEnd = dStart + DAY_MS, dayRuns: TrackedRun[] = [];
+    for (const u of runs) {
+      if (u.startMs >= dEnd || u.endMs < dStart) continue;
+      const tr: TrackedRun = { startMs: u.startMs, endMs: u.endMs, matched: false };
+      dayRuns.push(tr);
+      for (const id of idsByTask.get(u.taskId) ?? []) { const k = `${day}\0${id}`, arr = runsByDayId.get(k) ?? []; arr.push(tr); runsByDayId.set(k, arr); }
+    }
+    buckets.set(day, { rows: new Map(), unknown: 0, runs: dayRuns });
+  }
   for (const r of read.records) {
     if (r.tsMs < minStartMs || r.tsMs >= maxEndMs) continue;
-    const bucket = buckets.get(new Date(r.tsMs).toISOString().slice(0, 10));
+    const day = new Date(r.tsMs).toISOString().slice(0, 10), bucket = buckets.get(day);
     if (!bucket) continue;
     const repo = read.pools.repos[r.repoIdx] ?? { repo: 'unknown project', source: 'unknown' as const };
     const project = resolveProjectName(repo, r.cwdIdx !== undefined ? cwds[r.cwdIdx] : undefined, rules, home);
     const rawModel = read.pools.models[r.modelIdx] ?? '', model = MODEL_ID_PATTERN.test(rawModel) ? rawModel : 'other model';
-    const onBoard = isOnBoard(r.sessionIdx);
+    const { rootId, onBoard } = resolveSess(r.sessionIdx);
+    for (const dr of runsByDayId.get(`${day}\0${rootId}`) ?? []) if (r.tsMs >= dr.startMs && r.tsMs <= dr.endMs) dr.matched = true;
     if (project === 'unknown project') bucket.unknown++;
     const key = `${project}\0${r.engine}\0${model}\0${onBoard ? 1 : 0}`;
     const row = bucket.rows.get(key) ?? { project, program: r.engine, model, onBoard, input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: 0, responses: 0 };
@@ -263,7 +260,7 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
   return uniqueDays.map((day) => {
     const b = buckets.get(day)!;
     const rows = [...b.rows.values()].sort((a, c) => a.project.localeCompare(c.project) || a.program.localeCompare(c.program) || a.model.localeCompare(c.model) || Number(c.onBoard) - Number(a.onBoard));
-    const doc: DayUsageFile = { version: 1, day, readAt, rows, incompleteSources, unknownProjectResponses: b.unknown, boardRunsUncertain: uncertainByDay.get(day) ?? 0 };
+    const doc: DayUsageFile = { version: 1, day, readAt, rows, incompleteSources, unknownProjectResponses: b.unknown, boardRunsUncertain: b.runs.filter((u) => !u.matched).length };
     atomicWriteJson(join(opts.outDir, `${day}.json`), doc);
     return doc;
   });

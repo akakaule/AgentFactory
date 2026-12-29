@@ -256,15 +256,15 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     };
     const addSession = (taskId: number, label: string) => {
       db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
-        .run(taskId, label, 'default', 'implementation', '2026-12-12T09:00:00.000Z', '2026-12-12T09:10:00.000Z', '2026-12-12T09:30:00.000Z');
+        .run(taskId, label, 'default', 'implementation', '2026-12-12T09:50:00.000Z', '2026-12-12T10:10:00.000Z', '2026-12-12T10:30:00.000Z');
     };
     const addFinalTr = (taskId: number, attempt: number, engine: string, sid: string, raw: string) => {
       db.prepare("INSERT INTO task_transcript(task_id, attempt, session_id, engine, format, raw_gz, bytes, state, started_at, updated_at) VALUES (?,?,?,?,?,?,?,'final',?,?)")
-        .run(taskId, attempt, sid, engine, 'claude-jsonl-gz', gzipSync(Buffer.from(raw, 'utf8')), raw.length, '2026-12-12T09:00:00.000Z', '2026-12-12T09:30:00.000Z');
+        .run(taskId, attempt, sid, engine, 'claude-jsonl-gz', gzipSync(Buffer.from(raw, 'utf8')), raw.length, '2026-12-12T09:50:00.000Z', '2026-12-12T10:30:00.000Z');
     };
     const addLiveTr = (taskId: number, attempt: number, engine: string, sid: string, liveBuf: string) => {
       db.prepare("INSERT INTO task_transcript(task_id, attempt, session_id, engine, format, live_buf, bytes, state, started_at, updated_at) VALUES (?,?,?,?,?,?,?,'live',?,?)")
-        .run(taskId, attempt, sid, engine, 'claude-jsonl-gz', liveBuf, liveBuf.length, '2026-12-12T09:00:00.000Z', '2026-12-12T09:30:00.000Z');
+        .run(taskId, attempt, sid, engine, 'claude-jsonl-gz', liveBuf, liveBuf.length, '2026-12-12T09:50:00.000Z', '2026-12-12T10:30:00.000Z');
     };
 
     const tClaude = mkTask('T-claude'); addSession(tClaude, 'default#AF-1-a1');
@@ -453,95 +453,137 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     expect(existsSync(join(outDir, '2026-12-11.json'))).toBe(true);
   });
 
-  it('counts shared-transcript runs per engine and per day in boardRunsUncertain, filters by host, and recognises boardFolders/<worktree> without an id', async () => {
+  it('marks runs certain only via a matching task response in window: covers shared transcripts, pre-claim exit retries, midnight runs, host filter, and boardFolders/<worktree>', async () => {
     const base = makeTempDir('af-daily-uncertain-');
+    const repo = join(base, 'acme-certain');
+    initGitRepo(repo, 'https://github.com/acme/certain.git');
     const empty = { claudeDir: join(base, 'no-c'), codexSessionsDir: join(base, 'no-cs'), codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a') };
     const outDir = join(base, 'out');
-    const addRun = (db: DatabaseSync, taskId: number, label: string, day: string, host: string | null = 'this-box') =>
+    const addRun = (db: DatabaseSync, taskId: number, label: string, startIso: string, endIso: string | null, host: string | null = 'this-box') =>
       db.prepare('INSERT INTO agent_session(task_id, label, host, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?,?)')
-        .run(taskId, label, host, 'default', 'implementation', `${day}T10:00:00.000Z`, `${day}T10:10:00.000Z`, `${day}T10:30:00.000Z`);
+        .run(taskId, label, host, 'default', 'implementation', startIso, startIso, endIso);
+    const idOf = (db: DatabaseSync, key: string) => (db.prepare('SELECT id FROM task WHERE key = ?').get(key) as { id: number }).id;
 
-    // 1. Claude + Claude sharing attempt 1 across Dec 10 and Dec 11 -> both days report 1
+    // 1. Claude + Claude sharing attempt 1 (COALESCE kept c-1): Dec 10 has c-1 response -> 0; Dec 11 has c-2 (lost) -> 1
     {
-      const db = makeBoardDb();
-      const core = createCore(db);
-      const t = core.createTask({ title: 'Claude twice', spec: 's', acceptanceCriteria: 'a' });
-      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
-      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
+      const db = makeBoardDb(), core = createCore(db), claudeDir = join(base, 'c1');
+      const t = core.createTask({ title: 'Claude twice', spec: 's', acceptanceCriteria: 'a' }), id = idOf(db, t.key);
+      addRun(db, id, 'default#AF-1-a1', '2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z');
       core.saveTranscript(t.key, { attempt: 1, sessionId: 'c-1', engine: 'claude', raw: '{}\n' });
-      addRun(db, id, 'default#AF-1-a1', '2026-12-11');
+      addRun(db, id, 'default#AF-1-a1', '2026-12-11T10:00:00.000Z', '2026-12-11T10:30:00.000Z');
       core.saveTranscript(t.key, { attempt: 1, sessionId: 'c-2', engine: 'claude', raw: '{}\n' });
       db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', id);
-      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'THIS-BOX', now: () => '2026-12-12T02:00:00.000Z' });
-      expect(d10!.boardRunsUncertain).toBe(1);
+      writeJsonl(join(claudeDir, 'p', 'c1.jsonl'), [
+        claudeLine({ ts: '2026-12-10T10:15:00.000Z', cwd: repo, branch: 'main', sessionId: 'c-1', msgId: 'm1', reqId: 'r1', model: 'demo-c', input: 10, output: 1 }),
+        claudeLine({ ts: '2026-12-11T10:15:00.000Z', cwd: repo, branch: 'main', sessionId: 'c-2', msgId: 'm2', reqId: 'r2', model: 'demo-c', input: 10, output: 1 }),
+      ]);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, claudeDir, host: 'THIS-BOX', now: () => '2026-12-12T02:00:00.000Z' });
+      expect(d10!.boardRunsUncertain).toBe(0);
       expect(d11!.boardRunsUncertain).toBe(1);
     }
 
-    // 2. Codex + Codex sharing attempt 1 across Dec 10 and Dec 11 -> both days report 1
+    // 2. Codex + Codex sharing attempt 1 (raw_gz kept x-2): Dec 10 has x-1 (lost) -> 1; Dec 11 has x-2 response -> 0
     {
-      const db = makeBoardDb();
-      const core = createCore(db);
-      const t = core.createTask({ title: 'Codex twice', spec: 's', acceptanceCriteria: 'a' });
-      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
-      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
+      const db = makeBoardDb(), core = createCore(db), codexDir = join(base, 'x2');
+      const t = core.createTask({ title: 'Codex twice', spec: 's', acceptanceCriteria: 'a' }), id = idOf(db, t.key);
+      addRun(db, id, 'default#AF-1-a1', '2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z');
       core.saveTranscript(t.key, { attempt: 1, sessionId: 'r1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-1"}\n' });
-      addRun(db, id, 'default#AF-1-a1', '2026-12-11');
+      addRun(db, id, 'default#AF-1-a1', '2026-12-11T10:00:00.000Z', '2026-12-11T10:30:00.000Z');
       core.saveTranscript(t.key, { attempt: 1, sessionId: 'r2', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-2"}\n' });
       db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', id);
-      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
+      writeJsonl(join(codexDir, 'rollout-1.jsonl'), [
+        { type: 'session_meta', payload: { session_id: 'x-1', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/certain.git', branch: 'main' } } },
+        { type: 'token_usage_record', timestamp: '2026-12-10T10:15:00.000Z', payload: { response_id: 'xr1', model: 'demo-x', usage: { input_tokens: 20, output_tokens: 2 } } },
+      ]);
+      writeJsonl(join(codexDir, 'rollout-2.jsonl'), [
+        { type: 'session_meta', payload: { session_id: 'x-2', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/certain.git', branch: 'main' } } },
+        { type: 'token_usage_record', timestamp: '2026-12-11T10:15:00.000Z', payload: { response_id: 'xr2', model: 'demo-x', usage: { input_tokens: 20, output_tokens: 2 } } },
+      ]);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, codexSessionsDir: codexDir, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
       expect(d10!.boardRunsUncertain).toBe(1);
-      expect(d11!.boardRunsUncertain).toBe(1);
+      expect(d11!.boardRunsUncertain).toBe(0);
     }
 
-    // 3. Codex then Claude with same attempt 1 -> both days report 1
+    // 3. Codex then Claude with same attempt 1 (COALESCE kept Codex random UUID) -> neither matches -> both days 1
     {
-      const db = makeBoardDb();
-      const core = createCore(db);
-      const t = core.createTask({ title: 'Codex then Claude', spec: 's', acceptanceCriteria: 'a' });
-      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
-      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
+      const db = makeBoardDb(), core = createCore(db), claudeDir = join(base, 'c3'), codexDir = join(base, 'x3');
+      const t = core.createTask({ title: 'Codex then Claude', spec: 's', acceptanceCriteria: 'a' }), id = idOf(db, t.key);
+      addRun(db, id, 'default#AF-1-a1', '2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z');
       core.saveTranscript(t.key, { attempt: 1, sessionId: 'codex-rand', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-orig"}\n' });
-      addRun(db, id, 'default#AF-1-a1', '2026-12-11');
+      addRun(db, id, 'default#AF-1-a1', '2026-12-11T10:00:00.000Z', '2026-12-11T10:30:00.000Z');
       core.saveTranscript(t.key, { attempt: 1, sessionId: 'claude-second', engine: 'claude', raw: '{}\n' });
       db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', id);
-      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
+      writeJsonl(join(codexDir, 'rollout-o.jsonl'), [
+        { type: 'session_meta', payload: { session_id: 'x-orig', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/certain.git', branch: 'main' } } },
+        { type: 'token_usage_record', timestamp: '2026-12-10T10:15:00.000Z', payload: { response_id: 'xo1', model: 'demo-x', usage: { input_tokens: 15, output_tokens: 2 } } },
+      ]);
+      writeJsonl(join(claudeDir, 'p', 'c-sec.jsonl'), [
+        claudeLine({ ts: '2026-12-11T10:15:00.000Z', cwd: repo, branch: 'main', sessionId: 'claude-second', msgId: 'cs1', reqId: 'cr1', model: 'demo-c', input: 15, output: 2 }),
+      ]);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, claudeDir, codexSessionsDir: codexDir, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
       expect(d10!.boardRunsUncertain).toBe(1);
       expect(d11!.boardRunsUncertain).toBe(1);
     }
 
-    // 4. Second transcript was not saved (same attempt 1) -> both days report 1
+    // 4. Astra-4: clean exit before claim saves transcript & refunds attempt 1; retry next day AND retry 1 min later -> uncertain=1
     {
-      const db = makeBoardDb();
-      const core = createCore(db);
-      const t = core.createTask({ title: 'Second unsaved', spec: 's', acceptanceCriteria: 'a' });
-      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
-      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
-      core.saveTranscript(t.key, { attempt: 1, sessionId: 'r1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-saved"}\n' });
-      db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z', id);
-      addRun(db, id, 'default#AF-1-a1', '2026-12-11'); // second run failed to save transcript
-      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
+      const db = makeBoardDb(), core = createCore(db), claudeDir = join(base, 'c4');
+      // 4a: pre-claim exit Dec 10, retry claims Dec 11
+      const tNext = core.createTask({ title: 'Pre-claim next day', spec: 's', acceptanceCriteria: 'a' }), idNext = idOf(db, tNext.key);
+      core.saveTranscript(tNext.key, { attempt: 1, sessionId: 'c-pre-1', engine: 'claude', raw: '{}\n' });
+      addRun(db, idNext, 'default#AF-1-a1', '2026-12-11T10:00:00.000Z', '2026-12-11T10:30:00.000Z');
+      core.saveTranscript(tNext.key, { attempt: 1, sessionId: 'c-retry-1', engine: 'claude', raw: '{}\n' });
+      db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', idNext);
+      // 4b: pre-claim exit Dec 10 10:00, retry claims 1 minute later at 10:01..10:10
+      const tMin = core.createTask({ title: 'Pre-claim 1m', spec: 's', acceptanceCriteria: 'a' }), idMin = idOf(db, tMin.key);
+      core.saveTranscript(tMin.key, { attempt: 1, sessionId: 'c-pre-2', engine: 'claude', raw: '{}\n' });
+      addRun(db, idMin, 'default#AF-2-a1', '2026-12-10T10:01:00.000Z', '2026-12-10T10:10:00.000Z');
+      core.saveTranscript(tMin.key, { attempt: 1, sessionId: 'c-retry-2', engine: 'claude', raw: '{}\n' });
+      db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-10T10:10:00.000Z', idMin);
+      writeJsonl(join(claudeDir, 'p', 'pre-retry.jsonl'), [
+        claudeLine({ ts: '2026-12-10T10:00:10.000Z', cwd: repo, branch: 'main', sessionId: 'c-pre-2', msgId: 'p1', reqId: 'pr1', model: 'demo-c', input: 5, output: 1 }),
+        claudeLine({ ts: '2026-12-10T10:05:00.000Z', cwd: repo, branch: 'main', sessionId: 'c-retry-2', msgId: 'p2', reqId: 'pr2', model: 'demo-c', input: 5, output: 1 }),
+        claudeLine({ ts: '2026-12-11T10:15:00.000Z', cwd: repo, branch: 'main', sessionId: 'c-retry-1', msgId: 'p3', reqId: 'pr3', model: 'demo-c', input: 5, output: 1 }),
+      ]);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, claudeDir, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
       expect(d10!.boardRunsUncertain).toBe(1);
       expect(d11!.boardRunsUncertain).toBe(1);
     }
 
-    // 5. Host filtering (other-box ignored; case-insensitive this-box and null host counted) + boardFolders worker clone recognises <folder>/.worktrees/x without any id
+    // 5. Run over UTC midnight: responses on both days -> 0 on both; response on first day only -> 0 then 1
     {
-      const db = makeBoardDb();
-      const core = createCore(db);
+      const db = makeBoardDb(), core = createCore(db), claudeDir = join(base, 'c5');
+      const tBoth = core.createTask({ title: 'Midnight both', spec: 's', acceptanceCriteria: 'a' }), idBoth = idOf(db, tBoth.key);
+      addRun(db, idBoth, 'default#AF-1-a1', '2026-12-10T23:50:00.000Z', '2026-12-11T00:20:00.000Z');
+      core.saveTranscript(tBoth.key, { attempt: 1, sessionId: 'c-mid-both', engine: 'claude', raw: '{}\n' });
+      const tOne = core.createTask({ title: 'Midnight one', spec: 's', acceptanceCriteria: 'a' }), idOne = idOf(db, tOne.key);
+      addRun(db, idOne, 'default#AF-2-a1', '2026-12-10T23:50:00.000Z', '2026-12-11T00:20:00.000Z');
+      core.saveTranscript(tOne.key, { attempt: 1, sessionId: 'c-mid-one', engine: 'claude', raw: '{}\n' });
+      writeJsonl(join(claudeDir, 'p', 'mid.jsonl'), [
+        claudeLine({ ts: '2026-12-10T23:55:00.000Z', cwd: repo, branch: 'main', sessionId: 'c-mid-both', msgId: 'mb1', reqId: 'rb1', model: 'demo-c', input: 10, output: 1 }),
+        claudeLine({ ts: '2026-12-11T00:05:00.000Z', cwd: repo, branch: 'main', sessionId: 'c-mid-both', msgId: 'mb2', reqId: 'rb2', model: 'demo-c', input: 10, output: 1 }),
+        claudeLine({ ts: '2026-12-10T23:55:00.000Z', cwd: repo, branch: 'main', sessionId: 'c-mid-one', msgId: 'mo1', reqId: 'ro1', model: 'demo-c', input: 10, output: 1 }),
+      ]);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, claudeDir, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
+      expect(d10!.boardRunsUncertain).toBe(0);
+      expect(d11!.boardRunsUncertain).toBe(1);
+    }
+
+    // 6. Host filtering + boardFolders worker clone recognises <folder>/.worktrees/x without any id
+    {
+      const db = makeBoardDb(), core = createCore(db);
       const cloneRoot = join(base, 'board-worker-clone');
       initGitRepo(cloneRoot, 'https://github.com/acme/clone-demo.git');
-      const wtDir = join(cloneRoot, '.worktrees', 'AF-99');
-      const claudeDir = join(base, 'claude-wt');
+      const wtDir = join(cloneRoot, '.worktrees', 'AF-99'), claudeDir = join(base, 'claude-wt');
       writeJsonl(join(claudeDir, 'p', 'no-id-wt.jsonl'), [
         claudeLine({ ts: '2026-12-10T11:00:00.000Z', cwd: wtDir, branch: 'feat/x', sessionId: 'never-stored-id', msgId: 'wm1', reqId: 'wr1', model: 'demo-c', input: 88, output: 8 }),
       ]);
       const t1 = core.createTask({ title: 'Other host', spec: 's', acceptanceCriteria: 'a' });
       const t2 = core.createTask({ title: 'This host', spec: 's', acceptanceCriteria: 'a' });
       const t3 = core.createTask({ title: 'Null host', spec: 's', acceptanceCriteria: 'a' });
-      const idOf = (k: string) => (db.prepare('SELECT id FROM task WHERE key = ?').get(k) as { id: number }).id;
-      addRun(db, idOf(t1.key), 'default#AF-1-a1', '2026-12-10', 'other-machine'); // ignored
-      addRun(db, idOf(t2.key), 'default#AF-2-a1', '2026-12-10', 'THIS-BOX'); // counted
-      addRun(db, idOf(t3.key), 'default#AF-3-a1', '2026-12-10', null); // counted
+      addRun(db, idOf(db, t1.key), 'default#AF-1-a1', '2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z', 'other-machine');
+      addRun(db, idOf(db, t2.key), 'default#AF-2-a1', '2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z', 'THIS-BOX');
+      addRun(db, idOf(db, t3.key), 'default#AF-3-a1', '2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z', null);
       const doc = await readDayUsage('2026-12-10', {
         db, outDir, ...empty, claudeDir, boardFolders: [cloneRoot], host: 'this-box', now: () => '2026-12-11T02:00:00.000Z',
       });
