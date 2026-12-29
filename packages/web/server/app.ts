@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { Core } from './types.js';
@@ -12,6 +11,7 @@ import { modelPriceRoutes } from './routes/modelPrices.js';
 import { quotaRoutes } from './routes/quota.js';
 import { displayCurrencyRoutes } from './routes/displayCurrency.js';
 import { localUsageRoutes } from './routes/localUsage.js';
+import { defaultUsageDir } from './usageScheduler.js';
 import { analyticsRoutes } from './routes/analytics.js';
 import { attachmentRoutes } from './routes/attachments.js';
 import { agentRoutes } from './routes/agents.js';
@@ -71,7 +71,7 @@ export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: Auth
   app.route('/api/agent-models', agentModelRoutes(core));
   app.route('/api/model-prices', modelPriceRoutes(core));
   app.route('/api/display-currency', displayCurrencyRoutes(core));
-  app.route('/api/local-usage', localUsageRoutes(core, { usageDir: opts.usageDir ?? join(process.cwd(), '.agentfactory', 'usage'), onChange: opts.onLocalUsageChange, now: opts.usageNow }));
+  app.route('/api/local-usage', localUsageRoutes(core, { usageDir: opts.usageDir ?? defaultUsageDir(), onChange: opts.onLocalUsageChange, now: opts.usageNow }));
   app.route('/api/analytics', analyticsRoutes(core));
   app.route('/api/attachments', attachmentRoutes(core));
   app.route('/api/agents', agentRoutes(core));

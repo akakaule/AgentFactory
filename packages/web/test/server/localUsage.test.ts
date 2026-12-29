@@ -4,7 +4,13 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { latestEligibleUtcDay, openCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
-import { pickMissingDays, readMonthUsage, UsageScheduler } from '../../server/usageScheduler.js';
+import {
+  defaultUsageDir,
+  MAX_LOOKBACK_DAYS,
+  pickMissingDays,
+  readMonthUsage,
+  UsageScheduler,
+} from '../../server/usageScheduler.js';
 
 const tempDirs: string[] = [];
 const cores: Array<ReturnType<typeof openCore>> = [];
@@ -89,7 +95,7 @@ describe('local usage routes (people only)', () => {
 });
 
 describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
-  it('waits 1 hour after UTC day end, returns all missing days newest-first for one pass, and handles since=null gaps', () => {
+  it('waits 1 hour after UTC day end, caps lookback at 400 days (e.g. 1970-01-01), returns missing days newest-first, and handles since=null gaps', () => {
     const usageDir = makeTempDir('af-web-usage-pick-');
     expect(latestEligibleUtcDay(Date.parse('2026-12-20T00:59:59.000Z'))).toBe('2026-12-18');
     expect(latestEligibleUtcDay(Date.parse('2026-12-20T01:00:00.000Z'))).toBe('2026-12-19');
@@ -97,7 +103,11 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
     const nowMs = Date.parse('2026-12-20T02:00:00.000Z');
     // Default since=null with no existing files -> only yesterday (latest eligible day)
     expect(pickMissingDays(usageDir, null, nowMs)).toEqual(['2026-12-19']);
-    // With since set -> all missing past days newest first in one pass
+    // Ancient since (1970-01-01) is capped at MAX_LOOKBACK_DAYS (400) so argv never overflows on Windows
+    const capped = pickMissingDays(usageDir, '1970-01-01', nowMs);
+    expect(capped).toHaveLength(MAX_LOOKBACK_DAYS);
+    expect(capped[0]).toBe('2026-12-19');
+    // With since set -> all missing past days newest first
     expect(pickMissingDays(usageDir, '2026-12-16', nowMs)).toEqual(['2026-12-19', '2026-12-18', '2026-12-17', '2026-12-16']);
     // Existing Dec 16 + since=null -> fills gaps Dec 19, 18, 17
     writeFileSync(join(usageDir, '2026-12-16.json'), '{}');
@@ -105,9 +115,13 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
     expect(readMonthUsage(usageDir, '2027-01', nowMs)).toEqual({ month: '2027-01', days: [], missingDays: [] });
   });
 
-  it('spawns worker when idle, skips when busy, ends worker when board work starts, caps failures at 3 with a name-free log line, and ends worker on stop()', async () => {
+  it('reads newest finished day alone first, then the past in one pass, with DB in a separate folder from state/logs; skips when busy; caps single-day and long-pass failures at 3', async () => {
     const base = makeTempDir('af-web-usage-sched-');
-    const dbPath = join(base, 'board.db'), usageDir = join(base, 'usage'), claudeDir = join(base, 'claude');
+    const dbDir = join(base, 'db-elsewhere');
+    const svcRoot = join(base, 'service-root');
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(join(svcRoot, 'logs'), { recursive: true });
+    const dbPath = join(dbDir, 'board.db'), usageDir = defaultUsageDir(svcRoot), claudeDir = join(base, 'claude');
     mkdirSync(claudeDir, { recursive: true });
     const core = makeCore(dbPath);
     const nowMs = Date.parse('2026-12-20T02:00:00.000Z');
@@ -119,54 +133,133 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
     const workerEntry = resolve('packages/core/dist/bin/usageWorker.js');
 
     // 1. Busy board -> does not spawn
-    core.setLocalUsageSettings({ enabled: true, since: '2026-12-18', nameRules: [], boardFolders: [] });
+    core.setLocalUsageSettings({ enabled: true, since: '2026-12-17', nameRules: [], boardFolders: [] });
     const t = core.createTask({ title: 'Busy', spec: 's', acceptanceCriteria: 'a' });
     core.updateStatus(t.key, 'queued', 'human');
     core.claimNextTask({ taskKey: t.key });
-    const s1 = new UsageScheduler(core, { dbPath, usageDir, workerEntry, now: () => nowMs, env, missingIntervalMs: 60_000, idleIntervalMs: 60_000 });
+    const s1 = new UsageScheduler(core, { dbPath, usageDir, reviewerLogDirs: [join(svcRoot, 'logs')], workerEntry, now: () => nowMs, env, missingIntervalMs: 60_000, idleIntervalMs: 60_000 });
     schedulers.push(s1);
     s1.start();
     await new Promise((r) => setTimeout(r, 150));
     expect(existsSync(join(usageDir, '2026-12-19.json'))).toBe(false);
     s1.stop();
 
-    // 2. Idle board -> spawns real worker, writes Dec 19 and Dec 18 in one pass
+    // 2. Idle board with DB elsewhere -> round 1 reads newest day (Dec 19) ALONE; round 2 reads past (Dec 18, 17) in one pass; files land in svcRoot, NOT dbDir
     core.submitResult(t.key, { summary: 'done' });
-    const s2 = new UsageScheduler(core, { dbPath, usageDir, workerEntry, now: () => nowMs, env, missingIntervalMs: 60_000, idleIntervalMs: 60_000 });
+    const batches: string[] = [];
+    const recWorker = join(base, 'rec-worker.mjs');
+    writeFileSync(recWorker, [
+      `import { appendFileSync } from 'node:fs';`,
+      `import { execFileSync } from 'node:child_process';`,
+      `const days = process.argv[process.argv.indexOf('--days') + 1];`,
+      `appendFileSync(${JSON.stringify(join(base, 'batches.log'))}, days + '\\n');`,
+      `execFileSync(process.execPath, [${JSON.stringify(workerEntry)}, ...process.argv.slice(2)], { env: process.env });`,
+    ].join('\n'));
+    const s2 = new UsageScheduler(core, { dbPath, usageDir, reviewerLogDirs: [join(svcRoot, 'logs')], workerEntry: recWorker, now: () => nowMs, env, missingIntervalMs: 30, idleIntervalMs: 60_000 });
     schedulers.push(s2);
     s2.start();
     await vi.waitFor(() => {
       expect(existsSync(join(usageDir, '2026-12-19.json'))).toBe(true);
       expect(existsSync(join(usageDir, '2026-12-18.json'))).toBe(true);
+      expect(existsSync(join(usageDir, '2026-12-17.json'))).toBe(true);
     }, { timeout: 10_000 });
+    batches.push(...readFileSync(join(base, 'batches.log'), 'utf8').trim().split('\n'));
+    expect(batches).toEqual(['2026-12-19', '2026-12-18,2026-12-17']);
+    expect(existsSync(join(dbDir, '.agentfactory'))).toBe(false);
     s2.stop();
 
-    // 3. Failing worker -> unwritten day retried at most 3 times per server start, one name-free log line each
+    // 3. Single-day failure capped at 3 per start; multi-day failure paused after 3 (never skips days one by one)
     const failDir = join(base, 'usage-fail');
     const badWorker = join(base, 'fail-worker.mjs');
     writeFileSync(badWorker, 'process.exit(1);\n');
-    const warns: string[] = [];
+    const singleWarns: string[] = [];
     const s3 = new UsageScheduler(core, {
       dbPath, usageDir: failDir, workerEntry: badWorker, now: () => nowMs,
-      missingIntervalMs: 25, idleIntervalMs: 60_000, console: { warn: (m) => warns.push(String(m)) },
+      missingIntervalMs: 25, idleIntervalMs: 60_000, console: { warn: (m) => singleWarns.push(String(m)) },
     });
     schedulers.push(s3);
     core.setLocalUsageSettings({ enabled: true, since: '2026-12-19', nameRules: [], boardFolders: [] });
     s3.start();
-    await vi.waitFor(() => expect(warns).toHaveLength(3), { timeout: 10_000 });
+    await vi.waitFor(() => expect(singleWarns).toHaveLength(3), { timeout: 10_000 });
     await new Promise((r) => setTimeout(r, 120));
-    expect(warns).toEqual([
+    expect(singleWarns).toEqual([
       '[usage] failed to read 2026-12-19 (attempt 1/3)',
       '[usage] failed to read 2026-12-19 (attempt 2/3)',
       '[usage] failed to read 2026-12-19 (attempt 3/3)',
     ]);
     expect(existsSync(join(failDir, '2026-12-19.json'))).toBe(false);
     s3.stop();
+
+    // Multi-day past pass failing 3 times pauses past backfill (does NOT skip Dec 18 and re-run)
+    const failPastDir = join(base, 'usage-fail-past');
+    mkdirSync(failPastDir, { recursive: true });
+    writeFileSync(join(failPastDir, '2026-12-19.json'), JSON.stringify({ version: 1, day: '2026-12-19', readAt: '2026-12-20T02:00:00.000Z', rows: [], incompleteSources: 0, unknownProjectResponses: 0, boardRunsUncertain: 0 }));
+    const pastWarns: string[] = [];
+    const s3b = new UsageScheduler(core, {
+      dbPath, usageDir: failPastDir, workerEntry: badWorker, now: () => nowMs,
+      missingIntervalMs: 25, idleIntervalMs: 60_000, console: { warn: (m) => pastWarns.push(String(m)) },
+    });
+    schedulers.push(s3b);
+    core.setLocalUsageSettings({ enabled: true, since: '2026-12-17', nameRules: [], boardFolders: [] });
+    s3b.start();
+    await vi.waitFor(() => expect(pastWarns).toHaveLength(3), { timeout: 10_000 });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(pastWarns[2]).toContain('paused past backfill');
+    s3b.stop();
   }, 15_000);
+
+  it('never crashes the server when core, spawn, or killProcessTree throws', async () => {
+    const base = makeTempDir('af-web-usage-throw-');
+    const warns: string[] = [];
+    const nowMs = Date.parse('2026-12-20T02:00:00.000Z');
+    const throwingCore = {
+      getLocalUsageSettings: () => { throw new Error('SQLITE_BUSY /secret/path'); },
+      hasActiveBoardWork: () => { throw new Error('SQLITE_BUSY /secret/path'); },
+    };
+    const sCore = new UsageScheduler(throwingCore, {
+      dbPath: join(base, 'db'), usageDir: join(base, 'u1'), now: () => nowMs,
+      missingIntervalMs: 60_000, idleIntervalMs: 60_000, console: { warn: (m) => warns.push(String(m)) },
+    });
+    schedulers.push(sCore);
+    expect(() => sCore.start()).not.toThrow();
+    expect(() => sCore.nudge()).not.toThrow();
+    expect(warns.length).toBeGreaterThanOrEqual(1);
+    expect(warns.join('\n')).not.toContain('secret');
+
+    const okCore = makeCore(join(base, 'ok.db'));
+    okCore.setLocalUsageSettings({ enabled: true, since: '2026-12-19', nameRules: [], boardFolders: [] });
+    const spawnWarns: string[] = [];
+    const sSpawn = new UsageScheduler(okCore, {
+      dbPath: join(base, 'ok.db'), usageDir: join(base, 'u2'), now: () => nowMs,
+      missingIntervalMs: 60_000, idleIntervalMs: 60_000, console: { warn: (m) => spawnWarns.push(String(m)) },
+      spawnFn: () => { throw new Error('E2BIG /secret/rule'); },
+    });
+    schedulers.push(sSpawn);
+    expect(() => sSpawn.start()).not.toThrow();
+    expect(spawnWarns).toHaveLength(1);
+    expect(spawnWarns[0]).not.toContain('secret');
+
+    // stop() still finishes without throwing if killProcessTree throws
+    const hangWorker = join(base, 'hang2.mjs');
+    writeFileSync(hangWorker, 'setInterval(() => {}, 10_000);\n');
+    const stopWarns: string[] = [];
+    const sKill = new UsageScheduler(okCore, {
+      dbPath: join(base, 'ok.db'), usageDir: join(base, 'u3'), workerEntry: hangWorker, now: () => nowMs,
+      missingIntervalMs: 60_000, idleIntervalMs: 60_000, console: { warn: (m) => stopWarns.push(String(m)) },
+      killTree: (c) => { try { c.kill(); } catch { /* cleanup */ } throw new Error('kill failed'); },
+    });
+    schedulers.push(sKill);
+    sKill.start();
+    expect(() => sKill.stop()).not.toThrow();
+    expect(stopWarns).toHaveLength(1);
+  });
 
   it('ends running worker when board work begins, pauses long backfill after 3 interruptions, ends on enabled=false and stop(), and keeps /health responsive', async () => {
     const base = makeTempDir('af-web-usage-int-');
     const dbPath = join(base, 'board.db'), intDir = join(base, 'usage-int');
+    mkdirSync(intDir, { recursive: true });
+    // Yesterday (Dec 19) is already on disk so the scheduler runs the multi-day past pass (Dec 18, 17)
+    writeFileSync(join(intDir, '2026-12-19.json'), JSON.stringify({ version: 1, day: '2026-12-19', readAt: '2026-12-20T02:00:00.000Z', rows: [], incompleteSources: 0, unknownProjectResponses: 0, boardRunsUncertain: 0 }));
     const core = makeCore(dbPath);
     const nowMs = Date.parse('2026-12-20T02:00:00.000Z');
     const hangWorker = join(base, 'hang-worker.mjs');
@@ -197,13 +290,14 @@ describe('day eligibility, single-pass ordering, and UsageScheduler', () => {
       core.recordSupervisorHeartbeat({ name: 'rev-live', kind: 'reviewer', workspaces: ['default'], inFlight: 0, capacity: 1, pollSeconds: 10 });
     }
     await vi.waitFor(() => expect(intWarns).toEqual(['[usage] paused past backfill after 3 interruptions']), { timeout: 5_000 });
-    // Next tick falls back to only the latest day (not the 3-day past pass), and enabled=false via nudge ends it immediately
+    // After backfill is paused, a new finished day (remove Dec 19) is STILL read alone, and enabled=false via nudge ends it immediately
+    rmSync(join(intDir, '2026-12-19.json'), { force: true });
     rmSync(pidFile, { force: true });
     s4.tick();
     await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000 });
     const pidLast = Number(readFileSync(pidFile, 'utf8'));
     const seenDays = readFileSync(argsLog, 'utf8').trim().split('\n');
-    expect(seenDays.slice(0, 3)).toEqual(['2026-12-19,2026-12-18,2026-12-17', '2026-12-19,2026-12-18,2026-12-17', '2026-12-19,2026-12-18,2026-12-17']);
+    expect(seenDays.slice(0, 3)).toEqual(['2026-12-18,2026-12-17', '2026-12-18,2026-12-17', '2026-12-18,2026-12-17']);
     expect(seenDays[3]).toBe('2026-12-19');
     core.setLocalUsageSettings({ enabled: false, since: '2026-12-17', nameRules: [], boardFolders: [] });
     s4.nudge();

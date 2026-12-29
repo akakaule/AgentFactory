@@ -15,6 +15,9 @@ export function localUsageRoutes(core: Core, opts: { usageDir: string; onChange?
     opts.onChange?.();
     return c.json(saved);
   });
-  r.get('/', (c) => { const nowMs = (opts.now ?? Date.now)(); return c.json(readMonthUsage(opts.usageDir, c.req.query('month') ?? new Date(nowMs).toISOString().slice(0, 7), nowMs)); });
+  r.get('/', (c) => {
+    const nowMs = (opts.now ?? Date.now)();
+    return c.json(readMonthUsage(opts.usageDir, c.req.query('month') ?? new Date(nowMs).toISOString().slice(0, 7), nowMs));
+  });
   return r;
 }
