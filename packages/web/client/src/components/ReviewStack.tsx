@@ -83,7 +83,7 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   const message = ended ? `This task is no longer in review${status && status !== 'in_review' ? ` (${STATUS_LABELS[status]})` : ''}.` : alert;
   const direct = !!look?.submission && look.cards.length === 0; // nothing to look at: Approve comes first
   const bar = ended || !look ? 'none' : asking ? 'ask' : form ?? (direct ? 'direct' : 'cards');
-  const guard = bar === 'none' ? 'none' : `${bar}:${form ? `${look?.submission?.id ?? ''}:${look?.submission?.headSha ?? ''}:${version ?? ''}` : ''}`;
+  const guard = bar === 'none' ? 'none' : `${bar}:${form ? `${look?.submission?.id ?? ''}:${look?.submission?.headSha ?? ''}:${look?.cards.map((c) => c.id).join(',') ?? ''}:${version ?? ''}` : ''}`;
   const prevBar = useRef(guard);
   const settleUntil = useRef(0);
   useLayoutEffect(() => {

@@ -142,6 +142,7 @@ describe('deciding', () => {
     expect(second).not.toHaveTextContent('New');
     expect(screen.getByRole('textbox')).toHaveValue('Fine');
     expect(api.approve).toHaveBeenCalledTimes(1); // never by itself
+    settle();
     await userEvent.click(button('Approve'));
     expect(vi.mocked(api.approve).mock.calls[1]![2]!.cards).toEqual([finding.id, risk.id, noTests.id]);
   });
@@ -1159,5 +1160,29 @@ describe('sending review remarks along from the phone', () => {
     show();
     expect(await screen.findByRole('button', { name: 'Request changes' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'You are sending it back to the agent' })).toBeNull();
+  });
+
+  it('restarts the 500 ms guard when new cards load under an open form, and does not restart it on no-op events', async () => {
+    const ciRunning = card('ci_running', '4'.repeat(16), 'CI running');
+    const ciFailed = card('ci_failed', '5'.repeat(16), 'CI failed');
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [ciRunning] }));
+    show();
+    await open('Approve anyway', 'Looks fine');
+
+    // No-op SSE event (same cards/submission/review) must not restart the 500 ms guard
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [ciRunning] }));
+    await act(async () => bump.now());
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'cards_changed' }));
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [ciFailed] }));
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('CI failed')).toBeInTheDocument();
+
+    // New card (CI failed) loaded under the open Approve form: immediate second tap is blocked for 500 ms
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledTimes(1);
+    settle();
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledTimes(2);
   });
 });
