@@ -37,7 +37,7 @@ export type EarlyPrWork = { key: string; workspace: string; repoPath: string; br
 
 /** `mark` goes into the pull request's text; `spentPrs` already completed the task once (it was reopened since). */
 export interface EarlyPrReservation { mark: string; branch: string; spentPrs: string[] }
-export interface RecordEarlyPrInput { mark: string; state: Exclude<EarlyPrState, 'opening'>; prId?: string | undefined; prUrl?: string | undefined; note?: string | undefined }
+export interface RecordEarlyPrInput { mark: string; state: Exclude<EarlyPrState, 'opening'>; prId?: string | undefined; prUrl?: string | undefined; readyHead?: string | undefined; note?: string | undefined }
 
 type ResolveOrigin = (repoPath: string) => string | null;
 
@@ -80,11 +80,13 @@ function watchableDraft(db: DB, task: TaskRow, nowMs: number): { submissionId: n
   return { submissionId: s.id, headSha: s.head_sha, mark: row.mark, prId: row.pr_id, prUrl: row.pr_url };
 }
 
-/** Our open early draft on an approved delivering task with a known approved head. */
+/** Our open early draft on an approved delivering task with a known approved head and no other PR named. */
 function readyableDraft(db: DB, task: TaskRow): { mark: string; prId: string; prUrl: string; approvedHeadSha: string } | null {
-  const row = !task.archived_at && task.kind === 'code' && task.stage === 'implementation' && task.branch ? rowFor(db, task.id) : undefined;
+  const row = !task.archived_at && task.kind === 'code' && task.stage === 'implementation' && task.status === 'delivering' && task.branch ? rowFor(db, task.id) : undefined;
   const d = row?.state === 'open' && row.pr_id && row.pr_url ? deliveryRowFor(db, task.id) : undefined;
-  if (!d || d.provider !== 'github' || !d.approved_head_sha || isSpentPr(spentPrsFor(db, task.id, task.status), { id: row!.pr_id, url: row!.pr_url })) return null;
+  if (!d || d.provider !== 'github' || !d.approved_head_sha) return null;
+  const spent = spentPrsFor(db, task.id, task.status), link = latestPrLinkUrl(db, task.id, spent);
+  if (isSpentPr(spent, { id: row!.pr_id, url: row!.pr_url }) || (d.pr_id && d.pr_id !== row!.pr_id) || (d.pr_url && d.pr_url !== row!.pr_url) || (link && link !== row!.pr_url)) return null;
   return { mark: row!.mark, prId: row!.pr_id!, prUrl: row!.pr_url!, approvedHeadSha: d.approved_head_sha };
 }
 
@@ -167,6 +169,8 @@ export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, no
     // two watchers may close the same draft: the slower one finds it closed and must not say it was left,
     // because a task whose draft was left gets no new one after it is reopened
     if (row.state === 'closed' && input.state === 'left') throw new InvalidTransitionError(`the early draft of ${key} is already closed`);
+    if (input.readyHead !== undefined && readyableDraft(db, task)?.approvedHeadSha.toLowerCase() !== input.readyHead.toLowerCase())
+      throw new InvalidTransitionError(`the early draft of ${key} is no longer readyable`);
     const ts = now();
     db.prepare('UPDATE task_early_pr SET state = ?, pr_id = COALESCE(?, pr_id), pr_url = COALESCE(?, pr_url), updated_at = ? WHERE task_id = ?')
       .run(input.state, input.prId ?? null, input.prUrl ?? null, ts, task.id);
@@ -174,10 +178,7 @@ export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, no
     if (row.state === 'open' && input.state === 'left') {
       db.prepare('UPDATE submission_checks SET changed_at = ? WHERE submission_id IN (SELECT id FROM task_submission WHERE task_id = ?) AND checked_at IS NOT NULL').run(ts, task.id);
     }
-    if (input.note?.trim() && row.state !== 'left') {
-      appendActivity(db, { taskId: task.id, type: 'comment', actor: 'agent', body: input.note.trim(), createdAt: ts });
-      touch(db, task.id, ts);
-    }
+    if (input.note?.trim()) { appendActivity(db, { taskId: task.id, type: 'comment', actor: 'agent', body: input.note.trim(), createdAt: ts }); touch(db, task.id, ts); }
     return { recorded: true };
   });
 }

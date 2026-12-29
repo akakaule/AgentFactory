@@ -65,8 +65,10 @@ describe('createHttpCore ⇄ buildApp contract', () => {
     expect(await http.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'ready', key: t.key, mark, prId: '#43', approvedHeadSha: 'a'.repeat(40) })]);
     const legacy = await app.request('http://board/api/agent/early-prs?watch=1', { headers: { authorization: `Bearer ${core.createApiToken({ label: 'old', isService: true, isSupervisor: true }).token}` } });
     expect(await legacy.json()).toEqual([]);
-    await http.recordEarlyPr(t.key, { mark, state: 'left', note: 'Token lacks permission.' });
-    expect(core.getTask(t.key).activity.filter((a) => a.type === 'comment' && a.body === 'Token lacks permission.')).toHaveLength(1);
+    await http.recordEarlyPr(t.key, { mark, state: 'left', readyHead: 'a'.repeat(40) });
+    await expect(http.recordEarlyPr(t.key, { mark, state: 'left', readyHead: 'a'.repeat(40) })).rejects.toBeInstanceOf(InvalidTransitionError);
+    await http.recordEarlyPr(t.key, { mark, state: 'left', note: 'Early draft PR #43 could not be set ready, mark it ready on GitHub (the GitHub token lacks permission).' });
+    expect(core.getTask(t.key).activity.filter((a) => a.type === 'comment' && a.body.includes('could not be set ready'))).toHaveLength(1);
 
     const plain = client(false);
     await expect(plain.listEarlyPrWork()).rejects.toThrow(/403/);

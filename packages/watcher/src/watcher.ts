@@ -362,19 +362,24 @@ export class Watcher {
     console.log(`[watcher] ${key}: cancelled — ${closed ? 'its early draft is closed' : `PR ${pr!.id} is not the watcher's own open draft, left as it is`}`);
   }
 
-  /** Set our own early draft ready once after an approval, only while still our open draft at the approved commit. */
+  /** Read GitHub first, claim on the board in one transaction, then send GraphQL at most once. */
   private async readyEarlyDraft(work: Extract<EarlyPrWork, { action: 'ready' }>, provider: DeliveryProviderApi, remote: RemoteRef): Promise<void> {
     const { core, console } = this.deps;
-    if (!provider.markReady) return;
-    const detail = await core.getTask(work.key);
-    if (detail.status !== 'delivering' || detail.delivery?.approvedHeadSha?.toLowerCase() !== work.approvedHeadSha.toLowerCase()) return;
-    const res = await provider.markReady(remote, work.prId, earlyMark(work.mark), work.approvedHeadSha);
-    const note = res.status === 'forbidden'
-      ? `Could not set early draft PR ${work.prId} ready for review: the GitHub token lacks permission. Mark it ready on GitHub.` : undefined;
-    await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', ...(note ? { note } : {}) });
-    console.log(`[watcher] ${work.key}: ${res.status === 'ready' ? `set early draft PR ${work.prId} ready for review`
-      : res.status === 'forbidden' ? `left early draft PR ${work.prId} as a draft (GitHub token lacks permission)`
-      : `left early draft PR ${work.prId} as it is (${res.reason})`}`);
+    if (!provider.checkReadyDraft || !provider.markDraftReady) return;
+    const seen = await provider.checkReadyDraft(remote, work.prId, earlyMark(work.mark), work.approvedHeadSha);
+    if (seen.status !== 'ready') {
+      if (seen.status === 'left') await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left' });
+      const k = `ready-mismatch:${work.key}:${work.approvedHeadSha}`;
+      if (seen.status === 'left' || !this.warned.has(k)) { if (seen.status === 'mismatch') this.warned.add(k); console.log(`[watcher] ${work.key}: left early draft PR ${work.prId} as it is (${seen.reason})`); }
+      return;
+    }
+    await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', readyHead: work.approvedHeadSha });
+    const out = await provider.markDraftReady(remote, seen.nodeId);
+    if (out.ok) { console.log(`[watcher] ${work.key}: set early draft PR ${work.prId} ready for review`); return; }
+    const note = `Early draft PR ${work.prId} could not be set ready, mark it ready on GitHub (${out.reason}).`;
+    try { await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', note }); }
+    catch (err) { console.warn(`[watcher] ${work.key}: could not record ready-failure note (${err instanceof Error ? err.message : String(err)})`); }
+    console.log(`[watcher] ${work.key}: ${note}`);
   }
 
   /** One workspace's Azure DevOps work-item import + write-back (see adoSync.ts). Never throws. */

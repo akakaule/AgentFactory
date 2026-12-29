@@ -290,31 +290,154 @@ describe('after the approval', () => {
     expect(host.writes.filter((x) => x.startsWith('PUT'))).toEqual([]);
   });
 
-  it('an error between setting ready on GitHub and recording it does not post a note or set it ready a second time', async () => {
+  it('two watchers racing on the same approval claim once and send GraphQL exactly once', async () => {
     const key = handIn();
-    let failRecord = false;
+    const w1 = watcher();
+    const w2 = watcher();
+    await w1.tick();
+    approve(key);
+    let release!: () => void;
+    const barrier = new Promise<void>((r) => { release = r; });
+    let hits = 0;
+    const syncedFetch: FetchJson = async (url, init) => {
+      const res = await host.fetchJson(url, init);
+      if ((init.method ?? 'GET') === 'GET' && url.endsWith('/pulls/41')) {
+        if (++hits === 2) release();
+        await barrier;
+      }
+      return res;
+    };
+    const r1 = watcher({ fetchJson: syncedFetch });
+    const r2 = watcher({ fetchJson: syncedFetch });
+    await Promise.all([r1.tick(), r2.tick()]);
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.graphqlCalls).toHaveLength(1);
+    expect(logs.some((l) => l.includes('no longer applies'))).toBe(true);
+    // Person restores draft afterwards -> neither watcher sets it ready again.
+    host.prs[0]!.draft = true;
+    await r1.tick();
+    await watcher().tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toHaveLength(1);
+  });
+
+  it('a claim error aborts before GraphQL, and a GraphQL failure after claiming never retries', async () => {
+    const key = handIn();
+    let failClaim = false;
     const w = watcher({
       core: {
         ...core,
         recordEarlyPr: (k, input) => {
-          if (failRecord && input.state === 'left') { failRecord = false; throw new Error('transient board write error'); }
+          if (failClaim && input.readyHead) { failClaim = false; throw new Error('transient board write error'); }
           return core.recordEarlyPr(k, input);
         },
       },
     });
     await w.tick();
     approve(key);
-    failRecord = true;
+    failClaim = true;
     await w.tick();
-    expect(host.prs[0]!.draft).toBe(false);
-    expect(host.graphqlCalls).toHaveLength(1);
-    // Retry after backoff: sees PR is already ready, records left without another GraphQL call or note.
+    // Claim failed before GraphQL -> nothing sent yet, draft stays open for retry.
+    expect(host.graphqlCalls).toEqual([]);
+    expect(host.prs[0]!.draft).toBe(true);
+    // Retry succeeds: claims once, sends GraphQL once.
     clock += 3_600_000;
     await w.tick();
     expect(host.graphqlCalls).toHaveLength(1);
     expect(host.prs[0]!.draft).toBe(false);
-    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('lacks permission'))).toEqual([]);
-    expect(core.listEarlyPrWork()).toEqual([]);
+    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('could not be set ready'))).toEqual([]);
+  });
+
+  it('never sets early draft #41 ready when a resubmission links #42 at the same head', async () => {
+    const key = handIn();
+    const w = watcher();
+    await w.tick();
+    host.add({ ref: branchOf(key), draft: true, body: 'replacement PR', headSha: A }); // #42
+    core.reviewRequestChanges(key, { feedback: 're-link' });
+    core.claimNextTask({ claimedBy: 'w', taskKey: key });
+    core.submitResult(key, {
+      summary: 'linked #42',
+      links: [{ kind: 'pr', label: 'PR #42', url: 'https://github.com/acme/widgets/pull/42' }],
+      revision: { headSha: A, baseSha: null, source: 'origin' },
+    });
+    approve(key);
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.prs[1]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+  });
+
+  it('cancelling or pulling back during the GitHub GET refuses the claim before GraphQL', async () => {
+    const kPull = handIn();
+    const w = watcher();
+    await w.tick();
+    approve(kPull);
+    host.before = (m, u) => { if (m === 'GET' && u.endsWith('/pulls/41')) { host.before = null; core.updateStatus(kPull, 'queued', 'human'); } };
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+
+    const kCancel = handIn();
+    await w.tick();
+    approve(kCancel);
+    host.before = (m, u) => { if (m === 'GET' && u.endsWith('/pulls/42')) { host.before = null; cancel(kCancel); } };
+    await w.tick();
+    expect(host.prs[1]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+    // Draft stayed ours so the next tick closes it for the cancel.
+    await w.tick();
+    expect(host.prs[1]!.state).toBe('closed');
+  });
+
+  it('an expired token (401 on GET) leaves no note and retries after token renewal', async () => {
+    const key = handIn();
+    const w = watcher();
+    await w.tick();
+    approve(key);
+    host.fail = (m, u) => (m === 'GET' && u.endsWith('/pulls/41') ? 401 : undefined);
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toEqual([]);
+    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('could not be set ready'))).toEqual([]);
+    // Token renewed -> next poll after backoff sets the draft ready.
+    host.fail = null;
+    clock += 3_600_000;
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.graphqlCalls).toHaveLength(1);
+  });
+
+  it('a head mismatch keeps the draft ours (logs once per approval, still closes on cancel and watches CI after resubmission)', async () => {
+    // Case 1: head mismatch -> one log line across rounds, cancel still closes it.
+    const k1 = handIn();
+    const w = watcher();
+    await w.tick();
+    host.prs[0]!.headSha = B;
+    logs.length = 0;
+    approve(k1);
+    await w.tick();
+    await w.tick();
+    expect(host.graphqlCalls).toEqual([]);
+    expect(logs.filter((l) => l.includes(`${k1}: left early draft PR #41`))).toHaveLength(1);
+    cancel(k1);
+    await w.tick();
+    expect(host.prs[0]!.state).toBe('closed');
+
+    // Case 2: head mismatch -> pull back and resubmit B -> CI watch resumes and approving B sets it ready.
+    const k2 = handIn();
+    await w.tick();
+    host.prs[1]!.headSha = B;
+    approve(k2);
+    await w.tick();
+    expect(host.graphqlCalls).toEqual([]);
+    core.updateStatus(k2, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w', taskKey: k2 });
+    core.submitResult(k2, { summary: 'pushed B', revision: { headSha: B, baseSha: null, source: 'origin' } });
+    expect(core.listEarlyPrWork()).toContainEqual(expect.objectContaining({ action: 'watch', key: k2, headSha: B }));
+    approve(k2);
+    await w.tick();
+    expect(host.prs[1]!.draft).toBe(false);
+    expect(host.graphqlCalls).toHaveLength(1);
   });
 
   it('leaves a person\'s draft PR on the branch alone after approval, and leaves our ready PR open if the task is later cancelled', async () => {
@@ -390,19 +513,18 @@ describe('after the approval', () => {
     expect(host.graphqlCalls).toEqual([]);
   });
 
-  const leftCases: Array<[string, (pr: Pr) => void]> = [
-    ['head moved past the approved commit', (pr) => { pr.headSha = B; }],
+  const leftCases: Array<[string, (pr: Pr) => void, Partial<Parameters<typeof makeConfig>[0]>?]> = [
     ['our mark was removed', (pr) => { pr.body = 'rewritten by a person'; }],
     ['it was already marked ready', (pr) => { pr.draft = false; }],
-    ['it was closed', (pr) => { pr.state = 'closed'; }],
+    ['it was closed', (pr) => { pr.state = 'closed'; }, { createPullRequests: false }],
   ];
-  it.each(leftCases)('leaves the PR alone with one log line when %s', async (_what, mutate) => {
+  it.each(leftCases)('leaves the PR alone with one log line when %s', async (_what, mutate, cfg) => {
     const key = handIn();
-    const w = watcher();
-    await w.tick();
+    await watcher().tick();
     mutate(host.prs[0]!);
     logs.length = 0;
     approve(key);
+    const w = watcher({}, makeConfig(cfg));
     await w.tick();
     await w.tick();
     expect(host.graphqlCalls).toEqual([]);
@@ -412,38 +534,29 @@ describe('after the approval', () => {
   });
 
   it.each([
-    ['HTTP 403', () => ({ status: 403, body: { message: 'Resource not accessible by integration' } })],
-    ['GraphQL FORBIDDEN', () => ({ status: 200, body: { errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] } })],
-  ])('a token without permission (%s) posts one quiet note on the task and does not error every minute', async (_kind, reply) => {
+    ['HTTP 403', () => ({ status: 403, body: { message: 'Resource not accessible by integration' } }), 'lacks permission'],
+    ['GraphQL FORBIDDEN', () => ({ status: 200, body: { errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] } }), 'lacks permission'],
+    ['GraphQL RATE_LIMITED', () => ({ status: 200, body: { errors: [{ type: 'RATE_LIMITED', message: 'slow down' }] } }), 'rate limit'],
+    ['network error', () => 'network' as const, 'could not be reached'],
+  ])('a GraphQL failure after claiming (%s) leaves a draft, posts one plain-word note, and never retries', async (_kind, reply, expectedReason) => {
     const key = handIn();
     const w = watcher();
     await w.tick();
     approve(key);
-    host.gqlOverride = reply;
+    const out = reply();
+    if (out === 'network') host.gqlOverride = () => { throw new Error('ECONNREFUSED'); };
+    else host.gqlOverride = () => out;
     await w.tick();
     await w.tick();
+    clock += 3_600_000;
     await watcher().tick();
     expect(host.prs[0]!.draft).toBe(true);
     expect(host.graphqlCalls).toHaveLength(1);
     expect(warnings).toEqual([]);
     const task = core.getTask(key);
     expect(task.failure).toBeNull();
-    const notes = task.activity.filter((a) => a.type === 'comment' && a.body.includes('lacks permission'));
+    const notes = task.activity.filter((a) => a.type === 'comment' && a.body.includes('could not be set ready, mark it ready on GitHub') && a.body.includes(expectedReason));
     expect(notes).toHaveLength(1);
-  });
-
-  it('retries after a transient GraphQL rate limit', async () => {
-    const key = handIn();
-    const w = watcher();
-    await w.tick();
-    approve(key);
-    host.gqlOverride = () => ({ status: 200, body: { errors: [{ type: 'RATE_LIMITED', message: 'slow down' }] } });
-    await w.tick();
-    expect(host.prs[0]!.draft).toBe(true);
-    host.gqlOverride = null;
-    clock += 120_000;
-    await w.tick();
-    expect(host.prs[0]!.draft).toBe(false);
   });
 
   it('posts GraphQL to /api/graphql on GitHub Enterprise (/api/v3)', async () => {

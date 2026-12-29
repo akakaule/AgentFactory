@@ -56,7 +56,7 @@ const deliveryCheckBody = z.object({
 const deliveryCheckFailedBody = z.object({ error: z.string().min(1).max(2000), expected: deliveryEpisode.optional(), submissionId: z.number().int().positive().nullable().optional(), readStartedAt: z.string().datetime().optional(), readTicket: readTicket.optional() });
 const readTicketBody = z.object({ submissionId: z.number().int().positive().optional() });
 const earlyPrReserveBody = z.object({ submissionId: z.number().int().positive() });
-const earlyPrRecordBody = z.object({ mark: z.string().min(1), state: z.enum(['open', 'closed', 'left']), prId: z.string().optional(), prUrl: z.string().optional(), note: z.string().min(1).max(500).optional() });
+const earlyPrRecordBody = z.object({ mark: z.string().min(1), state: z.enum(['open', 'closed', 'left']), prId: z.string().optional(), prUrl: z.string().optional(), readyHead: z.string().min(1).optional(), note: z.string().min(1).max(500).optional() });
 const submissionCheckTicketBody = z.object({ submissionId: z.number().int().positive() });
 const submissionChecksRecordBody = z.object({
   submissionId: z.number().int().positive(),

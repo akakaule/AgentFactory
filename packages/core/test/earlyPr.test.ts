@@ -159,12 +159,14 @@ describe('setting ready after an approval', () => {
     expect(core.listEarlyPrWork()).toEqual([expect.objectContaining({ action: 'ready', key, mark, ...PR, approvedHeadSha: A })]);
   });
 
-  it('never asks for ready after a pull-back, send-back, archive, unknown head, or left state', () => {
+  it('never asks for ready after a pull-back, send-back, archive, unknown head, other PR, or left state', () => {
     for (const mutate of [
       (key: string) => { core.updateStatus(key, 'queued', 'human'); },
       (key: string) => { core.failDelivery(key, { reason: 'ci_failed', detail: 'red' }); },
       (key: string) => { db.prepare("UPDATE task SET archived_at = '2030-01-01' WHERE key = ?").run(key); },
       (key: string) => { db.prepare('UPDATE task_delivery SET approved_head_sha = NULL WHERE task_id = (SELECT id FROM task WHERE key = ?)').run(key); },
+      (key: string) => { db.prepare("UPDATE task_delivery SET pr_id = '#42', pr_url = 'https://github.com/acme/widgets/pull/42' WHERE task_id = (SELECT id FROM task WHERE key = ?)").run(key); },
+      (key: string) => { db.prepare("INSERT INTO link(task_id, kind, label, url) SELECT id, 'pr', 'PR #42', 'https://github.com/acme/widgets/pull/42' FROM task WHERE key = ?").run(key); },
       (key: string, mark: string) => { core.recordEarlyPr(key, { mark, state: 'left' }); },
     ]) {
       const key = handIn();
@@ -172,16 +174,19 @@ describe('setting ready after an approval', () => {
       approve(key);
       mutate(key, mark);
       expect(work()).toEqual([]);
+      expect(() => core.recordEarlyPr(key, { mark, state: 'left', readyHead: A })).toThrow(InvalidTransitionError);
     }
   });
 
-  it('records a quiet note at most once when leaving an open draft', () => {
+  it('claims ready atomically at most once, and records a failure note afterwards', () => {
     const key = handIn();
     const { mark } = open(key);
     approve(key);
-    core.recordEarlyPr(key, { mark, state: 'left', note: 'Token lacks permission.' });
-    core.recordEarlyPr(key, { mark, state: 'left', note: 'Token lacks permission.' });
-    const comments = core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body === 'Token lacks permission.');
+    expect(() => core.recordEarlyPr(key, { mark, state: 'left', readyHead: B })).toThrow(InvalidTransitionError);
+    core.recordEarlyPr(key, { mark, state: 'left', readyHead: A });
+    expect(() => core.recordEarlyPr(key, { mark, state: 'left', readyHead: A })).toThrow(InvalidTransitionError);
+    core.recordEarlyPr(key, { mark, state: 'left', note: 'Early draft PR #43 could not be set ready, mark it ready on GitHub (the GitHub token lacks permission).' });
+    const comments = core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('could not be set ready'));
     expect(comments).toHaveLength(1);
     expect(core.getTask(key).failure).toBeNull();
   });

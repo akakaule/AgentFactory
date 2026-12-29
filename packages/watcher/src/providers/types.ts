@@ -45,7 +45,8 @@ export type DraftChecksResult =
   | { owned: true; headSha: string | null; headMismatch: true }
   | { owned: true; headSha: string; headMismatch?: false; suitesComplete: boolean; checks: SubmissionCheckItem[] };
 
-export type MarkReadyResult = { status: 'ready' } | { status: 'forbidden' } | { status: 'left'; reason: string };
+export type DraftReadyCheck = { status: 'ready'; nodeId: string } | { status: 'mismatch' | 'left'; reason: string };
+export type MarkReadyOutcome = { ok: true } | { ok: false; reason: string };
 
 export interface DeliveryProviderApi {
   key: 'github' | 'azdo';
@@ -97,8 +98,9 @@ export interface DeliveryProviderApi {
   closeDraft?(remote: RemoteRef, prId: string, mark: string, line: string): Promise<boolean>;
   /** Read checks for the exact submitted commit on an open draft carrying `mark`. Writes nothing. */
   readDraftChecks?(remote: RemoteRef, prId: string, mark: string, commitSha: string): Promise<DraftChecksResult>;
-  /** Mark PR `prId` ready via GraphQL only while open, draft, carrying `mark`, and at `headSha`. */
-  markReady?(remote: RemoteRef, prId: string, mark: string, headSha: string): Promise<MarkReadyResult>;
+  /** Read PR `prId` (open draft + `mark` + `headSha`), then send one non-throwing GraphQL mark-ready call. */
+  checkReadyDraft?(remote: RemoteRef, prId: string, mark: string, headSha: string): Promise<DraftReadyCheck>;
+  markDraftReady?(remote: RemoteRef, nodeId: string): Promise<MarkReadyOutcome>;
   /** The longest PR description the host accepts. */
   readonly maxBodyLength: number;
 }
