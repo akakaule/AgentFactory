@@ -20,7 +20,12 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let paused = false;
 
 const bumpAll = () => { if (!paused) for (const s of subs) s.current(); };
-const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(bumpAll, 3000); };
+const pollTick = () => {
+  // A proxy 502 closes EventSource for good (readyState 2); reopen at most once per 3 s poll.
+  if (!paused && es?.readyState === 2 && document.visibilityState !== 'hidden') { es.close(); es = null; open(); }
+  bumpAll();
+};
+const startPolling = () => { if (!paused && !pollTimer) pollTimer = setInterval(pollTick, 3000); };
 const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
 const open = () => {
   if (paused || es) return;

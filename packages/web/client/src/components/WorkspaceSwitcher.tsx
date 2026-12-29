@@ -106,7 +106,7 @@ export function WorkspaceSwitcher({ workspaces, value, counts, credentials, onCh
     <div className="af-ws" ref={ref}>
       <button className="af-ws-btn" aria-label="Workspace filter" onClick={() => setOpen((o) => !o)}>
         <span className="af-ws-dot" style={{ background: cur ? wsColor(workspaces, cur.name) : 'var(--ink-3)' }}></span>
-        <span className="af-ws-name">{cur ? cur.name : 'All workspaces'}</span>
+        <span className="af-ws-name">{value === 'all' ? 'All workspaces' : value}</span>
         {cur && <span className="af-ws-repo">{originLabel(cur)}</span>}
         {I.chev({ width: 14, height: 14, style: { color: 'var(--ink-3)' } })}
       </button>

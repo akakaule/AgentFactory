@@ -70,6 +70,8 @@ export function mountStatic(app: Hono, clientDir: string = DEFAULT_CLIENT_DIR): 
   app.use('/assets/*', hashedAssets(clientDir));
   // Serve any static asset that exists in the client/dist directory.
   app.use('/*', serveStatic({ root: clientDir }));
+  // Missing files under /assets/ must never receive index.html (bare /assets keeps the SPA fallback).
+  app.all('/assets/*', (c, next) => (c.req.path.startsWith('/assets/') ? c.notFound() : next()));
   // SPA fallback: any unmatched request returns index.html so client-side routing works.
   app.get('*', serveStatic({ path: join(clientDir, 'index.html') }));
 }

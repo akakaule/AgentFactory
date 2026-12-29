@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useEventStream, setEventStreamPaused } from '../../client/src/useEventStream.js';
+import { useEventQuery } from '../../client/src/useQuery.js';
 
 // ── Fake EventSource ──────────────────────────────────────────────────────────
 
@@ -9,6 +10,7 @@ type EventListener = () => void;
 interface FakeES {
   listeners: Record<string, EventListener[]>;
   onerror: (() => void) | null;
+  readyState: number;
   closeSpy: ReturnType<typeof vi.fn>;
   /** Fire a named event to all registered listeners */
   emit(event: string): void;
@@ -18,6 +20,7 @@ function makeFakeES(): FakeES {
   const es: FakeES = {
     listeners: {},
     onerror: null,
+    readyState: 1,
     closeSpy: vi.fn(),
     emit(event: string) {
       for (const fn of es.listeners[event] ?? []) fn();
@@ -42,6 +45,7 @@ beforeEach(() => {
       },
       get onerror() { return lastES.onerror; },
       set onerror(fn) { lastES.onerror = fn; },
+      get readyState() { return lastES.readyState; },
       close: lastES.closeSpy,
     };
     return proxy;
@@ -187,5 +191,96 @@ describe('useEventStream', () => {
     act(() => { setEventStreamPaused(false); });
     expect(ESMock).toHaveBeenCalledTimes(2);
     expect(onBump).toHaveBeenCalledTimes(1);
+  });
+
+  it('reopens a stream closed for good by a proxy 502 at most once per 3 s poll, never while paused or hidden', () => {
+    const onBump = vi.fn();
+    renderHook(() => useEventStream(onBump));
+    const ESMock = globalThis.EventSource as unknown as ReturnType<typeof vi.fn>;
+    expect(ESMock).toHaveBeenCalledTimes(1);
+
+    // Proxy returns 502: EventSource transitions to CLOSED (2) and fires onerror
+    act(() => { lastES.readyState = 2; lastES.onerror?.(); });
+    expect(ESMock).toHaveBeenCalledTimes(1);
+
+    // One 3 s poll reopens at most once
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(ESMock).toHaveBeenCalledTimes(2);
+
+    // Still 502 on the new socket -> waits another full 3 s before trying again
+    act(() => { lastES.readyState = 2; lastES.onerror?.(); });
+    act(() => { vi.advanceTimersByTime(2999); });
+    expect(ESMock).toHaveBeenCalledTimes(2);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(ESMock).toHaveBeenCalledTimes(3);
+
+    // Hidden tab must not reopen
+    act(() => { lastES.readyState = 2; lastES.onerror?.(); });
+    act(() => setVisibility('hidden'));
+    act(() => { vi.advanceTimersByTime(9000); });
+    expect(ESMock).toHaveBeenCalledTimes(3);
+
+    // Visible again opens fresh socket; paused (signed out) must not reopen either
+    act(() => setVisibility('visible'));
+    expect(ESMock).toHaveBeenCalledTimes(4);
+    act(() => { lastES.readyState = 2; lastES.onerror?.(); });
+    act(() => { setEventStreamPaused(true); });
+    act(() => { vi.advanceTimersByTime(9000); });
+    expect(ESMock).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('useEventQuery recovery', () => {
+  it('clears an error without Retry when the stream breaks and comes back', async () => {
+    let fail = true;
+    const fetcher = vi.fn(() => (fail ? Promise.reject(new Error('502 Bad Gateway')) : Promise.resolve(['ok'])));
+    const { result } = renderHook(() => useEventQuery<string[]>(fetcher, []));
+
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.error).toBe('502 Bad Gateway');
+
+    // Stream breaks, then recovers with a version event once the board is back
+    act(() => { lastES.readyState = 0; lastES.onerror?.(); });
+    fail = false;
+    await act(async () => {
+      lastES.emit('version');
+      await Promise.resolve();
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.data).toEqual(['ok']);
+  });
+
+  it('clears an error without Retry and restores the stream after a proxy 502 closes it for good', async () => {
+    let fail = true;
+    const fetcher = vi.fn(() => (fail ? Promise.reject(new Error('502 Bad Gateway')) : Promise.resolve(['recovered'])));
+    const { result } = renderHook(() => useEventQuery<string[]>(fetcher, []));
+    const ESMock = globalThis.EventSource as unknown as ReturnType<typeof vi.fn>;
+
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.error).toBe('502 Bad Gateway');
+
+    // Proxy 502 closes the EventSource for good (readyState = CLOSED = 2)
+    act(() => { lastES.readyState = 2; lastES.onerror?.(); });
+    fail = false;
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+      await Promise.resolve();
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.data).toEqual(['recovered']);
+    expect(ESMock).toHaveBeenCalledTimes(2);
+
+    // Once the reopened stream delivers version, fallback polling stops
+    const callsBefore = fetcher.mock.calls.length;
+    await act(async () => {
+      lastES.emit('version');
+      await Promise.resolve();
+    });
+    expect(fetcher.mock.calls.length).toBe(callsBefore + 1);
+    act(() => { vi.advanceTimersByTime(9000); });
+    expect(fetcher.mock.calls.length).toBe(callsBefore + 1);
   });
 });
