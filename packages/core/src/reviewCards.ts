@@ -4,7 +4,7 @@
  * from what its diff touches. A fact that is missing is a card too: not known is not fine.
  */
 import { createHash } from 'node:crypto';
-import type { CiMode, TaskDetail } from './types.js';
+import type { CiMode, ReviewBrief, TaskDetail } from './types.js';
 import type { ChangeText } from './aiReview.js';
 import type { AreaKind, ChangeAreas } from './changeAreas.js';
 import { parseAcceptanceCriteria, PLACEHOLDER_ACCEPTANCE_CRITERIA } from './acceptanceCriteria.js';
@@ -38,7 +38,7 @@ const lasting = (reason: string) => reason.replace(/\d{4}-\d\d-\d\d(?:[T ][\d:.]
  *  `diff-` when the fact comes from the diff and not from the board's records. */
 export interface ReviewCard { kind: CardKind; id: string; title: string; detail: string }
 export interface ReviewLine { label: string; text: string }
-export interface ReviewLook { cards: ReviewCard[]; lines: ReviewLine[]; submission: { id: number; headSha: string | null } | null; changeText: ChangeText | null }
+export interface ReviewLook { cards: ReviewCard[]; lines: ReviewLine[]; submission: { id: number; headSha: string | null } | null; changeText: ChangeText | null; reviewBrief: ReviewBrief | null }
 
 /** `areas` null = the change was not looked at, so nothing is said about it. */
 export function reviewCards(t: CardFacts, areas: ChangeAreas | null): ReviewLook {
@@ -137,7 +137,7 @@ export function reviewCards(t: CardFacts, areas: ChangeAreas | null): ReviewLook
   }
   const currentReview = !!sub?.headSha && review?.binding === 'current' && review.verdict !== 'pending'
     && review.revision?.submissionId === sub.id && review.revision.headSha === sub.headSha;
-  return { cards: cards.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), lines, submission: sub ? { id: sub.id, headSha: sub.headSha } : null, changeText: currentReview ? (t.changeText ?? null) : null };
+  return { cards: cards.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), lines, submission: sub ? { id: sub.id, headSha: sub.headSha } : null, changeText: currentReview ? (t.changeText ?? null) : null, reviewBrief: currentReview ? (brief ?? null) : null };
 }
 
 const FROM_DIFF = 'diff-';

@@ -273,4 +273,18 @@ describe('CI before approval cards and card ids', () => {
     expect(facts({ changeText: text }, none, review([], { binding: 'unverified', revision: { submissionId: 3, headSha: null } })).changeText).toBeNull();
     expect(facts({ changeText: text }, none, review([], { revision: { submissionId: 3, headSha: B } })).changeText).toBeNull();
   });
+
+  it('hands out reviewBrief only for a current review naming this submission and head', () => {
+    const items = [{ title: 'Race', severity: 'error' as const }, { title: 'Note', severity: 'info' as const }];
+    const cur = facts({}, none, review(items));
+    expect(cur.reviewBrief?.issues.map((i) => i.title)).toEqual(['Race', 'Note']);
+
+    expect(facts({}, none, null).reviewBrief).toBeNull();
+    expect(facts({}, none, review(items, { binding: 'stale' })).reviewBrief).toBeNull();
+    expect(facts({}, none, review(items, { verdict: 'pending', binding: 'superseded' })).reviewBrief).toBeNull();
+    expect(facts({}, none, review(items, { binding: 'legacy', revision: null })).reviewBrief).toBeNull();
+    expect(facts({}, none, review(items, { binding: 'unverified', revision: { submissionId: 3, headSha: null } })).reviewBrief).toBeNull();
+    expect(facts({}, none, review(items, { revision: { submissionId: 3, headSha: B } })).reviewBrief).toBeNull();
+    expect(facts({}, none, review(items, { revision: { submissionId: 2, headSha: A } })).reviewBrief).toBeNull();
+  });
 });
