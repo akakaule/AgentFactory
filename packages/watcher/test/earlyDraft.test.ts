@@ -18,7 +18,7 @@ function fakeHost() {
   const host = {
     prs, writes, graphqlCalls,
     runs: [] as Array<{ name: string; status: string; conclusion: string | null; html_url?: string | null; details_url?: string | null }>,
-    gqlOverride: null as ((vars: Record<string, unknown>) => { status: number; body: unknown } | undefined) | null,
+    gqlOverride: null as ((vars: Record<string, unknown>) => { status: number; headers?: Record<string, string>; body: unknown } | undefined) | null,
     fail: null as ((method: string, url: string) => number | 'lost answer' | undefined) | null,
     before: null as ((method: string, url: string) => void) | null,
     add(pr: Partial<Pr> & { ref: string }): Pr {
@@ -33,9 +33,9 @@ function fakeHost() {
       const outcome = host.fail?.(method, url);
       if (typeof outcome === 'number') return { status: outcome, headers: {}, body: { message: 'no' } };
       if (method !== 'GET') writes.push(`${method} ${url.startsWith(REPO) ? url.slice(REPO.length) : url}`);
-      const answer = (status: number, b: unknown) => {
+      const answer = (status: number, b: unknown, headers: Record<string, string> = {}) => {
         if (outcome === 'lost answer') throw new Error('request timed out');
-        return { status, headers: {}, body: b };
+        return { status, headers, body: b };
       };
       const view = (p: Pr) => ({ number: p.number, node_id: `PR_${p.number}`, html_url: `https://github.com/acme/widgets/pull/${p.number}`, state: p.state, draft: p.draft, body: p.body, merged: p.merged_at !== null, merged_at: p.merged_at, head: { sha: p.headSha }, merge_commit_sha: null });
       const at = /\/pulls\/(\d+)$/.exec(url);
@@ -44,7 +44,7 @@ function fakeHost() {
         const vars = (body.variables ?? {}) as Record<string, unknown>;
         graphqlCalls.push({ url, query: String(body.query ?? ''), variables: vars });
         const custom = host.gqlOverride?.(vars);
-        if (custom) return answer(custom.status, custom.body);
+        if (custom) return answer(custom.status, custom.body, custom.headers);
         const match = /^PR_(\d+)$/.exec(String(vars.id ?? ''));
         const target = match ? prs.find((p) => p.number === Number(match[1])) : undefined;
         if (!target) return answer(200, { errors: [{ type: 'NOT_FOUND', message: 'not found' }] });
@@ -345,7 +345,39 @@ describe('after the approval', () => {
     await w.tick();
     expect(host.graphqlCalls).toHaveLength(1);
     expect(host.prs[0]!.draft).toBe(false);
-    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('could not be set ready'))).toEqual([]);
+    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('not confirmed'))).toEqual([]);
+  });
+
+  it('a slow second watcher recording open cannot overwrite left and trigger a second GraphQL call', async () => {
+    const key = handIn();
+    const s = core.getTask(key).submission!;
+    const { mark } = core.reserveEarlyPr(key, s.id);
+    const w1 = watcher();
+    await w1.tick();
+    approve(key);
+    await w1.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(host.graphqlCalls).toHaveLength(1);
+    // Slow second watcher tries to record open with the shared mark after W1 already claimed left.
+    expect(() => core.recordEarlyPr(key, { mark, state: 'open', prId: '#41', prUrl: 'https://github.com/acme/widgets/pull/41' })).toThrow();
+    host.prs[0]!.draft = true;
+    await watcher().tick();
+    expect(host.prs[0]!.draft).toBe(true);
+    expect(host.graphqlCalls).toHaveLength(1);
+  });
+
+  it('treats a 200 GraphQL success with x-ratelimit-remaining: 0 as ready with no failure note', async () => {
+    const key = handIn();
+    const w = watcher();
+    await w.tick();
+    approve(key);
+    host.gqlOverride = () => {
+      host.prs[0]!.draft = false;
+      return { status: 200, headers: { 'x-ratelimit-remaining': '0' }, body: { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } } };
+    };
+    await w.tick();
+    expect(host.prs[0]!.draft).toBe(false);
+    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('not confirmed'))).toEqual([]);
   });
 
   it('never sets early draft #41 ready when a resubmission links #42 at the same head', async () => {
@@ -534,11 +566,12 @@ describe('after the approval', () => {
   });
 
   it.each([
-    ['HTTP 403', () => ({ status: 403, body: { message: 'Resource not accessible by integration' } }), 'lacks permission'],
-    ['GraphQL FORBIDDEN', () => ({ status: 200, body: { errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] } }), 'lacks permission'],
-    ['GraphQL RATE_LIMITED', () => ({ status: 200, body: { errors: [{ type: 'RATE_LIMITED', message: 'slow down' }] } }), 'rate limit'],
-    ['network error', () => 'network' as const, 'could not be reached'],
-  ])('a GraphQL failure after claiming (%s) leaves a draft, posts one plain-word note, and never retries', async (_kind, reply, expectedReason) => {
+    ['HTTP 401', () => ({ status: 401, body: { message: 'Bad credentials' } }), '(HTTP 401)'],
+    ['HTTP 403', () => ({ status: 403, body: { message: 'Resource not accessible by integration' } }), '(HTTP 403)'],
+    ['GraphQL FORBIDDEN', () => ({ status: 200, body: { errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] } }), '(HTTP 200)'],
+    ['GraphQL RATE_LIMITED', () => ({ status: 200, body: { errors: [{ type: 'RATE_LIMITED', message: 'slow down' }] } }), '(HTTP 200)'],
+    ['network error', () => 'network' as const, '(no answer)'],
+  ])('an unconfirmed GraphQL outcome after claiming (%s) posts one honest note and never retries', async (_kind, reply, expectedSuffix) => {
     const key = handIn();
     const w = watcher();
     await w.tick();
@@ -555,7 +588,8 @@ describe('after the approval', () => {
     expect(warnings).toEqual([]);
     const task = core.getTask(key);
     expect(task.failure).toBeNull();
-    const notes = task.activity.filter((a) => a.type === 'comment' && a.body.includes('could not be set ready, mark it ready on GitHub') && a.body.includes(expectedReason));
+    const expected = `It is not confirmed that early draft PR #41 was set ready: check it on GitHub and mark it ready there if needed ${expectedSuffix}.`;
+    const notes = task.activity.filter((a) => a.type === 'comment' && a.body === expected);
     expect(notes).toHaveLength(1);
   });
 

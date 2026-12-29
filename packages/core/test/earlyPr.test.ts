@@ -178,6 +178,17 @@ describe('setting ready after an approval', () => {
     }
   });
 
+  it('refuses recording open once left or closed, while allowing idempotent open for the same PR', () => {
+    const key = handIn();
+    const { mark } = open(key);
+    core.recordEarlyPr(key, { mark, state: 'open', ...PR });
+    expect(() => core.recordEarlyPr(key, { mark, state: 'open', prId: '#99', prUrl: 'https://github.com/acme/widgets/pull/99' })).toThrow(InvalidTransitionError);
+    approve(key);
+    core.recordEarlyPr(key, { mark, state: 'left', readyHead: A });
+    expect(() => core.recordEarlyPr(key, { mark, state: 'open', ...PR })).toThrow(InvalidTransitionError);
+    expect(work()).toEqual([]);
+  });
+
   it('claims ready atomically at most once, and records a failure note afterwards', () => {
     const key = handIn();
     const { mark } = open(key);

@@ -376,7 +376,7 @@ export class Watcher {
     await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', readyHead: work.approvedHeadSha });
     const out = await provider.markDraftReady(remote, seen.nodeId);
     if (out.ok) { console.log(`[watcher] ${work.key}: set early draft PR ${work.prId} ready for review`); return; }
-    const note = `Early draft PR ${work.prId} could not be set ready, mark it ready on GitHub (${out.reason}).`;
+    const note = `It is not confirmed that early draft PR ${work.prId} was set ready: check it on GitHub and mark it ready there if needed (${out.reason}).`;
     try { await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', note }); }
     catch (err) { console.warn(`[watcher] ${work.key}: could not record ready-failure note (${err instanceof Error ? err.message : String(err)})`); }
     console.log(`[watcher] ${work.key}: ${note}`);

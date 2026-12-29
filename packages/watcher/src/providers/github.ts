@@ -281,11 +281,9 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       const url = `${apiBase.replace(/\/v3\/?$/, '').replace(/\/+$/, '')}/graphql`;
       let res: FetchResponse;
       try { res = await fetchJson(url, { headers, method: 'POST', body: JSON.stringify({ query: MARK_READY_MUTATION, variables: { id: nodeId } }) }); }
-      catch { return { ok: false, reason: 'GitHub could not be reached' }; }
-      const b = res.body as { message?: string; data?: { markPullRequestReadyForReview?: { pullRequest?: { isDraft?: boolean } } }; errors?: Array<{ type?: string }> } | null;
-      if (res.status === 429 || res.headers['x-ratelimit-remaining'] === '0' || !!res.headers['retry-after'] || b?.errors?.some((e) => e.type === 'RATE_LIMITED' || e.type === 'RATE_LIMIT') || (res.status === 403 && /rate limit|abuse/i.test(b?.message ?? ''))) return { ok: false, reason: 'GitHub rate limit reached' };
-      if (res.status === 401 || res.status === 403 || b?.errors?.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES')) return { ok: false, reason: 'the GitHub token lacks permission' };
-      return res.status === 200 && !b?.errors?.length && b?.data?.markPullRequestReadyForReview?.pullRequest?.isDraft === false ? { ok: true } : { ok: false, reason: 'GitHub refused the request' };
+      catch { return { ok: false, reason: 'no answer' }; }
+      const b = res.body as { data?: { markPullRequestReadyForReview?: { pullRequest?: { isDraft?: boolean } } }; errors?: unknown[] } | null;
+      return res.status === 200 && !b?.errors?.length && b?.data?.markPullRequestReadyForReview?.pullRequest?.isDraft === false ? { ok: true } : { ok: false, reason: `HTTP ${res.status}` };
     },
 
     async readDraftChecks(remote, prId, mark, commitSha): Promise<DraftChecksResult> {

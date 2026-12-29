@@ -169,6 +169,8 @@ export function recordEarlyPr(db: DB, key: string, input: RecordEarlyPrInput, no
     // two watchers may close the same draft: the slower one finds it closed and must not say it was left,
     // because a task whose draft was left gets no new one after it is reopened
     if (row.state === 'closed' && input.state === 'left') throw new InvalidTransitionError(`the early draft of ${key} is already closed`);
+    if (input.state === 'open' && row.state !== 'opening' && !(row.state === 'open' && row.pr_id === (input.prId ?? row.pr_id) && row.pr_url === (input.prUrl ?? row.pr_url)))
+      throw new InvalidTransitionError(`the early draft of ${key} is already ${row.state}`);
     if (input.readyHead !== undefined && readyableDraft(db, task)?.approvedHeadSha.toLowerCase() !== input.readyHead.toLowerCase())
       throw new InvalidTransitionError(`the early draft of ${key} is no longer readyable`);
     const ts = now();
