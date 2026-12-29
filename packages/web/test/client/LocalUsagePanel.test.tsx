@@ -91,7 +91,7 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).toContain('Claude Code, Codex and Antigravity');
     expect(panel.textContent).toContain('nothing is sent to any service; only this board shows it, and only numbers per project are kept');
     expect(panel.textContent).not.toContain('nothing leaves this computer');
-    expect(panel.textContent).toContain('empty = from the last finished day');
+    expect(panel.textContent).toContain('empty = from the last finished day; if days were read before, missing days since the first of them are read too');
 
     const lastFinished = new Date(Date.parse(`${new Date(Date.now() - 3_600_000).toISOString().slice(0, 10)}T00:00:00.000Z`) - 86_400_000).toISOString().slice(0, 10);
     const dateInput = screen.getByLabelText('Start day') as HTMLInputElement;
@@ -100,6 +100,7 @@ describe('LocalUsagePanel', () => {
 
     // Open Settings while OFF, enter start day + rule + folder, close & re-open Settings -> nothing lost
     await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(panel.textContent).toContain('empty = from the last finished day; if days were read before, missing days since the first of them are read too');
     expect(panel.textContent).toContain('The pattern has to match the whole folder or address; * stands for anything, for example *harbour*.');
     expect(panel.textContent).toContain('Applies to days read from now on.');
     await user.click(screen.getByRole('button', { name: 'Add rule' }));

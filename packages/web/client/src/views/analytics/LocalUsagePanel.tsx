@@ -105,7 +105,7 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
       <span>Start day</span>
       <span className="an-lu-date">
         <input type="date" aria-label="Start day" max={maxStart} value={since} onChange={(e) => setSince(e.target.value)} />
-        <span className="an-minor">empty = from the last finished day</span>
+        <span className="an-minor">empty = from the last finished day; if days were read before, missing days since the first of them are read too</span>
       </span>
     </label>
   );
