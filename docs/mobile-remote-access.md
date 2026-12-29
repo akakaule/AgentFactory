@@ -20,7 +20,7 @@ npm run token -- --label "my phone" --email you@example.com --name "You"
 ```
 
 `/api/*` and `/events` now require the token; the SPA shell and `/auth/whoami` stay public.
-Service tokens for the ado-bridge loops: `npm run token -- --label ado-bridge --service`.
+Service tokens for the ado-bridge loops: `npm run token -- --label ado-bridge --service` (do not combine `--email` with `--service` or `--supervisor`).
 
 ## 2. Put the phone and the workstation on the same Tailscale tailnet
 
