@@ -10,6 +10,7 @@ import { markRetryRunning, reserveRetry as reserveRetryRow, settleRetry as settl
 import { appendActivity } from '../repo/activity.js';
 import { buildFailureComment } from '../failure.js';
 import { InvalidTransitionError, NotFoundError, ValidationError } from '../errors.js';
+import { sanitizeHost } from '../host.js';
 import { nowIso } from '../time.js';
 
 export { EXECUTION_LEASE_MS };
@@ -58,11 +59,12 @@ export function reserveExecution(db: DB, key: string, input: ReserveExecutionInp
     const retry = reserveRetryRow(db, row.id, key, { operation: input.operation, maxAttempts: input.maxAttempts }, ts);
     if (!retry) return null;
     if (input.startImmediately === true) markRetryRunning(db, retry);
+    const profile = input.profile ? { ...input.profile, ...(sanitizeHost(input.host) ? { host: sanitizeHost(input.host) } : {}) } : null;
     return createExecution(db, {
       id: retry.id,
       taskId: row.id, taskKey: key, stage: row.stage, operation: retry.operation,
       generation: retry.generation, attempt: retry.attempt, maxAttempts: retry.maxAttempts, owner: input.owner ?? null,
-      retryId: retry.id, now: ts, state: input.startImmediately === true ? 'running' : 'reserved', profile: input.profile ?? null,
+      retryId: retry.id, now: ts, state: input.startImmediately === true ? 'running' : 'reserved', profile,
     });
   });
 }

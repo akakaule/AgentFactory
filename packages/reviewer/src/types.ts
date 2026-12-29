@@ -35,7 +35,7 @@ export interface ReviewerCore {
   addComment(key: string, input: { actor: Actor; body: string; executionId?: string | undefined }): Awaitable<Activity>;
   /** Records a session's usage (Antigravity: read from the runner's ACP result; it exports no OTel). */
   addTaskMetrics?(key: string, input: AddTaskMetricsInput): Awaitable<unknown>;
-  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined; profile?: ExecutionProfile | null | undefined }): Awaitable<Execution | null>;
+  reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null | undefined; startImmediately?: boolean | undefined; host?: string | null | undefined; profile?: ExecutionProfile | null | undefined }): Awaitable<Execution | null>;
   touchExecution?(id: string): Awaitable<boolean>;
   reserveRetry(key: string, input: { operation: string; maxAttempts: number }): Awaitable<RetryReservation | null>;
   reconcileAbandonedRetryReservations?(graceMs: number): Awaitable<number>;

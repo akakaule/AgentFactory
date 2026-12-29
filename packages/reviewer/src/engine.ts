@@ -70,6 +70,11 @@ export interface EngineArgsOpts {
   /** When set, codex gets a `-c otel.exporter=...` override binding its token export to the
    *  task; ignored for claude (which reads OTLP from the environment). */
   otel?: (OtelConfig & OtelSession) | undefined;
+  existingArgs?: readonly string[] | undefined;
+}
+export function claudeOutputFormat(args: readonly string[]): string | null {
+  for (let i = args.length - 1; i >= 0; i--) { const a = args[i]!; if (a === '--output-format') return args[i + 1] ?? null; if (a.startsWith('--output-format=')) return a.slice(16); }
+  return null;
 }
 
 /** Escape a value as a TOML basic string (the `-c` override value is parsed as TOML). */
@@ -82,19 +87,17 @@ const tomlStr = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g
  * - claude: headless read-only review; tool inspection can take multiple turns.
  *   The supervisor's reviewMinutes bounds runtime; the verdict is stdout.
  */
-export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, otel }: EngineArgsOpts): string[] {
+export function buildEngineArgs({ engine, model, reasoningEffort, outputFile, otel, existingArgs }: EngineArgsOpts): string[] {
   if (engine === 'codex') {
-    const args = [
-      'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--color', 'never',
-      '--output-last-message', outputFile,
-    ];
+    const hasFmt = existingArgs?.some((a) => a === '--json' || a === '--output-format' || a.startsWith('--output-format=')) ?? false;
+    const args = ['exec', ...(hasFmt ? [] : ['--json']), '--sandbox', 'read-only', '--skip-git-repo-check', '--color', 'never', '--output-last-message', outputFile];
     if (otel) args.push('-c', codexOtelOverride(otel, otel));
     if (model) args.push('-m', model);
     if (reasoningEffort) args.push('-c', `model_reasoning_effort=${tomlStr(reasoningEffort)}`);
     args.push('-'); // read the prompt from stdin
     return args;
   }
-  const args = ['-p', '--output-format', 'json', '--permission-mode', 'plan', '--strict-mcp-config'];
+  const args = ['-p', ...(claudeOutputFormat(existingArgs ?? []) ? [] : ['--output-format', 'json']), '--permission-mode', 'plan', '--strict-mcp-config'];
   if (model) args.push('--model', model);
   if (reasoningEffort) args.push('--effort', reasoningEffort);
   return args;

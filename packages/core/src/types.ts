@@ -24,6 +24,7 @@ export type ExecutionState = RetryAttemptState;
 export interface ExecutionProfile {
   engine: AgentEngine;
   model?: string | undefined;
+  host?: string | null | undefined;
   switchedFrom?: { engine: AgentEngine; model?: string | undefined } | undefined;
   resetsAt?: string | null | undefined;
 }

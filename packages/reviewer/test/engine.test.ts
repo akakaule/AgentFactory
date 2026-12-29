@@ -124,6 +124,15 @@ describe('buildEngineArgs', () => {
       '-p', '--output-format', 'json', '--permission-mode', 'plan', '--strict-mcp-config', '--model', 'opus',
     ]);
   });
+
+  it('does not append --output-format json when operator args already set an output format', () => {
+    expect(buildEngineArgs({ engine: 'claude', outputFile: '', existingArgs: ['--output-format', 'text'] })).toEqual([
+      '-p', '--permission-mode', 'plan', '--strict-mcp-config',
+    ]);
+    expect(buildEngineArgs({ engine: 'claude', outputFile: '', existingArgs: ['--output-format=text'] })).toEqual([
+      '-p', '--permission-mode', 'plan', '--strict-mcp-config',
+    ]);
+  });
 });
 
 describe('pickFromWhich', () => {

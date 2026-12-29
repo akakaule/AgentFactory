@@ -25,7 +25,6 @@ const asObj = (s: string): Record<string, unknown> | null => {
   try { const v = JSON.parse(s); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
 };
 
-/** Claude `type:'result'` envelope (whole stdout or last whole line that is a `type:'result'` object). */
 export function parseClaudeResult(stdout: string): { isError: boolean; text: string } | null {
   const s = stdout.trim();
   if (!s) return null;
@@ -34,12 +33,7 @@ export function parseClaudeResult(stdout: string): { isError: boolean; text: str
     .filter((l) => l.startsWith('{') && l.endsWith('}')).map(asObj).find((o) => o?.['type'] === 'result') ?? null;
   return obj ? { isError: obj['is_error'] === true, text: typeof obj['result'] === 'string' ? obj['result'] : '' } : null;
 }
-
-/** Claude `type:'result'` envelope with `is_error:true`. */
-export function parseClaudeResultError(stdout: string): string | null {
-  const r = parseClaudeResult(stdout);
-  return r?.isError ? (r.text.trim() || 'Claude returned an error result') : null;
-}
+export const parseClaudeResultError = (stdout: string): string | null => { const r = parseClaudeResult(stdout); return r?.isError ? (r.text.trim() || 'Claude returned an error result') : null; };
 
 function parseCodexError(stdout: string): string | null {
   for (const line of stdout.split('\n').reverse()) {

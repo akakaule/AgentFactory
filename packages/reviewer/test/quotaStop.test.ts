@@ -149,110 +149,116 @@ describe('reviewer quota stop refund and wait', () => {
     r.stop();
   });
 
-  it('dual review: keeps finished member without re-running it; stopped member waits or takes non-author fallback', async () => {
-    // 1. Stopped member waits -> when hold expires, ONLY stopped member runs (member 1 is kept, not re-run)
-    const core1 = makeCore();
-    core1.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: false } });
-    const k1 = seedAuthored(core1, 'Dual wait', { engine: 'antigravity', model: 'gemini-4-neon' });
-    let codexOut = '';
-    const { spawn: s1, calls: c1 } = makeFakeSpawn();
-    let clock = Date.now();
-    const r1 = new Reviewer(
+  it('dual review: abandons the whole round on quota stop, refunds and holds the stopped member, and starts a fresh round next tick', async () => {
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: false } });
+    const key = seedAuthored(core, 'Dual fresh round', { engine: 'antigravity', model: 'gemini-4-neon' });
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(
       parseConfig({
         db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, maxAttempts: 1,
         reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
       }),
-      { ...makeDeps(core1, s1, { now: () => clock, readOutput: () => codexOut, console: makeFakeConsole() }), host: 'pc1' },
+      { ...makeDeps(core, spawn, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1' },
+    );
+
+    await r.tick();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.req.command).toBe('claude.exe');
+    calls[0]!.child.emitStdout(claudeOk(aiReviewBody(1, 'claude')));
+    await calls[0]!.child.exit(0);
+    // Member 2 (codex) starts and hits quota -> whole round abandoned, refunded, hold recorded on codex
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.req.command).toBe('codex.exe');
+    calls[1]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await calls[1]!.child.exit(1);
+    expect(core.getTask(key).aiReview).toBeNull();
+    expect(core.getTask(key).failure).toBeNull();
+    expect(core.getRetryBudget(key, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 1 });
+    expect(core.getQuota().holds).toMatchObject([{ host: 'pc1', engine: 'codex', model: 'gpt-6.3-astra' }]);
+
+    // Next tick starts an ordinary fresh review with the free reviewer (Claude alone + Quota skip note)
+    await r.tick();
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.req.command).toBe('claude.exe');
+    expect(core.getTask(key).activity.some((a) => a.body.includes('Quota skip (review)') && a.body.includes('codex/gpt-6.3-astra'))).toBe(true);
+    calls[2]!.child.emitStdout(claudeOk(aiReviewBody(1, 'claude')));
+    await calls[2]!.child.exit(0);
+    expect(core.getTask(key).aiReview?.findings).toBe(1);
+    r.stop();
+  });
+
+  it('retries a transient HTTP 503 during recordQuotaStop on the next tick so execution never strands without a marker', async () => {
+    const core = makeCore();
+    core.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
+    const key = seedInReview(core, 'ws', 'Transient 503 on quota stop', 'implementation');
+    let fail503 = true;
+    const wrapped = {
+      ...core,
+      recordQuotaStop: (k: string, input: Parameters<typeof core.recordQuotaStop>[1]) => {
+        if (fail503) { fail503 = false; throw new Error('board request failed (503): Service Unavailable'); }
+        return core.recordQuotaStop(k, input);
+      },
+    };
+    const { spawn, calls } = makeFakeSpawn();
+    const clock = Date.now();
+    const r = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 1 }),
+      { ...makeDeps(wrapped as never, spawn, { now: () => clock, console: makeFakeConsole() }), host: 'pc1' },
+    );
+
+    await r.tick();
+    calls[0]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await calls[0]!.child.exit(1); // 503 hit -> queued in pendingReaps
+    expect(core.getCurrentExecution(key)?.state).toBe('running');
+
+    // Board recovers on next tick -> drainPendingReaps settles the quota stop, refunds, records hold, and waits
+    await r.tick();
+    expect(calls).toHaveLength(1);
+    expect(core.getCurrentExecution(key)).toBeNull();
+    expect(core.getRetryBudget(key, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 1, exhausted: false });
+    expect(core.getQuota().holds).toHaveLength(1);
+    expect(core.getQuota().waits).toMatchObject([{ host: 'pc1', taskKey: key, role: 'review', engine: 'codex' }]);
+    r.stop();
+  });
+
+  it('honors operator --output-format text for Claude: appends no conflicting flag, never misclassifies quoted JSON as quota stop, treats unclear end as ordinary failure', async () => {
+    // 1. Plain-text Claude review quoting a standalone JSON quota-error example keeps its valid verdict (0 refunds, 0 holds)
+    const core1 = makeCore();
+    core1.setEngineSettings({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
+    const k1 = seedInReview(core1, 'ws', 'Plain text quotes quota JSON', 'implementation');
+    const { spawn: s1, calls: c1 } = makeFakeSpawn();
+    const r1 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'claude', model: 'claude-opus-5-6', maxAttempts: 1 }),
+      { ...makeDeps(core1, s1, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1', resolveEngine: () => ({ command: 'claude.exe', args: ['--output-format', 'text'] }) },
     );
     await r1.tick();
-    expect(c1).toHaveLength(1);
-    expect(c1[0]!.req.command).toBe('claude.exe');
-    c1[0]!.child.emitStdout(claudeOk(aiReviewBody(1, 'claude')));
+    expect(c1[0]!.req.args.filter((a) => a === '--output-format')).toHaveLength(1);
+    expect(c1[0]!.req.args[c1[0]!.req.args.indexOf('--output-format') + 1]).toBe('text');
+    c1[0]!.child.emitStdout(`${aiReviewBody(1, 'claude')}\n\nExample error:\n${CLAUDE_QUOTA_ERR}\n`);
     await c1[0]!.child.exit(0);
-    // Member 2 (codex) starts and hits quota
-    expect(c1).toHaveLength(2);
-    expect(c1[1]!.req.command).toBe('codex.exe');
-    c1[1]!.child.emitStdout(CODEX_QUOTA_ERR);
-    await c1[1]!.child.exit(1);
-
-    // Next tick: Codex waits, Claude is NOT re-run
-    await r1.tick();
-    expect(c1).toHaveLength(2);
-    expect(core1.getQuota().waits).toMatchObject([{ taskKey: k1, role: 'review', engine: 'codex' }]);
-
-    // After hold expires: ONLY Codex runs (still only 1 Claude call ever!)
-    clock += 61 * 60_000;
-    codexOut = aiReviewBody(1, 'codex');
-    await r1.tick();
-    expect(c1).toHaveLength(3);
-    expect(c1[2]!.req.command).toBe('codex.exe');
-    expect(c1.filter((c) => c.req.command === 'claude.exe')).toHaveLength(1);
-    c1[2]!.child.emitStdout(CODEX_OK);
-    await c1[2]!.child.exit(0);
-    expect(core1.getTask(k1).aiReview?.findings).toBe(2);
-    expect(core1.getTask(k1).aiReview?.reviewer).toContain('claude-sonnet-5-6');
-    expect(core1.getTask(k1).aiReview?.reviewer).toContain('gpt-6.3-astra');
+    expect(core1.getTask(k1).aiReview?.findings).toBe(1);
+    expect(core1.getTask(k1).failure).toBeNull();
+    expect(core1.getRetryBudget(k1, 'reviewer:implementation')?.quotaRefunds).toBe(0);
+    expect(core1.getQuota().holds).toEqual([]);
     r1.stop();
 
-    // 2. Fallback skips author model AND finished peer, picks next usable fallback without re-running member 1
+    // 2. In text mode, even an unclear error line with quota JSON is an ordinary failure (0 refunds, 0 holds)
     const core2 = makeCore();
-    core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
-    const k2 = seedAuthored(core2, 'Dual fallback', { engine: 'antigravity', model: 'gemini-4-neon' });
-    core2.setQuotaFallbacks({
-      workspace: 'ws',
-      fallbacks: [
-        { engine: 'antigravity', model: 'gemini-4-neon' }, // author's own model -> MUST be skipped
-        { engine: 'claude', model: 'claude-sonnet-5-6' }, // already finished -> MUST be skipped
-        { engine: 'claude', model: 'claude-haiku-4-5' }, // usable fallback!
-      ],
-    });
+    core2.setEngineSettings({ claude: { enabled: true }, codex: { enabled: false }, antigravity: { enabled: false } });
+    const k2 = seedInReview(core2, 'ws', 'Plain text unclear error', 'implementation');
     const { spawn: s2, calls: c2 } = makeFakeSpawn();
     const r2 = new Reviewer(
-      parseConfig({
-        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, maxAttempts: 1,
-        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
-      }),
-      { ...makeDeps(core2, s2, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1', agyRunner: { command: 'node', args: ['/runner.js'] }, writeFile: () => {} },
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'claude', model: 'claude-opus-5-6', maxAttempts: 1 }),
+      { ...makeDeps(core2, s2, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1', resolveEngine: () => ({ command: 'claude.exe', args: ['--output-format', 'text'] }) },
     );
     await r2.tick();
-    c2[0]!.child.emitStdout(claudeOk(aiReviewBody(0, 'claude')));
-    await c2[0]!.child.exit(0);
-    c2[1]!.child.emitStdout(CODEX_QUOTA_ERR);
-    await c2[1]!.child.exit(1);
-
-    await r2.tick();
-    expect(c2).toHaveLength(3);
-    expect(c2[2]!.req.command).toBe('claude.exe');
-    expect(c2[2]!.req.args).toContain('claude-haiku-4-5');
-    c2[2]!.child.emitStdout(claudeOk(aiReviewBody(1, 'claude')));
-    await c2[2]!.child.exit(0);
-    expect(core2.getTask(k2).aiReview?.findings).toBe(1);
-    expect(core2.getTask(k2).aiReview?.reviewer).toContain('claude-sonnet-5-6');
-    expect(core2.getTask(k2).aiReview?.reviewer).toContain('claude-haiku-4-5');
+    c2[0]!.child.emitStdout(`${CLAUDE_QUOTA_ERR}\n`);
+    await c2[0]!.child.exit(1);
+    expect(core2.getRetryBudget(k2, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 1, quotaRefunds: 0, exhausted: true });
+    expect(core2.getTask(k2).failure).toMatchObject({ source: 'reviewer', reason: 'review_failed', skipListed: true });
+    expect(core2.getQuota().holds).toEqual([]);
     r2.stop();
-
-    // 3. Only fallback is the author's own model -> waits, never takes author model
-    const core3 = makeCore();
-    core3.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
-    const k3 = seedAuthored(core3, 'Never self-review fallback', { engine: 'antigravity', model: 'gemini-4-neon' });
-    core3.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'antigravity', model: 'gemini-4-neon' }] });
-    const { spawn: s3, calls: c3 } = makeFakeSpawn();
-    const r3 = new Reviewer(
-      parseConfig({
-        db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, maxAttempts: 1,
-        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }, { engine: 'codex', model: 'gpt-6.3-astra' }],
-      }),
-      { ...makeDeps(core3, s3, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1', agyRunner: { command: 'node', args: ['/runner.js'] }, writeFile: () => {} },
-    );
-    await r3.tick();
-    c3[0]!.child.emitStdout(claudeOk(aiReviewBody(0, 'claude')));
-    await c3[0]!.child.exit(0);
-    c3[1]!.child.emitStdout(CODEX_QUOTA_ERR);
-    await c3[1]!.child.exit(1);
-    await r3.tick();
-    expect(c3).toHaveLength(2);
-    expect(core3.getQuota().waits).toMatchObject([{ taskKey: k3, role: 'review', engine: 'codex' }]);
-    r3.stop();
   });
 
   it('visualization quota stop skips viz log-only and spends nothing of the review budget', async () => {

@@ -9,7 +9,7 @@ import { collectReview, combinedReview, reviewFingerprint, selectRoundChangeText
 import { createConsensus, collectBallot, consensusReview } from './consensus.js';
 import { buildConsensusPrompt } from './consensusPrompt.js';
 import type { ReviewerDeps, SpawnedChild, LogWriter } from './types.js';
-import { buildEngineArgs, buildAgyReviewConfig } from './engine.js';
+import { buildEngineArgs, buildAgyReviewConfig, claudeOutputFormat } from './engine.js';
 import { buildReviewPrompt, buildFeedbackEvalPrompt, ensureFeedbackEvalMarker } from './review.js';
 import { buildVisualizationPrompt, extractHtml, sanitizeMermaid, MAX_VISUALIZATION_BYTES } from './viz.js';
 import type { BranchDiff } from '@agentfactory/core';
@@ -34,7 +34,7 @@ interface ReviewSession {
   reservationId: string;
   executionId: string | null;
   engine: ReviewEngine;
-  profile: ModelProfile;
+  profile: ModelProfile; claudeJson?: boolean | undefined;
   child: SpawnedChild;
   logPath: string;
   logWriter: LogWriter;
@@ -84,7 +84,7 @@ export function sanitizeReviewEnv(
 }
 
 const LOG_TAIL_CHARS = 4000;
-const RETRY_RESERVATION_GRACE_MS = 30_000;
+const RETRY_RESERVATION_GRACE_MS = 30_000, REAP_RETRIES = 60;
 
 /**
  * The review supervisor. Polls the queue read-only for `in_review` tasks that still need a
@@ -107,8 +107,7 @@ export class Reviewer {
   private warnedQuotaWaits = false;
   private warnedQuotaStop = false;
   private reportedDefaults = false;
-  /** Partially-completed multi-reviewer rounds paused on a member's quota stop, keyed by task key. */
-  private readonly pausedRounds = new Map<string, ReviewRound>();
+  private readonly pendingReaps: Array<{ session: ReviewSession; code: number | null; tries: number }> = [];
 
   private warnedNoEngine = false;
   /** Visualization budget, keyed `${key}@${latestResultAt}` — a new submission gets a fresh
@@ -178,6 +177,7 @@ export class Reviewer {
   /** One poll cycle: enforce review timeouts, then start reviews for each workspace's free slots. */
   async tick(): Promise<void> {
     await Promise.all([...this.settling]); // exits since the last tick finish reaping first
+    await this.drainPendingReaps();
     // No execution reconcile here: review executions start running and a crashed one is superseded
     // after its lease (reserveExecution), so a reconcile from this cadence could only cancel the
     // dispatcher's healthy pre-claim executions between its touches.
@@ -465,7 +465,7 @@ export class Reviewer {
 
   private hasRunningFor(key: string): boolean {
     for (const s of this.running.values()) if (s.key === key) return true;
-    return false;
+    return this.pendingReaps.some((p) => p.session.key === key);
   }
 
   /** A delivering task needs evaluation iff its latest pr-feedback/v1 has no later feedback-eval/v1. */
@@ -550,7 +550,6 @@ export class Reviewer {
       const taskKey = vizKey.slice(0, vizKey.indexOf('@') === -1 ? vizKey.length : vizKey.indexOf('@'));
       if (!activeInReviewKeys.has(taskKey)) this.vizAttempts.delete(vizKey);
     }
-    for (const key of this.pausedRounds.keys()) if (!activeInReviewKeys.has(key)) this.pausedRounds.delete(key);
   }
 
   /** A restart/v1 marker clears the derived failure; forgive the matching in-memory budget. */
@@ -656,7 +655,6 @@ export class Reviewer {
     let model = this.config.model;
     let reasoningEffort: ReasoningEffort | undefined;
     let members: ReviewerProfile[] | undefined;
-    let paused: ReviewRound | undefined;
     let execProfile: ExecutionProfile | undefined;
     let switchNote: string | null = null;
     let skippedReviewers: Array<{ reviewer: string; reason: string }> | undefined;
@@ -676,19 +674,17 @@ export class Reviewer {
       ({ engine, model, reasoningEffort } = choice);
     } else {
       await this.refreshQuota();
-      const stored = this.pausedRounds.get(key);
-      if (stored && reviewFingerprint(detail) === stored.fingerprint) paused = stored; else if (stored) this.pausedRounds.delete(key);
-      const list = this.reviewersFor(workspace), toModel = (p: ReviewerProfile): ModelProfile => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.reasoningEffort ? { effort: p.reasoningEffort } : {}) });
-      const resumeAt = paused ? (paused.consensus ? paused.consensus.ballots.length : paused.results.length) : 0;
-      const pending = paused ? (paused.consensus ? [paused.members[resumeAt]!] : paused.members.slice(resumeAt)) : undefined;
-      const doneProfiles = paused ? paused.members.filter((_, i) => i !== resumeAt && (paused!.consensus || i < resumeAt)).map((m) => toModel(m.profile)) : [];
-      const configured: ModelProfile[] = pending ? pending.map((m) => toModel(m.profile)) : list ? list.map(toModel) : [{ engine: this.config.engine, ...(this.config.model ? { model: this.config.model } : {}) }];
+      const list = this.reviewersFor(workspace);
+      const configured: ModelProfile[] = list
+        ? list.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.reasoningEffort ? { effort: p.reasoningEffort } : {}) }))
+        : [{ engine: this.config.engine, ...(this.config.model ? { model: this.config.model } : {}) }];
       const choice = chooseModelForQuota({
-        role: 'review', configured, isReviewerList: Boolean(paused || list), engines: this.engineSettings, available: this.availableEngines(),
+        role: 'review', configured, isReviewerList: !!list, engines: this.engineSettings, available: this.availableEngines(),
         entries: this.quotaView?.entries ?? [], holds: this.quotaView?.holds, host: this.host,
         fallbacks: this.quotaView?.fallbacks?.[workspace] ?? [],
-        exclude: [...this.authorModelsFor(detail, workspace), ...doneProfiles],
-        switchedExclude: detail.authorModels?.switched, now: this.deps.now(),
+        exclude: this.authorModelsFor(detail, workspace),
+        switchedExclude: detail.authorModels?.switched,
+        now: this.deps.now(),
       });
       if (choice.kind === 'disabled') { this.warnNoEngine(); return false; }
       this.warnedNoEngine = false;
@@ -706,7 +702,7 @@ export class Reviewer {
         return false;
       }
       const first = choice.profiles[0]!;
-      if (paused || choice.profiles.length > 1) {
+      if (choice.profiles.length > 1) {
         members = choice.profiles.map((p) => ({ engine: p.engine, ...(p.model ? { model: p.model } : {}), ...(p.effort ? { reasoningEffort: p.effort } : {}) }));
         engine = first.engine;
       } else {
@@ -730,7 +726,7 @@ export class Reviewer {
 
     const reserved = await this.reserveSession(key, operation, workspace, execProfile);
     if (reserved === 'busy') return false;
-    if (reserved === null) { this.pausedRounds.delete(key); this.skipList(key); return false; }
+    if (reserved === null) { this.skipList(key); return false; }
     ({ reservation, executionId } = reserved);
     const attempt = reservation.attempt;
     try {
@@ -773,15 +769,10 @@ export class Reviewer {
           return { prompt: fitted, basePrompt };
         };
         prompt = buildFor(engine).prompt;
-        const built = members?.map((profile) => ({ profile, ...buildFor(profile.engine), ...(includeChange && partial ? { partial: true } : {}) }));
-        if (paused && built) {
-          const idx = paused.consensus ? paused.consensus.ballots.length : paused.results.length;
-          const updated = [...paused.members];
-          updated.splice(idx, paused.consensus ? 1 : updated.length - idx, ...built);
-          round = { ...paused, members: updated, results: [...paused.results], ...(paused.changeTexts ? { changeTexts: [...paused.changeTexts] } : {}),
-            ...(deadlineMs !== undefined ? { deadlineMs } : {}), ...(skippedReviewers ? { skipped: [...(paused.skipped ?? []), ...skippedReviewers] } : {}) };
-        } else if (built) round = {
-          fingerprint: reviewFingerprint(detail), members: built, results: [],
+        if (members) round = {
+          fingerprint: reviewFingerprint(detail),
+          members: members.map((profile) => ({ profile, ...buildFor(profile.engine), ...(includeChange && partial ? { partial: true } : {}) })),
+          results: [],
           ...(includeChange ? { includeChange: true } : {}),
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
           ...(revision ? { revision } : {}),
@@ -797,7 +788,6 @@ export class Reviewer {
     if (round) {
       try { this.launchRoundMember(workspace, key, stage, attempt, { maxAttempts: reservation.maxAttempts, reservationId: reservation.id, executionId }, round); }
       catch (err) { await this.burnAttempt(key, attempt, reservation.maxAttempts, `could not launch review: ${(err as Error).message}`, reservation.id, executionId); return false; }
-      if (paused) this.pausedRounds.delete(key);
       if (switchNote) try { await this.deps.core.addComment(key, { actor: 'agent', body: switchNote, ...(executionId ? { executionId } : {}) }); } catch { /* best-effort */ }
       return true;
     }
@@ -890,8 +880,7 @@ export class Reviewer {
           owner: `${workspace}#reviewer`,
           // Mark it live before launch so the supervisor heartbeat can keep a slow/remote
           // pre-claim worker reservation alive; stale heartbeats are still reconciled after a crash.
-          startImmediately: true,
-          ...(profile ? { profile } : {}),
+          startImmediately: true, host: this.host ?? null, ...(profile ? { profile } : {}),
         });
       } catch (err) {
         if (err instanceof InvalidTransitionError) return 'busy';
@@ -958,6 +947,7 @@ export class Reviewer {
       reasoningEffort: opts.reasoningEffort,
       outputFile: outputFile ?? '',
       otel: this.config.otel ? { ...this.config.otel, ...otelSession } : undefined,
+      existingArgs: resolved.args,
     })];
     const env: NodeJS.ProcessEnv = sanitizeReviewEnv(this.deps.baseEnv, this.config.board);
     if (this.config.otel) this.applyOtel(env, engine, otelSession);
@@ -984,8 +974,7 @@ export class Reviewer {
       maxAttempts,
       reservationId,
       executionId,
-      engine,
-      profile: { engine, ...(model ? { model } : {}) },
+      engine, profile: { engine, ...(model ? { model } : {}) }, ...(engine === 'claude' ? { claudeJson: claudeOutputFormat(args) === 'json' } : {}),
       child,
       logPath,
       logWriter,
@@ -1055,7 +1044,7 @@ export class Reviewer {
       return `antigravity ${code === 0 ? 'failed' : `exited code ${code ?? 'null'}`}${error ? `: ${error.slice(0, 500)}` : ''}`;
     }
     if (session.engine !== 'claude') return null;
-    const errorLine = parseClaudeResultError(session.stdout) ?? output.trimStart().match(/^Error:[^\r\n]*/i)?.[0];
+    const errorLine = (session.claudeJson ? parseClaudeResultError(session.stdout) : null) ?? output.trimStart().match(/^Error:[^\r\n]*/i)?.[0];
     if (code === 0 && !errorLine) return null;
     const detail = errorLine ?? session.logTail.match(/^Error:[^\r\n]*/im)?.[0];
     return `claude ${code === 0 ? 'failed' : `exited code ${code ?? 'null'}`}${detail ? `: ${detail.slice(0,500)}` : ''}`;
@@ -1065,12 +1054,21 @@ export class Reviewer {
    *  The session HOLDS its `running` slot (and its hasRunningFor guard) until the reap fully
    *  settles — freeing it at entry let pollWorkspace start a same-attempt duplicate review
    *  while the verdict/failure writes were still in flight. */
+  private async drainPendingReaps(): Promise<void> {
+    for (const e of this.pendingReaps.splice(0)) try { await this.reapSettled(e.session, e.code); } catch (err) {
+      if (e.tries + 1 < REAP_RETRIES) { this.pendingReaps.push({ ...e, tries: e.tries + 1 }); this.console.warn(`[reviewer] retry reap of ${e.session.label} failed (${(err as Error).message}); retry ${e.tries + 1}/${REAP_RETRIES}`); }
+      else this.console.error(`[reviewer] reap of ${e.session.label} failed after ${REAP_RETRIES} tries: ${(err as Error).message}`);
+    }
+  }
+
   private async reap(session: ReviewSession, code: number | null): Promise<void> {
     if (session.settled) return;
     session.settled = true;
     try {
       await session.marked;
-      await this.reapSettled(session, code);
+      if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
+      session.logWriter.end();
+      try { await this.reapSettled(session, code); } catch (err) { this.pendingReaps.push({ session, code, tries: 1 }); this.console.warn(`[reviewer] reap of ${session.label} failed (${(err as Error).message}); will retry next tick (1/${REAP_RETRIES})`); }
     } finally {
       if (session.agyConfigPath) {
         try { this.deps.clearOutput(session.agyConfigPath); } catch { /* best-effort */ }
@@ -1080,8 +1078,6 @@ export class Reviewer {
   }
 
   private async reapSettled(session: ReviewSession, code: number | null): Promise<void> {
-    if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
-    session.logWriter.end();
     if (session.engine === 'antigravity') await this.recordAgyUsage(session);
     // A cancelled task is not a failed review: no failure note, no burnt attempt, no next round
     // member. Core already refunded the attempt; this settle is an idempotent no-op backstop.
@@ -1307,34 +1303,28 @@ export class Reviewer {
   }
 
   private async tryQuotaStop(session: ReviewSession): Promise<boolean> {
-    if (!session.executionId || !this.deps.core.recordQuotaStop) return false;
+    if (!session.executionId || !this.deps.core.recordQuotaStop || (session.engine === 'claude' && !session.claudeJson)) return false;
     const stop = detectQuotaStop({ engine: session.engine, stdout: session.stdout, timedOut: session.timedOut, profile: session.profile, entries: this.quotaView?.entries, host: this.host, now: this.deps.now() });
     if (!stop) return false;
-    const cancelStale = async (): Promise<true> => {
-      if (session.reservationId) await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'quota stop superseded' });
-      return true;
-    };
+    const cancel = async (): Promise<true> => { if (session.reservationId) await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'quota stop superseded' }); return true; };
     try {
       const res = await this.deps.core.recordQuotaStop(session.key, { executionId: session.executionId, host: this.host, engine: session.profile.engine, model: session.profile.model ?? null, ...stop });
-      if (!res.applied) return cancelStale();
-      if (res.skipListed) { this.pausedRounds.delete(session.key); this.skipList(session.key); }
-      else if (session.round && session.round.results.length > 0) this.pausedRounds.set(session.key, session.round);
+      if (!res.applied) return cancel();
+      if (res.skipListed) this.skipList(session.key);
       this.console.log(`[reviewer] ${session.label} quota stop on ${session.key}: ${res.refunded ? 'credit granted' : 'attempt spent'}`);
       return true;
     } catch (err) {
       const msg = (err as Error).message ?? '';
-      if (/current reviewer execution/i.test(msg)) return cancelStale();
-      if (err instanceof NotFoundError || /\(403\)|supervisor/i.test(msg)) {
-        if (!this.warnedQuotaStop) { this.warnedQuotaStop = true; this.console.warn(`[reviewer] board rejected /quota-stop (${msg}); falling back to ordinary failure`); }
-        return false;
-      }
-      throw err;
+      if (/current reviewer execution/i.test(msg)) return cancel();
+      if (!(err instanceof NotFoundError || /\(403\)|supervisor/i.test(msg))) throw err;
+      if (!this.warnedQuotaStop) { this.warnedQuotaStop = true; this.console.warn(`[reviewer] board rejected /quota-stop (${msg}); falling back to ordinary failure`); }
+      return false;
     }
   }
 
   private readVerdict(session: ReviewSession): string {
     if (session.outputFile) return this.deps.readOutput(session.outputFile);
-    const parsed = session.engine === 'claude' ? parseClaudeResult(session.stdout) : null;
+    const parsed = session.claudeJson ? parseClaudeResult(session.stdout) : null;
     return parsed ? (parsed.isError ? '' : parsed.text) : session.stdout;
   }
 
