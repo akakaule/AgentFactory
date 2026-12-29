@@ -1,4 +1,4 @@
-import type { QuotaTicket, QuotaView, ExecutionProfile, EngineSettings, AgentModels, AgentModelDefaults, AgentModelDefaultsReport, ResolvedCommand } from '@agentfactory/core';
+import type { QuotaTicket, QuotaView, ExecutionProfile, EngineSettings, AgentModels, AgentModelDefaults, AgentModelDefaultsReport, ResolvedCommand, QuotaStopInput, QuotaStopResult, ReleaseClaimOpts } from '@agentfactory/core';
 import type { Status, Actor, Task, Workspace, TaskDetail, Activity, AgentSessionView, AddTaskMetricsInput, UpsertSupervisor, AppendTranscriptInput, SaveTranscriptInput, GitAuth, AgentPromptKey } from '@agentfactory/core';
 import type { FolderGuardDeps } from './folderGuard.js';
 
@@ -43,7 +43,8 @@ export interface DispatcherCore {
   reportAgentModelDefaults?(report: AgentModelDefaultsReport): Awaitable<void>;
   // claim recovery: the system release edge (crash/timeout reaper + stale-claim scan) — a
   // dedicated op so the supervisor never asserts actor:'human' itself (#45 actor-from-token rule)
-  releaseClaim(key: string, now?: () => string, executionId?: string): Awaitable<TaskDetail>;
+  releaseClaim(key: string, now?: () => string, executionId?: string, stale?: ReleaseClaimOpts): Awaitable<TaskDetail>;
+  recordQuotaStop?(key: string, input: QuotaStopInput): Awaitable<QuotaStopResult>;
   completeDelivery(key: string, note: string): Awaitable<TaskDetail>;
   reserveExecution?(key: string, input: { operation: string; maxAttempts: number; owner?: string | null; startImmediately?: boolean; host?: string | null; profile?: ExecutionProfile | null }): Awaitable<ExecutionLike | null>;
   reconcileExecutions?(graceMs: number): Awaitable<number>;

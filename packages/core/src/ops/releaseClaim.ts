@@ -8,6 +8,9 @@ import { endSession } from '../repo/agentSessions.js';
 import { NotFoundError, InvalidTransitionError } from '../errors.js';
 import { nowIso } from '../time.js';
 import { currentExecution, settleExecution } from '../repo/execution.js';
+import { recordRetryFailure, settleRetry } from '../repo/retry.js';
+
+export interface ReleaseClaimOpts { staleBefore?: string | undefined; agentSessionId?: number | undefined; attempt?: number | undefined; maxAttempts?: number | undefined }
 
 /**
  * Release a stranded `in_progress` claim back to `queued` — the SYSTEM recovery action behind the
@@ -20,7 +23,7 @@ import { currentExecution, settleExecution } from '../repo/execution.js';
  * The row is read INSIDE the transaction (delivery.ts pattern): five processes share this DB, and
  * the release must never race a concurrent settle into logging a stale from_status.
  */
-export function releaseClaim(db: DB, key: string, now: () => string = nowIso, executionId?: string): TaskDetail {
+export function releaseClaim(db: DB, key: string, now: () => string = nowIso, executionId?: string, stale?: ReleaseClaimOpts): TaskDetail {
   return transaction(db, () => {
     const row = findRowByKey(db, key);
     if (!row) throw new NotFoundError(`task not found: ${key}`);
@@ -29,10 +32,20 @@ export function releaseClaim(db: DB, key: string, now: () => string = nowIso, ex
     const current = currentExecution(db, row.id);
     if (executionId !== undefined ? current?.id !== executionId : current !== undefined)
       throw new InvalidTransitionError(`execution ${executionId} is not the current execution for ${key}`);
+    if (stale?.staleBefore !== undefined) {
+      const live = db.prepare('SELECT id, heartbeat_at FROM agent_session WHERE task_id = ? AND ended_at IS NULL').get(row.id) as { id: number; heartbeat_at: string } | undefined;
+      if (stale.agentSessionId !== undefined && live?.id !== stale.agentSessionId) throw new InvalidTransitionError(`stale claim session changed for ${key}`);
+      const seen = live?.heartbeat_at ?? row.claimed_at;
+      if (!seen || Date.parse(seen) > Date.parse(stale.staleBefore)) throw new InvalidTransitionError(`claim is no longer stale for ${key}`);
+    }
     assertTransition('in_progress', 'queued', 'human');
     const ts = now();
     setStatus(db, row.id, 'queued', ts);
-    if (current) settleExecution(db, current.id, 'failed', ts, 'claim released for retry');
+    if (current) {
+      settleExecution(db, current.id, 'failed', ts, 'claim released for retry');
+      if (current.retry_id) settleRetry(db, current.retry_id, 'failed', ts, 'claim released for retry');
+      else if (stale?.attempt !== undefined) recordRetryFailure(db, row.id, { operation: `dispatcher:${row.stage}`, maxAttempts: stale.maxAttempts ?? 2, attempt: stale.attempt }, ts, 'stale claim reclaimed');
+    }
     appendActivity(db, {
       taskId: row.id, type: 'status_change', actor: 'human',
       fromStatus: 'in_progress', toStatus: 'queued', createdAt: ts,

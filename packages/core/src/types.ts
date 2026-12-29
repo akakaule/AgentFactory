@@ -51,7 +51,8 @@ export interface Execution {
 }
 export interface RetryBudget {
   taskKey: string; operation: RetryOperation; generation: number;
-  maxAttempts: number; attemptsUsed: number; remaining: number; exhausted: boolean;
+  maxAttempts: number; baseMaxAttempts?: number; quotaRefunds?: number;
+  attemptsUsed: number; remaining: number; exhausted: boolean;
 }
 export interface RetryReservation {
   id: string; taskKey: string; operation: RetryOperation; generation: number;
