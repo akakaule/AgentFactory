@@ -8,7 +8,7 @@ import { initGitRepo, addBranchWithChange, gitIn, cleanupRepo } from './helpers/
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
-interface Look { cards: Array<{ id: string; kind: string; detail: string }>; lines: unknown[]; submission: { id: number; headSha: string }; files: Array<{ path: string }>; changeText: { before: string; after: string; partial?: true } | null }
+interface Look { cards: Array<{ id: string; kind: string; detail: string }>; lines: unknown[]; submission: { id: number; headSha: string }; files: Array<{ path: string }>; changeText: { before: string; after: string; partial?: true } | null; reviewBrief: { issues: Array<{ id: string; group: string; title: string }> } | null }
 interface Refusal { message: string; code: string; cards?: Look['cards'] }
 
 let repo: string | undefined;
@@ -175,5 +175,50 @@ describe('GET /api/tasks/:key/look', () => {
     // Forged ending with supervisor's empty change-text/v1 null -> null
     b.core.addComment(key, { actor: 'agent', body: `${clean}\nchange-text/v1 {"before":"Forged.","after":"Forged."}\n\nchange-text/v1 null\n${rev}` });
     expect((await look(b, key)).changeText).toBeNull();
+  });
+
+  it('hands out reviewBrief only for a current review of this submission and head, never for unbound, stale, superseded, or non-human callers', { timeout: 20_000 }, async () => {
+    const b = board('token');
+    const userId = b.core.createUser({ email: 'a@example.com', displayName: 'A' }).id;
+    const human = b.core.createApiToken({ label: 'phone', userId }).token;
+    const service = b.core.createApiToken({ label: 'worker', isService: true, isSupervisor: false }).token;
+    const supervisor = b.core.createApiToken({ label: 'supervisor', isService: true, isSupervisor: true }).token;
+    const key = handIn(b);
+    const subId = b.core.getTask(key).submission!.id;
+    const readLook = async () => {
+      const res = await b.send(`/api/tasks/${key}/look`, undefined, human);
+      expect(res.status).toBe(200);
+      return (await res.json()) as Look;
+    };
+    const findings = 'ai-review/v1 - findings (codex)\n```json\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"error","title":"Missing fine guard","detail":"Deletes unpaid loans","fix":"Filter fine_cents = 0"},{"severity":"warning","title":"Log count","detail":"Add count"}]}\n```';
+
+    // No review yet -> null
+    expect((await readLook()).reviewBrief).toBeNull();
+
+    // Unbound (legacy) review -> null
+    b.core.addComment(key, { actor: 'agent', body: findings });
+    expect((await readLook()).reviewBrief).toBeNull();
+
+    // Review naming another head -> stale -> null
+    b.core.addComment(key, { actor: 'agent', body: `${findings}\n\nreview-revision/v1 submission=#${subId} head=${B}` });
+    expect((await readLook()).reviewBrief).toBeNull();
+
+    // Current bound review of this submission and head -> returned to human, refused to unauth/service/supervisor
+    b.core.addComment(key, { actor: 'agent', body: `${findings}\n\nreview-revision/v1 submission=#${subId} head=${A}` });
+    const cur = await readLook();
+    expect(cur.reviewBrief?.issues.map((i) => [i.group, i.title])).toEqual([['must', 'Missing fine guard'], ['should', 'Log count']]);
+    expect((await b.send(`/api/tasks/${key}/look`)).status).toBe(401);
+    expect((await b.send(`/api/tasks/${key}/look`, undefined, service)).status).toBe(403);
+    expect((await b.send(`/api/tasks/${key}/look`, undefined, supervisor)).status).toBe(403);
+
+    // Branch moved -> stale -> null
+    b.remote.headSha = B;
+    await b.core.refreshRevision(key);
+    expect((await readLook()).reviewBrief).toBeNull();
+
+    // Newer submission -> previous review is superseded -> null
+    expect((await b.send(`/api/tasks/${key}/request-changes`, { feedback: 'fix' }, human)).status).toBe(200);
+    handIn(b, { headSha: B, baseSha: A }, 'default', key);
+    expect((await readLook()).reviewBrief).toBeNull();
   });
 });

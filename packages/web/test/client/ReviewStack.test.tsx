@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { isAgreementOnly, ReviewStack } from '../../client/src/components/ReviewStack.js';
-import type { LookView } from '../../client/src/types.js';
+import { composeReviewFeedback } from '../../client/src/composeReviewFeedback.js';
+import type { LookView, ReviewBrief, ReviewIssue } from '../../client/src/types.js';
 
 const bump = vi.hoisted(() => ({ now: () => {} }));
 vi.mock('../../client/src/useEventStream.js', () => ({ useEventStream: (cb: () => void) => { bump.now = cb; } }));
@@ -16,7 +17,7 @@ const noTests = card('tests_unknown', '2'.repeat(16), 'No test run on record for
 const finding = card('must_fix', '3'.repeat(16), 'Must fix', '<b>Loans</b> with a fine are deleted');
 const look = (over: Partial<LookView> = {}): LookView => ({
   key: 'AF-7', title: 'Clean up old loans', submission: { id: 3, headSha: A }, cards: [risk, noTests],
-  lines: [{ label: 'Criteria', text: '4, no concern raised' }], changeText: null, fileCount: 1,
+  lines: [{ label: 'Criteria', text: '4, no concern raised' }], changeText: null, reviewBrief: null, fileCount: 1,
   files: [{ path: 'src/loans.ts', added: 12, removed: 3, test: false, generated: false }], ...over,
 });
 const refused = (over: object) => Object.assign(new Error('the server says no'), { status: 409, ...over });
@@ -141,6 +142,7 @@ describe('deciding', () => {
     expect(second).not.toHaveTextContent('New');
     expect(screen.getByRole('textbox')).toHaveValue('Fine');
     expect(api.approve).toHaveBeenCalledTimes(1); // never by itself
+    settle();
     await userEvent.click(button('Approve'));
     expect(vi.mocked(api.approve).mock.calls[1]![2]!.cards).toEqual([finding.id, risk.id, noTests.id]);
   });
@@ -839,5 +841,348 @@ describe('clear phone decision forms and agreement guard', () => {
     settle();
     await userEvent.click(button('Send back anyway'));
     expect(api.requestChanges).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sending review remarks along from the phone', () => {
+  const issue = (id: string, group: ReviewIssue['group'], title: string, over: Partial<ReviewIssue> = {}): ReviewIssue => ({
+    id, group, dispute: group === 'call' ? 'severity' : null, title, problem: `Problem for ${id}`, fix: `Fix for ${id}`,
+    file: 'src/loans.ts', line: 48, criteria: ['AC2'], source: 'codex', opinions: [], merged: [], ...over,
+  });
+  const briefOf = (issues: ReviewIssue[], headSha = A): ReviewBrief => ({
+    headline: issues.some((i) => i.group === 'must') ? 'changes_needed' : issues.length ? 'minor' : 'clean',
+    reviewers: ['claude/sonnet', 'codex/gpt'], headSha,
+    counts: {
+      must: issues.filter((i) => i.group === 'must').length,
+      call: issues.filter((i) => i.group === 'call').length,
+      should: issues.filter((i) => i.group === 'should').length,
+      fyi: issues.filter((i) => i.group === 'fyi').length,
+      merged: 0, rejected: 0,
+    },
+    issues, rejected: [], criteria: [], generalCriteria: null, unlinked: 0,
+  });
+  const sampleBrief = () => briefOf([
+    issue('F1', 'must', 'Deletes loans with an unpaid fine'),
+    issue('F2', 'call', 'Retry loop may spin on 503', { criteria: null, file: 'src/retry.ts', line: 12 }),
+    issue('F3', 'should', 'Log count of deleted rows', { criteria: ['AC4'], file: null, line: null }),
+    issue('F4', 'fyi', 'Helper could move to loans repo', { problem: 'Optional cleanup', fix: null, criteria: null, file: null, line: null }),
+  ]);
+
+  it('lists remarks worst first with must/should pre-ticked, expands detail on tap without toggling, and sends exact composeReviewFeedback output', async () => {
+    const brief = sampleBrief();
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: brief }));
+    show();
+    await open('Request changes');
+
+    const list = screen.getByRole('list', { name: 'Review remarks' });
+    const boxes = within(list).getAllByRole('checkbox');
+    expect(boxes.map((b) => [b.getAttribute('aria-label'), (b as HTMLInputElement).checked])).toEqual([
+      ['Deletes loans with an unpaid fine', true],
+      ['Retry loop may spin on 503', false],
+      ['Log count of deleted rows', true],
+      ['Helper could move to loans repo', false],
+    ]);
+    expect(screen.getByText('Review remarks to send along (2 of 4)')).toBeInTheDocument();
+
+    // Detail is collapsed until tapped; tapping the title expands detail without toggling the tick
+    const firstDetails = list.querySelector('details')!;
+    expect(firstDetails.open).toBe(false);
+    await userEvent.click(within(firstDetails).getByText('Deletes loans with an unpaid fine'));
+    expect(firstDetails.open).toBe(true);
+    expect(firstDetails).toHaveTextContent('AC2 · src/loans.ts:48');
+    expect(firstDetails).toHaveTextContent('Problem for F1');
+    expect(firstDetails).toHaveTextContent('Fix: Fix for F1');
+    expect(boxes[0]).toBeChecked();
+
+    // Tick Your call (sent as Should fix) and untick Should fix, then send with empty note
+    await userEvent.click(boxes[1]!);
+    await userEvent.click(boxes[2]!);
+    expect(screen.getByText('Review remarks to send along (2 of 4)')).toBeInTheDocument();
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledWith(
+      'AF-7',
+      composeReviewFeedback(brief, { F1: 'must', F2: 'should' }, ''),
+      { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] },
+    );
+    expect(device.size).toBe(0);
+  });
+
+  it('does not autofocus the text field when remarks are shown, focusing the heading instead; keeps autofocus without remarks', async () => {
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ reviewBrief: sampleBrief() }));
+    const first = show();
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).not.toHaveFocus();
+    expect(screen.getByRole('heading', { name: 'You are sending it back to the agent' })).toHaveFocus();
+    expect(screen.getByLabelText('What should change? (optional)')).toBeInTheDocument();
+    first.unmount();
+
+    // Without remarks (no review or clean review), the form is as before and focuses the textbox
+    device.clear();
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: briefOf([]) }));
+    show();
+    await open('Request changes');
+    expect(screen.queryByRole('list', { name: 'Review remarks' })).toBeNull();
+    expect(screen.getByLabelText('What should change?')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveFocus();
+  });
+
+  it('disables Send back when nothing is ticked and text is empty or blanks only, and sends note alone when text is entered', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: sampleBrief() }));
+    show();
+    await open('Request changes');
+    expect(button('Send back')).toBeEnabled();
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Log count of deleted rows' }));
+    expect(button('Send back')).toBeDisabled();
+
+    await userEvent.type(screen.getByRole('textbox'), '   \n\t  ');
+    expect(button('Send back')).toBeDisabled();
+
+    await userEvent.clear(screen.getByRole('textbox'));
+    await userEvent.type(screen.getByRole('textbox'), 'Check edge cases');
+    expect(button('Send back')).toBeEnabled();
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledWith('AF-7', 'Check edge cases', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('still asks "Did you mean to approve?" when agreement-only text is typed alongside ticked remarks', async () => {
+    const brief = sampleBrief();
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: brief }));
+    show();
+    await open('Request changes', 'Yes');
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Did you mean to approve?');
+
+    settle();
+    await userEvent.click(button('Send back anyway'));
+    expect(api.requestChanges).toHaveBeenCalledWith(
+      'AF-7',
+      composeReviewFeedback(brief, { F1: 'must', F3: 'should' }, 'Yes'),
+      { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] },
+    );
+  });
+
+  it('guards the immediately-enabled Send back button and checkboxes for 500 ms after opening Request changes', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: sampleBrief() }));
+    show();
+    const btn = await screen.findByRole('button', { name: 'Request changes' });
+    settle();
+    await userEvent.click(btn);
+    // Within 500 ms: Send back is enabled visually, but double-tap guard blocks click and checkbox toggle
+    expect(button('Send back')).toBeEnabled();
+    await userEvent.click(button('Send back'));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' }));
+    expect(api.requestChanges).not.toHaveBeenCalled();
+    expect(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' })).toBeChecked();
+
+    settle();
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps ticks per task and version across Cancel and reload, including all-unticked, without leaking to other tasks', async () => {
+    const brief = sampleBrief();
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: brief }));
+    const first = show();
+    await open('Request changes');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Log count of deleted rows' }));
+    expect(button('Send back')).toBeDisabled();
+    await userEvent.click(button('Cancel'));
+    first.unmount();
+
+    // Reload same task & version: all-unticked selection survives
+    const second = show();
+    await open('Request changes');
+    expect(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Log count of deleted rows' })).not.toBeChecked();
+    second.unmount();
+
+    // Another task starts afresh with defaults
+    render(<ReviewStack taskKey="AF-8" status="in_review" {...calls} />);
+    await open('Request changes');
+    expect(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Log count of deleted rows' })).toBeChecked();
+  });
+
+  it('resets old ticks and tells the person when a newer review or version arrives meanwhile, while keeping typed text', async () => {
+    const B = 'b'.repeat(40);
+    const v1Brief = sampleBrief();
+    const v2Brief = briefOf([
+      issue('F1', 'must', 'New crash on empty input'),
+      issue('F2', 'fyi', 'Minor style note'),
+    ], B);
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: v1Brief }));
+    show();
+    await open('Request changes', 'Keep this note');
+    // Untick F1 (positional id F1!) and tick F4 on v1
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Helper could move to loans repo' }));
+
+    // A newer submission with a new review arrives in the background: shown remarks stay frozen until refresh
+    vi.mocked(api.getLook).mockResolvedValue(look({ submission: { id: 4, headSha: B }, reviewBrief: v2Brief }));
+    await act(async () => bump.now());
+    expect(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' })).not.toBeChecked();
+    expect(screen.getByText(/older review/i)).toBeInTheDocument();
+    expect(button('Send back')).toBeDisabled();
+
+    // Refreshing adopts v2, resets ticks to v2 defaults (F1 is ticked again!), says so, and keeps typed text
+    await userEvent.click(button('Show what changed'));
+    expect(await screen.findByRole('checkbox', { name: 'New crash on empty input' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Minor style note' })).not.toBeChecked();
+    expect(screen.getByRole('textbox')).toHaveValue('Keep this note');
+    expect(screen.getByRole('alert')).toHaveTextContent(/newer review or version.*ticks were reset.*typed text stays/i);
+
+    settle();
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledWith(
+      'AF-7',
+      composeReviewFeedback(v2Brief, { F1: 'must' }, 'Keep this note'),
+      { submissionId: 4, headSha: B, cards: [risk.id, noTests.id] },
+    );
+  });
+
+  it('resets old ticks and tells the person when a newer review of the SAME submission replaces remarks', async () => {
+    const rev1 = sampleBrief();
+    const rev2 = briefOf([issue('F1', 'must', 'Different finding at F1')]);
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: rev1 }));
+    show();
+    await open('Request changes', 'Still relevant');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Deletes loans with an unpaid fine' }));
+
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: rev2 }));
+    await act(async () => bump.now());
+    await userEvent.click(await screen.findByRole('button', { name: 'Show what changed' }));
+    expect(await screen.findByRole('checkbox', { name: 'Different finding at F1' })).toBeChecked();
+    expect(screen.getByRole('textbox')).toHaveValue('Still relevant');
+    expect(screen.getByRole('alert')).toHaveTextContent(/ticks were reset/i);
+  });
+
+  it('disables Send back with ticks and names older remarks when the review changes in the background, but not on unrelated changes', async () => {
+    const warnOnly = briefOf([issue('F1', 'should', 'Log count of deleted rows')]);
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [risk], reviewBrief: warnOnly }));
+    show();
+    await open('Request changes');
+    expect(button('Send back')).toBeEnabled();
+
+    // Unrelated card change (review unchanged): does not block Send back
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [risk, noTests], reviewBrief: warnOnly }));
+    await act(async () => bump.now());
+    expect(screen.getByText(/Something changed\./)).toBeInTheDocument();
+    expect(button('Send back')).toBeEnabled();
+
+    // Warning-only review replaced by a clean review on the same submission/head (same card IDs): blocks Send back with ticks
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [risk], reviewBrief: briefOf([]) }));
+    await act(async () => bump.now());
+    expect(screen.getByText(/older review/i)).toBeInTheDocument();
+    expect(button('Send back')).toBeDisabled();
+
+    // Refreshing clears the older remarks and restores the plain form
+    await userEvent.click(button('Show what changed'));
+    expect(screen.queryByRole('list', { name: 'Review remarks' })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/ticks were reset/i);
+  });
+
+  it('does not inherit ticks across a replacement remark whose file, line, criteria or reviewers changed', async () => {
+    const fyiA = briefOf([issue('F1', 'fyi', 'Cleanup note', { problem: 'Same text', fix: null, file: 'src/a.ts', line: 10, criteria: ['AC1'] })]);
+    const fyiB = briefOf([issue('F1', 'fyi', 'Cleanup note', { problem: 'Same text', fix: null, file: 'src/b.ts', line: 10, criteria: ['AC1'] })]);
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: fyiA }));
+    show();
+    await open('Request changes');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Cleanup note' }));
+    expect(screen.getByRole('checkbox', { name: 'Cleanup note' })).toBeChecked();
+
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: fyiB }));
+    await act(async () => bump.now());
+    expect(button('Send back')).toBeDisabled();
+    await userEvent.click(button('Show what changed'));
+    expect(await screen.findByRole('checkbox', { name: 'Cleanup note' })).not.toBeChecked();
+    expect(screen.getByRole('alert')).toHaveTextContent(/ticks were reset/i);
+
+    // Same issue with different criteria or reviewers also starts afresh
+    settle();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Cleanup note' }));
+    const fyiC = { ...briefOf([issue('F1', 'fyi', 'Cleanup note', { problem: 'Same text', fix: null, file: 'src/b.ts', line: 10, criteria: ['AC2'] })]), reviewers: ['codex/gpt'] };
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: fyiC }));
+    await act(async () => bump.now());
+    expect(button('Send back')).toBeDisabled();
+    await userEvent.click(button('Show what changed'));
+    expect(await screen.findByRole('checkbox', { name: 'Cleanup note' })).not.toBeChecked();
+  });
+
+  it('restarts the 500 ms double-tap guard after a refusal reloads new remarks/submission and on a restored open form', async () => {
+    const B = 'b'.repeat(40);
+    const rev1 = sampleBrief();
+    const rev2 = briefOf([issue('F1', 'must', 'Fresh blocker on v2')], B);
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ reviewBrief: rev1 }))
+      .mockResolvedValueOnce(look({ submission: { id: 4, headSha: B }, reviewBrief: rev2 }));
+    vi.mocked(api.requestChanges).mockRejectedValueOnce(refused({ code: 'newer_submission' }));
+
+    const first = show();
+    await open('Request changes');
+    await userEvent.click(button('Send back'));
+    expect(await screen.findByRole('checkbox', { name: 'Fresh blocker on v2' })).toBeChecked();
+    // Immediate tap after refusal+reload is ignored by the restarted 500 ms guard
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledTimes(1);
+    settle();
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledTimes(2);
+    first.unmount();
+
+    // Restored open form from localStorage also starts the 500 ms guard
+    vi.mocked(api.requestChanges).mockClear();
+    device.set('af_decision:AF-7', JSON.stringify({ open: 'changes', approve: '', changes: 'Saved note' }));
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: rev1 }));
+    show();
+    await screen.findByRole('checkbox', { name: 'Deletes loans with an unpaid fine' });
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).not.toHaveBeenCalled();
+    settle();
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the stored open form after sending back with only default ticks so the next version opens closed', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ reviewBrief: sampleBrief() }));
+    const first = show();
+    await open('Approve anyway', 'Saved approve draft');
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    // Send back with default ticks only (no typed text, no tick toggles)
+    await userEvent.click(button('Send back'));
+    await waitFor(() => expect(calls.onClose).toHaveBeenCalled());
+    first.unmount();
+
+    // Opening the task again for its next version must not open straight into the send-back form
+    show();
+    expect(await screen.findByRole('button', { name: 'Request changes' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'You are sending it back to the agent' })).toBeNull();
+  });
+
+  it('restarts the 500 ms guard when new cards load under an open form, and does not restart it on no-op events', async () => {
+    const ciRunning = card('ci_running', '4'.repeat(16), 'CI running');
+    const ciFailed = card('ci_failed', '5'.repeat(16), 'CI failed');
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [ciRunning] }));
+    show();
+    await open('Approve anyway', 'Looks fine');
+
+    // No-op SSE event (same cards/submission/review) must not restart the 500 ms guard
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [ciRunning] }));
+    await act(async () => bump.now());
+    vi.mocked(api.approve).mockRejectedValueOnce(refused({ code: 'cards_changed' }));
+    vi.mocked(api.getLook).mockResolvedValueOnce(look({ cards: [ciFailed] }));
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('CI failed')).toBeInTheDocument();
+
+    // New card (CI failed) loaded under the open Approve form: immediate second tap is blocked for 500 ms
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledTimes(1);
+    settle();
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledTimes(2);
   });
 });

@@ -57,3 +57,19 @@
 .af-stk-ask .af-stk-go-approve { flex-basis: 100%; }
 .af-stk-note { padding: 8px 12px; border: 1px solid var(--active); border-radius: 8px; }
 .af-stk-note button { min-height: 44px; margin-left: 6px; padding: 0 14px; font-size: 0.9375rem; color: var(--ink); }
+.af-stk-mode:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
+.af-stk-rhead { text-align: left !important; }
+.af-stk-remarks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: min(36vh, 18rem); overflow-y: auto; }
+.af-stk-remark { display: flex; align-items: flex-start; background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--g, var(--line)); border-radius: 9px; }
+.af-stk-remark.must { --g: var(--st-blocked); } .af-stk-remark.call { --g: var(--active); } .af-stk-remark.should { --g: var(--accent-2); } .af-stk-remark.fyi { --g: var(--ink-3); }
+.af-stk-remark.on { background: color-mix(in srgb, var(--active) 7%, var(--card)); border-color: color-mix(in srgb, var(--active) 35%, var(--line)); border-left-color: var(--g, var(--active)); }
+.af-stk-remark .pick { flex: none; min-width: 44px; min-height: 44px; display: grid; place-items: center; cursor: pointer; }
+.af-stk-remark .pick input { width: 18px; height: 18px; margin: 0; accent-color: var(--active); cursor: pointer; }
+.af-stk-remark details { flex: 1 1 0; min-width: 0; }
+.af-stk-remark summary { min-height: 44px; padding: 8px 10px 8px 0; display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; color: var(--ink); }
+.af-stk-remark summary::-webkit-details-marker { display: none; }
+.af-stk-remark summary::after { content: "▸"; margin-left: auto; padding-left: 6px; color: var(--ink-2); flex: none; } .af-stk-remark details[open] summary::after { content: "▾"; }
+.af-stk-remark .rm-hd { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 6px; }
+.af-stk-remark .rm-title { font-size: 0.875rem; font-weight: 600; color: var(--ink); }
+.af-stk-remark .more { padding: 0 10px 10px 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.8125rem; color: #CBD5E1; }
+.af-stk-remark .more .meta { font-size: 0.75rem; color: var(--ink-2); } .af-stk-remark .more p { text-align: left; color: #CBD5E1; white-space: pre-line; } .af-stk-remark .more strong { color: var(--ink); }
