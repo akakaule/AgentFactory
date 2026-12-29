@@ -12,6 +12,7 @@ import {
   type WriteStream,
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openCore, versionLabel } from '@agentfactory/core';
 import { loadDotEnv } from '../env.js';
@@ -383,34 +384,93 @@ export function readLastLines(filePath: string, count: number): string[] {
   }
 }
 
-function pipePrefixed(
+const LOG_DRAIN_TIMEOUT_MS = 500;
+
+export interface PipeHandle {
+  done: Promise<void>;
+  flush: () => void;
+}
+
+function endWriteStream(stream: WriteStream): Promise<void> {
+  if (stream.closed || stream.destroyed || stream.errored) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = (): void => {
+      stream.off('close', done);
+      stream.off('error', done);
+      resolve();
+    };
+    stream.once('close', done);
+    stream.once('error', done);
+    if (!stream.writableEnded) stream.end();
+  });
+}
+
+export function pipePrefixed(
   stream: NodeJS.ReadableStream | null,
   name: ManagedProcessName,
   logFile: WriteStream,
   writeOut?: (line: string) => void,
-): void {
-  if (!stream) return;
-  let buffer = '';
+  now: () => number = () => Date.now(),
+): PipeHandle {
+  if (!stream) return { done: Promise.resolve(), flush: () => {} };
+  const decoder = new StringDecoder('utf8');
   const prefix = servicePrefix(name);
-  stream.on('data', (chunk: Buffer | string) => {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-    logFile.write(text);
-    if (!writeOut) return;
+  let buffer = '';
+  let lineTime: string | undefined;
+  let closed = false;
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+
+  const emit = (line: string, ts: string): void => {
+    logFile.write(`${ts} ${line}\n`);
+    writeOut?.(`${prefix} ${line}`);
+  };
+
+  const onData = (chunk: Buffer | string): void => {
+    if (closed) return;
+    const stamp = new Date(now()).toISOString();
+    const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    if (lineTime === undefined && (text.length > 0 || chunk.length > 0)) lineTime = stamp;
+    if (text.length === 0) return;
     buffer += text;
     let idx = buffer.indexOf('\n');
     while (idx >= 0) {
       const line = buffer.slice(0, idx).replace(/\r$/, '');
-      writeOut(`${prefix} ${line}`);
+      emit(line, lineTime ?? stamp);
+      lineTime = undefined;
       buffer = buffer.slice(idx + 1);
       idx = buffer.indexOf('\n');
     }
-  });
-  stream.on('end', () => {
-    if (writeOut && buffer.length > 0) {
-      writeOut(`${prefix} ${buffer.replace(/\r$/, '')}`);
+    if (lineTime === undefined && (buffer.length > 0 || (typeof chunk !== 'string' && chunk.length > 0 && chunk[chunk.length - 1]! >= 0x80))) {
+      lineTime = stamp;
+    }
+  };
+
+  const flush = (): void => {
+    if (closed) return;
+    closed = true;
+    stream.off('data', onData);
+    stream.off('end', flush);
+    stream.off('close', flush);
+    stream.off('error', flush);
+    const tail = decoder.end();
+    if (tail.length > 0) {
+      buffer += tail;
+      lineTime ??= new Date(now()).toISOString();
+    }
+    if (buffer.length > 0) {
+      emit(buffer.replace(/\r$/, ''), lineTime ?? new Date(now()).toISOString());
       buffer = '';
     }
-  });
+    lineTime = undefined;
+    resolveDone();
+  };
+
+  stream.on('data', onData);
+  stream.once('end', flush);
+  stream.once('close', flush);
+  stream.once('error', flush);
+  return { done, flush };
 }
 
 function expandServiceSpecs(
@@ -509,11 +569,12 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     setLauncher(opts.rootDir, state, launcher);
   }
 
-  type ActivePart = StartedPart & { spec: CommandSpec; logStream: WriteStream; armed: boolean; suppressed?: boolean; exitedEarly?: { why: string; at: number } };
+  type ActivePart = StartedPart & { spec: CommandSpec; closeLog: () => Promise<void>; armed: boolean; suppressed?: boolean; exitedEarly?: { why: string; at: number } };
   type WaitEntry = { spec: CommandSpec; entry: ManagedProcessState; dueAt: number };
   type ExitInfo = { spec: CommandSpec; entry: ManagedProcessState; why: string; at: number };
 
   const children = new Map<ManagedProcessName, ActivePart>();
+  const pendingLogs = new Set<Promise<void>>();
   const earlyExited = new Set<ManagedProcessState>();
   const trackers = new Map<ManagedProcessName, PartRestartTracker>();
   const waiting = new Map<ManagedProcessName, WaitEntry>();
@@ -598,12 +659,38 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    const outPipe = pipePrefixed(child.stdout, spec.name, logStream, background ? undefined : log, () => clock.now());
+    const errPipe = pipePrefixed(child.stderr, spec.name, logStream, background ? undefined : errLog, () => clock.now());
+    let closingLog: Promise<void> | undefined;
+    const closeLog = (): Promise<void> => {
+      if (closingLog) return closingLog;
+      const p = (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            Promise.all([outPipe.done, errPipe.done]),
+            new Promise<void>((r) => { timer = setTimeout(r, LOG_DRAIN_TIMEOUT_MS); timer.unref?.(); }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+        outPipe.flush();
+        errPipe.flush();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        await endWriteStream(logStream);
+      })().finally(() => { pendingLogs.delete(p); });
+      closingLog = p;
+      pendingLogs.add(p);
+      return p;
+    };
+
     let active: ActivePart | undefined;
     let settled = false;
     const onStop = (why: string, dim: boolean): void => {
       if (settled) return;
       settled = true;
-      logStream.end();
+      void closeLog();
       if (children.get(spec.name)?.child === child) children.delete(spec.name);
       if (!active || active.suppressed) return;
       if (shuttingDown) { forget(active.entry); return; }
@@ -614,7 +701,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     child.on('error', (err) => onStop(`spawn error: ${err.message}`, false));
 
     if (!child.pid) {
-      logStream.end();
+      void closeLog();
       throw new Error(`Failed to spawn ${spec.name}`);
     }
     const entry: ManagedProcessState = {
@@ -629,12 +716,9 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       status: 'running',
       restarts: restarts > 0 ? restarts : undefined,
     };
-    active = { spec, child, entry, logStream, armed: false };
+    active = { spec, child, entry, closeLog, armed: false };
     children.set(spec.name, active);
     if (!trackers.has(spec.name)) trackers.set(spec.name, new PartRestartTracker(clock.now()));
-
-    pipePrefixed(child.stdout, spec.name, logStream, background ? undefined : log);
-    pipePrefixed(child.stderr, spec.name, logStream, background ? undefined : errLog);
 
     child.on('exit', (code, signal) => onStop(signal ? `signal ${signal}` : `code ${code ?? 0}`, !signal && code === 0));
 
@@ -744,9 +828,10 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
         saveReq('failed', `${stopErrs.join('\n') || 'Could not stop existing process(es).'}\nNothing was started.`, stopNames.find((n) => curState.processes[n] !== undefined));
         return;
       }
+      await Promise.all([...saved.values()].map((old) => old.closeLog()));
       for (const name of stopNames) {
         const old = saved.get(name);
-        if (old) { old.logStream.end(); if (children.get(name)?.child === old.child) children.delete(name); }
+        if (old && children.get(name)?.child === old.child) children.delete(name);
         waiting.delete(name); pendingExits.delete(name); givenUp.delete(name); trackers.delete(name);
         for (const e of [...earlyExited]) if (e.name === name) earlyExited.delete(e);
       }
@@ -761,7 +846,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       catch (err) {
         for (const p of batch) {
           if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) { if (curState.processes[p.entry.name]?.osStart) newlySpawned.push(p); }
-          else { if (children.get(p.entry.name)?.child === p.child) children.delete(p.entry.name); p.logStream.end(); }
+          else { if (children.get(p.entry.name)?.child === p.child) children.delete(p.entry.name); void p.closeLog(); }
         }
         if (!shuttingDown) {
           const failedPart = batch.find((p) => !curState.processes[p.entry.name]?.osStart)?.entry.name
@@ -780,7 +865,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
           earlyExited.delete(web.entry);
           if (await endChild(web.child)) {
             if (children.get('web')?.child === web.child) children.delete('web');
-            web.logStream.end();
+            await web.closeLog();
             try { removeEntry(opts.rootDir, curState, web.entry); } catch { /* best effort */ }
           } else { web.suppressed = false; extra = ` Still running: web (PID ${web.entry.pid}).`; }
         }
@@ -792,8 +877,10 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       if (shuttingDown) return;
       newlySpawned.push(...batch);
       const crashed = batch.find((p) => p.exitedEarly || !lives(p.child));
-      if (crashed) saveReq('failed', `${crashed.entry.name} exited immediately after start (${crashed.exitedEarly?.why ?? 'unknown'})`, crashed.entry.name);
-      else saveReq('done');
+      if (crashed) {
+        await crashed.closeLog();
+        saveReq('failed', `${crashed.entry.name} exited immediately after start (${crashed.exitedEarly?.why ?? 'unknown'})`, crashed.entry.name);
+      } else saveReq('done');
     } catch (err) {
       restoreSurvivors(curState);
       const msg = (err as Error).message;
@@ -879,7 +966,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
               let stillAlive = false;
               for (const p of attemptSpawned) {
                 if (lives(p.child) && p.child.pid && isPidAlive(p.child.pid)) stillAlive = true;
-                else { if (children.get(name)?.child === p.child) children.delete(name); p.logStream.end(); }
+                else { if (children.get(name)?.child === p.child) children.delete(name); void p.closeLog(); }
               }
               if (stillAlive) errLog(`${servicePrefix(name)} ${paint(`could not restart: ${reason}`, 'red')}`);
               else recordGivenUp(curState, w.entry, tracker.restarts, `restart failed: ${reason}`, `gave up (restart failed: ${reason}); see ${w.entry.logFile}`);
@@ -914,13 +1001,14 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
       for (const entry of [...waitingEntries, ...earlyExited]) forget(entry);
       earlyExited.clear();
       await Promise.all(
-        [...children.values()].map(async ({ child, entry, logStream }) => {
+        [...children.values()].map(async ({ child, entry, closeLog }) => {
           const ended = await endChild(child);
-          logStream.end();
+          await closeLog();
           if (ended) forget(entry);
           else errLog(`${servicePrefix(entry.name)} still alive (PID ${entry.pid})`);
         }),
       );
+      await Promise.all([...pendingLogs]);
       forget(launcher);
       resolveDone?.();
     })();
@@ -967,6 +1055,7 @@ async function runForeground(opts: LifecycleOptions, hold: { lock: CheckoutLock 
     if (wasShuttingDown) return 0;
     throw err;
   } finally {
+    await Promise.all([...pendingLogs]);
     for (const entry of dropWaits()) forget(entry);
     forget(launcher);
     process.off('SIGINT', onSigint);
