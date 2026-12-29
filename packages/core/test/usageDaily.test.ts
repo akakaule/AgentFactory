@@ -219,7 +219,7 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     const rawText = readFileSync(join(outDir, `${day}.json`), 'utf8');
     expect(rawText).not.toContain('CANARY_');
     expect(Object.keys(doc).sort()).toEqual([
-      'boardSessionsWithoutId', 'day', 'incompleteSources', 'readAt', 'rows', 'unknownProjectResponses', 'version',
+      'boardRunsUncertain', 'day', 'incompleteSources', 'readAt', 'rows', 'unknownProjectResponses', 'version',
     ]);
     for (const r of doc.rows) {
       expect(Object.keys(r).sort()).toEqual([
@@ -234,7 +234,7 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     expect(doc.rows.filter((r) => r.project === 'unknown project')).toHaveLength(2);
   });
 
-  it('sorts sessions across Claude/Codex/Antigravity, subagents, reviewer log dir, nameRules, live/shortened transcripts, and boardSessionsWithoutId', async () => {
+  it('sorts sessions across Claude/Codex/Antigravity, subagents, reviewer log dir, nameRules, live/shortened transcripts, and boardRunsUncertain', async () => {
     const base = makeTempDir('af-daily-sort-');
     const db = makeBoardDb();
     const core = createCore(db);
@@ -333,7 +333,7 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     });
 
     // 3 runs could not be matched: shortened Codex live, shortened Agy live, and worker with no stored transcript
-    expect(doc.boardSessionsWithoutId).toBe(3);
+    expect(doc.boardRunsUncertain).toBe(3);
 
     const find = (project: string, program: string, onBoard: boolean) =>
       doc.rows.find((r) => r.project === project && r.program === program && r.onBoard === onBoard);
@@ -453,39 +453,101 @@ describe('readDayUsage privacy, attribution, transcripts, and read-only WAL', ()
     expect(existsSync(join(outDir, '2026-12-11.json'))).toBe(true);
   });
 
-  it('counts duplicate runs sharing one transcript after request-changes in boardSessionsWithoutId on their own day', async () => {
-    const base = makeTempDir('af-daily-regen-');
-    const db = makeBoardDb();
-    const core = createCore(db);
+  it('counts shared-transcript runs per engine and per day in boardRunsUncertain, filters by host, and recognises boardFolders/<worktree> without an id', async () => {
+    const base = makeTempDir('af-daily-uncertain-');
     const empty = { claudeDir: join(base, 'no-c'), codexSessionsDir: join(base, 'no-cs'), codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a') };
     const outDir = join(base, 'out');
+    const addRun = (db: DatabaseSync, taskId: number, label: string, day: string, host: string | null = 'this-box') =>
+      db.prepare('INSERT INTO agent_session(task_id, label, host, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?,?)')
+        .run(taskId, label, host, 'default', 'implementation', `${day}T10:00:00.000Z`, `${day}T10:10:00.000Z`, `${day}T10:30:00.000Z`);
 
-    // Claude task: two attempts numbered 1 (request-changes reset) across Dec 10 and Dec 11 -> COALESCE kept Dec 10 session_id, so Dec 11 is unmatched
-    const tc = core.createTask({ title: 'Claude regen', spec: 's', acceptanceCriteria: 'a' });
-    const tcId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tc.key) as { id: number }).id;
-    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
-      .run(tcId, 'default#AF-1-a1', 'default', 'implementation', '2026-12-10T10:00:00.000Z', '2026-12-10T10:10:00.000Z', '2026-12-10T10:30:00.000Z');
-    core.saveTranscript(tc.key, { attempt: 1, sessionId: 'claude-gen1', engine: 'claude', raw: '{"type":"assistant"}\n' });
-    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
-      .run(tcId, 'default#AF-1-a1', 'default', 'implementation', '2026-12-11T10:00:00.000Z', '2026-12-11T10:10:00.000Z', '2026-12-11T10:30:00.000Z');
-    core.saveTranscript(tc.key, { attempt: 1, sessionId: 'claude-gen2', engine: 'claude', raw: '{"type":"assistant"}\n' });
-    db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', tcId);
+    // 1. Claude + Claude sharing attempt 1 across Dec 10 and Dec 11 -> both days report 1
+    {
+      const db = makeBoardDb();
+      const core = createCore(db);
+      const t = core.createTask({ title: 'Claude twice', spec: 's', acceptanceCriteria: 'a' });
+      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
+      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
+      core.saveTranscript(t.key, { attempt: 1, sessionId: 'c-1', engine: 'claude', raw: '{}\n' });
+      addRun(db, id, 'default#AF-1-a1', '2026-12-11');
+      core.saveTranscript(t.key, { attempt: 1, sessionId: 'c-2', engine: 'claude', raw: '{}\n' });
+      db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', id);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'THIS-BOX', now: () => '2026-12-12T02:00:00.000Z' });
+      expect(d10!.boardRunsUncertain).toBe(1);
+      expect(d11!.boardRunsUncertain).toBe(1);
+    }
 
-    // Codex task: two attempts numbered 1 across Dec 10 and Dec 11 -> saveFinal overwrote raw_gz with Dec 11, so Dec 10 is unmatched
-    const tx = core.createTask({ title: 'Codex regen', spec: 's', acceptanceCriteria: 'a' });
-    const txId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tx.key) as { id: number }).id;
-    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
-      .run(txId, 'default#AF-2-a1', 'default', 'implementation', '2026-12-10T12:00:00.000Z', '2026-12-10T12:10:00.000Z', '2026-12-10T12:30:00.000Z');
-    core.saveTranscript(tx.key, { attempt: 1, sessionId: 'rand-1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-gen1"}\n' });
-    db.prepare('INSERT INTO agent_session(task_id, label, workspace, stage, started_at, heartbeat_at, ended_at) VALUES (?,?,?,?,?,?,?)')
-      .run(txId, 'default#AF-2-a1', 'default', 'implementation', '2026-12-11T12:00:00.000Z', '2026-12-11T12:10:00.000Z', '2026-12-11T12:30:00.000Z');
-    core.saveTranscript(tx.key, { attempt: 1, sessionId: 'rand-2', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-gen2"}\n' });
-    db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T12:00:00.000Z', '2026-12-11T12:30:00.000Z', txId);
+    // 2. Codex + Codex sharing attempt 1 across Dec 10 and Dec 11 -> both days report 1
+    {
+      const db = makeBoardDb();
+      const core = createCore(db);
+      const t = core.createTask({ title: 'Codex twice', spec: 's', acceptanceCriteria: 'a' });
+      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
+      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
+      core.saveTranscript(t.key, { attempt: 1, sessionId: 'r1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-1"}\n' });
+      addRun(db, id, 'default#AF-1-a1', '2026-12-11');
+      core.saveTranscript(t.key, { attempt: 1, sessionId: 'r2', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-2"}\n' });
+      db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', id);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
+      expect(d10!.boardRunsUncertain).toBe(1);
+      expect(d11!.boardRunsUncertain).toBe(1);
+    }
 
-    const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, now: () => '2026-12-12T02:00:00.000Z' });
-    // Dec 10: Claude gen1 matched, Codex gen1 lost -> 1; Dec 11: Claude gen2 lost, Codex gen2 matched -> 1
-    expect(d10!.boardSessionsWithoutId).toBe(1);
-    expect(d11!.boardSessionsWithoutId).toBe(1);
+    // 3. Codex then Claude with same attempt 1 -> both days report 1
+    {
+      const db = makeBoardDb();
+      const core = createCore(db);
+      const t = core.createTask({ title: 'Codex then Claude', spec: 's', acceptanceCriteria: 'a' });
+      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
+      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
+      core.saveTranscript(t.key, { attempt: 1, sessionId: 'codex-rand', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-orig"}\n' });
+      addRun(db, id, 'default#AF-1-a1', '2026-12-11');
+      core.saveTranscript(t.key, { attempt: 1, sessionId: 'claude-second', engine: 'claude', raw: '{}\n' });
+      db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-11T10:30:00.000Z', id);
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
+      expect(d10!.boardRunsUncertain).toBe(1);
+      expect(d11!.boardRunsUncertain).toBe(1);
+    }
+
+    // 4. Second transcript was not saved (same attempt 1) -> both days report 1
+    {
+      const db = makeBoardDb();
+      const core = createCore(db);
+      const t = core.createTask({ title: 'Second unsaved', spec: 's', acceptanceCriteria: 'a' });
+      const id = (db.prepare('SELECT id FROM task WHERE key = ?').get(t.key) as { id: number }).id;
+      addRun(db, id, 'default#AF-1-a1', '2026-12-10');
+      core.saveTranscript(t.key, { attempt: 1, sessionId: 'r1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"x-saved"}\n' });
+      db.prepare('UPDATE task_transcript SET started_at = ?, updated_at = ? WHERE task_id = ?').run('2026-12-10T10:00:00.000Z', '2026-12-10T10:30:00.000Z', id);
+      addRun(db, id, 'default#AF-1-a1', '2026-12-11'); // second run failed to save transcript
+      const [d11, d10] = await readDaysUsage(['2026-12-11', '2026-12-10'], { db, outDir, ...empty, host: 'this-box', now: () => '2026-12-12T02:00:00.000Z' });
+      expect(d10!.boardRunsUncertain).toBe(1);
+      expect(d11!.boardRunsUncertain).toBe(1);
+    }
+
+    // 5. Host filtering (other-box ignored; case-insensitive this-box and null host counted) + boardFolders worker clone recognises <folder>/.worktrees/x without any id
+    {
+      const db = makeBoardDb();
+      const core = createCore(db);
+      const cloneRoot = join(base, 'board-worker-clone');
+      initGitRepo(cloneRoot, 'https://github.com/acme/clone-demo.git');
+      const wtDir = join(cloneRoot, '.worktrees', 'AF-99');
+      const claudeDir = join(base, 'claude-wt');
+      writeJsonl(join(claudeDir, 'p', 'no-id-wt.jsonl'), [
+        claudeLine({ ts: '2026-12-10T11:00:00.000Z', cwd: wtDir, branch: 'feat/x', sessionId: 'never-stored-id', msgId: 'wm1', reqId: 'wr1', model: 'demo-c', input: 88, output: 8 }),
+      ]);
+      const t1 = core.createTask({ title: 'Other host', spec: 's', acceptanceCriteria: 'a' });
+      const t2 = core.createTask({ title: 'This host', spec: 's', acceptanceCriteria: 'a' });
+      const t3 = core.createTask({ title: 'Null host', spec: 's', acceptanceCriteria: 'a' });
+      const idOf = (k: string) => (db.prepare('SELECT id FROM task WHERE key = ?').get(k) as { id: number }).id;
+      addRun(db, idOf(t1.key), 'default#AF-1-a1', '2026-12-10', 'other-machine'); // ignored
+      addRun(db, idOf(t2.key), 'default#AF-2-a1', '2026-12-10', 'THIS-BOX'); // counted
+      addRun(db, idOf(t3.key), 'default#AF-3-a1', '2026-12-10', null); // counted
+      const doc = await readDayUsage('2026-12-10', {
+        db, outDir, ...empty, claudeDir, boardFolders: [cloneRoot], host: 'this-box', now: () => '2026-12-11T02:00:00.000Z',
+      });
+      expect(doc.boardRunsUncertain).toBe(2);
+      expect(doc.rows).toEqual([expect.objectContaining({ project: 'github.com/acme/clone-demo', program: 'claude', onBoard: true, input: 88, responses: 1 })]);
+    }
   });
 
   it('extracts start-event session ids from real Codex and Antigravity shapes and handles missing/truncated lines', () => {
