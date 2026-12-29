@@ -44,7 +44,7 @@ export function assertBoardCapabilities(id: BoardIdentity): void {
 export type HttpCore = Pick<
   Asyncified<SyncCore>,
   | 'claimNextTask' | 'submitResult' | 'createTask' | 'updateTaskAsAgent' | 'importTask' | 'reserveExecution' | 'reconcileExecutions' | 'touchExecution' | 'getCurrentExecution' | 'getExecution'
-  | 'reportProgress' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'releaseClaim' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
+  | 'reportProgress' | 'addComment' | 'updateStatus' | 'restartTaskAsAgent' | 'releaseClaim' | 'recordQuotaStop' | 'reserveRetry' | 'reconcileRetry' | 'reconcileAbandonedRetryReservations' | 'getRetryBudget' | 'recordRetryFailure' | 'settleRetry'
   | 'appendTranscript' | 'saveTranscript' | 'addTaskMetrics' | 'recordVerification' | 'recordBaseCheck' | 'latestVerification'
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
@@ -154,11 +154,16 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
       return res as never;
     },
     restartTaskAsAgent: async (key, reason) => (await req('POST', `/api/agent/tasks/${enc(key)}/restart`, { reason })) as never,
-    releaseClaim: async (key, _now, executionId) => {
-      const res = await req('POST', `/api/agent/tasks/${enc(key)}/release-claim`, fenced(key, executionId === undefined ? {} : { executionId }));
+    releaseClaim: async (key, _now, executionId, stale) => {
+      const res = await req('POST', `/api/agent/tasks/${enc(key)}/release-claim`, fenced(key, {
+        ...(executionId === undefined ? {} : { executionId }),
+        ...(stale?.staleBefore !== undefined ? { staleBefore: stale.staleBefore } : {}),
+        ...(stale?.agentSessionId !== undefined ? { agentSessionId: stale.agentSessionId } : {}),
+      }));
       executions.delete(key);
       return res as never;
     },
+    recordQuotaStop: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/quota-stop`, input)) as never,
     reserveRetry: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/retry/reserve`, input)) as never,
     reconcileRetry: async (id, input) => (await req('POST', `/api/agent/retry/${enc(id)}/reconcile`, input)) as never,
     reconcileAbandonedRetryReservations: async (graceMs) => ((await req('POST', '/api/agent/retry/reconcile-abandoned', { graceMs })) as { count: number }).count,

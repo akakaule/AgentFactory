@@ -23,7 +23,8 @@ const progressBody = z.object({
 const agentCommentBody = z.object({ body: z.string().min(1), executionId: z.string().min(1).optional() });
 const agentStatusBody = z.object({ status: z.string().min(1), note: z.string().optional(), executionId: z.string().min(1).optional() });
 const agentRestartBody = z.object({ reason: z.string().trim().min(1).max(500) });
-const releaseClaimBody =z.object({ executionId: z.string().min(1).optional() });
+const releaseClaimBody = z.object({ executionId: z.string().min(1).optional(), staleBefore: z.string().datetime().optional(), agentSessionId: z.number().int().positive().optional() });
+const quotaStopBody = z.object({ executionId: z.string().min(1), host: z.string().max(200).nullable().optional(), pool: z.string().max(60).nullable().optional(), resetsAt: z.string().datetime().nullable().optional(), detail: z.string().min(1).max(400), claimed: z.boolean() });
 const transcriptAppendBody = z.object({ chunk: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const transcriptSaveBody = z.object({ raw: z.string().min(1), attempt: z.number().int().positive().optional(), sessionId: z.string().nullable().optional(), engine: z.string().optional() }).passthrough();
 const heartbeatBody = z.object({
@@ -104,7 +105,8 @@ type AgentOpsCore = Core & {
   getRetryBudget(key: string, operation: string): unknown;
   recordRetryFailure(key: string, input: { operation: string; maxAttempts: number; attempt: number; reason: string }): void;
   settleRetry(id: string, input: { state: 'running' | 'succeeded' | 'failed' | 'cancelled'; reason?: string | undefined }): boolean;
-  releaseClaim(key: string, now?: () => string, executionId?: string): unknown;
+  releaseClaim(key: string, now?: () => string, executionId?: string, stale?: { staleBefore?: string; agentSessionId?: number }): unknown;
+  recordQuotaStop(key: string, input: unknown): unknown;
 };
 
 /**
@@ -295,9 +297,12 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
   // ── supervisor surface ─────────────────────────────────────────────────────
   // the system recovery edge (reaper) — NOT an agent in_progress→queued transition
   r.post('/tasks/:key/release-claim', requireSupervisor, validated('json', releaseClaimBody), (c) => {
-    const executionId = c.req.valid('json').executionId;
-    return c.json(agentCore.releaseClaim(c.req.param('key'), undefined, executionId));
+    const b = c.req.valid('json');
+    const stale = b.staleBefore !== undefined ? { staleBefore: b.staleBefore, ...(b.agentSessionId !== undefined ? { agentSessionId: b.agentSessionId } : {}) } : undefined;
+    return c.json(agentCore.releaseClaim(c.req.param('key'), undefined, b.executionId, stale));
   });
+  r.post('/tasks/:key/quota-stop', requireSupervisor, validated('json', quotaStopBody), (c) =>
+    c.json(agentCore.recordQuotaStop(c.req.param('key'), c.req.valid('json'))));
 
   r.post('/supervisors/heartbeat', validated('json', heartbeatBody), (c) => {
     core.recordSupervisorHeartbeat(c.req.valid('json') as Parameters<Core['recordSupervisorHeartbeat']>[0]);

@@ -673,3 +673,8 @@ CREATE TABLE IF NOT EXISTS submission_checks (
 );
 CREATE INDEX IF NOT EXISTS idx_submission_checks_changed ON submission_checks(changed_at);
 `;
+
+// Migration #50 — bounded quota-stop credits per budget generation (base max_attempts stays immutable).
+export const MIGRATION_50_SQL = `
+ALTER TABLE retry_budget ADD COLUMN quota_refunds INTEGER NOT NULL DEFAULT 0 CHECK (quota_refunds >= 0 AND quota_refunds <= 3);
+`;

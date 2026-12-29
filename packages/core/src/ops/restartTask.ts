@@ -73,7 +73,7 @@ export function restartTask(
       actorDelegate: agentReason !== null ? null : actorDelegate,
     });
     if (exhaustedDelivery) {
-      resetRetryBudgetRow(db, row.id, 'delivery', budgetByTask(db, row.id, 'delivery')?.maxAttempts ?? 2, ts, resetReason);
+      resetRetryBudgetRow(db, row.id, 'delivery', budgetByTask(db, row.id, 'delivery')?.baseMaxAttempts ?? 2, ts, resetReason);
     }
     // The restart marker supersedes the latest failure note, so its owner's budget resets too.
     const operation = dispatcherRetry
@@ -81,7 +81,7 @@ export function restartTask(
       : reviewerRetry
         ? (row.status === 'delivering' ? 'reviewer:feedback-eval' : `reviewer:${row.stage}`)
         : exhaustedDelivery ? null : 'delivery';
-    if (operation) resetRetryBudgetRow(db, row.id, operation, failure!.maxAttempts ?? 2, ts, resetReason);
+    if (operation) resetRetryBudgetRow(db, row.id, operation, budgetByTask(db, row.id, operation)?.baseMaxAttempts ?? failure!.maxAttempts ?? 2, ts, resetReason);
     touch(db, row.id, ts); // bump updated_at so getVersion() moves and clients/dispatcher refetch
     return toDetail(db, findRowByKey(db, key)!);
   });

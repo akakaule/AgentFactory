@@ -1,0 +1,228 @@
+import { describe, it, expect } from 'vitest';
+import { makeTestDb } from './helpers.js';
+import { createCore, detectQuotaStop, parseClaudeResultError, chooseModelForQuota, defaultEngineSettings } from '../src/index.js';
+import { beginQuotaRead, recordQuotaRead, getQuota, setQuotaWaits } from '../src/quota.js';
+import { recordQuotaStop } from '../src/ops/quotaStop.js';
+import { releaseClaim } from '../src/ops/releaseClaim.js';
+
+const at = (min: number) => () => new Date(Date.UTC(2026, 11, 29, 9) + min * 60_000).toISOString();
+
+function seedTask(core: ReturnType<typeof createCore>, opts: { targetHost?: string | null; title?: string } = {}) {
+  const t = core.createTask({
+    title: opts.title ?? 'Quota task',
+    spec: 'spec',
+    acceptanceCriteria: 'criteria',
+    ...(opts.targetHost !== undefined ? { targetHost: opts.targetHost } : {}),
+  });
+  core.updateStatus(t.key, 'queued', 'human');
+  return t.key;
+}
+
+describe('detectQuotaStop & parseClaudeResultError', () => {
+  it('detects Claude is_error, Codex turn.failed, and Agy model quota exhausted; rejects plain 429, denials, timeout, and free log text', () => {
+    const claudeOut = JSON.stringify({ type: 'result', subtype: 'error', is_error: true, result: "You've hit your Opus limit · resets 3pm" });
+    expect(parseClaudeResultError(claudeOut)).toContain('Opus limit');
+    expect(detectQuotaStop({ engine: 'claude', stdout: claudeOut, timedOut: false })).toMatchObject({ pool: 'Opus', resetsAt: null });
+
+    const codexOut = '{"type":"turn.started"}\n{"type":"turn.failed","error":{"message":"You exceeded your current quota, please check your plan"}}\n';
+    expect(detectQuotaStop({ engine: 'codex', stdout: codexOut, timedOut: false })).toMatchObject({ pool: null, resetsAt: null });
+
+    // Existing antigravityRunner.test.ts:175 fixture
+    const agyOut = '{"type":"init","sessionId":"s1"}\n{"type":"error","message":"model quota exhausted"}\n';
+    expect(detectQuotaStop({ engine: 'antigravity', stdout: agyOut, timedOut: false })).toMatchObject({ detail: 'model quota exhausted', pool: null });
+
+    // Fresh reading supplies ONLY the reset time when an explicit quota message is present
+    const resetAt = at(90)();
+    const exhaustedEntry = {
+      host: 'pc1', engine: 'claude' as const, state: 'ok' as const, error: null, readAt: at(0)(),
+      freshUntil: at(30)(), allowed: null, windows: [{ pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: resetAt }],
+    };
+    expect(detectQuotaStop({
+      engine: 'claude', stdout: claudeOut, timedOut: false,
+      profile: { engine: 'claude', model: 'claude-opus-5-6' }, entries: [exhaustedEntry], host: 'pc1', now: Date.parse(at(1)()),
+    })).toMatchObject({ pool: 'Opus', resetsAt: resetAt });
+
+    // Reading alone NEVER turns a non-quota error into a quota stop
+    const nonQuota = JSON.stringify({ type: 'result', is_error: true, result: 'API Error: 500 internal server error' });
+    expect(parseClaudeResultError(nonQuota)).toContain('500');
+    expect(detectQuotaStop({
+      engine: 'claude', stdout: nonQuota, timedOut: false,
+      profile: { engine: 'claude', model: 'claude-opus-5-6' }, entries: [exhaustedEntry], host: 'pc1', now: Date.parse(at(1)()),
+    })).toBeNull();
+
+    // Plain 429, denials, timeout, Codex MCP tool failure, and free log text never count
+    const plain429 = JSON.stringify({ type: 'result', is_error: true, result: 'HTTP 429 Too Many Requests: rate_limit_error' });
+    expect(detectQuotaStop({ engine: 'claude', stdout: plain429, timedOut: false })).toBeNull();
+    expect(detectQuotaStop({ engine: 'claude', stdout: claudeOut, timedOut: true })).toBeNull();
+    expect(detectQuotaStop({ engine: 'claude', stdout: claudeOut, timedOut: false, permissionDenials: ['Bash'] })).toBeNull();
+    const codexMcp = '{"type":"item.completed","item":{"type":"mcp_tool_call","status":"failed","error":"quota exceeded"}}\n';
+    expect(detectQuotaStop({ engine: 'codex', stdout: codexMcp, timedOut: false })).toBeNull();
+    expect(detectQuotaStop({ engine: 'claude', stdout: 'random log line: model quota exhausted\n', timedOut: false })).toBeNull();
+  });
+});
+
+describe('recordQuotaStop transaction & bounded credits', () => {
+  it('settles once, grants at most 3 credits, records hold, and is idempotent on repeat', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const key = seedTask(core);
+    const profile = { engine: 'claude' as const, model: 'claude-opus-5-6' };
+
+    for (let i = 1; i <= 3; i++) {
+      const exec = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
+      expect(exec.attempt).toBe(i);
+      expect(exec.maxAttempts).toBe(2 + i - 1);
+      core.claimNextTask({ taskKey: key, claimedBy: `default#AF-1-a${i}`, executionId: exec.id, host: 'pc1' });
+
+      const res = recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(i));
+      expect(res).toEqual({ applied: true, refunded: true, attempt: i, maxAttempts: 2 + i, skipListed: false });
+
+      // Calling a second time is an idempotent no-op (zero extra credits, zero extra comments)
+      const beforeComments = core.getTask(key).activity.length;
+      expect(recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(i + 1))).toMatchObject({ applied: false });
+      expect(core.getTask(key).activity.length).toBe(beforeComments);
+      expect(core.getTask(key).status).toBe('queued');
+      expect(core.getTask(key).activity.at(-2)?.body).toBe(`system-reap: stopped by quota (run ${exec.id})`);
+    }
+
+    // Budget keeps all 3 used attempts on record and effective max is 5 (base 2 + 3 refunds)
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({
+      attemptsUsed: 3, maxAttempts: 5, baseMaxAttempts: 2, quotaRefunds: 3, remaining: 2, exhausted: false,
+    });
+
+    // 4th quota stop grants NO credit (still maxAttempts 5) and posts failure/v1
+    const exec4 = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
+    expect(exec4).toMatchObject({ attempt: 4, maxAttempts: 5 });
+    core.claimNextTask({ taskKey: key, claimedBy: 'default#AF-1-a4', executionId: exec4.id, host: 'pc1' });
+    const res4 = recordQuotaStop(db, key, { executionId: exec4.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(10));
+    expect(res4).toEqual({ applied: true, refunded: false, attempt: 4, maxAttempts: 5, skipListed: false });
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 4, maxAttempts: 5, skipListed: false });
+
+    // 5th stop hits the effective cap and skip-lists; Restart resets to immutable base (2) with 0 refunds
+    const exec5 = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
+    core.claimNextTask({ taskKey: key, claimedBy: 'default#AF-1-a5', executionId: exec5.id, host: 'pc1' });
+    const res5 = recordQuotaStop(db, key, { executionId: exec5.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: true }, at(11));
+    expect(res5).toEqual({ applied: true, refunded: false, attempt: 5, maxAttempts: 5, skipListed: true });
+    expect(core.getTask(key).failure?.skipListed).toBe(true);
+    expect(core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })).toBeNull();
+
+    core.restartTask(key);
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({
+      generation: 2, attemptsUsed: 0, maxAttempts: 2, baseMaxAttempts: 2, quotaRefunds: 0, remaining: 2, exhausted: false,
+    });
+  });
+
+  it('rejects submitted, cancelled, restarted, wrong-status, and stale-reaped executions', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const profile = { engine: 'claude' as const, model: 'claude-opus-5-6' };
+
+    // Submitted
+    const k1 = seedTask(core, { title: 'Submitted' });
+    const e1 = core.reserveExecution(k1, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
+    core.claimNextTask({ taskKey: k1, claimedBy: 'default#AF-1-a1', executionId: e1.id, host: 'pc1' });
+    core.submitResult(k1, { summary: 'done', executionId: e1.id });
+    expect(recordQuotaStop(db, k1, { executionId: e1.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(1)).applied).toBe(false);
+    expect(core.getTask(k1).status).toBe('in_review');
+
+    // Cancelled
+    const k2 = seedTask(core, { title: 'Cancelled' });
+    const e2 = core.reserveExecution(k2, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-2', startImmediately: true, host: 'pc1', profile })!;
+    core.claimNextTask({ taskKey: k2, claimedBy: 'default#AF-2-a1', executionId: e2.id, host: 'pc1' });
+    core.updateStatus(k2, 'cancelled', 'human');
+    expect(recordQuotaStop(db, k2, { executionId: e2.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(2)).applied).toBe(false);
+
+    // Stale-reaped first via fenced releaseClaim: attempt is spent, late quota stop is a no-op
+    const k3 = seedTask(core, { title: 'Stale-reaped' });
+    const e3 = core.reserveExecution(k3, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-3', startImmediately: true, host: 'pc1', profile })!;
+    core.claimNextTask({ taskKey: k3, claimedBy: 'default#AF-3-a1', executionId: e3.id, host: 'pc1' });
+    releaseClaim(db, k3, at(5), e3.id);
+    expect(core.getRetryBudget(k3, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 0 });
+    expect(recordQuotaStop(db, k3, { executionId: e3.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(6)).applied).toBe(false);
+
+    // Wrong claimed flag (claimed:true while still queued)
+    const k4 = seedTask(core, { title: 'Unclaimed' });
+    const e4 = core.reserveExecution(k4, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-4', startImmediately: true, host: 'pc1', profile })!;
+    expect(recordQuotaStop(db, k4, { executionId: e4.id, host: 'pc1', detail: 'quota exceeded', claimed: true }, at(7)).applied).toBe(false);
+    // Unclaimed with claimed:false succeeds without changing status
+    expect(recordQuotaStop(db, k4, { executionId: e4.id, host: 'pc1', detail: 'quota exceeded', claimed: false }, at(7))).toMatchObject({ applied: true, refunded: true });
+    expect(core.getTask(k4).status).toBe('queued');
+  });
+
+  it('resolves an already-ended claiming session and enforces the two-computer guard', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const profile = { engine: 'claude' as const, model: 'claude-opus-5-6' };
+
+    // Healthy dispatcher on box-b also serves default workspace
+    core.recordSupervisorHeartbeat({ name: 'disp-a', kind: 'dispatcher', workspaces: ['default'], inFlight: 1, capacity: 2, pollSeconds: 15, host: 'box-a' });
+    core.recordSupervisorHeartbeat({ name: 'disp-b', kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 2, pollSeconds: 15, host: 'box-b' });
+
+    // 1. Unbound task + healthy dispatcher on another host -> NO refund, failure notes Worker host
+    const kUnbound = seedTask(core, { title: 'Unbound two hosts' });
+    const e1 = core.reserveExecution(kUnbound, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'box-a', profile })!;
+    core.claimNextTask({ taskKey: kUnbound, claimedBy: 'default#AF-1-a1', executionId: e1.id, host: 'box-a' });
+    // End the session BEFORE calling recordQuotaStop (mirrors dispatcher reap ordering)
+    core.endAgentSession(kUnbound, e1.id);
+    const r1 = recordQuotaStop(db, kUnbound, { executionId: e1.id, host: 'box-a', detail: 'quota exceeded', claimed: true });
+    expect(r1).toEqual({ applied: true, refunded: false, attempt: 1, maxAttempts: 2, skipListed: false });
+    expect(core.getRetryBudget(kUnbound, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 0 });
+    expect(core.getTask(kUnbound).activity.at(-1)?.body.toLowerCase()).toContain('worker host');
+
+    // 2. Task bound to box-a -> refunds normally even with box-b healthy!
+    const kBound = seedTask(core, { title: 'Bound to box-a', targetHost: 'box-a' });
+    const e2 = core.reserveExecution(kBound, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-2', startImmediately: true, host: 'box-a', profile })!;
+    core.claimNextTask({ taskKey: kBound, claimedBy: 'default#AF-2-a1', executionId: e2.id, host: 'box-a' });
+    core.endAgentSession(kBound, e2.id);
+    const r2 = recordQuotaStop(db, kBound, { executionId: e2.id, host: 'box-a', detail: 'quota exceeded', claimed: true });
+    expect(r2).toEqual({ applied: true, refunded: true, attempt: 1, maxAttempts: 3, skipListed: false });
+  });
+
+  it('holds clear immediately on a newer non-out reading and show in activeWaits while active', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const key = seedTask(core);
+    const profile = { engine: 'claude' as const, model: 'claude-opus-5-6' };
+    const exec = core.reserveExecution(key, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-1', startImmediately: true, host: 'pc1', profile })!;
+    recordQuotaStop(db, key, { executionId: exec.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus', claimed: false }, at(0));
+
+    // Hold blocks Opus on pc1 and surfaces in activeWaits even with no 100% provider_quota reading
+    const q1 = getQuota(db, at(1));
+    expect(q1.holds).toHaveLength(1);
+    const choice1 = chooseModelForQuota({
+      role: 'worker', configured: [profile], engines: defaultEngineSettings(),
+      entries: q1.entries, holds: q1.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(1)()),
+    });
+    expect(choice1).toMatchObject({ kind: 'wait', engine: 'claude', pool: 'Opus' });
+    setQuotaWaits(db, { host: 'pc1', role: 'worker', workspace: 'default', waits: [{ taskKey: key, engine: 'claude', pool: 'Opus', resetsAt: q1.holds![0]!.until }] }, at(1));
+    expect(getQuota(db, at(2)).waits).toHaveLength(1);
+
+    // Newer reading showing quota available (<100%) clears the hold and wait immediately
+    const ticket = beginQuotaRead(db, 'pc1', at(5))!;
+    recordQuotaRead(db, {
+      host: 'pc1', ...ticket,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 40, resetsAt: at(500)() }] },
+    }, at(5));
+    const q2 = getQuota(db, at(6));
+    expect(q2.holds).toEqual([]);
+    expect(q2.waits).toEqual([]);
+    const choice2 = chooseModelForQuota({
+      role: 'worker', configured: [profile], engines: defaultEngineSettings(),
+      entries: q2.entries, holds: q2.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(6)()),
+    });
+    expect(choice2).toMatchObject({ kind: 'run', profiles: [profile] });
+  });
+
+  it('releaseClaim rechecks stale heartbeat/session inside tx and preserves interactive claims without retry rows', () => {
+    const db = makeTestDb();
+    const core = createCore(db);
+    const k1 = seedTask(core, { title: 'Interactive claim' });
+    const interactive = core.claimNextTask({ taskKey: k1, claimedBy: 'person-1' })!;
+    const live = core.listLiveAgents().find((a) => a.key === k1)!;
+    // Refuses when heartbeat is newer than staleBefore
+    expect(() => releaseClaim(db, k1, at(10), interactive.executionId, { staleBefore: '2000-01-01T00:00:00.000Z', agentSessionId: live.agentSessionId })).toThrow();
+    // Succeeds when staleBefore is ahead of heartbeat; interactive claim has no retry row and releases cleanly
+    releaseClaim(db, k1, at(10), interactive.executionId, { staleBefore: '2099-01-01T00:00:00.000Z', agentSessionId: live.agentSessionId });
+    expect(core.getTask(k1).status).toBe('queued');
+  });
+});
