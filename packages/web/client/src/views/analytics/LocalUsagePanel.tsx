@@ -30,7 +30,7 @@ function fmtBucket(b: LocalUsageBucket, money: (usd: number) => string): string 
   return money(b.usd) + (b.unpricedTokens > 0 ? '+' : '');
 }
 
-export function LocalUsagePanel({ month, money }: { month: string; money: (usd: number) => string }) {
+export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; month: string; money: (usd: number) => string }) {
   const [settings, setSettings] = useState<LocalUsageSettings | null>(null);
   const [hidden, setHidden] = useState(false);
   const [data, setData] = useState<LocalUsageMonth | null>(null);
@@ -77,13 +77,20 @@ export function LocalUsagePanel({ month, money }: { month: string; money: (usd: 
     finally { setSaving(false); }
   };
 
+  const wsNote = ws && ws !== 'all' ? ` · all projects, not only ${ws}` : '';
   if (!settings.enabled) {
     return (
       <section className="an-panel span" aria-label="On and outside the board">
-        <div className="an-ph"><h3>On and outside the board</h3></div>
+        <div className="an-ph"><h3>On and outside the board</h3>{wsNote && <small>{wsNote}</small>}</div>
         <p className="an-lu-lead">Reads the local files of Claude Code, Codex and Antigravity once a day to split your work into on the board and everything else; nothing leaves this computer and only numbers per project are kept.</p>
         <div className="an-lu-form">
-          <label className="an-lu-field"><span>Start day</span><input aria-label="Start day" value={since} onChange={(e) => setSince(e.target.value)} placeholder="YYYY-MM-DD (empty = yesterday)" /></label>
+          <label className="an-lu-field">
+            <span>Start day</span>
+            <span className="an-lu-date">
+              <input type="date" aria-label="Start day" value={since} onChange={(e) => setSince(e.target.value)} />
+              <span className="an-minor">empty = from yesterday</span>
+            </span>
+          </label>
           <button className="af-btn-primary" disabled={saving} onClick={() => save({ ...settings, enabled: true, since: since.trim() || null })}>Switch on</button>
         </div>
         {saveErr && <div className="an-caption">{saveErr}</div>}
@@ -99,12 +106,18 @@ export function LocalUsagePanel({ month, money }: { month: string; money: (usd: 
   return (
     <section className="an-panel span" aria-label="On and outside the board">
       <div className="an-ph">
-        <h3>On and outside the board</h3><small>· {monthLabel(month)} (UTC)</small>
+        <h3>On and outside the board</h3><small>· {monthLabel(month)} (UTC){wsNote}</small>
         <button className="an-more right" onClick={() => { syncDraft(settings); setOpenSettings((v) => !v); }}>Settings</button>
       </div>
       {openSettings && (
         <div className="an-lu-settings">
-          <label className="an-lu-field"><span>Start day</span><input aria-label="Start day" value={since} onChange={(e) => setSince(e.target.value)} placeholder="YYYY-MM-DD (empty = yesterday)" /></label>
+          <label className="an-lu-field">
+            <span>Start day</span>
+            <span className="an-lu-date">
+              <input type="date" aria-label="Start day" value={since} onChange={(e) => setSince(e.target.value)} />
+              <span className="an-minor">empty = from yesterday</span>
+            </span>
+          </label>
           <div className="an-lu-group">
             <b>Project names</b>
             <span className="an-minor">Folder or address contains a pattern, * stands for anything.</span>
@@ -119,6 +132,7 @@ export function LocalUsagePanel({ month, money }: { month: string; money: (usd: 
           </div>
           <div className="an-lu-group">
             <b>Board folders</b>
+            <span className="an-minor">Work in these folders counts as work of the board, for example the folder of the board's own workers.</span>
             {folders.map((f, i) => (
               <div className="an-lu-row" key={i}>
                 <input value={f} placeholder="Absolute folder path" onChange={(e) => setFolders(folders.map((x, j) => j === i ? e.target.value : x))} />
@@ -146,7 +160,7 @@ export function LocalUsagePanel({ month, money }: { month: string; money: (usd: 
             <div className="an-measure"><span className="an-measure-label">On the board</span><span className="an-big">{fmtBucket(s.onBoard, money)}</span><span className="an-context">{fmtNum(s.onBoard.tokens)} tokens</span></div>
             <div className="an-measure"><span className="an-measure-label">Everything else</span><span className="an-big">{fmtBucket(s.outside, money)}</span><span className="an-context">{fmtNum(s.outside.tokens)} tokens</span></div>
           </div>
-          <p className="an-lu-lead">This is not a bill: it is what these tokens would cost at public list prices of {longDate(s.priceAsOf)}. Read up to {s.readUpTo}. Only this computer: work done on other computers is missing.</p>
+          <p className="an-lu-lead">This is not a bill: it is what these tokens would cost at public list prices of {longDate(s.priceAsOf)}. {s.readUpTo && `Read up to ${longDate(s.readUpTo)}. `}Only this computer: work done on other computers is missing.</p>
           <div className="an-tablewrap">
             <table className="an-table">
               <thead><tr><th>Project</th><th className="r">On the board</th><th className="r">Everything else</th><th className="r">Tokens</th><th className="r">Share of cost</th></tr></thead>
@@ -165,9 +179,9 @@ export function LocalUsagePanel({ month, money }: { month: string; money: (usd: 
           </div>
           {named.length > TOP_ROWS && <button className="an-more" onClick={() => setShowAll((v) => !v)}>{showAll ? 'Show top 10' : `Show all ${named.length} projects`}</button>}
           {data.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(data.missingDays)}.</div>}
-          {s.unpricedModels.length > 0 && <div className="an-caption">No price for {s.unpricedModels.join(', ')}; their tokens are counted without a price.</div>}
+          {s.unpricedModels.length > 0 && <div className="an-caption">No price for {s.unpricedModels.join(', ')}. {s.unpricedModels.length === 1 ? 'Its' : 'Their'} tokens are counted; a + marks a cost that is missing them.</div>}
           {s.boardRunsUncertain > 0 && <div className="an-caption">{s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
-          {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read ({s.incompleteSources}), so these numbers may be too low.</div>}
+          {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read, so these numbers may be too low.</div>}
           <div className="an-caption">These figures differ a little from the chart above because they are counted from the programs' own files.</div>
         </>
       )}

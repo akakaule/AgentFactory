@@ -24,7 +24,7 @@ export function SpendTab({ ws, month, workspaces, a, status, onOpen, money }: Pr
   const label = monthLabel(month);
   return (<>
     <SpendPanel ws={ws} month={month} workspaces={workspaces} />
-    <LocalUsagePanel month={month} money={money} />
+    <LocalUsagePanel ws={ws} month={month} money={money} />
     {!a ? status : (<>
       {a.resultCosts && <CostPerResult a={a} label={label} money={money} />}
       {a.hasData

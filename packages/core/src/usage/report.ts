@@ -98,7 +98,7 @@ export function summarizeLocalUsageMonth(days: readonly DayUsageFile[], prices: 
   for (const d of days) {
     if (readUpTo === null || d.day > readUpTo) readUpTo = d.day;
     boardRunsUncertain += d.boardRunsUncertain;
-    incompleteSources += d.incompleteSources;
+    incompleteSources = Math.max(incompleteSources, d.incompleteSources);
     for (const r of d.rows) {
       const price = Object.hasOwn(prices.models, r.model) ? prices.models[r.model] : undefined;
       let p = byProj.get(r.project);

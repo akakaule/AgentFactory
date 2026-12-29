@@ -85,8 +85,11 @@ describe('LocalUsagePanel', () => {
     expect(panel.textContent).toContain('Claude Code, Codex and Antigravity');
     expect(panel.textContent).toContain('nothing leaves this computer');
     expect(panel.textContent).toContain('only numbers per project');
+    expect(panel.textContent).toContain('empty = from yesterday');
 
-    await user.type(screen.getByLabelText('Start day'), '2026-12-01');
+    const dateInput = screen.getByLabelText('Start day') as HTMLInputElement;
+    expect(dateInput.type).toBe('date');
+    await user.type(dateInput, '2026-12-01');
     await user.click(screen.getByRole('button', { name: 'Switch on' }));
 
     await waitFor(() => expect(mocked.setLocalUsageSettings).toHaveBeenCalledWith({
@@ -162,17 +165,19 @@ describe('LocalUsagePanel', () => {
     }));
 
     const user = userEvent.setup();
-    render(<LocalUsagePanel month="2026-12" money={money} />);
+    render(<LocalUsagePanel ws="Harbour" month="2026-12" money={money} />);
 
     await screen.findByText(/This is not a bill:/);
     const panel = screen.getByRole('region', { name: 'On and outside the board' });
-    // Required sentences
+    // Workspace filter scope note + required sentences
+    expect(panel.textContent).toContain('all projects, not only Harbour');
     expect(panel.textContent).toContain('This is not a bill: it is what these tokens would cost at public list prices of 29 December 2026.');
-    expect(panel.textContent).toContain('Read up to 2026-12-20. Only this computer: work done on other computers is missing.');
+    expect(panel.textContent).toContain('Read up to 20 December 2026. Only this computer: work done on other computers is missing.');
     expect(panel.textContent).toContain('Missing days: 3–5 Dec, 19 Dec.');
     expect(panel.textContent).toContain("3 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
-    expect(panel.textContent).toContain('Some local files could not be read');
-    expect(panel.textContent).toContain('mystery-1');
+    expect(panel.textContent).toContain('Some local files could not be read, so these numbers may be too low.');
+    expect(panel.textContent).not.toContain('could not be read (');
+    expect(panel.textContent).toContain('No price for mystery-1. Its tokens are counted; a + marks a cost that is missing them.');
     expect(panel.textContent).toContain("counted from the programs' own files");
 
     // Column header says Share of cost
@@ -200,10 +205,11 @@ describe('LocalUsagePanel', () => {
     mocked.getLocalUsageSettings.mockResolvedValue({ enabled: true, since: null, nameRules: [], boardFolders: [] });
     mocked.getLocalUsage.mockResolvedValue(makeMonth());
 
-    render(<LocalUsagePanel month="2026-12" money={money} />);
+    render(<LocalUsagePanel ws="all" month="2026-12" money={money} />);
     await screen.findByText(/This is not a bill:/);
     const panel = screen.getByRole('region', { name: 'On and outside the board' });
     expect(panel.textContent).toContain('This is not a bill: it is what these tokens would cost at public list prices of 29 December 2026.');
+    expect(panel.textContent).not.toContain('all projects, not only');
     expect(panel.textContent).not.toContain('Missing days');
     expect(panel.textContent).not.toContain('could not be recognised for certain');
     expect(panel.textContent).not.toContain('Some local files could not be read');
@@ -228,6 +234,7 @@ describe('LocalUsagePanel', () => {
     await screen.findByRole('region', { name: 'On and outside the board' });
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByText(/folder or address contains a pattern, \* stands for anything/i)).toBeTruthy();
+    expect(screen.getByText(/Work in these folders counts as work of the board, for example the folder of the board's own workers\./)).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'Add rule' }));
     const patterns = screen.getAllByPlaceholderText('Pattern (e.g. *harbour*)');

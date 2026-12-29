@@ -113,7 +113,7 @@ describe('PUBLIC_LIST_PRICES and summarizeLocalUsageMonth', () => {
     expect(summary.priceAsOf).toBe('2026-12-29');
     expect(summary.readUpTo).toBe('2026-12-05');
     expect(summary.boardRunsUncertain).toBe(3);
-    expect(summary.incompleteSources).toBe(4);
+    expect(summary.incompleteSources).toBe(3);
     expect(summary.totalUsd).toBeCloseTo(report.totals.listPriceUsd!, 6);
     expect(summary.totalTokens).toBe(report.totals.total);
     expect(summary.onBoard.usd).toBeCloseTo(6.2, 6);
