@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Modal } from './Modal.js';
 import { I } from '../icons.js';
 import { STATUS_LABELS } from '../status.js';
@@ -7,6 +7,14 @@ import type { LookView, Status } from '../types.js';
 
 const SERIOUS = new Set<string>(['branch_moved', 'must_fix', 'criterion_not_met', 'decision', 'more_findings', 'tests_failed', 'ci_failed', 'failure_note',
   'deletes_data', 'safeguard', 'high_risk']);
+const REASONS = ['Small remarks, fix later', 'I checked these points', 'Accepted risk'] as const;
+const AGREEMENT = new Set(['yes', 'yep', 'ok', 'okay', 'approve', 'approved', 'fine', 'good', 'lgtm', 'ja', 'godkend', 'godkendt']);
+
+export function isAgreementOnly(text: string): boolean {
+  const stripped = text.replace(/👍[\u{1F3FB}-\u{1F3FF}\uFE0F]?/gu, ' ');
+  const words = stripped.trim().split(/[\s,.!]+/).filter(Boolean);
+  return (words.length > 0 || stripped !== text) && words.every((w) => AGREEMENT.has(w.toLowerCase()));
+}
 
 /**
  * The part of the window that a phone's keyboard leaves free. A zoomed page is left as it is, and so is a small
@@ -56,6 +64,8 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   const { look, fresh, phase, alert, signedOut, changed, draft, stored, open, type, send, reload } = useReviewDecision(taskKey, { onFull, onClose, onChanged });
   const area = useVisibleArea();
   const hold = useRef(onHoldSignIn);
+  const [ask, setAsk] = useState(false);
+  const askRef = useRef<HTMLDivElement>(null);
   useEffect(() => { hold.current(!stored); }, [stored]);
   useEffect(() => () => hold.current(false), []);
   const moved = look?.cards.some((c) => c.kind === 'branch_moved') ?? false;
@@ -63,10 +73,30 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
   const approving = form === 'approve';
   const ended = phase === 'ended';
   const sure = phase === 'ready';
+  const asking = ask && form === 'changes' && !ended;
+  useEffect(() => { if (asking) { askRef.current?.focus(); askRef.current?.scrollIntoView?.({ block: 'nearest' }); } }, [asking]);
   const sha = look?.submission?.headSha?.slice(0, 7);
   const message = ended ? `This task is no longer in review${status && status !== 'in_review' ? ` (${STATUS_LABELS[status]})` : ''}.` : alert;
   const direct = !!look?.submission && look.cards.length === 0; // nothing to look at: Approve comes first
-  const full = <button className={!look || direct || phase === 'uncertain' ? 'af-mini' : 'af-btn-primary'} onClick={onFull}>Open in full</button>;
+  const bar = ended || !look ? 'none' : asking ? 'ask' : form ?? (direct ? 'direct' : 'cards');
+  const prevBar = useRef(bar);
+  const settleUntil = useRef(0);
+  useLayoutEffect(() => {
+    if (prevBar.current !== bar) {
+      if (prevBar.current !== 'none' && bar !== 'none') settleUntil.current = performance.now() + 500;
+      prevBar.current = bar;
+    }
+  }, [bar]);
+  const settle = (e: MouseEvent) => {
+    if (performance.now() < settleUntil.current && (e.target as Element).closest('.af-stk-reasons button, button[data-decide]')) { e.preventDefault(); e.stopPropagation(); }
+  };
+  const switchForm = (next: 'approve' | 'changes' | null) => { setAsk(false); open(next); };
+  const curApprove = draft.approve.trim();
+  const pickable = !ended && phase !== 'sending' && (!curApprove || REASONS.includes(curApprove as (typeof REASONS)[number]));
+  const ic = (which: 'approve' | 'changes', size = 16) => (which === 'approve' ? I.check : I.reply)({ width: size, height: size, 'aria-hidden': true });
+  const full = <button key="full" className="af-mini" onClick={onFull}>Open in full</button>;
+  const retry = signedOut && !stored ? <button key="sign-in" className="af-btn-primary" onClick={() => onHoldSignIn(false)}>Sign in</button> : <button key="try-again" className="af-btn-primary" onClick={reload}>Try again</button>;
+  const submit = () => { if (form === 'changes' && isAgreementOnly(draft.changes)) setAsk(true); else if (form) void send(form); };
 
   return (
     <Modal unstyled ariaLabel={`Decide on ${taskKey}`} overlayClassName="af-stk-overlay" className="af-stk" style={area} closeOnBackdropClick={false} onClose={onClose}>
@@ -99,31 +129,52 @@ export function ReviewStack({ taskKey, status, onClose, onFull, onChanged, onHol
           )}
         </>}
       </div>
-      <footer className="af-stk-foot">
+      <footer className="af-stk-foot" onClickCapture={settle}>
         {message && <div role="alert" className="af-stk-note">{message}</div>}
         {changed && !ended && phase !== 'sending' && <div role="status" className="af-stk-note">Something changed. <button className="af-mini" onClick={reload}>Show what changed</button></div>}
         {!stored && <div role="status" className="af-stk-note">
           This device cannot store your text. Copy it before you leave.
           {(['changes', 'approve'] as const).map((d) => d !== form && draft[d] && <p key={d} className="text">{draft[d]}</p>)}
         </div>}
+        <div className="af-stk-live" aria-live="polite" aria-atomic="true">
+          {form && !ended && <h3 className={`af-stk-mode ${form}`}><span className="sign" aria-hidden="true">{ic(form, 14)}</span>{approving ? 'You are approving' : 'You are sending it back to the agent'}</h3>}
+        </div>
+        {approving && !ended && (
+          <div className="af-stk-reasons" role="group" aria-label="Ready-made reasons">
+            {REASONS.map((r) => <button key={r} type="button" aria-pressed={curApprove === r} disabled={!pickable} onClick={() => { if (pickable) type(r); }}>{r}</button>)}
+          </div>
+        )}
         {form && <>
           <label htmlFor="af-stk-text">{approving ? 'Your reason for approving' : 'What should change?'}</label>
-          <textarea id="af-stk-text" rows={3} autoFocus maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => type(e.target.value)} />
+          <textarea key={form} id="af-stk-text" rows={2} autoFocus={!approving} maxLength={approving ? 2000 : undefined} readOnly={ended || phase === 'sending'} value={draft[form]} onChange={(e) => { setAsk(false); settleUntil.current = 0; type(e.target.value); }} />
         </>}
-        <div className="af-stk-actions">
-          {phase === 'uncertain' && (signedOut && !stored
-            ? <button className="af-btn-primary" onClick={() => onHoldSignIn(false)}>Sign in</button>
-            : <button className="af-btn-primary" onClick={reload}>Try again</button>)}
-          {ended || !look ? full : form ? <>
-            <button className="af-btn-primary" disabled={!sure || !draft[form].trim()} onClick={() => void send(form)}>{phase === 'sending' ? 'Sending…' : approving ? 'Approve' : 'Send back'}</button>
-            <button className="af-mini" disabled={phase === 'sending'} onClick={() => open(null)}>Cancel</button>
-          </> : <>
-            {direct && <button className="af-btn-primary" disabled={!sure} onClick={() => void send('approve')}>Approve</button>}
-            {full}
-            {look.submission && <button className="af-mini" disabled={!sure} onClick={() => open('changes')}>Request changes</button>}
-            {look.submission && !direct && !moved && <button className="af-mini" disabled={!sure} onClick={() => open('approve')}>Approve anyway</button>}
-          </>}
-        </div>
+        {asking ? (
+          <div ref={askRef} tabIndex={-1} role="alert" className="af-stk-ask">
+            <p>Did you mean to approve?</p>
+            <div className="af-stk-actions">
+              {phase === 'uncertain' && retry}
+              {!moved && <button key="go-approve" data-decide="" className="af-mini af-stk-go-approve" onClick={() => switchForm(direct ? null : 'approve')}>{ic('approve')}Go to approve</button>}
+              <button key="send-back-anyway" data-decide="" className="af-mini af-stk-send-changes" disabled={!sure || !draft.changes.trim()} onClick={() => { setAsk(false); void send('changes'); }}>{ic('changes')}Send back anyway</button>
+              <button key="ask-cancel" className="af-mini" onClick={() => setAsk(false)}>Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <div className="af-stk-actions">
+            {phase === 'uncertain' && retry}
+            {ended || !look ? full : form ? <>
+              <button key={`send-${form}`} data-decide="" className={`af-mini ${approving ? 'af-stk-send-approve' : 'af-stk-send-changes'}`} disabled={!sure || !draft[form].trim()} onClick={submit}>{phase === 'sending' ? 'Sending…' : <>{ic(form)}{approving ? 'Approve' : 'Send back'}</>}</button>
+              <button key="form-cancel" className="af-mini" disabled={phase === 'sending'} onClick={() => switchForm(null)}>Cancel</button>
+            </> : direct ? <>
+              <button key="direct-approve" data-decide="" className="af-btn-primary" disabled={!sure} onClick={() => void send('approve')}>Approve</button>
+              {full}
+              <button key="direct-changes" data-decide="" className="af-mini" disabled={!sure} onClick={() => switchForm('changes')}>Request changes</button>
+            </> : <>
+              {look.submission && !moved && <button key="approve-anyway" data-decide="" className="af-mini af-stk-go-approve" disabled={!sure} onClick={() => switchForm('approve')}>{ic('approve')}Approve anyway</button>}
+              {look.submission && <button key="request-changes" data-decide="" className="af-mini af-stk-go-changes" disabled={!sure} onClick={() => switchForm('changes')}>{ic('changes')}Request changes</button>}
+              {full}
+            </>}
+          </div>
+        )}
         {look?.submission && !ended && !form && <p>{moved ? 'Approve is not possible: the branch moved.' : `Your decision holds only for ${sha ?? 'this version'}. A newer one is refused.`}</p>}
       </footer>
     </Modal>
