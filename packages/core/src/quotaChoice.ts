@@ -102,6 +102,17 @@ function latestReset(windows: readonly QuotaWindow[], now: number): string | nul
   return best === null ? null : new Date(best).toISOString();
 }
 
+/** True iff a fresh reading newer than `h` proves nothing `h` covers (named pool or launched profile) is still out. */
+export function holdClearedByReading(
+  h: QuotaHold, reading: { allowed: boolean | null; windows: readonly QuotaWindow[] },
+  readAt: string | null, freshUntilMs: number, now: number,
+): boolean {
+  if (readAt === null || Date.parse(readAt) <= Date.parse(h.recordedAt) || now >= freshUntilMs || reading.allowed === false) return false;
+  return !reading.windows.some((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now)
+    && ((h.pool !== null && (w.pool.toLowerCase() === h.pool.toLowerCase() || poolApplies(h.engine, h.pool, w.pool)))
+      || (h.model !== null ? poolApplies(h.engine, h.model, w.pool) : (h.pool === null || poolApplies(h.engine, undefined, w.pool)))));
+}
+
 /** Whether `profile` is out of quota on `host` at `now`; null when usable or unknown (unknown never blocks). */
 export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[], host: string | null, now: number, holds?: readonly QuotaHold[]): QuotaSkip | null {
   const key = sanitizeHost(host)?.toLowerCase() ?? 'unnamed';
@@ -113,8 +124,9 @@ export function quotaOutFor(profile: ModelProfile, entries: readonly QuotaEntry[
     const hits = entry.windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > now) && poolApplies(profile.engine, profile.model, w.pool));
     if (hits.length > 0) return { profile, pool: hits[0]!.pool, resetsAt: latestReset(hits, now), reason: `${hits[0]!.pool} 100% used` };
   }
+  const entryUntil = fresh && entry?.readAt ? Math.min(Date.parse(entry.readAt) + STALE_MS, entry.freshUntil ? Date.parse(entry.freshUntil) : Infinity) : 0;
   const h = holds?.find((x) => x.host.toLowerCase() === key && x.engine === profile.engine && Date.parse(x.until) > now
-    && !(fresh && Date.parse(entry!.readAt!) > Date.parse(x.recordedAt))
+    && !(fresh && entry && holdClearedByReading(x, entry, entry.readAt, entryUntil, now))
     && ((x.pool !== null && poolApplies(profile.engine, profile.model, x.pool))
       || (x.model !== null ? sameModel(profile, { engine: x.engine, model: x.model }) : (x.pool === null || !profile.model))));
   return h ? { profile, pool: h.pool, resetsAt: h.until, reason: h.pool ? `${h.pool} quota hold` : 'quota stop hold' } : null;

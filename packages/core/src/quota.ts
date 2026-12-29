@@ -16,7 +16,7 @@ import { aiReviewFor } from './repo/tasks.js';
 import { EXECUTION_LEASE_MS } from './repo/execution.js';
 import { ValidationError } from './errors.js';
 import { sanitizeHost } from './host.js';
-import { poolApplies } from './quotaChoice.js';
+import { holdClearedByReading } from './quotaChoice.js';
 import { nowIso } from './time.js';
 import { transaction } from './transaction.js';
 import { parse } from './validate.js';
@@ -113,9 +113,7 @@ const readHolds = (db: DB): QuotaHold[] => {
 };
 const holdSuperseded = (h: QuotaHold, rec: HostRecord | undefined, at: number): boolean => {
   const r = rec?.engines[h.engine];
-  if (!r || r.error !== null || !r.reading || r.readAt === null || Date.parse(r.readAt) <= Date.parse(h.recordedAt) || at >= freshUntil(r, at)) return false;
-  return r.reading.allowed !== false && !r.reading.windows.some((w) => w.usedPercent >= 100 && (w.resetsAt === null || Date.parse(w.resetsAt) > at)
-    && (h.pool !== null ? w.pool.toLowerCase() === h.pool.toLowerCase() || poolApplies(h.engine, h.pool, w.pool) : poolApplies(h.engine, h.model ?? undefined, w.pool)));
+  return Boolean(r && r.error === null && r.reading && holdClearedByReading(h, r.reading, r.readAt, freshUntil(r, at), at));
 };
 export function recordQuotaHold(db: DB, input: { host: string | null; engine: AgentEngine; model?: string | null; pool?: string | null; until: string; recordedAt: string }): QuotaHold {
   const hold: QuotaHold = { host: hostKey(input.host), engine: input.engine, model: input.model ?? null, pool: input.pool ?? null, until: input.until, recordedAt: input.recordedAt };

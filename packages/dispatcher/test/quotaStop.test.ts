@@ -240,4 +240,20 @@ describe('dispatcher mid-run & pre-claim quota stop', () => {
     expect(f1.calls).toHaveLength(0);
     d1.stop();
   });
+
+  it('Round 2 (9): Claude exit-0 is_error followed by wrapper diagnostic line spends attempt instead of clean-exit refund', async () => {
+    const core = makeCore('ws', '/repo/ws');
+    const key = seedQueued(core, 'ws', 'Trailing diagnostic line');
+    const f = makeFakeSpawn();
+    const d = new Dispatcher(makeConfig({ maxAttempts: 1 }), makeDeps(core, f.spawn, { host: 'pc1', now: () => Date.now() }));
+    await d.tick();
+    expect(f.calls).toHaveLength(1);
+    f.calls[0]!.child.emitStdout(`${CLAUDE_OTHER_ERR}\n[wrapper] exited 0\n`);
+    await f.calls[0]!.child.exit(0);
+    await d.tick();
+    expect(f.calls).toHaveLength(1);
+    expect(core.getTask(key).failure?.skipListed).toBe(true);
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 1, exhausted: true });
+    d.stop();
+  });
 });

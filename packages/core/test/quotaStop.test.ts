@@ -63,6 +63,10 @@ describe('detectQuotaStop & parseClaudeResultError', () => {
     expect(detectQuotaStop({ engine: 'codex', stdout: '{"type":"turn.failed","error":{"message":"Disk quota exceeded"}}\n', timedOut: false })).toBeNull();
     expect(detectQuotaStop({ engine: 'claude', stdout: `some log {"type":"result","is_error":true,"result":"You've hit your Opus limit"}\ntrailing line`, timedOut: false })).toBeNull();
     expect(detectQuotaStop({ engine: 'codex', stdout: '{"type":"error","message":"You exceeded your current quota"}\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n', timedOut: false })).toBeNull();
+    // Round 2 (9): Claude valid result line followed by a wrapper diagnostic line IS recognized; embedded JSON inside a text line still is not
+    const trailingDiag = `${claudeOut}\n[wrapper] process finished cleanly\n`;
+    expect(parseClaudeResultError(trailingDiag)).toContain('Opus limit');
+    expect(detectQuotaStop({ engine: 'claude', stdout: trailingDiag, timedOut: false })).toMatchObject({ pool: 'Opus' });
     // Recognise 5-hour and weekly limit phrasings
     for (const msg of ["You've hit your 5-hour limit", '5-hour limit reached', 'Weekly limit reached']) {
       const out = JSON.stringify({ type: 'result', is_error: true, result: msg });
@@ -262,6 +266,45 @@ describe('recordQuotaStop transaction & bounded credits', () => {
       entries: q2.entries, holds: q2.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(6)()),
     });
     expect(choice2).toMatchObject({ kind: 'run', profiles: [profile] });
+
+    // Round 2 (4): default Claude ({ engine: 'claude' }) hit Opus limit; a newer reading where Opus only is STILL 100% must NOT clear or suppress the hold
+    const kDef = seedTask(core, { title: 'Default Claude newer reading still out' });
+    const eDef = core.reserveExecution(kDef, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-2', startImmediately: true, host: 'pc1', profile: { engine: 'claude' } })!;
+    recordQuotaStop(db, kDef, { executionId: eDef.id, host: 'pc1', detail: "You've hit your Opus limit", pool: 'Opus' }, at(10));
+    const t2 = beginQuotaRead(db, 'pc1', at(20))!;
+    recordQuotaRead(db, {
+      host: 'pc1', ...t2,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 25, resetsAt: at(500)() }, { pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: at(500)() }] },
+    }, at(20));
+    const q3 = getQuota(db, at(21));
+    expect(q3.holds).toHaveLength(1);
+    expect(chooseModelForQuota({
+      role: 'worker', configured: [{ engine: 'claude' }], engines: defaultEngineSettings(),
+      entries: q3.entries, holds: q3.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(21)()),
+    })).toMatchObject({ kind: 'wait', engine: 'claude' });
+    // Once Opus only drops below 100%, BOTH getQuota and chooseModelForQuota clear it
+    const t3 = beginQuotaRead(db, 'pc1', at(30))!;
+    recordQuotaRead(db, {
+      host: 'pc1', ...t3,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 25, resetsAt: at(500)() }, { pool: 'Opus only', minutes: 10080, usedPercent: 15, resetsAt: at(500)() }] },
+    }, at(30));
+    const q4 = getQuota(db, at(31));
+    expect(q4.holds).toEqual([]);
+    expect(chooseModelForQuota({
+      role: 'worker', configured: [{ engine: 'claude' }], engines: defaultEngineSettings(),
+      entries: q4.entries, holds: q4.holds, host: 'pc1', fallbacks: [], exclude: [], now: Date.parse(at(31)()),
+    })).toMatchObject({ kind: 'run', profiles: [{ engine: 'claude' }] });
+
+    // Launched Opus profile hit 'all models' limit; newer reading has all models 50% but Opus only still 100% -> NOT cleared
+    const kOp = seedTask(core, { title: 'Opus profile still out' });
+    const eOp = core.reserveExecution(kOp, { operation: 'dispatcher:implementation', maxAttempts: 2, owner: 'default#AF-3', startImmediately: true, host: 'pc1', profile })!;
+    recordQuotaStop(db, kOp, { executionId: eOp.id, host: 'pc1', detail: "You've hit your weekly limit", pool: 'all models' }, at(40));
+    const t4 = beginQuotaRead(db, 'pc1', at(50))!;
+    recordQuotaRead(db, {
+      host: 'pc1', ...t4,
+      result: { allowed: null, windows: [{ pool: 'all models', minutes: 10080, usedPercent: 50, resetsAt: at(500)() }, { pool: 'Opus only', minutes: 10080, usedPercent: 100, resetsAt: at(500)() }] },
+    }, at(50));
+    expect(getQuota(db, at(51)).holds).toHaveLength(1);
   });
 
   it('releaseClaim rechecks stale heartbeat/session inside tx and preserves interactive claims without retry rows', () => {

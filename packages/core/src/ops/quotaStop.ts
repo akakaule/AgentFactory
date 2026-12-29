@@ -25,13 +25,14 @@ const asObj = (s: string): Record<string, unknown> | null => {
   try { const v = JSON.parse(s); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
 };
 
-/** Claude `type:'result'` envelope with `is_error:true` (whole stdout or final JSON line only). */
+/** Claude `type:'result'` envelope with `is_error:true` (whole stdout or last whole line that is a `type:'result'` object). */
 export function parseClaudeResultError(stdout: string): string | null {
   const s = stdout.trim();
   if (!s) return null;
-  const last = s.split(/\r?\n/).reverse().find((l) => l.trim().length > 0)?.trim() ?? '';
-  const obj = asObj(s) ?? (last.startsWith('{') && last.endsWith('}') ? asObj(last) : null);
-  return obj?.['type'] === 'result' && obj['is_error'] === true
+  const whole = asObj(s);
+  const obj = whole?.['type'] === 'result' ? whole : s.split(/\r?\n/).reverse().map((l) => l.trim())
+    .filter((l) => l.startsWith('{') && l.endsWith('}')).map(asObj).find((o) => o?.['type'] === 'result') ?? null;
+  return obj?.['is_error'] === true
     ? ((typeof obj['result'] === 'string' && obj['result'].trim()) || 'Claude returned an error result') : null;
 }
 
