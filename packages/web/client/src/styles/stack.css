@@ -31,13 +31,28 @@
 .af-stk-body summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .af-stk-body summary::before { content: "▸"; margin-right: 8px; }
 .af-stk-body details[open] summary::before { content: "▾"; }
-.af-stk-foot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--panel); border-top: 1px solid var(--line); }
+.af-stk-foot { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--panel); border-top: 1px solid var(--line); }
 .af-stk-foot p { margin: 0; font-size: 0.8125rem; text-align: center; }
+.af-stk-foot button:disabled { opacity: .45; cursor: default; }
 .af-stk-foot textarea { width: 100%; resize: none; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-deep); color: var(--ink); font-size: max(16px, 1rem) !important; /* below 16px iOS zooms in */ }
 .af-stk-note .text { margin-top: 6px; max-height: 6rem; overflow-y: auto; text-align: left; white-space: pre-wrap; color: var(--ink); user-select: text; -webkit-user-select: text; }
 .af-stk-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.af-stk-actions button { flex: 1 1 auto; min-height: 44px; height: auto; justify-content: center; font-size: 0.9375rem; color: var(--ink); }
+.af-stk-actions button { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; height: auto; padding: 8px 12px; border-radius: 9px; font-size: 0.9375rem; color: var(--ink); }
 .af-stk-actions .af-btn-primary { flex-basis: 100%; color: #fff; }
-.af-stk-foot textarea + .af-stk-actions .af-btn-primary { flex: 2 1 auto; }
+.af-stk-actions .af-stk-go-approve, .af-stk-actions .af-stk-send-approve { background: var(--green); border-color: var(--green); color: var(--bg-deep); font-weight: 700; }
+.af-stk-actions .af-stk-go-changes { background: color-mix(in srgb, var(--active) 12%, var(--card)); border: 1.5px solid var(--active); color: var(--active-2); font-weight: 600; }
+.af-stk-actions .af-stk-send-changes { background: var(--active); border-color: var(--active); color: var(--bg-deep); font-weight: 700; }
+.af-stk-actions .af-stk-send-approve, .af-stk-actions .af-stk-send-changes { flex: 2 1 auto; }
+.af-stk-live:empty { position: absolute; width: 0; height: 0; overflow: hidden; }
+.af-stk-mode { display: flex; align-items: center; gap: 9px; margin: 0; padding: 8px 11px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--tone) 40%, var(--line)); border-left: 4px solid var(--tone); background: color-mix(in srgb, var(--tone) 12%, var(--card)); color: var(--tone-ink); font-family: "Space Grotesk", sans-serif; font-size: 0.96875rem; font-weight: 700; }
+.af-stk-mode.approve { --tone: var(--green); --tone-ink: var(--green); }
+.af-stk-mode.changes { --tone: var(--active); --tone-ink: var(--active-2); }
+.af-stk-mode .sign { flex: none; width: 24px; height: 24px; display: inline-grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--tone) 22%, transparent); border: 1.5px solid var(--tone); }
+.af-stk-reasons { display: flex; flex-wrap: wrap; gap: 6px; }
+.af-stk-reasons button { min-height: 44px; padding: 6px 12px; border-radius: var(--r-pill); border: 1px solid var(--line); background: var(--card); color: var(--ink); font-size: 0.875rem; font-weight: 500; text-align: left; }
+.af-stk-reasons button[aria-pressed="true"] { border-color: var(--green); background: color-mix(in srgb, var(--green) 16%, var(--card)); color: var(--green); font-weight: 600; }
+.af-stk-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--active) 55%, var(--line)); background: color-mix(in srgb, var(--active) 10%, var(--card)); outline: none; }
+.af-stk-ask p { text-align: left; font-size: 0.9375rem; font-weight: 600; color: var(--ink); }
+.af-stk-ask .af-stk-go-approve { flex-basis: 100%; }
 .af-stk-note { padding: 8px 12px; border: 1px solid var(--active); border-radius: 8px; }
 .af-stk-note button { min-height: 44px; margin-left: 6px; padding: 0 14px; font-size: 0.9375rem; color: var(--ink); }

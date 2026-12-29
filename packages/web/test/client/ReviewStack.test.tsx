@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ReviewStack } from '../../client/src/components/ReviewStack.js';
+import { isAgreementOnly, ReviewStack } from '../../client/src/components/ReviewStack.js';
 import type { LookView } from '../../client/src/types.js';
 
 const bump = vi.hoisted(() => ({ now: () => {} }));
@@ -55,13 +55,16 @@ describe('what the screen shows', () => {
     expect(screen.getByText('src/loans.ts')).toBeInTheDocument();
   });
 
-  it('leads to the full view first, and only without cards straight to Approve', async () => {
+  it('puts Approve anyway, Request changes, Open in full with cards, and straight to Approve without cards', async () => {
     const { unmount } = show();
     expect(button('Open in full')).toBeEnabled(); // also while the change is being read
     await screen.findByText('High risk');
+    const footButtons = within(screen.getByRole('dialog').querySelector('footer')!).getAllByRole('button');
+    expect(footButtons.map((b) => b.textContent)).toEqual(['Approve anyway', 'Request changes', 'Open in full']);
+    expect(button('Approve anyway')).toHaveClass('af-stk-go-approve');
+    expect(button('Request changes')).toHaveClass('af-stk-go-changes');
     await userEvent.click(button('Open in full'));
     expect(calls.onFull).toHaveBeenCalled();
-    expect(button('Open in full')).toHaveClass('af-btn-primary');
     unmount();
     vi.mocked(api.getLook).mockResolvedValue(look({ cards: [] }));
     show();
@@ -565,5 +568,151 @@ describe('before/after AI text', () => {
     expect(screen.getByText('No AI text for this commit')).toBeInTheDocument();
     expect(screen.getByRole('textbox')).toHaveValue('Still typing');
     expect(screen.queryByText(/Something changed/)).toBeNull();
+  });
+});
+
+describe('clear phone decision forms and agreement guard', () => {
+  it('announces the form heading with a sign and colour, and does not open the keyboard on Approve', async () => {
+    show();
+    await open('Approve anyway');
+    const approveHeading = screen.getByRole('heading', { name: 'You are approving' });
+    expect(approveHeading).toHaveClass('approve');
+    expect(approveHeading.closest('[aria-live="polite"]')).not.toBeNull();
+    expect(approveHeading.querySelector('svg')).not.toBeNull();
+    expect(button('Approve')).toHaveClass('af-stk-send-approve');
+    expect(screen.getByRole('textbox')).not.toHaveFocus();
+
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    const changesHeading = screen.getByRole('heading', { name: 'You are sending it back to the agent' });
+    expect(changesHeading).toHaveClass('changes');
+    expect(changesHeading.closest('[aria-live="polite"]')).not.toBeNull();
+    expect(changesHeading.querySelector('svg')).not.toBeNull();
+    expect(button('Send back')).toHaveClass('af-stk-send-changes');
+  });
+
+  it('offers ready-made approve reasons that never send by themselves and never overwrite typed words', async () => {
+    show();
+    await open('Approve anyway');
+    for (const r of ['Small remarks, fix later', 'I checked these points', 'Accepted risk']) {
+      expect(button(r)).toHaveAttribute('aria-pressed', 'false');
+    }
+    expect(button('Approve')).toBeDisabled();
+
+    await userEvent.click(button('Small remarks, fix later'));
+    expect(screen.getByRole('textbox')).toHaveValue('Small remarks, fix later');
+    expect(button('Small remarks, fix later')).toHaveAttribute('aria-pressed', 'true');
+    expect(button('Approve')).toBeEnabled();
+    expect(api.approve).not.toHaveBeenCalled();
+
+    await userEvent.click(button('Accepted risk'));
+    expect(screen.getByRole('textbox')).toHaveValue('Accepted risk');
+    expect(button('Accepted risk')).toHaveAttribute('aria-pressed', 'true');
+
+    await userEvent.type(screen.getByRole('textbox'), ' after manual check');
+    expect(screen.getByRole('textbox')).toHaveValue('Accepted risk after manual check');
+    await userEvent.click(button('I checked these points'));
+    expect(screen.getByRole('textbox')).toHaveValue('Accepted risk after manual check');
+
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledWith('AF-7', 'Accepted risk after manual check', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('keeps Approve disabled and no ready-made reason chosen after reload with stored empty approve text', async () => {
+    device.set('af_decision:AF-7', JSON.stringify({ open: 'approve', approve: '   ', changes: 'Yes' }));
+    show();
+    expect(await screen.findByRole('heading', { name: 'You are approving' })).toBeInTheDocument();
+    for (const r of ['Small remarks, fix later', 'I checked these points', 'Accepted risk']) {
+      expect(button(r)).toHaveAttribute('aria-pressed', 'false');
+    }
+    expect(button('Approve')).toBeDisabled();
+    expect(screen.getByRole('textbox')).not.toHaveFocus();
+  });
+
+  it('recognises agreement-only words and ignores near misses', () => {
+    for (const w of ['yes', 'yep', 'ok', 'okay', 'approve', 'approved', 'fine', 'good', 'lgtm', 'ja', 'godkend', 'godkendt']) {
+      expect(isAgreementOnly(w)).toBe(true);
+      expect(isAgreementOnly(`  ${w.toUpperCase()}!  `)).toBe(true);
+      expect(isAgreementOnly(`${w}. 👍`)).toBe(true);
+    }
+    expect(isAgreementOnly('👍 yes')).toBe(true);
+    expect(isAgreementOnly('ok 👍🏻')).toBe(true);
+    for (const near of ['ok, but rename the file', 'yes, please fix the retry', 'not ok', 'fine except the test', 'ok?', '👍', '']) {
+      expect(isAgreementOnly(near)).toBe(false);
+    }
+  });
+
+  it('stops agreement-only send-back, focuses the question, lets Go to approve switch cleanly, and sends near misses at once', async () => {
+    show();
+    await open('Request changes', 'Yes');
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).not.toHaveBeenCalled();
+    const ask = screen.getByRole('alert');
+    expect(ask).toHaveTextContent('Did you mean to approve?');
+    expect(ask).toHaveFocus();
+
+    // Editing text dismisses the question; a near miss sends immediately
+    await userEvent.type(screen.getByRole('textbox'), ', fix the file name');
+    expect(screen.queryByText('Did you mean to approve?')).toBeNull();
+    await userEvent.click(button('Send back'));
+    expect(api.requestChanges).toHaveBeenCalledWith('AF-7', 'Yes, fix the file name', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('sends near misses like "ok, but rename the file" at once', async () => {
+    show();
+    await open('Request changes', 'ok, but rename the file');
+    await userEvent.click(button('Send back'));
+    expect(screen.queryByText('Did you mean to approve?')).toBeNull();
+    expect(api.requestChanges).toHaveBeenCalledWith('AF-7', 'ok, but rename the file', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('Go to approve opens the approve form without sending or carrying the word over, and Send back anyway sends it', async () => {
+    show();
+    await open('Request changes', 'LGTM!');
+    await userEvent.click(button('Send back'));
+    await userEvent.click(button('Go to approve'));
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.requestChanges).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'You are approving' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(screen.getByRole('textbox')).not.toHaveFocus();
+    expect(button('Approve')).toBeDisabled();
+    for (const r of ['Small remarks, fix later', 'I checked these points', 'Accepted risk']) {
+      expect(button(r)).toHaveAttribute('aria-pressed', 'false');
+    }
+
+    await userEvent.click(button('Cancel'));
+    await open('Request changes');
+    expect(screen.getByRole('textbox')).toHaveValue('LGTM!');
+    await userEvent.click(button('Send back'));
+    await userEvent.click(button('Send back anyway'));
+    expect(api.requestChanges).toHaveBeenCalledWith('AF-7', 'LGTM!', { submissionId: 3, headSha: A, cards: [risk.id, noTests.id] });
+  });
+
+  it('offers only Send back anyway and Cancel when the branch moved', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [card('branch_moved', '9'.repeat(16), 'The branch moved'), risk] }));
+    show();
+    await open('Request changes', 'Godkendt');
+    await userEvent.click(button('Send back'));
+    const ask = screen.getByRole('alert');
+    expect(ask).toHaveTextContent('Did you mean to approve?');
+    expect(within(ask).getAllByRole('button').map((b) => b.textContent)).toEqual(['Send back anyway', 'Cancel']);
+    await userEvent.click(button('Cancel'));
+    expect(screen.queryByText('Did you mean to approve?')).toBeNull();
+    expect(screen.getByRole('textbox')).toHaveValue('Godkendt');
+  });
+
+  it('without cards, Go to approve leads to the direct Approve button without asking for a reason', async () => {
+    vi.mocked(api.getLook).mockResolvedValue(look({ cards: [] }));
+    show();
+    await open('Request changes', 'ok');
+    await userEvent.click(button('Send back'));
+    await userEvent.click(button('Go to approve'));
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.requestChanges).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(button('Approve')).toBeEnabled();
+    await userEvent.click(button('Approve'));
+    expect(api.approve).toHaveBeenCalledWith('AF-7', undefined, { submissionId: 3, headSha: A, cards: [] });
   });
 });
