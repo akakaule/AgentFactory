@@ -1304,7 +1304,6 @@ export class Reviewer {
       try {
         const res = await this.deps.core.recordQuotaStop(session.key, { executionId: session.executionId, host: this.host, engine: session.profile.engine, model: session.profile.model ?? null, ...stop });
         if (res.applied) { if (res.skipListed) this.skipList(session.key); this.console.log(`[reviewer] ${session.label} quota stop on ${session.key}: ${res.refunded ? 'credit granted' : 'attempt spent'}`); }
-        else if (session.reservationId) await this.deps.core.settleRetry(session.reservationId, { state: 'cancelled', reason: 'quota stop superseded' });
         return true;
       } catch (err) {
         const msg = (err as Error).message ?? '';
@@ -1315,7 +1314,10 @@ export class Reviewer {
         if (tries === 2) this.console.warn(`[reviewer] could not record quota stop for ${session.key} after 3 tries (${msg}); falling back to ordinary failure`);
       }
     }
-    return false;
+    try {
+      if (!session.reservationId || !(await this.deps.core.settleRetry(session.reservationId, { state: 'running' }))) return true;
+      return !(await this.deps.core.settleRetry(session.reservationId, { state: 'failed', reason: 'quota stop not recorded' }));
+    } catch { return true; }
   }
 
   private readVerdict(session: ReviewSession): string {

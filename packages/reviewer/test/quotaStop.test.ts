@@ -188,44 +188,45 @@ describe('reviewer quota stop refund and wait', () => {
     r.stop();
   });
 
-  it('retries only recordQuotaStop up to 3 times: handles lost response after commit, preserves intervening Restart, and falls back after 3 failures', async () => {
-    // 1. First answer is lost AFTER board committed: retry gets applied:false -> exactly 1 comment, no verdict, 1 refund
+  it('handles lost replies after commit, intervening Restart, applied:false without extra settleRetry, recovered 3x failure, and total board outage', async () => {
+    // 1. Tries 1-2 fail, try 3 commits a refund on the board then loses its reply -> NO false review_failed or skip-list
     const core1 = makeCore();
     core1.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
-    const k1 = seedInReview(core1, 'ws', 'Lost response after commit', 'implementation');
+    const k1 = seedInReview(core1, 'ws', 'Try 3 commits then loses reply', 'implementation');
     let tries1 = 0;
     const sleeps1: number[] = [];
     const wrapped1 = {
       ...core1,
       recordQuotaStop: (k: string, input: Parameters<typeof core1.recordQuotaStop>[1]) => {
         tries1 += 1;
-        const res = core1.recordQuotaStop(k, input);
-        if (tries1 === 1) throw new Error('board request failed (503): connection reset after commit');
-        return res;
+        if (tries1 < 3) throw new Error('board request failed (503): down');
+        core1.recordQuotaStop(k, input);
+        throw new Error('board request failed (503): lost reply after commit');
       },
     };
     const { spawn: s1, calls: c1 } = makeFakeSpawn();
+    const clock1 = Date.now();
     const r1 = new Reviewer(
       parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 1 }),
-      { ...makeDeps(wrapped1 as never, s1, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1', sleep: async (ms) => { sleeps1.push(ms); } },
+      { ...makeDeps(wrapped1 as never, s1, { now: () => clock1, console: makeFakeConsole() }), host: 'pc1', sleep: async (ms) => { sleeps1.push(ms); } },
     );
     await r1.tick();
     c1[0]!.child.emitStdout(CODEX_QUOTA_ERR);
     await c1[0]!.child.exit(1);
-    expect(tries1).toBe(2);
-    expect(sleeps1).toEqual([250]);
+    expect(tries1).toBe(3);
+    expect(sleeps1).toEqual([250, 500]);
     expect(core1.getCurrentExecution(k1)).toBeNull();
     expect(core1.getRetryBudget(k1, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 2, quotaRefunds: 1, exhausted: false });
     expect(core1.getTask(k1).aiReview).toBeNull();
     expect(core1.getTask(k1).failure).toBeNull();
+    expect(r1.isSkipListed(k1)).toBe(false);
     expect(core1.getTask(k1).activity.filter((a) => a.type === 'comment')).toHaveLength(1);
     r1.stop();
 
-    // 2. Intervening Restart by a person during retries (after try 1 committed the 4th stop & skip-listed) is NOT undone
+    // 2. Try 1 commits 4th stop (skip-lists) & loses reply, person clicks Restart, tries 2-3 fail -> gen 2 stays clean & un-skipped
     const core2 = makeCore();
     core2.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
-    const k2 = seedInReview(core2, 'ws', 'Restart during retry', 'implementation');
-    // Pre-burn 3 quota refunds so the next quota stop hits the cap and skip-lists
+    const k2 = seedInReview(core2, 'ws', 'Restart then 2 failed retries', 'implementation');
     for (let i = 0; i < 3; i++) {
       const e = core2.reserveExecution(k2, { operation: 'reviewer:implementation', maxAttempts: 1, owner: 'ws#reviewer', startImmediately: true, profile: { engine: 'codex', model: 'gpt-6.3-astra' } })!;
       core2.recordQuotaStop(k2, { executionId: e.id, host: 'pc1', detail: 'quota exceeded' });
@@ -235,9 +236,8 @@ describe('reviewer quota stop refund and wait', () => {
       ...core2,
       recordQuotaStop: (k: string, input: Parameters<typeof core2.recordQuotaStop>[1]) => {
         tries2 += 1;
-        const res = core2.recordQuotaStop(k, input);
-        if (tries2 === 1) throw new Error('board request failed (503): lost reply after skip-list');
-        return res;
+        if (tries2 === 1) { core2.recordQuotaStop(k, input); throw new Error('board request failed (503): lost reply'); }
+        throw new Error('board request failed (503): still down');
       },
     };
     const { spawn: s2, calls: c2 } = makeFakeSpawn();
@@ -246,23 +246,37 @@ describe('reviewer quota stop refund and wait', () => {
       {
         ...makeDeps(wrapped2 as never, s2, { now: () => Date.now() + 61 * 60_000, console: makeFakeConsole() }),
         host: 'pc1',
-        sleep: async () => { core2.restartTask(k2); }, // human clicks Restart during the retry pause!
+        sleep: async () => { if (tries2 === 1) core2.restartTask(k2); },
       },
     );
     await r2.tick();
     c2[0]!.child.emitStdout(CODEX_QUOTA_ERR);
     await c2[0]!.child.exit(1);
-    expect(tries2).toBe(2);
+    expect(tries2).toBe(3);
     expect(core2.getTask(k2).failure).toBeNull();
+    expect(r2.isSkipListed(k2)).toBe(false);
     expect(core2.getRetryBudget(k2, 'reviewer:implementation')).toMatchObject({ generation: 2, attemptsUsed: 0, maxAttempts: 1, quotaRefunds: 0 });
     r2.stop();
 
-    // 3. All 3 tries fail -> falls back to ordinary review_failed failure as on main (0 refunds)
+    // 3. applied:false returns immediately with NO second settleRetry (even if settleRetry would throw 503) and NO failure note
     const core3 = makeCore();
     core3.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
-    const k3 = seedInReview(core3, 'ws', 'All 3 503', 'implementation');
+    const k3 = seedInReview(core3, 'ws', 'applied:false final', 'implementation');
     let tries3 = 0;
-    const wrapped3 = { ...core3, recordQuotaStop: () => { tries3 += 1; throw new Error('board request failed (503): down'); } };
+    let postStopSettles = 0;
+    const wrapped3 = {
+      ...core3,
+      recordQuotaStop: (k: string, input: Parameters<typeof core3.recordQuotaStop>[1]) => {
+        tries3 += 1;
+        const res = core3.recordQuotaStop(k, input);
+        if (tries3 === 1) throw new Error('board request failed (503): lost reply');
+        return res;
+      },
+      settleRetry: (id: string, input: Parameters<typeof core3.settleRetry>[1]) => {
+        if (tries3 > 0) { postStopSettles += 1; throw new Error('board request failed (503): settle failed'); }
+        return core3.settleRetry(id, input);
+      },
+    };
     const { spawn: s3, calls: c3 } = makeFakeSpawn();
     const r3 = new Reviewer(
       parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 1 }),
@@ -271,10 +285,58 @@ describe('reviewer quota stop refund and wait', () => {
     await r3.tick();
     c3[0]!.child.emitStdout(CODEX_QUOTA_ERR);
     await c3[0]!.child.exit(1);
-    expect(tries3).toBe(3);
-    expect(core3.getRetryBudget(k3, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 1, quotaRefunds: 0, exhausted: true });
-    expect(core3.getTask(k3).failure).toMatchObject({ source: 'reviewer', reason: 'review_failed', skipListed: true });
+    expect(tries3).toBe(2);
+    expect(postStopSettles).toBe(0);
+    expect(core3.getTask(k3).failure).toBeNull();
+    expect(r3.isSkipListed(k3)).toBe(false);
+    expect(core3.getRetryBudget(k3, 'reviewer:implementation')).toMatchObject({ quotaRefunds: 1, exhausted: false });
     r3.stop();
+
+    // 4. All 3 recordQuotaStop tries fail without committing, then board recovers -> WE settle failed & burnAttempt posts review_failed cleanly
+    const core4 = makeCore();
+    core4.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
+    const k4 = seedInReview(core4, 'ws', '3x 503 then board back', 'implementation');
+    let tries4 = 0;
+    const wrapped4 = { ...core4, recordQuotaStop: () => { tries4 += 1; throw new Error('board request failed (503): down'); } };
+    const { spawn: s4, calls: c4 } = makeFakeSpawn();
+    const r4 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 1 }),
+      { ...makeDeps(wrapped4 as never, s4, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r4.tick();
+    c4[0]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await c4[0]!.child.exit(1);
+    expect(tries4).toBe(3);
+    expect(core4.getCurrentExecution(k4)).toBeNull();
+    expect(core4.getRetryBudget(k4, 'reviewer:implementation')).toMatchObject({ attemptsUsed: 1, maxAttempts: 1, quotaRefunds: 0, exhausted: true });
+    expect(core4.getTask(k4).failure).toMatchObject({ source: 'reviewer', reason: 'review_failed', skipListed: true });
+    r4.stop();
+
+    // 5. Board still completely away when settling fallback -> writes nothing, leaves to lease
+    const core5 = makeCore();
+    core5.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
+    const k5 = seedInReview(core5, 'ws', 'Board totally away', 'implementation');
+    let tries5 = 0;
+    const wrapped5 = {
+      ...core5,
+      recordQuotaStop: () => { tries5 += 1; throw new Error('board request failed (503): down'); },
+      settleRetry: (id: string, input: Parameters<typeof core5.settleRetry>[1]) => {
+        if (tries5 >= 3) throw new Error('board request failed (503): still away');
+        return core5.settleRetry(id, input);
+      },
+    };
+    const { spawn: s5, calls: c5 } = makeFakeSpawn();
+    const r5 = new Reviewer(
+      parseConfig({ db: ':memory:', workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 1 }),
+      { ...makeDeps(wrapped5 as never, s5, { now: () => Date.now(), console: makeFakeConsole() }), host: 'pc1' },
+    );
+    await r5.tick();
+    c5[0]!.child.emitStdout(CODEX_QUOTA_ERR);
+    await c5[0]!.child.exit(1);
+    expect(tries5).toBe(3);
+    expect(core5.getTask(k5).failure).toBeNull();
+    expect(core5.getTask(k5).activity.filter((a) => a.type === 'comment')).toHaveLength(0);
+    r5.stop();
   });
 
   it('honors operator --output-format text for Claude: appends no conflicting flag, never misclassifies quoted JSON as quota stop, treats unclear end as ordinary failure', async () => {
