@@ -158,7 +158,7 @@ describe('WorkspaceSettings — repository profile', () => {
     const { unmount } = renderSettings(ws({ remote: { provider: 'github' } }));
     const toggle = screen.getByRole('switch', name);
     expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByText(/stays a draft, and nothing merges, until a person marks it ready/)).toBeInTheDocument();
+    expect(screen.getByText(/After your approval the watcher marks it ready for exactly the approved commit\. It merges only when the watcher is set to merge\./)).toBeInTheDocument();
     await user.click(toggle);
     await save();
     expect(vi.mocked(api.updateWorkspace).mock.calls[0]![1]).toMatchObject({ draftAtReview: true });

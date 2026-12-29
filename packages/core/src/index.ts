@@ -378,7 +378,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     },
     /** A read ticket for the task's current submission: the watcher takes one before each provider poll. */
     issueRevisionReadTicket: (key: string, submissionId?: number) => issueRevisionReadTicket(db, key, submissionId),
-    listEarlyPrWork: (opts?: { includeWatch?: boolean }) => listEarlyPrWork(db, resolveOrigin, opts),
+    listEarlyPrWork: (opts?: { includeWatch?: boolean; includeReady?: boolean }) => listEarlyPrWork(db, resolveOrigin, opts),
     reserveEarlyPr: (key: string, submissionId: number) => reserveEarlyPr(db, key, submissionId, resolveOrigin),
     recordEarlyPr: (key: string, input: RecordEarlyPrInput) => recordEarlyPr(db, key, input),
     issueSubmissionCheckTicket: (key: string, submissionId: number) => issueSubmissionCheckTicket(db, key, submissionId),

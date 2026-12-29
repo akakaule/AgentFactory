@@ -278,12 +278,15 @@ export class Watcher {
         continue;
       }
       try {
-        await (work.action === 'open' ? this.openEarlyDraft(work, provider, remote) : this.closeEarlyDraft(work, provider, remote));
+        await (work.action === 'open' ? this.openEarlyDraft(work, provider, remote)
+          : work.action === 'close' ? this.closeEarlyDraft(work, provider, remote)
+          : this.readyEarlyDraft(work, provider, remote));
         this.backoffUntil.delete(backoffKey);
         this.backoffLevel.delete(backoffKey);
       } catch (err) {
+        const verb = work.action === 'open' ? 'opening' : work.action === 'close' ? 'closing' : 'marking ready';
         if (err instanceof InvalidTransitionError) console.log(`[watcher] ${work.key}: the early draft no longer applies (${err.message})`);
-        else this.noteFailure(backoffKey, err, cred, `${work.action === 'open' ? 'opening' : 'closing'} the early draft`, { scope: this.pauseScopeFor(remote), workspace: work.workspace });
+        else this.noteFailure(backoffKey, err, cred, `${verb} the early draft`, { scope: this.pauseScopeFor(remote), workspace: work.workspace });
       }
     }
   }
@@ -357,6 +360,26 @@ export class Watcher {
     const closed = before || ((prId === null || pr.id === prId) && await provider.closeDraft!(remote, pr.id, earlyMark(mark), cancelledLine(key)));
     await core.recordEarlyPr(key, { mark, state: closed ? 'closed' : 'left' });
     console.log(`[watcher] ${key}: cancelled — ${closed ? 'its early draft is closed' : `PR ${pr!.id} is not the watcher's own open draft, left as it is`}`);
+  }
+
+  /** Read GitHub first, claim on the board in one transaction, then send GraphQL at most once. */
+  private async readyEarlyDraft(work: Extract<EarlyPrWork, { action: 'ready' }>, provider: DeliveryProviderApi, remote: RemoteRef): Promise<void> {
+    const { core, console } = this.deps;
+    if (!provider.checkReadyDraft || !provider.markDraftReady) return;
+    const seen = await provider.checkReadyDraft(remote, work.prId, earlyMark(work.mark), work.approvedHeadSha);
+    if (seen.status !== 'ready') {
+      if (seen.status === 'left') await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left' });
+      const k = `ready-mismatch:${work.key}:${work.approvedHeadSha}`;
+      if (seen.status === 'left' || !this.warned.has(k)) { if (seen.status === 'mismatch') this.warned.add(k); console.log(`[watcher] ${work.key}: left early draft PR ${work.prId} as it is (${seen.reason})`); }
+      return;
+    }
+    await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', readyHead: work.approvedHeadSha });
+    const out = await provider.markDraftReady(remote, seen.nodeId);
+    if (out.ok) { console.log(`[watcher] ${work.key}: set early draft PR ${work.prId} ready for review`); return; }
+    const note = `It is not confirmed that early draft PR ${work.prId} was set ready: check it on GitHub and mark it ready there if needed (${out.reason}).`;
+    try { await core.recordEarlyPr(work.key, { mark: work.mark, state: 'left', note }); }
+    catch (err) { console.warn(`[watcher] ${work.key}: could not record ready-failure note (${err instanceof Error ? err.message : String(err)})`); }
+    console.log(`[watcher] ${work.key}: ${note}`);
   }
 
   /** One workspace's Azure DevOps work-item import + write-back (see adoSync.ts). Never throws. */
@@ -695,8 +718,7 @@ export class Watcher {
         base,
         title: `${key}: ${detail.title}`,
         body: withSection(`${summary}\n\n---\nOpened by AgentFactory for ${key} after its implementation review was approved.`, renderSection(detail) ?? ''),
-        // with a draft at review, ready is a person's decision, also when the approval came before the draft did
-        ...(this.config.draftPullRequests || (remote.provider === 'github' && ws?.draftAtReview) ? { draft: true } : {}),
+        ...(this.config.draftPullRequests ? { draft: true } : {}),
         ...(workItemIds.length > 0 ? { workItemIds } : {}),
       });
       this.deps.console.log(opened

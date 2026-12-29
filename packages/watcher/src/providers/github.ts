@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type DraftReadyCheck, type MarkReadyOutcome, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
 /**
  * GitHub via REST with a token — deliberately not the `gh` CLI: a long-lived poller wants the
@@ -11,6 +11,7 @@ import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCh
 
 interface GitHubPr {
   number: number;
+  node_id?: string;
   html_url: string;
   state: 'open' | 'closed';
   draft?: boolean;
@@ -48,6 +49,7 @@ const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'actio
 const FAILING_STATUS_STATES = new Set(['failure', 'error']);
 const CHECK_RUNS_PER_PAGE = 100;
 const CHECK_RUNS_MAX_PAGES = 10;
+const MARK_READY_MUTATION = 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}';
 
 function toPr(pr: GitHubPr): PrObservation {
   const merged = pr.merged === true || pr.merged_at !== null;
@@ -265,6 +267,23 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       if (pr.state !== 'open' || pr.draft !== true || !pr.body?.includes(mark)) return false;
       await patchPr(url, { state: 'closed', body: `${pr.body}\n\n${line}` }, 'close');
       return true;
+    },
+
+    async checkReadyDraft(remote, prId, mark, headSha): Promise<DraftReadyCheck> {
+      const pr = (await get(prApiUrl(remote, prId))) as GitHubPr;
+      const left = pr.state !== 'open' ? `is ${pr.state}` : pr.draft !== true ? 'is already ready' : !pr.body?.includes(mark) ? 'does not carry our mark' : null;
+      if (left) return { status: 'left', reason: `PR ${prId} ${left}` };
+      if (pr.head?.sha?.toLowerCase() !== headSha.toLowerCase()) return { status: 'mismatch', reason: `PR ${prId} head ${pr.head?.sha?.slice(0, 7) ?? 'unknown'} is not the approved commit ${headSha.slice(0, 7)}` };
+      return pr.node_id ? { status: 'ready', nodeId: pr.node_id } : { status: 'left', reason: `PR ${prId} has no node_id` };
+    },
+
+    async markDraftReady(_remote, nodeId): Promise<MarkReadyOutcome> {
+      const url = `${apiBase.replace(/\/v3\/?$/, '').replace(/\/+$/, '')}/graphql`;
+      let res: FetchResponse;
+      try { res = await fetchJson(url, { headers, method: 'POST', body: JSON.stringify({ query: MARK_READY_MUTATION, variables: { id: nodeId } }) }); }
+      catch { return { ok: false, reason: 'no answer' }; }
+      const b = res.body as { data?: { markPullRequestReadyForReview?: { pullRequest?: { isDraft?: boolean } } }; errors?: unknown[] } | null;
+      return res.status === 200 && !b?.errors?.length && b?.data?.markPullRequestReadyForReview?.pullRequest?.isDraft === false ? { ok: true } : { ok: false, reason: `HTTP ${res.status}` };
     },
 
     async readDraftChecks(remote, prId, mark, commitSha): Promise<DraftChecksResult> {

@@ -52,16 +52,17 @@ export const baseConfigSchema = z.object({
    */
   createPullRequests: z.boolean().default(true),
   /**
-   * Open new PRs as drafts (`draft: true` on GitHub, `isDraft: true` on Azure DevOps) so a human
-   * can check them and mark them ready. Draft PRs are never merged by the watcher even when
-   * `mergePullRequests` is on; once marked ready on the host, the merge runs as usual.
+   * Open new PRs created after approval as drafts (`draft: true` on GitHub, `isDraft: true` on ADO) so a human
+   * checks them and marks them ready; they never merge while draft. (Early drafts opened at review under a
+   * workspace's `draftAtReview` are still marked ready automatically after approval regardless of this setting.)
    */
   draftPullRequests: z.boolean().default(false),
   /**
-   * Merge a delivering task's GitHub PR once its checks pass on exactly the head the human approved
-   * on the board — the review already happened there. The merge names that head, so GitHub refuses
-   * it if the branch moved. A refusal (branch protection, required reviews) is logged once and the
-   * PR is left for a human. Needs Contents: Read and write. Azure DevOps PRs are never merged.
+   * Merge a delivering task's GitHub PR once its checks pass on exactly the head approved on the board.
+   * Together with a workspace's `draftAtReview`, the watcher marks its own early draft ready after approval and
+   * merges it once checks pass, without a person on GitHub in between. The merge names that head, so GitHub
+   * refuses it if the branch moved. A refusal is logged once and left for a human. Needs Contents: Read and write.
+   * Azure DevOps PRs are never merged.
    */
   mergePullRequests: z.boolean().default(true),
   /** How the watcher merges (GitHub's merge_method); the repository must allow it. */
