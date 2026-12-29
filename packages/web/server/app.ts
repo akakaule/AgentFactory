@@ -10,6 +10,8 @@ import { agentModelRoutes } from './routes/agentModels.js';
 import { modelPriceRoutes } from './routes/modelPrices.js';
 import { quotaRoutes } from './routes/quota.js';
 import { displayCurrencyRoutes } from './routes/displayCurrency.js';
+import { localUsageRoutes } from './routes/localUsage.js';
+import { defaultUsageDir } from './usageScheduler.js';
 import { analyticsRoutes } from './routes/analytics.js';
 import { attachmentRoutes } from './routes/attachments.js';
 import { agentRoutes } from './routes/agents.js';
@@ -31,7 +33,7 @@ import { createTelemetryStore, seedFromMetrics, DEFAULT_CAP, type TelemetryStore
 export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: AuthConfig; telemetry?: TelemetryStore; resolveOrigin?: OriginUrlResolver;
   detectBaseBranch?: (repoPath: string) => Promise<string | null>; diagnoseProbes?: DiagnoseProbes;
   /** The version of the build this server runs. Default: the stamp it loaded (core's buildVersion()). */
-  buildVersion?: string;
+  buildVersion?: string; usageDir?: string; onLocalUsageChange?: () => void; usageNow?: () => number;
 } = {}): Hono {
   const auth = opts.auth ?? { mode: 'none' };
   const build = opts.buildVersion ?? buildVersion();
@@ -69,6 +71,7 @@ export function buildApp(core: Core, opts: { sseIntervalMs?: number; auth?: Auth
   app.route('/api/agent-models', agentModelRoutes(core));
   app.route('/api/model-prices', modelPriceRoutes(core));
   app.route('/api/display-currency', displayCurrencyRoutes(core));
+  app.route('/api/local-usage', localUsageRoutes(core, { usageDir: opts.usageDir ?? defaultUsageDir(), onChange: opts.onLocalUsageChange, now: opts.usageNow }));
   app.route('/api/analytics', analyticsRoutes(core));
   app.route('/api/attachments', attachmentRoutes(core));
   app.route('/api/agents', agentRoutes(core));
