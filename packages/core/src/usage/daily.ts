@@ -122,7 +122,18 @@ export function extractStartEventSessionId(engine: string, raw: string): string 
 }
 
 interface TrRow { task_id: number; engine: string; session_id: string | null; state: string; raw_gz: Uint8Array | null; live_buf: string | null }
-interface BoardRun { taskId: number; startMs: number; endMs: number }
+interface BoardRun { taskId: number; startMs: number; endMs: number; sessionKey?: string }
+
+/** First full UTC day after the earliest kept run's last sign of life (end, else heartbeat, else start), or null if none yet. */
+export function runsKeptFrom(db: DB): string | null {
+  const row = db.prepare(
+    `SELECT MIN(COALESCE(s.ended_at, NULLIF(MAX(COALESCE(s.heartbeat_at, ''), COALESCE(e.heartbeat_at, '')), ''), s.started_at, e.started_at, e.reserved_at)) AS first
+       FROM task_execution e LEFT JOIN agent_session s ON s.execution_id = e.id
+      WHERE e.engine IS NOT NULL AND e.session_id IS NOT NULL`,
+  ).get() as { first: string | null } | undefined;
+  const day = row?.first?.slice(0, 10) ?? '';
+  return isRealUtcDay(day) ? new Date(Date.parse(`${day}T00:00:00.000Z`) + DAY_MS).toISOString().slice(0, 10) : null;
+}
 
 function transcriptRealId(r: TrRow): string | null {
   if (r.engine === 'claude') return r.session_id?.trim() || null;
@@ -137,20 +148,29 @@ export function collectBoardSessions(db: DB, minStartMs: number, maxEndMs: numbe
   const winStart = new Date(minStartMs - 7 * DAY_MS).toISOString(), winEnd = new Date(maxEndMs + DAY_MS).toISOString();
   const minIso = new Date(minStartMs).toISOString(), maxIso = new Date(maxEndMs).toISOString(), myHost = host?.toLowerCase() ?? null;
   const ids = new Set<string>(), idsByTask = new Map<number, Set<string>>();
-  const addId = (taskId: number, raw: string | null) => {
+  const addId = (taskId: number, engine: string | null, raw: string | null) => {
     const id = raw?.trim();
-    if (!id) return;
-    ids.add(id);
+    if (!id || (engine !== 'claude' && engine !== 'codex' && engine !== 'antigravity')) return;
+    const key = `${engine}:${id}`;
+    ids.add(key);
     const s = idsByTask.get(taskId) ?? new Set<string>();
-    s.add(id);
+    s.add(key);
     idsByTask.set(taskId, s);
   };
-  for (const r of db.prepare("SELECT task_id, session_id FROM task_transcript WHERE engine = 'claude' AND session_id IS NOT NULL").all() as { task_id: number; session_id: string }[]) addId(r.task_id, r.session_id);
-  for (const tr of db.prepare('SELECT task_id, engine, session_id, state, raw_gz, live_buf FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(winEnd, winStart) as unknown as TrRow[]) addId(tr.task_id, transcriptRealId(tr));
-  const rows = db.prepare('SELECT task_id, host, started_at, ended_at FROM agent_session WHERE started_at < ? AND (ended_at IS NULL OR ended_at >= ?)').all(maxIso, minIso) as { task_id: number; host: string | null; started_at: string; ended_at: string | null }[];
+  for (const r of db.prepare("SELECT task_id, session_id FROM task_transcript WHERE engine = 'claude' AND session_id IS NOT NULL").all() as { task_id: number; session_id: string }[]) addId(r.task_id, 'claude', r.session_id);
+  for (const tr of db.prepare('SELECT task_id, engine, session_id, state, raw_gz, live_buf FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(winEnd, winStart) as unknown as TrRow[]) addId(tr.task_id, tr.engine, transcriptRealId(tr));
+  for (const e of db.prepare('SELECT task_id, engine, session_id FROM task_execution WHERE engine IS NOT NULL AND session_id IS NOT NULL').all() as { task_id: number; engine: string; session_id: string }[]) addId(e.task_id, e.engine, e.session_id);
+  const rows = db.prepare(
+    `SELECT s.task_id, s.host, e.engine, e.session_id, s.started_at, s.ended_at
+       FROM agent_session s LEFT JOIN task_execution e ON e.id = s.execution_id
+      WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at >= ?)`,
+  ).all(maxIso, minIso) as { task_id: number; host: string | null; engine: string | null; session_id: string | null; started_at: string; ended_at: string | null }[];
   const runs = rows
     .filter((s) => s.host === null || (myHost !== null && s.host.toLowerCase() === myHost))
-    .map((s) => ({ taskId: s.task_id, startMs: Date.parse(s.started_at), endMs: s.ended_at ? Date.parse(s.ended_at) : nowMs }));
+    .map((s) => ({
+      taskId: s.task_id, startMs: Date.parse(s.started_at), endMs: s.ended_at ? Date.parse(s.ended_at) : nowMs,
+      ...(s.engine && s.session_id?.trim() ? { sessionKey: `${s.engine}:${s.session_id.trim()}` } : {}),
+    }));
   return { ids, idsByTask, runs };
 }
 
@@ -223,7 +243,7 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
       if (!next) break;
       cur = next; rootId = cur.id; rootCwd = cur.cwd;
     }
-    const res = { rootId, onBoard: boardIds.has(rootId) || inAnyDir(rootCwd, revDirs) };
+    const res = { rootId, onBoard: boardIds.has(`${s.engine}:${rootId}`) || inAnyDir(rootCwd, revDirs) };
     sessCache.set(idx, res);
     return res;
   };
@@ -236,7 +256,7 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
       if (u.startMs >= dEnd || u.endMs < dStart) continue;
       const tr: TrackedRun = { startMs: u.startMs, endMs: u.endMs, matched: false };
       dayRuns.push(tr);
-      for (const id of idsByTask.get(u.taskId) ?? []) { const k = `${day}\0${id}`, arr = runsByDayId.get(k) ?? []; arr.push(tr); runsByDayId.set(k, arr); }
+      for (const id of u.sessionKey ? [u.sessionKey] : (idsByTask.get(u.taskId) ?? [])) { const k = `${day}\0${id}`, arr = runsByDayId.get(k) ?? []; arr.push(tr); runsByDayId.set(k, arr); }
     }
     buckets.set(day, { rows: new Map(), unknown: 0, runs: dayRuns });
   }
@@ -248,7 +268,7 @@ export async function readDaysUsage(days: readonly string[], opts: ReadDayUsageO
     const project = resolveProjectName(repo, r.cwdIdx !== undefined ? cwds[r.cwdIdx] : undefined, rules, home);
     const rawModel = read.pools.models[r.modelIdx] ?? '', model = !r.unpriced && MODEL_ID_PATTERN.test(rawModel) ? rawModel : 'other model';
     const { rootId, onBoard } = resolveSess(r.sessionIdx);
-    for (const dr of runsByDayId.get(`${day}\0${rootId}`) ?? []) if (r.tsMs >= dr.startMs && r.tsMs <= dr.endMs) dr.matched = true;
+    for (const dr of runsByDayId.get(`${day}\0${r.engine}:${rootId}`) ?? []) if (r.tsMs >= dr.startMs && r.tsMs <= dr.endMs) dr.matched = true;
     if (project === 'unknown project') bucket.unknown++;
     const key = `${project}\0${r.engine}\0${model}\0${onBoard ? 1 : 0}`;
     const row = bucket.rows.get(key) ?? { project, program: r.engine, model, onBoard, input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0, output: 0, responses: 0 };

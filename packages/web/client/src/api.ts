@@ -3,7 +3,7 @@ import type { DayUsageFile, LocalUsageBucket, LocalUsageMonthSummary, LocalUsage
 import type { AnalyticsData, SpendMonth } from './metrics.js';
 
 export type { DayUsageFile, LocalUsageBucket, LocalUsageMonthSummary, LocalUsageProjectRow, LocalUsageSettings, UsageNameRule };
-export interface LocalUsageMonth { month: string; days: DayUsageFile[]; missingDays: string[]; hasAnyFiles: boolean; summary: LocalUsageMonthSummary }
+export interface LocalUsageMonth { month: string; days: DayUsageFile[]; missingDays: string[]; hasAnyFiles: boolean; runsKeptFrom?: string | null; summary: LocalUsageMonthSummary }
 
 export interface TaskDiff {
   branch: string; baseRef: string; diff: string; commits: number;

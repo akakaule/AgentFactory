@@ -409,4 +409,42 @@ describe('LocalUsagePanel', () => {
     expect((await screen.findAllByText('$12.50')).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole('region', { name: 'On and outside the board' })).toBeNull();
   });
+
+  it('shows the dated note when the month starts before runsKeptFrom, omits it on/after, and handles no kept run yet while keeping the uncertain-runs note', async () => {
+    const mocked = await getApiMock();
+    mocked.getLocalUsageSettings.mockResolvedValue({ enabled: true, since: '2026-12-01', nameRules: [], boardFolders: [] });
+
+    // 1. Shown month starts before runsKeptFrom -> shows dated sentence + keeps uncertain-runs note
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({
+      month: '2026-12',
+      runsKeptFrom: '2026-12-16',
+      summary: { ...makeMonth().summary, boardRunsUncertain: 2 },
+    }));
+    const { rerender } = render(<LocalUsagePanel month="2026-12" money={money} />);
+    await screen.findByText(/This is not a bill:/);
+    const panel = screen.getByRole('region', { name: 'On and outside the board' });
+    expect(panel.textContent).toContain("Before 16 December 2026, some of the board's work may be counted under 'Everything else'.");
+    expect(panel.textContent).not.toMatch(/exact/i);
+    expect(panel.textContent).toContain("Up to 2 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
+
+    // 2. Shown month starts on runsKeptFrom -> sentence omitted
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({ month: '2027-01', runsKeptFrom: '2027-01-01' }));
+    rerender(<LocalUsagePanel month="2027-01" money={money} />);
+    await waitFor(() => expect(panel.textContent).toContain('Jan 2027'));
+    await screen.findByText(/This is not a bill:/);
+    expect(panel.textContent).not.toContain('Before ');
+    expect(panel.textContent).not.toContain("Some of the board's work may be counted under 'Everything else'.");
+
+    // 3. No run kept yet (runsKeptFrom: null) -> shows shorter sentence + keeps uncertain-runs note
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({
+      month: '2026-11',
+      runsKeptFrom: null,
+      summary: { ...makeMonth().summary, boardRunsUncertain: 1 },
+    }));
+    rerender(<LocalUsagePanel month="2026-11" money={money} />);
+    await waitFor(() => expect(panel.textContent).toContain('Nov 2026'));
+    await waitFor(() => expect(panel.textContent).toContain("Some of the board's work may be counted under 'Everything else'."));
+    expect(panel.textContent).not.toContain('Before ');
+    expect(panel.textContent).toContain("Up to 1 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
+  });
 });

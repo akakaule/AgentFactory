@@ -5,10 +5,11 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCore, openDb, runMigrations } from '../src/index.js';
 import {
   cleanupStaleTemps,
+  runsKeptFrom,
   extractStartEventSessionId,
   getLocalUsageSettings,
   hasActiveBoardWork,
@@ -728,5 +729,329 @@ describe('usageWorker subprocess, board idle check, lock contention, cleanup, an
     // Verify .agentfactory/ is gitignored in this repository
     const gitignore = readFileSync(resolve('.gitignore'), 'utf8');
     expect(gitignore.split(/\r?\n/).some((l) => l.trim() === '.agentfactory/')).toBe(true);
+  });
+});
+
+describe('per-run session ids across steps, engines, restarts, and kills (SQLite)', () => {
+  const approveSub = (core: ReturnType<typeof createCore>, key: string) => {
+    const sub = core.getTask(key).submission!;
+    core.reviewApprove(key, null, null, { submissionId: sub.id, headSha: sub.headSha });
+  };
+
+  it('recognises all 4 Claude runs of one task across steps in attempt 1, and keeps the transcript view unchanged', async () => {
+    const base = makeTempDir('af-run-sid-4claude-');
+    const db = makeBoardDb(), core = createCore(db);
+    const repo = join(base, 'acme-app');
+    initGitRepo(repo, 'https://github.com/acme/app.git');
+    const claudeDir = join(base, 'claude'), outDir = join(base, 'out');
+    const empty = { codexSessionsDir: join(base, 'no-cs'), codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a') };
+
+    const t = core.createTask({ title: 'Multi-step Claude', spec: 's', acceptanceCriteria: 'a', stage: 'description' });
+    core.updateStatus(t.key, 'queued', 'human');
+
+    // 4 runs in the same task, all attempt 1: spec, spec again, spec again, implementation
+    const sids = ['claude-spec-1', 'claude-spec-2', 'claude-spec-3', 'claude-impl-4'];
+    for (let i = 0; i < sids.length; i++) {
+      const claim = core.claimNextTask({ taskKey: t.key, claimedBy: `default#${t.key}-a1`, host: 'this-box' });
+      expect(claim).not.toBeNull();
+      const raw = `{"type":"assistant","message":{"content":[{"type":"text","text":"step-${i + 1}"}]}}\n`;
+      core.appendTranscript(t.key, { attempt: 1, sessionId: sids[i]!, engine: 'claude', chunk: raw, executionId: claim!.executionId });
+      if (i < 3) {
+        core.submitResult(t.key, { summary: `spec-${i + 1}`, spec: `spec v${i + 1}`, acceptanceCriteria: '- [ ] ok', executionId: claim!.executionId });
+        core.saveTranscript(t.key, { attempt: 1, sessionId: sids[i]!, engine: 'claude', raw, executionId: claim!.executionId });
+        if (i < 2) core.reviewRequestChanges(t.key, { feedback: `revise ${i + 1}` });
+        else approveSub(core, t.key);
+      } else {
+        core.submitResult(t.key, { summary: 'impl done', executionId: claim!.executionId });
+        core.saveTranscript(t.key, { attempt: 1, sessionId: sids[i]!, engine: 'claude', raw, executionId: claim!.executionId });
+      }
+      writeJsonl(join(claudeDir, 'p', `${sids[i]}.jsonl`), [
+        claudeLine({ ts: `2026-12-12T10:0${i}:30.000Z`, cwd: repo, branch: 'main', sessionId: sids[i]!, msgId: `m${i}`, reqId: `r${i}`, model: 'demo-c', input: 100, output: 10 }),
+      ]);
+    }
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z'").run();
+    db.prepare("UPDATE task_transcript SET started_at = '2026-12-12T10:00:00.000Z', updated_at = '2026-12-12T10:10:00.000Z'").run();
+
+    const doc = await readDayUsage('2026-12-12', { db, outDir, claudeDir, ...empty, host: 'this-box', now: () => '2026-12-13T02:00:00.000Z' });
+    expect(doc.boardRunsUncertain).toBe(0);
+    expect(doc.rows).toEqual([
+      expect.objectContaining({ project: 'github.com/acme/app', program: 'claude', onBoard: true, input: 400, responses: 4 }),
+    ]);
+    // Transcript view still shows the latest saved transcript unchanged
+    expect(core.getTranscript(t.key)).toMatchObject({ state: 'final', engine: 'claude', attempt: 1 });
+  });
+
+  it('recognises both Claude spec and Antigravity implementation in attempt 1, and scopes each id to its own engine', async () => {
+    const base = makeTempDir('af-run-sid-mixed-');
+    const db = makeBoardDb(), core = createCore(db);
+    const repo = join(base, 'acme-mixed');
+    initGitRepo(repo, 'https://github.com/acme/mixed.git');
+    const claudeDir = join(base, 'claude'), codexDir = join(base, 'codex'), agyDir = join(base, 'agy'), outDir = join(base, 'out');
+    const ts = '2026-12-12T10:05:00.000Z';
+    const tsSec = Math.floor(Date.parse(ts) / 1000);
+
+    const t = core.createTask({ title: 'Claude spec then Agy impl', spec: 's', acceptanceCriteria: 'a', stage: 'description' });
+    core.updateStatus(t.key, 'queued', 'human');
+
+    // Step 1: Claude writes the spec (attempt 1)
+    const c1 = core.claimNextTask({ taskKey: t.key, claimedBy: `default#${t.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(t.key, { attempt: 1, sessionId: 'shared-spec-id', engine: 'claude', chunk: '{"type":"assistant"}\n', executionId: c1.executionId });
+    core.submitResult(t.key, { summary: 'spec', spec: 'spec text', acceptanceCriteria: '- [ ] done', executionId: c1.executionId });
+    core.saveTranscript(t.key, { attempt: 1, sessionId: 'shared-spec-id', engine: 'claude', raw: '{"type":"assistant"}\n', executionId: c1.executionId });
+    approveSub(core, t.key);
+
+    // Step 2: Antigravity does the implementation (attempt 1) — dispatcher sends a random uuid, real id is in init event
+    const c2 = core.claimNextTask({ taskKey: t.key, claimedBy: `default#${t.key}-a1`, host: 'this-box' })!;
+    const agyRaw = '{"type":"init","sessionId":"agy-impl-1","model":"demo-agy"}\n{"type":"result","stopReason":"end_turn"}\n';
+    core.appendTranscript(t.key, { attempt: 1, sessionId: 'disp-rand-agy', engine: 'antigravity', chunk: agyRaw, executionId: c2.executionId });
+    core.submitResult(t.key, { summary: 'impl', executionId: c2.executionId });
+    core.saveTranscript(t.key, { attempt: 1, sessionId: 'disp-rand-agy', engine: 'antigravity', raw: agyRaw, executionId: c2.executionId });
+
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z'").run();
+    db.prepare("UPDATE task_transcript SET started_at = '2026-12-12T10:00:00.000Z', updated_at = '2026-12-12T10:10:00.000Z'").run();
+
+    writeJsonl(join(claudeDir, 'p', 'shared-spec-id.jsonl'), [
+      claudeLine({ ts, cwd: repo, branch: 'main', sessionId: 'shared-spec-id', msgId: 'cm1', reqId: 'cr1', model: 'demo-c', input: 120, output: 12 }),
+    ]);
+    createAgyConvDb(join(agyDir, 'conversations', 'agy-impl-1.db'), { gitUrl: 'https://github.com/acme/mixed.git', tsSec, model: 'demo-a', respId: 'ar1', input: 80, output: 8 });
+    // An unrelated Codex session reusing the same id string as Claude must NOT count on the board
+    writeJsonl(join(codexDir, 'rollout-cross.jsonl'), [
+      { type: 'session_meta', payload: { session_id: 'shared-spec-id', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/mixed.git', branch: 'main' } } },
+      { type: 'token_usage_record', timestamp: ts, payload: { response_id: 'xr1', model: 'demo-x', usage: { input_tokens: 50, output_tokens: 5 } } },
+    ]);
+
+    const doc = await readDayUsage('2026-12-12', {
+      db, outDir, claudeDir, codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: agyDir,
+      host: 'this-box', now: () => '2026-12-13T02:00:00.000Z',
+    });
+    expect(doc.boardRunsUncertain).toBe(0);
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/mixed', program: 'claude', onBoard: true, input: 120 }));
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/mixed', program: 'antigravity', onBoard: true, input: 80 }));
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/mixed', program: 'codex', onBoard: false, input: 50 }));
+  });
+
+  it('keeps both runs across a restart in the same attempt and keeps killed runs without saveTranscript', async () => {
+    const base = makeTempDir('af-run-sid-restart-kill-');
+    const db = makeBoardDb(), core = createCore(db);
+    const repo = join(base, 'acme-rk');
+    initGitRepo(repo, 'https://github.com/acme/rk.git');
+    const claudeDir = join(base, 'claude'), codexDir = join(base, 'codex'), outDir = join(base, 'out');
+    const ts = '2026-12-12T10:05:00.000Z';
+
+    // Task A: restart in the same attempt (attempt 1 released, then attempt 1 runs again)
+    const ta = core.createTask({ title: 'Restart same attempt', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(ta.key, 'queued', 'human');
+    const a1 = core.claimNextTask({ taskKey: ta.key, claimedBy: `default#${ta.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(ta.key, { attempt: 1, sessionId: 'claude-before-restart', engine: 'claude', chunk: '{"type":"assistant"}\n', executionId: a1.executionId });
+    core.saveTranscript(ta.key, { attempt: 1, sessionId: 'claude-before-restart', engine: 'claude', raw: '{"type":"assistant"}\n', executionId: a1.executionId });
+    core.releaseClaim(ta.key, undefined, a1.executionId);
+    const a2 = core.claimNextTask({ taskKey: ta.key, claimedBy: `default#${ta.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(ta.key, { attempt: 1, sessionId: 'claude-after-restart', engine: 'claude', chunk: '{"type":"assistant"}\n', executionId: a2.executionId });
+    core.submitResult(ta.key, { summary: 'done', executionId: a2.executionId });
+    core.saveTranscript(ta.key, { attempt: 1, sessionId: 'claude-after-restart', engine: 'claude', raw: '{"type":"assistant"}\n', executionId: a2.executionId });
+
+    // Task B: step 1 finalized attempt 1, step 2 streams live (Codex start event) then is KILLED — saveTranscript NEVER runs
+    const tb = core.createTask({ title: 'Killed run after finalized step', spec: 's', acceptanceCriteria: 'a', stage: 'description' });
+    core.updateStatus(tb.key, 'queued', 'human');
+    const b1 = core.claimNextTask({ taskKey: tb.key, claimedBy: `default#${tb.key}-a1`, host: 'this-box' })!;
+    core.submitResult(tb.key, { summary: 'spec', spec: 'spec text', acceptanceCriteria: '- [ ] ok', executionId: b1.executionId });
+    core.saveTranscript(tb.key, { attempt: 1, sessionId: 'claude-b-spec', engine: 'claude', raw: '{"type":"assistant"}\n', executionId: b1.executionId });
+    approveSub(core, tb.key);
+    const b2 = core.claimNextTask({ taskKey: tb.key, claimedBy: `default#${tb.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(tb.key, {
+      attempt: 1, sessionId: 'disp-rand-killed', engine: 'codex',
+      chunk: '{"type":"thread.started","thread_id":"codex-killed-live"}\n', executionId: b2.executionId,
+    });
+    // Process dies / killed — endAgentSession only, no saveTranscript
+    core.endAgentSession(tb.key, b2.executionId);
+
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z'").run();
+    db.prepare("UPDATE task_transcript SET started_at = '2026-12-12T10:00:00.000Z', updated_at = '2026-12-12T10:10:00.000Z'").run();
+
+    writeJsonl(join(claudeDir, 'p', 'all.jsonl'), [
+      claudeLine({ ts, cwd: repo, branch: 'main', sessionId: 'claude-before-restart', msgId: 'm1', reqId: 'r1', model: 'demo-c', input: 30, output: 3 }),
+      claudeLine({ ts, cwd: repo, branch: 'main', sessionId: 'claude-after-restart', msgId: 'm2', reqId: 'r2', model: 'demo-c', input: 40, output: 4 }),
+      claudeLine({ ts, cwd: repo, branch: 'main', sessionId: 'claude-b-spec', msgId: 'm3', reqId: 'r3', model: 'demo-c', input: 50, output: 5 }),
+    ]);
+    writeJsonl(join(codexDir, 'rollout-killed.jsonl'), [
+      { type: 'session_meta', payload: { session_id: 'codex-killed-live', cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/rk.git', branch: 'main' } } },
+      { type: 'token_usage_record', timestamp: ts, payload: { response_id: 'xk1', model: 'demo-x', usage: { input_tokens: 70, output_tokens: 7 } } },
+    ]);
+
+    const doc = await readDayUsage('2026-12-12', {
+      db, outDir, claudeDir, codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'),
+      host: 'this-box', now: () => '2026-12-13T02:00:00.000Z',
+    });
+    expect(doc.boardRunsUncertain).toBe(0);
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/rk', program: 'claude', onBoard: true, input: 120, responses: 3 }));
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/rk', program: 'codex', onBoard: true, input: 70, responses: 1 }));
+    // Transcript view for Task B still shows the finalized spec transcript (appendLiveBuf did not reopen it)
+    expect(core.getTranscript(tb.key)).toMatchObject({ state: 'final', engine: 'claude', attempt: 1 });
+  });
+
+  it('guards unfenced/overwrite writes, handles start events across chunks (Codex & Antigravity), and derives runsKeptFrom from kept runs', async () => {
+    const base = makeTempDir('af-run-sid-guards-');
+    const db = makeBoardDb(), core = createCore(db);
+    const repo = join(base, 'acme-g');
+    initGitRepo(repo, 'https://github.com/acme/g.git');
+    const codexDir = join(base, 'codex'), agyDir = join(base, 'agy'), outDir = join(base, 'out');
+    const ts = '2026-12-12T10:05:00.000Z';
+    const tsSec = Math.floor(Date.parse(ts) / 1000);
+
+    // Before any run keeps an id (even with a pre-migration row where session_id is NULL), runsKeptFrom is null
+    const tPre = core.createTask({ title: 'Pre-fix run', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tPre.key, 'queued', 'human');
+    const preClaim = core.claimNextTask({ taskKey: tPre.key, claimedBy: 'old-w', host: 'this-box' })!;
+    core.submitResult(tPre.key, { summary: 'done', executionId: preClaim.executionId });
+    expect(runsKeptFrom(db)).toBeNull();
+
+    // Without executionId: writes nothing to task_execution (older dispatcher keeps task_transcript behavior only)
+    core.saveTranscript(tPre.key, { attempt: 1, sessionId: 'unfenced-ignored', engine: 'claude', raw: '{}\n' });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(preClaim.executionId))
+      .toEqual({ engine: null, session_id: null });
+    expect(runsKeptFrom(db)).toBeNull();
+
+    // Codex: start event in chunk 1 only, chunk 2 has none, then killed (no saveTranscript) -> kept
+    const tCodex = core.createTask({ title: 'Codex chunk1 kill', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tCodex.key, 'queued', 'human');
+    const cx = core.claimNextTask({ taskKey: tCodex.key, claimedBy: `default#${tCodex.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(tCodex.key, { attempt: 1, sessionId: 'rand-cx', engine: 'codex', chunk: '{"type":"thread.started","thread_id":"codex-c1-kill"}\n', executionId: cx.executionId });
+    core.appendTranscript(tCodex.key, { attempt: 1, sessionId: 'rand-cx', engine: 'codex', chunk: '{"type":"turn.started"}\n', executionId: cx.executionId });
+    core.endAgentSession(tCodex.key, cx.executionId);
+
+    // Antigravity: start event in chunk 1 only, chunk 2 has none, then killed (no saveTranscript) -> kept
+    const tAgy = core.createTask({ title: 'Agy chunk1 kill', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tAgy.key, 'queued', 'human');
+    const ag = core.claimNextTask({ taskKey: tAgy.key, claimedBy: `default#${tAgy.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(tAgy.key, { attempt: 1, sessionId: 'rand-ag', engine: 'antigravity', chunk: '{"type":"init","sessionId":"agy-c1-kill","model":"demo"}\n', executionId: ag.executionId });
+    core.appendTranscript(tAgy.key, { attempt: 1, sessionId: 'rand-ag', engine: 'antigravity', chunk: '{"type":"update"}\n', executionId: ag.executionId });
+    core.endAgentSession(tAgy.key, ag.executionId);
+
+    // Chunk 1 without start event writes nothing; chunk 2 (Codex) and final save (Antigravity) fill it; never overwritten
+    const tLateCx = core.createTask({ title: 'Codex chunk2 fill', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tLateCx.key, 'queued', 'human');
+    const lcx = core.claimNextTask({ taskKey: tLateCx.key, claimedBy: `default#${tLateCx.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(tLateCx.key, { attempt: 1, sessionId: 'rand-lcx', engine: 'codex', chunk: '{"type":"turn.started"}\n', executionId: lcx.executionId });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lcx.executionId)).toEqual({ engine: null, session_id: null });
+    core.appendTranscript(tLateCx.key, { attempt: 1, sessionId: 'rand-lcx', engine: 'codex', chunk: '{"type":"thread.started","thread_id":"codex-c2-fill"}\n', executionId: lcx.executionId });
+    core.saveTranscript(tLateCx.key, { attempt: 1, sessionId: 'rand-lcx', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-overwrite-ignored"}\n', executionId: lcx.executionId });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lcx.executionId)).toEqual({ engine: 'codex', session_id: 'codex-c2-fill' });
+
+    const tLateAg = core.createTask({ title: 'Agy final fill', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tLateAg.key, 'queued', 'human');
+    const lag = core.claimNextTask({ taskKey: tLateAg.key, claimedBy: `default#${tLateAg.key}-a1`, host: 'this-box' })!;
+    core.appendTranscript(tLateAg.key, { attempt: 1, sessionId: 'rand-lag', engine: 'antigravity', chunk: '{"type":"update"}\n', executionId: lag.executionId });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lag.executionId)).toEqual({ engine: null, session_id: null });
+    core.submitResult(tLateAg.key, { summary: 'done', executionId: lag.executionId });
+    core.saveTranscript(tLateAg.key, { attempt: 1, sessionId: 'rand-lag', engine: 'antigravity', raw: '{"type":"init","sessionId":"agy-final-fill"}\n', executionId: lag.executionId });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lag.executionId)).toEqual({ engine: 'antigravity', session_id: 'agy-final-fill' });
+
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', heartbeat_at = '2026-12-12T10:10:00.000Z', ended_at = '2026-12-12T10:10:00.000Z' WHERE execution_id IN (?,?,?,?)")
+      .run(cx.executionId, ag.executionId, lcx.executionId, lag.executionId);
+    db.prepare("UPDATE task_execution SET reserved_at = '2026-12-12T10:00:00.000Z', started_at = '2026-12-12T10:00:00.000Z', heartbeat_at = '2026-12-12T10:10:00.000Z' WHERE id IN (?,?,?,?)")
+      .run(cx.executionId, ag.executionId, lcx.executionId, lag.executionId);
+    expect(runsKeptFrom(db)).toBe('2026-12-13');
+
+    for (const [sid, rid, input] of [['codex-c1-kill', 'xr1', 35], ['codex-c2-fill', 'xr2', 45]] as const) {
+      writeJsonl(join(codexDir, `rollout-${sid}.jsonl`), [
+        { type: 'session_meta', payload: { session_id: sid, cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/g.git', branch: 'main' } } },
+        { type: 'token_usage_record', timestamp: ts, payload: { response_id: rid, model: 'demo-x', usage: { input_tokens: input, output_tokens: 5 } } },
+      ]);
+    }
+    createAgyConvDb(join(agyDir, 'conversations', 'agy-c1-kill.db'), { gitUrl: 'https://github.com/acme/g.git', tsSec, model: 'demo-a', respId: 'ar1', input: 60, output: 6 });
+    createAgyConvDb(join(agyDir, 'conversations', 'agy-final-fill.db'), { gitUrl: 'https://github.com/acme/g.git', tsSec, model: 'demo-a', respId: 'ar2', input: 40, output: 4 });
+
+    const doc = await readDayUsage('2026-12-12', {
+      db, outDir, claudeDir: join(base, 'no-c'), codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: agyDir,
+      host: 'this-box', now: () => '2026-12-13T02:00:00.000Z',
+    });
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/g', program: 'codex', onBoard: true, input: 80, responses: 2 }));
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/g', program: 'antigravity', onBoard: true, input: 100, responses: 2 }));
+  });
+
+  it('keeps an unclaimed Codex run across a same-attempt retry (SQLite)', async () => {
+    const base = makeTempDir('af-run-sid-unclaimed-');
+    const db = makeBoardDb(), core = createCore(db);
+    const repo = join(base, 'acme-r2');
+    initGitRepo(repo, 'https://github.com/acme/r2.git');
+    const codexDir = join(base, 'codex'), outDir = join(base, 'out');
+    const ts = '2026-12-12T10:05:00.000Z';
+
+    const tUncl = core.createTask({ title: 'Unclaimed Codex then retry', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tUncl.key, 'queued', 'human');
+    const e1 = core.reserveExecution(tUncl.key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `default#${tUncl.key}`, startImmediately: true })!;
+    core.saveTranscript(tUncl.key, { attempt: 1, sessionId: 'rand-u1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-unclaimed"}\n', executionId: e1.id });
+    core.settleRetry(e1.id, { state: 'cancelled', reason: 'exited clean without claiming' });
+    const e2 = core.reserveExecution(tUncl.key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `default#${tUncl.key}`, startImmediately: true })!;
+    const cl2 = core.claimNextTask({ taskKey: tUncl.key, claimedBy: `default#${tUncl.key}-a1`, host: 'this-box', executionId: e2.id })!;
+    core.submitResult(tUncl.key, { summary: 'done', executionId: cl2.executionId });
+    core.saveTranscript(tUncl.key, { attempt: 1, sessionId: 'rand-u2', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-retry-a1"}\n', executionId: cl2.executionId });
+
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z'").run();
+    for (const [sid, rid, input] of [['codex-unclaimed', 'xu1', 45], ['codex-retry-a1', 'xu2', 55]] as const) {
+      writeJsonl(join(codexDir, `rollout-${sid}.jsonl`), [
+        { type: 'session_meta', payload: { session_id: sid, cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/r2.git', branch: 'main' } } },
+        { type: 'token_usage_record', timestamp: ts, payload: { response_id: rid, model: 'demo-x', usage: { input_tokens: input, output_tokens: 5 } } },
+      ]);
+    }
+    const doc = await readDayUsage('2026-12-12', {
+      db, outDir, claudeDir: join(base, 'no-c'), codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'),
+      host: 'this-box', now: () => '2026-12-13T02:00:00.000Z',
+    });
+    expect(doc.boardRunsUncertain).toBe(0);
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/r2', program: 'codex', onBoard: true, input: 100, responses: 2 }));
+  });
+
+  it('ignores a late unfenced save after a new run began, never stamping the open run', () => {
+    const db = makeBoardDb(), core = createCore(db);
+    const tLate = core.createTask({ title: 'Late unfenced save', spec: 's', acceptanceCriteria: 'a' });
+    const tLateId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tLate.key) as { id: number }).id;
+    db.prepare("INSERT INTO agent_session(task_id, label, host, workspace, stage, started_at, heartbeat_at) VALUES (?, 'new-open', 'this-box', 'default', 'implementation', '2026-12-12T10:00:00.000Z', '2026-12-12T10:00:00.000Z')")
+      .run(tLateId);
+    // Unfenced save must NOT write any run session id (and leaves runsKeptFrom null)
+    core.saveTranscript(tLate.key, { attempt: 1, sessionId: 'stale-previous-worker', engine: 'claude', raw: '{"type":"assistant"}\n' });
+    expect(runsKeptFrom(db)).toBeNull();
+  });
+
+  it('keeps the saved transcript if recording the run session id fails, and warns only once', () => {
+    const dbFail = makeBoardDb(), coreFail = createCore(dbFail);
+    const tFail = coreFail.createTask({ title: 'Fail id write', spec: 's', acceptanceCriteria: 'a' });
+    coreFail.updateStatus(tFail.key, 'queued', 'human');
+    const cf = coreFail.claimNextTask({ taskKey: tFail.key, claimedBy: 'w-fail', host: 'this-box' })!;
+    const tableWithSid = (dbFail.prepare("PRAGMA table_info('task_execution')").all() as Array<{ name: string }>).some((c) => c.name === 'session_id')
+      ? 'task_execution' : 'agent_session';
+    dbFail.exec(`CREATE TRIGGER fail_sid BEFORE UPDATE OF session_id ON ${tableWithSid} BEGIN SELECT RAISE(ABORT, 'injected id failure'); END`);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() => coreFail.appendTranscript(tFail.key, { attempt: 1, sessionId: 'c-fail', engine: 'claude', chunk: '{"type":"assistant","message":{"content":[{"type":"text","text":"saved"}]}}\n', executionId: cf.executionId })).not.toThrow();
+      expect(() => coreFail.saveTranscript(tFail.key, { attempt: 1, sessionId: 'c-fail', engine: 'claude', raw: '{"type":"assistant","message":{"content":[{"type":"text","text":"saved"}]}}\n', executionId: cf.executionId })).not.toThrow();
+      expect(coreFail.getTranscript(tFail.key)).toMatchObject({ state: 'final', engine: 'claude', attempt: 1 });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('bases runsKeptFrom on the first kept run last sign of life across UTC midnight (end, else heartbeat, else start)', () => {
+    const db = makeBoardDb(), core = createCore(db);
+    const t = core.createTask({ title: 'Midnight run', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const cl = core.claimNextTask({ taskKey: t.key, claimedBy: 'w-mid', host: 'this-box' })!;
+    core.appendTranscript(t.key, { attempt: 1, sessionId: 'c-mid', engine: 'claude', chunk: '{"type":"assistant"}\n', executionId: cl.executionId });
+    core.submitResult(t.key, { summary: 'done', executionId: cl.executionId });
+
+    // 1. Started Dec 11 23:50Z, ended Dec 12 00:05Z -> first full UTC day after last sign of life is Dec 13 (not Dec 12)
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-11T23:50:00.000Z', heartbeat_at = '2026-12-11T23:55:00.000Z', ended_at = '2026-12-12T00:05:00.000Z' WHERE execution_id = ?").run(cl.executionId);
+    db.prepare("UPDATE task_execution SET reserved_at = '2026-12-11T23:50:00.000Z', started_at = '2026-12-11T23:50:00.000Z', heartbeat_at = '2026-12-11T23:55:00.000Z' WHERE id = ?").run(cl.executionId);
+    expect(runsKeptFrom(db)).toBe('2026-12-13');
+
+    // 2. Open run (ended_at NULL) with heartbeat after midnight -> uses heartbeat -> Dec 13
+    db.prepare("UPDATE agent_session SET ended_at = NULL, heartbeat_at = '2026-12-12T00:05:00.000Z' WHERE execution_id = ?").run(cl.executionId);
+    expect(runsKeptFrom(db)).toBe('2026-12-13');
+
+    // 3. No end and no heartbeat -> falls back to start -> Dec 12
+    db.prepare("DELETE FROM agent_session WHERE execution_id = ?").run(cl.executionId);
+    db.prepare("UPDATE task_execution SET heartbeat_at = NULL, started_at = '2026-12-11T23:50:00.000Z' WHERE id = ?").run(cl.executionId);
+    expect(runsKeptFrom(db)).toBe('2026-12-12');
   });
 });

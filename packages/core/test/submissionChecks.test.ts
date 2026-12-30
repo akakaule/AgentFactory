@@ -187,7 +187,7 @@ describe('submission_checks storage, ticket counter and board refresh', () => {
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='submission_checks'").get()).toBeUndefined();
 
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 50 });
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 51 });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='submission_checks'").get()).toBeDefined();
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_submission_checks_changed'").get()).toBeDefined();
 
