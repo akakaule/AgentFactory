@@ -124,9 +124,13 @@ export function extractStartEventSessionId(engine: string, raw: string): string 
 interface TrRow { task_id: number; engine: string; session_id: string | null; state: string; raw_gz: Uint8Array | null; live_buf: string | null }
 interface BoardRun { taskId: number; startMs: number; endMs: number; sessionKey?: string }
 
-/** First full UTC day after the earliest run whose session id was kept on agent_session, or null if none yet. */
+/** First full UTC day after the earliest kept run's last sign of life (end, else heartbeat, else start), or null if none yet. */
 export function exactSplitFrom(db: DB): string | null {
-  const row = db.prepare('SELECT MIN(started_at) AS first FROM agent_session WHERE engine IS NOT NULL AND session_id IS NOT NULL').get() as { first: string | null } | undefined;
+  const row = db.prepare(
+    `SELECT MIN(COALESCE(s.ended_at, NULLIF(MAX(COALESCE(s.heartbeat_at, ''), COALESCE(e.heartbeat_at, '')), ''), s.started_at, e.started_at, e.reserved_at)) AS first
+       FROM task_execution e LEFT JOIN agent_session s ON s.execution_id = e.id
+      WHERE e.engine IS NOT NULL AND e.session_id IS NOT NULL`,
+  ).get() as { first: string | null } | undefined;
   const day = row?.first?.slice(0, 10) ?? '';
   return isRealUtcDay(day) ? new Date(Date.parse(`${day}T00:00:00.000Z`) + DAY_MS).toISOString().slice(0, 10) : null;
 }
@@ -155,8 +159,12 @@ export function collectBoardSessions(db: DB, minStartMs: number, maxEndMs: numbe
   };
   for (const r of db.prepare("SELECT task_id, session_id FROM task_transcript WHERE engine = 'claude' AND session_id IS NOT NULL").all() as { task_id: number; session_id: string }[]) addId(r.task_id, 'claude', r.session_id);
   for (const tr of db.prepare('SELECT task_id, engine, session_id, state, raw_gz, live_buf FROM task_transcript WHERE started_at < ? AND updated_at >= ?').all(winEnd, winStart) as unknown as TrRow[]) addId(tr.task_id, tr.engine, transcriptRealId(tr));
-  for (const s of db.prepare('SELECT task_id, engine, session_id FROM agent_session WHERE engine IS NOT NULL AND session_id IS NOT NULL').all() as { task_id: number; engine: string; session_id: string }[]) addId(s.task_id, s.engine, s.session_id);
-  const rows = db.prepare('SELECT task_id, host, engine, session_id, started_at, ended_at FROM agent_session WHERE started_at < ? AND (ended_at IS NULL OR ended_at >= ?)').all(maxIso, minIso) as { task_id: number; host: string | null; engine: string | null; session_id: string | null; started_at: string; ended_at: string | null }[];
+  for (const e of db.prepare('SELECT task_id, engine, session_id FROM task_execution WHERE engine IS NOT NULL AND session_id IS NOT NULL').all() as { task_id: number; engine: string; session_id: string }[]) addId(e.task_id, e.engine, e.session_id);
+  const rows = db.prepare(
+    `SELECT s.task_id, s.host, e.engine, e.session_id, s.started_at, s.ended_at
+       FROM agent_session s LEFT JOIN task_execution e ON e.id = s.execution_id
+      WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at >= ?)`,
+  ).all(maxIso, minIso) as { task_id: number; host: string | null; engine: string | null; session_id: string | null; started_at: string; ended_at: string | null }[];
   const runs = rows
     .filter((s) => s.host === null || (myHost !== null && s.host.toLowerCase() === myHost))
     .map((s) => ({

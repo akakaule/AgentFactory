@@ -666,4 +666,54 @@ describe('createHttpCore ⇄ buildApp contract', () => {
       rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  it('keeps an unclaimed Codex run across a same-attempt retry over HTTP', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'af-http-unclaimed-'));
+    const db = openDb(':memory:');
+    runMigrations(db);
+    try {
+      const localCore = createCore(db);
+      const app = buildApp(localCore, { auth: { mode: 'token' } });
+      const tok = localCore.createApiToken({ label: 'disp', isService: true, isSupervisor: true }).token;
+      const client = createHttpCore('http://board', tok, {
+        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+      });
+
+      const repo = join(base, 'acme-http-u');
+      mkdirSync(repo, { recursive: true });
+      execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/http-u.git'], { cwd: repo, stdio: 'ignore' });
+      const codexDir = join(base, 'codex'), outDir = join(base, 'out');
+      mkdirSync(codexDir, { recursive: true });
+      const ts = '2026-12-12T10:05:00.000Z';
+
+      const t = localCore.createTask({ title: 'HTTP unclaimed Codex', spec: 's', acceptanceCriteria: 'a' });
+      localCore.updateStatus(t.key, 'queued', 'human');
+      const e1 = (await client.reserveExecution(t.key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `default#${t.key}`, startImmediately: true }))!;
+      await client.saveTranscript(t.key, { attempt: 1, sessionId: 'rand-hu1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"http-codex-unclaimed"}\n', executionId: e1.id });
+      await client.settleRetry(e1.id, { state: 'cancelled', reason: 'exited clean without claiming' });
+      const e2 = (await client.reserveExecution(t.key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `default#${t.key}`, startImmediately: true }))!;
+      const cl2 = (await client.claimNextTask({ taskKey: t.key, claimedBy: `default#${t.key}-a1`, host: 'this-box', executionId: e2.id }))!;
+      await client.submitResult(t.key, { summary: 'done', executionId: cl2.executionId });
+      await client.saveTranscript(t.key, { attempt: 1, sessionId: 'rand-hu2', engine: 'codex', raw: '{"type":"thread.started","thread_id":"http-codex-claimed"}\n', executionId: cl2.executionId });
+
+      db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z'").run();
+      for (const [sid, rid, input] of [['http-codex-unclaimed', 'hu1', 35], ['http-codex-claimed', 'hu2', 65]] as const) {
+        writeFileSync(join(codexDir, `rollout-${sid}.jsonl`), [
+          JSON.stringify({ type: 'session_meta', payload: { session_id: sid, cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/http-u.git', branch: 'main' } } }),
+          JSON.stringify({ type: 'token_usage_record', timestamp: ts, payload: { response_id: rid, model: 'demo-x', usage: { input_tokens: input, output_tokens: 5 } } }),
+        ].join('\n') + '\n', 'utf8');
+      }
+
+      const [doc] = await readDaysUsage(['2026-12-12'], {
+        db, outDir, claudeDir: join(base, 'no-c'), codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'),
+        host: 'this-box', now: () => '2026-12-13T02:00:00.000Z',
+      });
+      expect(doc!.boardRunsUncertain).toBe(0);
+      expect(doc!.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/http-u', program: 'codex', onBoard: true, input: 100, responses: 2 }));
+    } finally {
+      db.close();
+      rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });

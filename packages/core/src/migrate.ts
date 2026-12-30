@@ -297,10 +297,10 @@ const MIGRATIONS: Migration[] = [
     const has = (db.prepare("PRAGMA table_info('retry_budget')").all() as Array<{ name: string }>).some((c) => c.name === 'quota_refunds');
     if (!has) db.exec(MIGRATION_50_SQL);
   },
-  // #51 — agent_session.engine + agent_session.session_id via guarded ADD COLUMN.
+  // #51 — task_execution.engine + task_execution.session_id via guarded ADD COLUMN.
   (db) => {
     const has = (col: string) =>
-      (db.prepare("PRAGMA table_info('agent_session')").all() as Array<{ name: string }>).some((c) => c.name === col);
+      (db.prepare("PRAGMA table_info('task_execution')").all() as Array<{ name: string }>).some((c) => c.name === col);
     if (!has('engine')) db.exec(MIGRATION_51_ENGINE_SQL);
     if (!has('session_id')) db.exec(MIGRATION_51_SESSION_ID_SQL);
   },

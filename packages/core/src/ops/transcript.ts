@@ -3,16 +3,26 @@ import type { TranscriptEngine, TranscriptResponse } from '../types.js';
 import { transaction } from '../transaction.js';
 import { findRowByKey } from '../repo/tasks.js';
 import { appendLiveBuf, saveFinal, getTranscriptRow, decodeRaw } from '../repo/transcripts.js';
-import { recordSessionIdentity } from '../repo/agentSessions.js';
 import { extractStartEventSessionId } from '../usage/daily.js';
 import { parseTranscript } from '../transcript.js';
 import { nowIso } from '../time.js';
-import { assertExecutionOwnership } from '../repo/execution.js';
+import { assertExecutionOwnership, recordExecutionSession } from '../repo/execution.js';
 
-function resolveRunSessionId(engine: string, sessionId: string | null | undefined, text: string): string | null {
-  if (engine === 'claude') return sessionId?.trim() || null;
-  if (engine === 'codex' || engine === 'antigravity') return extractStartEventSessionId(engine, text);
-  return null;
+const warnedSessionWrite = new WeakSet<DB>();
+
+function keepRunSession(db: DB, taskId: number, executionId: string | undefined, engine: string, sessionId: string | null | undefined, text: string): void {
+  if (executionId === undefined) return;
+  const sid = engine === 'claude' ? (sessionId?.trim() || null)
+    : (engine === 'codex' || engine === 'antigravity') ? extractStartEventSessionId(engine, text) : null;
+  if (!sid) return;
+  try {
+    recordExecutionSession(db, { taskId, executionId, engine, sessionId: sid });
+  } catch (err) {
+    if (!warnedSessionWrite.has(db)) {
+      warnedSessionWrite.add(db);
+      console.warn(`[transcript] could not keep run session id: ${(err as Error).message}`);
+    }
+  }
 }
 
 /**
@@ -27,28 +37,28 @@ export interface SaveTranscriptInput { raw: string; attempt?: number; sessionId?
 
 /** Append a chunk of the running session's raw JSONL to a task's live transcript tail. */
 export function appendTranscript(db: DB, key: string, input: AppendTranscriptInput, now: () => string = nowIso): void {
-  transaction(db, () => {
+  const engine = input.engine ?? 'claude';
+  const taskId = transaction(db, () => {
     const row = findRowByKey(db, key);
-    if (!row) return;
+    if (!row) return null;
     assertExecutionOwnership(db, row.id, key, input.executionId, { observability: true });
-    const engine = input.engine ?? 'claude';
     appendLiveBuf(db, { taskId: row.id, attempt: input.attempt ?? 1, sessionId: input.sessionId ?? null, engine, chunk: input.chunk, now: now() });
-    const sid = resolveRunSessionId(engine, input.sessionId, input.chunk);
-    if (sid) recordSessionIdentity(db, { taskId: row.id, executionId: input.executionId, engine, sessionId: sid });
+    return row.id;
   });
+  if (taskId !== null) keepRunSession(db, taskId, input.executionId, engine, input.sessionId, input.chunk);
 }
 
 /** Persist the full transcript for a task's attempt at session exit (gzip + flip to 'final'). */
 export function saveTranscript(db: DB, key: string, input: SaveTranscriptInput, now: () => string = nowIso): void {
-  transaction(db, () => {
+  const engine = input.engine ?? 'claude';
+  const taskId = transaction(db, () => {
     const row = findRowByKey(db, key);
-    if (!row) return;
+    if (!row) return null;
     assertExecutionOwnership(db, row.id, key, input.executionId, { observability: true });
-    const engine = input.engine ?? 'claude';
     saveFinal(db, { taskId: row.id, attempt: input.attempt ?? 1, sessionId: input.sessionId ?? null, engine, raw: input.raw, now: now() });
-    const sid = resolveRunSessionId(engine, input.sessionId, input.raw);
-    if (sid) recordSessionIdentity(db, { taskId: row.id, executionId: input.executionId, engine, sessionId: sid });
+    return row.id;
   });
+  if (taskId !== null) keepRunSession(db, taskId, input.executionId, engine, input.sessionId, input.raw);
 }
 
 /** The task's transcript as normalized blocks — live tail while running, persisted artifact after.

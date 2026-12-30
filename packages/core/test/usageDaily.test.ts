@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCore, openDb, runMigrations } from '../src/index.js';
 import {
   cleanupStaleTemps,
@@ -905,22 +905,11 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     core.submitResult(tPre.key, { summary: 'done', executionId: preClaim.executionId });
     expect(exactSplitFrom(db)).toBeNull();
 
-    // Without executionId: closed run is NOT touched (left out); open run with no id IS filled once; never overwritten
-    core.saveTranscript(tPre.key, { attempt: 1, sessionId: 'should-not-hit-closed', engine: 'claude', raw: '{}\n' });
-    expect(db.prepare('SELECT engine, session_id FROM agent_session WHERE execution_id = ?').get(preClaim.executionId))
+    // Without executionId: writes nothing to task_execution (older dispatcher keeps task_transcript behavior only)
+    core.saveTranscript(tPre.key, { attempt: 1, sessionId: 'unfenced-ignored', engine: 'claude', raw: '{}\n' });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(preClaim.executionId))
       .toEqual({ engine: null, session_id: null });
     expect(exactSplitFrom(db)).toBeNull();
-
-    const tOpen = core.createTask({ title: 'Unfenced open', spec: 's', acceptanceCriteria: 'a' });
-    const tOpenId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tOpen.key) as { id: number }).id;
-    db.prepare("INSERT INTO agent_session(task_id, label, host, workspace, stage, started_at, heartbeat_at) VALUES (?, 'legacy-open', 'this-box', 'default', 'implementation', '2026-12-15T14:23:00.000Z', '2026-12-15T14:23:00.000Z')")
-      .run(tOpenId);
-    core.appendTranscript(tOpen.key, { attempt: 1, sessionId: 'open-first', engine: 'claude', chunk: '{"a":1}\n' });
-    core.appendTranscript(tOpen.key, { attempt: 1, sessionId: 'open-second-ignored', engine: 'claude', chunk: '{"a":2}\n' });
-    expect(db.prepare('SELECT engine, session_id FROM agent_session WHERE task_id = ?').get(tOpenId))
-      .toEqual({ engine: 'claude', session_id: 'open-first' });
-    // First kept run started 2026-12-15T14:23Z -> first full UTC day after it is 2026-12-16
-    expect(exactSplitFrom(db)).toBe('2026-12-16');
 
     // Codex: start event in chunk 1 only, chunk 2 has none, then killed (no saveTranscript) -> kept
     const tCodex = core.createTask({ title: 'Codex chunk1 kill', spec: 's', acceptanceCriteria: 'a' });
@@ -943,23 +932,24 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     core.updateStatus(tLateCx.key, 'queued', 'human');
     const lcx = core.claimNextTask({ taskKey: tLateCx.key, claimedBy: `default#${tLateCx.key}-a1`, host: 'this-box' })!;
     core.appendTranscript(tLateCx.key, { attempt: 1, sessionId: 'rand-lcx', engine: 'codex', chunk: '{"type":"turn.started"}\n', executionId: lcx.executionId });
-    expect(db.prepare('SELECT engine, session_id FROM agent_session WHERE execution_id = ?').get(lcx.executionId)).toEqual({ engine: null, session_id: null });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lcx.executionId)).toEqual({ engine: null, session_id: null });
     core.appendTranscript(tLateCx.key, { attempt: 1, sessionId: 'rand-lcx', engine: 'codex', chunk: '{"type":"thread.started","thread_id":"codex-c2-fill"}\n', executionId: lcx.executionId });
     core.saveTranscript(tLateCx.key, { attempt: 1, sessionId: 'rand-lcx', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-overwrite-ignored"}\n', executionId: lcx.executionId });
-    expect(db.prepare('SELECT engine, session_id FROM agent_session WHERE execution_id = ?').get(lcx.executionId)).toEqual({ engine: 'codex', session_id: 'codex-c2-fill' });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lcx.executionId)).toEqual({ engine: 'codex', session_id: 'codex-c2-fill' });
 
     const tLateAg = core.createTask({ title: 'Agy final fill', spec: 's', acceptanceCriteria: 'a' });
     core.updateStatus(tLateAg.key, 'queued', 'human');
     const lag = core.claimNextTask({ taskKey: tLateAg.key, claimedBy: `default#${tLateAg.key}-a1`, host: 'this-box' })!;
     core.appendTranscript(tLateAg.key, { attempt: 1, sessionId: 'rand-lag', engine: 'antigravity', chunk: '{"type":"update"}\n', executionId: lag.executionId });
-    expect(db.prepare('SELECT engine, session_id FROM agent_session WHERE execution_id = ?').get(lag.executionId)).toEqual({ engine: null, session_id: null });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lag.executionId)).toEqual({ engine: null, session_id: null });
     core.submitResult(tLateAg.key, { summary: 'done', executionId: lag.executionId });
     core.saveTranscript(tLateAg.key, { attempt: 1, sessionId: 'rand-lag', engine: 'antigravity', raw: '{"type":"init","sessionId":"agy-final-fill"}\n', executionId: lag.executionId });
-    expect(db.prepare('SELECT engine, session_id FROM agent_session WHERE execution_id = ?').get(lag.executionId)).toEqual({ engine: 'antigravity', session_id: 'agy-final-fill' });
+    expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(lag.executionId)).toEqual({ engine: 'antigravity', session_id: 'agy-final-fill' });
 
-    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z' WHERE execution_id IN (?,?,?,?)")
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', heartbeat_at = '2026-12-12T10:10:00.000Z', ended_at = '2026-12-12T10:10:00.000Z' WHERE execution_id IN (?,?,?,?)")
       .run(cx.executionId, ag.executionId, lcx.executionId, lag.executionId);
-    // Earliest kept run is now 2026-12-12 -> exactSplitFrom shifts to 2026-12-13
+    db.prepare("UPDATE task_execution SET reserved_at = '2026-12-12T10:00:00.000Z', started_at = '2026-12-12T10:00:00.000Z', heartbeat_at = '2026-12-12T10:10:00.000Z' WHERE id IN (?,?,?,?)")
+      .run(cx.executionId, ag.executionId, lcx.executionId, lag.executionId);
     expect(exactSplitFrom(db)).toBe('2026-12-13');
 
     for (const [sid, rid, input] of [['codex-c1-kill', 'xr1', 35], ['codex-c2-fill', 'xr2', 45]] as const) {
@@ -977,5 +967,91 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     });
     expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/g', program: 'codex', onBoard: true, input: 80, responses: 2 }));
     expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/g', program: 'antigravity', onBoard: true, input: 100, responses: 2 }));
+  });
+
+  it('keeps an unclaimed Codex run across a same-attempt retry (SQLite)', async () => {
+    const base = makeTempDir('af-run-sid-unclaimed-');
+    const db = makeBoardDb(), core = createCore(db);
+    const repo = join(base, 'acme-r2');
+    initGitRepo(repo, 'https://github.com/acme/r2.git');
+    const codexDir = join(base, 'codex'), outDir = join(base, 'out');
+    const ts = '2026-12-12T10:05:00.000Z';
+
+    const tUncl = core.createTask({ title: 'Unclaimed Codex then retry', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tUncl.key, 'queued', 'human');
+    const e1 = core.reserveExecution(tUncl.key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `default#${tUncl.key}`, startImmediately: true })!;
+    core.saveTranscript(tUncl.key, { attempt: 1, sessionId: 'rand-u1', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-unclaimed"}\n', executionId: e1.id });
+    core.settleRetry(e1.id, { state: 'cancelled', reason: 'exited clean without claiming' });
+    const e2 = core.reserveExecution(tUncl.key, { operation: 'dispatcher:implementation', maxAttempts: 3, owner: `default#${tUncl.key}`, startImmediately: true })!;
+    const cl2 = core.claimNextTask({ taskKey: tUncl.key, claimedBy: `default#${tUncl.key}-a1`, host: 'this-box', executionId: e2.id })!;
+    core.submitResult(tUncl.key, { summary: 'done', executionId: cl2.executionId });
+    core.saveTranscript(tUncl.key, { attempt: 1, sessionId: 'rand-u2', engine: 'codex', raw: '{"type":"thread.started","thread_id":"codex-retry-a1"}\n', executionId: cl2.executionId });
+
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z'").run();
+    for (const [sid, rid, input] of [['codex-unclaimed', 'xu1', 45], ['codex-retry-a1', 'xu2', 55]] as const) {
+      writeJsonl(join(codexDir, `rollout-${sid}.jsonl`), [
+        { type: 'session_meta', payload: { session_id: sid, cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/r2.git', branch: 'main' } } },
+        { type: 'token_usage_record', timestamp: ts, payload: { response_id: rid, model: 'demo-x', usage: { input_tokens: input, output_tokens: 5 } } },
+      ]);
+    }
+    const doc = await readDayUsage('2026-12-12', {
+      db, outDir, claudeDir: join(base, 'no-c'), codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'),
+      host: 'this-box', now: () => '2026-12-13T02:00:00.000Z',
+    });
+    expect(doc.boardRunsUncertain).toBe(0);
+    expect(doc.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/r2', program: 'codex', onBoard: true, input: 100, responses: 2 }));
+  });
+
+  it('ignores a late unfenced save after a new run began, never stamping the open run', () => {
+    const db = makeBoardDb(), core = createCore(db);
+    const tLate = core.createTask({ title: 'Late unfenced save', spec: 's', acceptanceCriteria: 'a' });
+    const tLateId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tLate.key) as { id: number }).id;
+    db.prepare("INSERT INTO agent_session(task_id, label, host, workspace, stage, started_at, heartbeat_at) VALUES (?, 'new-open', 'this-box', 'default', 'implementation', '2026-12-12T10:00:00.000Z', '2026-12-12T10:00:00.000Z')")
+      .run(tLateId);
+    // Unfenced save must NOT write any run session id (and leaves exactSplitFrom null)
+    core.saveTranscript(tLate.key, { attempt: 1, sessionId: 'stale-previous-worker', engine: 'claude', raw: '{"type":"assistant"}\n' });
+    expect(exactSplitFrom(db)).toBeNull();
+  });
+
+  it('keeps the saved transcript if recording the run session id fails, and warns only once', () => {
+    const dbFail = makeBoardDb(), coreFail = createCore(dbFail);
+    const tFail = coreFail.createTask({ title: 'Fail id write', spec: 's', acceptanceCriteria: 'a' });
+    coreFail.updateStatus(tFail.key, 'queued', 'human');
+    const cf = coreFail.claimNextTask({ taskKey: tFail.key, claimedBy: 'w-fail', host: 'this-box' })!;
+    const tableWithSid = (dbFail.prepare("PRAGMA table_info('task_execution')").all() as Array<{ name: string }>).some((c) => c.name === 'session_id')
+      ? 'task_execution' : 'agent_session';
+    dbFail.exec(`CREATE TRIGGER fail_sid BEFORE UPDATE OF session_id ON ${tableWithSid} BEGIN SELECT RAISE(ABORT, 'injected id failure'); END`);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() => coreFail.appendTranscript(tFail.key, { attempt: 1, sessionId: 'c-fail', engine: 'claude', chunk: '{"type":"assistant","message":{"content":[{"type":"text","text":"saved"}]}}\n', executionId: cf.executionId })).not.toThrow();
+      expect(() => coreFail.saveTranscript(tFail.key, { attempt: 1, sessionId: 'c-fail', engine: 'claude', raw: '{"type":"assistant","message":{"content":[{"type":"text","text":"saved"}]}}\n', executionId: cf.executionId })).not.toThrow();
+      expect(coreFail.getTranscript(tFail.key)).toMatchObject({ state: 'final', engine: 'claude', attempt: 1 });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('bases exactSplitFrom on the first kept run last sign of life across UTC midnight (end, else heartbeat, else start)', () => {
+    const db = makeBoardDb(), core = createCore(db);
+    const t = core.createTask({ title: 'Midnight run', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(t.key, 'queued', 'human');
+    const cl = core.claimNextTask({ taskKey: t.key, claimedBy: 'w-mid', host: 'this-box' })!;
+    core.appendTranscript(t.key, { attempt: 1, sessionId: 'c-mid', engine: 'claude', chunk: '{"type":"assistant"}\n', executionId: cl.executionId });
+    core.submitResult(t.key, { summary: 'done', executionId: cl.executionId });
+
+    // 1. Started Dec 11 23:50Z, ended Dec 12 00:05Z -> first full UTC day after last sign of life is Dec 13 (not Dec 12)
+    db.prepare("UPDATE agent_session SET started_at = '2026-12-11T23:50:00.000Z', heartbeat_at = '2026-12-11T23:55:00.000Z', ended_at = '2026-12-12T00:05:00.000Z' WHERE execution_id = ?").run(cl.executionId);
+    db.prepare("UPDATE task_execution SET reserved_at = '2026-12-11T23:50:00.000Z', started_at = '2026-12-11T23:50:00.000Z', heartbeat_at = '2026-12-11T23:55:00.000Z' WHERE id = ?").run(cl.executionId);
+    expect(exactSplitFrom(db)).toBe('2026-12-13');
+
+    // 2. Open run (ended_at NULL) with heartbeat after midnight -> uses heartbeat -> Dec 13
+    db.prepare("UPDATE agent_session SET ended_at = NULL, heartbeat_at = '2026-12-12T00:05:00.000Z' WHERE execution_id = ?").run(cl.executionId);
+    expect(exactSplitFrom(db)).toBe('2026-12-13');
+
+    // 3. No end and no heartbeat -> falls back to start -> Dec 12
+    db.prepare("DELETE FROM agent_session WHERE execution_id = ?").run(cl.executionId);
+    db.prepare("UPDATE task_execution SET heartbeat_at = NULL, started_at = '2026-12-11T23:50:00.000Z' WHERE id = ?").run(cl.executionId);
+    expect(exactSplitFrom(db)).toBe('2026-12-12');
   });
 });

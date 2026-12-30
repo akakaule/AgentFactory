@@ -679,6 +679,6 @@ export const MIGRATION_50_SQL = `
 ALTER TABLE retry_budget ADD COLUMN quota_refunds INTEGER NOT NULL DEFAULT 0 CHECK (quota_refunds >= 0 AND quota_refunds <= 3);
 `;
 
-// Migration #51 — keep the engine and real session id of every worker run on agent_session.
-export const MIGRATION_51_ENGINE_SQL = `ALTER TABLE agent_session ADD COLUMN engine TEXT;`;
-export const MIGRATION_51_SESSION_ID_SQL = `ALTER TABLE agent_session ADD COLUMN session_id TEXT;`;
+// Migration #51 — keep the engine and real session id of every worker run on task_execution.
+export const MIGRATION_51_ENGINE_SQL = `ALTER TABLE task_execution ADD COLUMN engine TEXT;`;
+export const MIGRATION_51_SESSION_ID_SQL = `ALTER TABLE task_execution ADD COLUMN session_id TEXT;`;

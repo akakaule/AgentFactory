@@ -192,6 +192,15 @@ export function touchExecution(db: DB, id: string, now: string): boolean {
   ).run(now, id).changes > 0;
 }
 
+/** Record a run's engine and real session id once on its execution row; never overwrites an existing id. */
+export function recordExecutionSession(
+  db: DB,
+  p: { taskId: number; executionId: string; engine: string; sessionId: string },
+): void {
+  db.prepare('UPDATE task_execution SET engine = ?, session_id = ? WHERE id = ? AND task_id = ? AND session_id IS NULL')
+    .run(p.engine, p.sessionId, p.executionId, p.taskId);
+}
+
 export function settleExecution(db: DB, id: string, state: Exclude<ExecutionState, 'reserved' | 'running'>, now: string, reason?: string): boolean {
   const changed = db.prepare(
     `UPDATE task_execution SET state = ?, terminal_reason = ?, heartbeat_at = COALESCE(heartbeat_at, ?)

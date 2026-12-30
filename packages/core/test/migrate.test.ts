@@ -17,7 +17,7 @@ describe('runMigrations', () => {
     expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 51 });
   });
 
-  it('slot #51 adds nullable engine and session_id to agent_session on a filled v50 database and is idempotent', () => {
+  it('slot #51 adds nullable engine and session_id to task_execution on a filled v50 database and is idempotent', () => {
     const db = openDb(':memory:');
     runMigrations(db);
     const core = createCore(db);
@@ -33,7 +33,7 @@ describe('runMigrations', () => {
     core.claimNextTask({ claimedBy: 'w2', taskKey: t2.key, host: 'box-b' });
 
     // Back to a filled database as migration #50 left it
-    db.exec('ALTER TABLE agent_session DROP COLUMN engine; ALTER TABLE agent_session DROP COLUMN session_id; PRAGMA user_version = 50');
+    db.exec('ALTER TABLE task_execution DROP COLUMN engine; ALTER TABLE task_execution DROP COLUMN session_id; PRAGMA user_version = 50');
 
     const snapshot = () => Object.fromEntries(tables(db).map((name) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]));
     const before = snapshot();
@@ -46,7 +46,7 @@ describe('runMigrations', () => {
     const afterFirst = snapshot();
     expect(afterFirst).toEqual({
       ...before,
-      agent_session: before.agent_session!.map((r) => ({ ...r, engine: null, session_id: null })),
+      task_execution: before.task_execution!.map((r) => ({ ...r, engine: null, session_id: null })),
     });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 

@@ -423,7 +423,7 @@ describe('LocalUsagePanel', () => {
     const { rerender } = render(<LocalUsagePanel month="2026-12" money={money} />);
     await screen.findByText(/This is not a bill:/);
     const panel = screen.getByRole('region', { name: 'On and outside the board' });
-    expect(panel.textContent).toContain("The split is exact from 16 December 2026; on earlier days, some of the board's work is counted under 'Everything else'.");
+    expect(panel.textContent).toContain("The split is exact from 16 December 2026; on earlier days, some of the board's work may be counted under 'Everything else'.");
     expect(panel.textContent).toContain("Up to 2 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
 
     // 2. Shown month starts on exactSplitFrom -> sentence omitted
@@ -432,7 +432,7 @@ describe('LocalUsagePanel', () => {
     await waitFor(() => expect(panel.textContent).toContain('Jan 2027'));
     await screen.findByText(/This is not a bill:/);
     expect(panel.textContent).not.toContain('The split is exact from');
-    expect(panel.textContent).not.toContain("Some of the board's work is counted under 'Everything else'.");
+    expect(panel.textContent).not.toContain("Some of the board's work may be counted under 'Everything else'.");
 
     // 3. No run kept yet (exactSplitFrom: null) -> shows shorter sentence + keeps uncertain-runs note
     mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({
@@ -442,7 +442,7 @@ describe('LocalUsagePanel', () => {
     }));
     rerender(<LocalUsagePanel month="2026-11" money={money} />);
     await waitFor(() => expect(panel.textContent).toContain('Nov 2026'));
-    await waitFor(() => expect(panel.textContent).toContain("Some of the board's work is counted under 'Everything else'."));
+    await waitFor(() => expect(panel.textContent).toContain("Some of the board's work may be counted under 'Everything else'."));
     expect(panel.textContent).not.toContain('The split is exact from');
     expect(panel.textContent).toContain("Up to 1 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
   });
