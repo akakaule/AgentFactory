@@ -31,7 +31,7 @@ const claimed = (db: ReturnType<typeof makeTestDb>) => {
 describe('migration #4', () => {
   it('fresh DB → user_version 11 with the task_metric table', () => {
     const db = makeTestDb();
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 50 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 51 });
     expect(() => db.prepare('SELECT COUNT(*) n FROM task_metric').get()).not.toThrow();
   });
 
@@ -46,9 +46,9 @@ describe('migration #4', () => {
     db.exec('COMMIT');
 
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 50 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 51 });
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 50 });
+    expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 51 });
   });
 });
 

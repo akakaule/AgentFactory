@@ -147,6 +147,11 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
   );
 
   const cur = data?.month === month ? data : null, s = cur?.summary;
+  const splitNote = cur?.exactSplitFrom === null
+    ? "Some of the board's work is counted under 'Everything else'."
+    : typeof cur?.exactSplitFrom === 'string' && `${month}-01` < cur.exactSplitFrom
+      ? `The split is exact from ${longDate(cur.exactSplitFrom)}; on earlier days, some of the board's work is counted under 'Everything else'.`
+      : null;
   const named = s ? s.projects.filter((p) => p.project !== UNKNOWN) : [];
   const unknownRow = s?.projects.find((p) => p.project === UNKNOWN);
   const shown = [...(showAll ? named : named.slice(0, TOP_ROWS)), ...(unknownRow ? [unknownRow] : [])];
@@ -181,6 +186,7 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
         <>
           <p className="an-lu-lead">No use counted for {monthLabel(month)} (UTC).</p>
           {cur.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(cur.missingDays)}.</div>}
+          {splitNote && <div className="an-caption">{splitNote}</div>}
           {s.boardRunsUncertain > 0 && <div className="an-caption">Up to {s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
           {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read, so these numbers may be too low.</div>}
         </>
@@ -210,6 +216,7 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
           {named.length > TOP_ROWS && <button className="an-more" onClick={() => setShowAll((v) => !v)}>{showAll ? 'Show top 10' : `Show all ${named.length} projects`}</button>}
           {cur.missingDays.length > 0 && <div className="an-caption">Missing days: {formatDayRanges(cur.missingDays)}.</div>}
           {s.unpricedModels.length > 0 && <div className="an-caption">Some tokens of {s.unpricedModels.join(', ')} have no price. They are counted; a + marks a cost that is missing them.</div>}
+          {splitNote && <div className="an-caption">{splitNote}</div>}
           {s.boardRunsUncertain > 0 && <div className="an-caption">Up to {s.boardRunsUncertain} runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.</div>}
           {s.incompleteSources > 0 && <div className="an-caption">Some local files could not be read, so these numbers may be too low.</div>}
           <div className="an-caption">These figures can differ a lot from the chart above: the chart also counts the board's work on other computers, and these figures are counted from the programs' own files.</div>

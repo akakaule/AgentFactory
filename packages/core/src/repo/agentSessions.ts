@@ -49,6 +49,21 @@ export function touchSession(db: DB, taskId: number, now: string): void {
   db.prepare('UPDATE agent_session SET heartbeat_at = ? WHERE task_id = ? AND ended_at IS NULL').run(now, taskId);
 }
 
+/** Record a run's engine and real session id once; never overwrites an existing id. Without an
+ *  execution id, writes only to an open run of the task that has no id yet. */
+export function recordSessionIdentity(
+  db: DB,
+  p: { taskId: number; executionId?: string | undefined; engine: string; sessionId: string },
+): void {
+  if (p.executionId !== undefined) {
+    db.prepare('UPDATE agent_session SET engine = ?, session_id = ? WHERE task_id = ? AND execution_id = ? AND session_id IS NULL')
+      .run(p.engine, p.sessionId, p.taskId, p.executionId);
+    return;
+  }
+  db.prepare('UPDATE agent_session SET engine = ?, session_id = ? WHERE task_id = ? AND ended_at IS NULL AND session_id IS NULL')
+    .run(p.engine, p.sessionId, p.taskId);
+}
+
 /** Record a milestone: set the current phase, append to the rolling feed, bump heartbeat,
  *  and merge any reported token counts. No-op if the task has no live session. */
 export function updateProgress(

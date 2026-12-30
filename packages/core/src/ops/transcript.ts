@@ -3,9 +3,17 @@ import type { TranscriptEngine, TranscriptResponse } from '../types.js';
 import { transaction } from '../transaction.js';
 import { findRowByKey } from '../repo/tasks.js';
 import { appendLiveBuf, saveFinal, getTranscriptRow, decodeRaw } from '../repo/transcripts.js';
+import { recordSessionIdentity } from '../repo/agentSessions.js';
+import { extractStartEventSessionId } from '../usage/daily.js';
 import { parseTranscript } from '../transcript.js';
 import { nowIso } from '../time.js';
 import { assertExecutionOwnership } from '../repo/execution.js';
+
+function resolveRunSessionId(engine: string, sessionId: string | null | undefined, text: string): string | null {
+  if (engine === 'claude') return sessionId?.trim() || null;
+  if (engine === 'codex' || engine === 'antigravity') return extractStartEventSessionId(engine, text);
+  return null;
+}
 
 /**
  * Standalone entry points for the agent transcript (the dispatcher tails into appendTranscript /
@@ -23,10 +31,10 @@ export function appendTranscript(db: DB, key: string, input: AppendTranscriptInp
     const row = findRowByKey(db, key);
     if (!row) return;
     assertExecutionOwnership(db, row.id, key, input.executionId, { observability: true });
-    appendLiveBuf(db, {
-      taskId: row.id, attempt: input.attempt ?? 1, sessionId: input.sessionId ?? null,
-      engine: input.engine ?? 'claude', chunk: input.chunk, now: now(),
-    });
+    const engine = input.engine ?? 'claude';
+    appendLiveBuf(db, { taskId: row.id, attempt: input.attempt ?? 1, sessionId: input.sessionId ?? null, engine, chunk: input.chunk, now: now() });
+    const sid = resolveRunSessionId(engine, input.sessionId, input.chunk);
+    if (sid) recordSessionIdentity(db, { taskId: row.id, executionId: input.executionId, engine, sessionId: sid });
   });
 }
 
@@ -36,10 +44,10 @@ export function saveTranscript(db: DB, key: string, input: SaveTranscriptInput, 
     const row = findRowByKey(db, key);
     if (!row) return;
     assertExecutionOwnership(db, row.id, key, input.executionId, { observability: true });
-    saveFinal(db, {
-      taskId: row.id, attempt: input.attempt ?? 1, sessionId: input.sessionId ?? null,
-      engine: input.engine ?? 'claude', raw: input.raw, now: now(),
-    });
+    const engine = input.engine ?? 'claude';
+    saveFinal(db, { taskId: row.id, attempt: input.attempt ?? 1, sessionId: input.sessionId ?? null, engine, raw: input.raw, now: now() });
+    const sid = resolveRunSessionId(engine, input.sessionId, input.raw);
+    if (sid) recordSessionIdentity(db, { taskId: row.id, executionId: input.executionId, engine, sessionId: sid });
   });
 }
 

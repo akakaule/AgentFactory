@@ -409,4 +409,41 @@ describe('LocalUsagePanel', () => {
     expect((await screen.findAllByText('$12.50')).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole('region', { name: 'On and outside the board' })).toBeNull();
   });
+
+  it('shows the exact-split note when the month starts before exactSplitFrom, omits it on/after, and handles no kept run yet while keeping the uncertain-runs note', async () => {
+    const mocked = await getApiMock();
+    mocked.getLocalUsageSettings.mockResolvedValue({ enabled: true, since: '2026-12-01', nameRules: [], boardFolders: [] });
+
+    // 1. Shown month starts before exactSplitFrom -> shows dated sentence + keeps uncertain-runs note
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({
+      month: '2026-12',
+      exactSplitFrom: '2026-12-16',
+      summary: { ...makeMonth().summary, boardRunsUncertain: 2 },
+    }));
+    const { rerender } = render(<LocalUsagePanel month="2026-12" money={money} />);
+    await screen.findByText(/This is not a bill:/);
+    const panel = screen.getByRole('region', { name: 'On and outside the board' });
+    expect(panel.textContent).toContain("The split is exact from 16 December 2026; on earlier days, some of the board's work is counted under 'Everything else'.");
+    expect(panel.textContent).toContain("Up to 2 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
+
+    // 2. Shown month starts on exactSplitFrom -> sentence omitted
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({ month: '2027-01', exactSplitFrom: '2027-01-01' }));
+    rerender(<LocalUsagePanel month="2027-01" money={money} />);
+    await waitFor(() => expect(panel.textContent).toContain('Jan 2027'));
+    await screen.findByText(/This is not a bill:/);
+    expect(panel.textContent).not.toContain('The split is exact from');
+    expect(panel.textContent).not.toContain("Some of the board's work is counted under 'Everything else'.");
+
+    // 3. No run kept yet (exactSplitFrom: null) -> shows shorter sentence + keeps uncertain-runs note
+    mocked.getLocalUsage.mockResolvedValueOnce(makeMonth({
+      month: '2026-11',
+      exactSplitFrom: null,
+      summary: { ...makeMonth().summary, boardRunsUncertain: 1 },
+    }));
+    rerender(<LocalUsagePanel month="2026-11" money={money} />);
+    await waitFor(() => expect(panel.textContent).toContain('Nov 2026'));
+    await waitFor(() => expect(panel.textContent).toContain("Some of the board's work is counted under 'Everything else'."));
+    expect(panel.textContent).not.toContain('The split is exact from');
+    expect(panel.textContent).toContain("Up to 1 runs of the board could not be recognised for certain. Their use may be counted under 'Everything else'.");
+  });
 });

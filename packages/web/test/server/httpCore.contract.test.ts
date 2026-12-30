@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
-import { openCore, createHttpCore, buildVersion, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
+import { openDb, runMigrations, createCore, openCore, createHttpCore, readDaysUsage, buildVersion, NotFoundError, InvalidTransitionError, ValidationError, type HttpCore } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
 import { mountStatic } from '../../server/static.js';
 
@@ -578,6 +579,91 @@ describe('createHttpCore ⇄ buildApp contract', () => {
       await expect(truncatedJsonHttp.getExecution('some-exec-id')).rejects.toThrow();
     } finally {
       rmSync(clientDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps every run session id over HTTP across steps, engines, restarts, and killed runs (including older dispatcher calls)', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'af-http-run-sid-'));
+    const db = openDb(':memory:');
+    runMigrations(db);
+    try {
+      const localCore = createCore(db);
+      const app = buildApp(localCore, { auth: { mode: 'token' } });
+      const tok = localCore.createApiToken({ label: 'disp', isService: true, isSupervisor: true }).token;
+      const client = createHttpCore('http://board', tok, {
+        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+      });
+
+      const repo = join(base, 'acme-http');
+      mkdirSync(repo, { recursive: true });
+      execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/http-demo.git'], { cwd: repo, stdio: 'ignore' });
+      const claudeDir = join(base, 'claude'), codexDir = join(base, 'codex'), outDir = join(base, 'out');
+      mkdirSync(join(claudeDir, 'p'), { recursive: true });
+      mkdirSync(codexDir, { recursive: true });
+      const ts = '2026-12-12T10:05:00.000Z';
+      const mkClaude = (sessionId: string, id: string, input: number) => JSON.stringify({
+        type: 'assistant', timestamp: ts, cwd: repo, gitBranch: 'main', sessionId, requestId: `r-${id}`,
+        message: { id: `m-${id}`, model: 'demo-c', stop_reason: 'end_turn', content: [], usage: { input_tokens: input, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 5 } },
+      });
+
+      const approveSub = (key: string) => {
+        const sub = localCore.getTask(key).submission!;
+        localCore.reviewApprove(key, null, null, { submissionId: sub.id, headSha: sub.headSha });
+      };
+
+      // 1. Two Claude steps in attempt 1 (omitting engine like an older dispatcher)
+      const t1 = localCore.createTask({ title: 'HTTP multi-step', spec: 's', acceptanceCriteria: 'a', stage: 'description' });
+      localCore.updateStatus(t1.key, 'queued', 'human');
+      const c1 = (await client.claimNextTask({ taskKey: t1.key, claimedBy: `default#${t1.key}-a1`, host: 'this-box' }))!;
+      await client.appendTranscript(t1.key, { attempt: 1, sessionId: 'http-c-1', chunk: '{"type":"assistant"}\n', executionId: c1.executionId });
+      await client.submitResult(t1.key, { summary: 'spec', spec: 'spec', acceptanceCriteria: '- [ ] ok', executionId: c1.executionId });
+      await client.saveTranscript(t1.key, { attempt: 1, sessionId: 'http-c-1', raw: '{"type":"assistant"}\n', executionId: c1.executionId });
+      approveSub(t1.key);
+      const c2 = (await client.claimNextTask({ taskKey: t1.key, claimedBy: `default#${t1.key}-a1`, host: 'this-box' }))!;
+      await client.submitResult(t1.key, { summary: 'impl', executionId: c2.executionId });
+      await client.saveTranscript(t1.key, { attempt: 1, sessionId: 'http-c-2', raw: '{"type":"assistant"}\n', executionId: c2.executionId });
+
+      // 2. Claude spec -> Codex implementation (attempt 1) + restart in same attempt + killed run (appendTranscript only)
+      const t2 = localCore.createTask({ title: 'HTTP mixed + restart + kill', spec: 's', acceptanceCriteria: 'a', stage: 'description' });
+      localCore.updateStatus(t2.key, 'queued', 'human');
+      const m1 = (await client.claimNextTask({ taskKey: t2.key, claimedBy: `default#${t2.key}-a1`, host: 'this-box' }))!;
+      await client.submitResult(t2.key, { summary: 'spec', spec: 'spec', acceptanceCriteria: '- [ ] ok', executionId: m1.executionId });
+      await client.saveTranscript(t2.key, { attempt: 1, sessionId: 'http-mixed-claude', engine: 'claude', raw: '{"type":"assistant"}\n', executionId: m1.executionId });
+      approveSub(t2.key);
+      // Run 2a: Codex implementation, restarted in attempt 1
+      const m2 = (await client.claimNextTask({ taskKey: t2.key, claimedBy: `default#${t2.key}-a1`, host: 'this-box' }))!;
+      await client.appendTranscript(t2.key, { attempt: 1, sessionId: 'disp-rand-1', engine: 'codex', chunk: '{"type":"thread.started","thread_id":"http-codex-1"}\n', executionId: m2.executionId });
+      await client.releaseClaim(t2.key, undefined, m2.executionId);
+      // Run 2b: Codex implementation again in attempt 1, killed after live tail (no saveTranscript)
+      const m3 = (await client.claimNextTask({ taskKey: t2.key, claimedBy: `default#${t2.key}-a1`, host: 'this-box' }))!;
+      await client.appendTranscript(t2.key, { attempt: 1, sessionId: 'disp-rand-2', engine: 'codex', chunk: '{"type":"thread.started","thread_id":"http-codex-killed"}\n', executionId: m3.executionId });
+      await client.endAgentSession(t2.key, m3.executionId);
+
+      db.prepare("UPDATE agent_session SET started_at = '2026-12-12T10:00:00.000Z', ended_at = '2026-12-12T10:10:00.000Z'").run();
+
+      writeFileSync(join(claudeDir, 'p', 'http.jsonl'), [
+        mkClaude('http-c-1', '1', 100),
+        mkClaude('http-c-2', '2', 200),
+        mkClaude('http-mixed-claude', '3', 300),
+      ].join('\n') + '\n', 'utf8');
+      for (const [sid, rid, input] of [['http-codex-1', 'xr1', 40], ['http-codex-killed', 'xr2', 60]] as const) {
+        writeFileSync(join(codexDir, `rollout-${sid}.jsonl`), [
+          JSON.stringify({ type: 'session_meta', payload: { session_id: sid, cwd: repo, source: 'exec', git: { repository_url: 'https://github.com/acme/http-demo.git', branch: 'main' } } }),
+          JSON.stringify({ type: 'token_usage_record', timestamp: ts, payload: { response_id: rid, model: 'demo-x', usage: { input_tokens: input, output_tokens: 5 } } }),
+        ].join('\n') + '\n', 'utf8');
+      }
+
+      const [doc] = await readDaysUsage(['2026-12-12'], {
+        db, outDir, claudeDir, codexSessionsDir: codexDir, codexArchivedDir: join(base, 'no-ca'), antigravityDir: join(base, 'no-a'),
+        host: 'this-box', now: () => '2026-12-13T02:00:00.000Z',
+      });
+      expect(doc!.boardRunsUncertain).toBe(0);
+      expect(doc!.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/http-demo', program: 'claude', onBoard: true, input: 600, responses: 3 }));
+      expect(doc!.rows).toContainEqual(expect.objectContaining({ project: 'github.com/acme/http-demo', program: 'codex', onBoard: true, input: 100, responses: 2 }));
+    } finally {
+      db.close();
+      rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });

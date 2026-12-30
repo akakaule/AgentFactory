@@ -94,12 +94,21 @@ describe('local usage routes (people only)', () => {
     const monthRes = await req('/api/local-usage?month=2026-12', person);
     expect(monthRes.status).toBe(200);
     const body = await monthRes.json() as {
-      month: string; days: unknown[]; missingDays: string[]; hasAnyFiles: boolean;
+      month: string; days: unknown[]; missingDays: string[]; hasAnyFiles: boolean; exactSplitFrom: string | null;
       summary: { priceAsOf: string; readUpTo: string | null; onBoard: { usd: number | null; tokens: number }; outside: { usd: number | null; tokens: number }; unpricedModels: string[]; boardRunsUncertain: number; incompleteSources: number; projects: Array<{ project: string; totalUsd: number | null; costShare: number | null }> };
     };
     expect(body.month).toBe('2026-12');
     expect(body.days).toEqual([dayDoc]);
     expect(body.hasAnyFiles).toBe(true);
+    expect(body.exactSplitFrom).toBeNull();
+    // Once a run's session id is recorded, exactSplitFrom becomes the next full UTC day after that run
+    const tRun = core.createTask({ title: 'Demo run', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(tRun.key, 'queued', 'human');
+    const cl = core.claimNextTask({ taskKey: tRun.key, claimedBy: 'w1' })!;
+    core.appendTranscript(tRun.key, { attempt: 1, sessionId: 'demo-sid-1', engine: 'claude', chunk: '{"a":1}\n', executionId: cl.executionId });
+    const expectedExact = new Date(Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
+    const afterRun = await (await req('/api/local-usage?month=2026-12', person)).json() as { exactSplitFrom: string | null };
+    expect(afterRun.exactSplitFrom).toBe(expectedExact);
     expect(body.summary.priceAsOf).toBe('2026-12-29');
     expect(body.summary.readUpTo).toBe('2026-12-12');
     expect(body.summary.onBoard.usd).toBeCloseTo(3.0, 6);
