@@ -35,8 +35,10 @@ function suiteHost(opts: {
   runs?: unknown;
   statuses?: unknown;
   suites?: unknown;
+  workflowRuns?: unknown | ((url: string) => FetchResponse | Promise<FetchResponse>);
   onMerge?: () => void;
   onSuiteCall?: (url: string) => void;
+  onWorkflowRunsCall?: (url: string) => void;
 }): FetchJson {
   const pr = opts.pr ?? ghPr({ head: { sha: A }, merge_commit_sha: M });
   return async (url, init) => {
@@ -48,6 +50,11 @@ function suiteHost(opts: {
     if (url.includes('/check-suites')) {
       opts.onSuiteCall?.(url);
       return ok(opts.suites ?? { check_suites: [] });
+    }
+    if (url.includes('/actions/runs')) {
+      opts.onWorkflowRunsCall?.(url);
+      if (typeof opts.workflowRuns === 'function') return opts.workflowRuns(url);
+      if (opts.workflowRuns !== undefined) return ok(opts.workflowRuns);
     }
     throw new Error(`unrouted ${url}`);
   };
@@ -474,10 +481,11 @@ describe('traps for GitHub check-suites in check()', () => {
 });
 
 describe('cancelled and action_required suites without a failing run', () => {
-  it('cancelled suite replaced by a later green suite of the same app (created_at, or higher id when equal/missing) -> passing, merges once, no repair', async () => {
+  it('cancelled suite replaced by a later green suite of the same workflow (created_at, or higher id when equal/missing) -> passing, merges once, 1 extra request, no repair', async () => {
     const core = makeCore(GH_ORIGIN);
     const key = deliverApproved(core);
     let merges = 0;
+    const wfCalls: string[] = [];
     const fetchJson = suiteHost({
       runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
       suites: {
@@ -486,14 +494,24 @@ describe('cancelled and action_required suites without a failing run', () => {
           { id: 9, status: 'completed', conclusion: 'success', latest_check_runs_count: 1, created_at: '2030-01-01T00:01:00Z', app: { slug: 'github-actions', name: 'GitHub Actions' } },
         ],
       },
+      workflowRuns: {
+        total_count: 2,
+        workflow_runs: [
+          { id: 100, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 101, check_suite_id: 9, workflow_id: 501, status: 'completed', conclusion: 'success' },
+        ],
+      },
       onMerge: () => { merges++; },
+      onWorkflowRunsCall: (u) => { wfCalls.push(u); },
     });
     await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
     expect(merges).toBe(1);
+    expect(wfCalls).toEqual([`${GH_REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`]);
     expect(core.getTask(key).delivery!.checksState).toBe('passing');
     expect(core.getRetryBudget(key, 'delivery')?.attemptsUsed ?? 0).toBe(0);
 
-    // Equal created_at: higher id replaces; lower id does not
+    // Equal created_at: higher id replaces when same workflow_id
+    let eqCalls = 0;
     const eqHigher = await ghProvider(suiteHost({
       runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
       suites: {
@@ -502,10 +520,19 @@ describe('cancelled and action_required suites without a failing run', () => {
           { id: 11, status: 'completed', conclusion: 'skipped', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions' } },
         ],
       },
+      workflowRuns: {
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'skipped' },
+        ],
+      },
+      onWorkflowRunsCall: () => { eqCalls++; },
     })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
     expect(eqHigher.checks).toEqual({ state: 'passing', failing: [] });
+    expect(eqCalls).toBe(1);
 
-    // Missing created_at: higher id replaces (neutral counts too); lower id stays unknown
+    // Missing created_at: higher id replaces (neutral counts too) when same workflow_id
+    let missingCalls = 0;
     const missingHigher = await ghProvider(suiteHost({
       runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
       suites: {
@@ -514,10 +541,19 @@ describe('cancelled and action_required suites without a failing run', () => {
           { id: 11, status: 'completed', conclusion: 'neutral', app: { slug: 'github-actions' } },
         ],
       },
+      workflowRuns: {
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'neutral' },
+        ],
+      },
+      onWorkflowRunsCall: () => { missingCalls++; },
     })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
     expect(missingHigher.checks).toEqual({ state: 'passing', failing: [] });
+    expect(missingCalls).toBe(1);
 
-    // Earlier green suite or different app does NOT replace cancelled -> unknown
+    // Earlier green suite of the same workflow does NOT replace cancelled -> unknown, no extra request
+    let earlierCalls = 0;
     const earlierGreen = await ghProvider(suiteHost({
       runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
       suites: {
@@ -526,9 +562,19 @@ describe('cancelled and action_required suites without a failing run', () => {
           { id: 11, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:01:00Z', app: { slug: 'github-actions' } },
         ],
       },
+      workflowRuns: {
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'success' },
+          { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+        ],
+      },
+      onWorkflowRunsCall: () => { earlierCalls++; },
     })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
     expect(earlierGreen.checks).toEqual({ state: 'unknown', failing: [] });
+    expect(earlierCalls).toBe(0);
 
+    // Different app does NOT replace cancelled -> unknown, no extra request
+    let otherAppCalls = 0;
     const otherApp = await ghProvider(suiteHost({
       runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
       suites: {
@@ -537,8 +583,16 @@ describe('cancelled and action_required suites without a failing run', () => {
           { id: 11, status: 'completed', conclusion: 'success', created_at: '2030-01-01T00:01:00Z', app: { slug: 'other-app' } },
         ],
       },
+      workflowRuns: {
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+        ],
+      },
+      onWorkflowRunsCall: () => { otherAppCalls++; },
     })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
     expect(otherApp.checks).toEqual({ state: 'unknown', failing: [] });
+    expect(otherAppCalls).toBe(0);
   });
 
   it.each(['cancelled', 'action_required'] as const)(
@@ -792,5 +846,315 @@ describe('review follow-up fixes (PR #227)', () => {
     clock += POST_MERGE_CHECK_PUBLICATION_MS + 60_000;
     await w.tick();
     expect(polls).toBe(0);
+  });
+});
+
+describe('cancelled workflow replaced only by a later green run of the same workflow', () => {
+  const twoActionsSuites = {
+    check_suites: [
+      { id: 10, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions', name: 'GitHub Actions' } },
+      { id: 11, status: 'completed', conclusion: 'success', created_at: '2030-01-01T00:01:00Z', app: { slug: 'github-actions', name: 'GitHub Actions' } },
+    ],
+  };
+
+  it('another workflow green -> unknown, no merge, no repair, nothing sent back', async () => {
+    const core = makeCore(GH_ORIGIN);
+    const key = deliverApproved(core);
+    let merged = false;
+    let wfCalls = 0;
+    const fetchJson = suiteHost({
+      runs: { check_runs: [ghRun('docs', 'completed', 'success')] },
+      suites: twoActionsSuites,
+      workflowRuns: {
+        total_count: 2,
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 502, status: 'completed', conclusion: 'success' },
+        ],
+      },
+      onMerge: () => { merged = true; },
+      onWorkflowRunsCall: () => { wfCalls++; },
+    });
+    await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
+    const task = core.getTask(key);
+    expect(wfCalls).toBe(1);
+    expect(merged).toBe(false);
+    expect(task.status).toBe('delivering');
+    expect(task.delivery!.checksState).toBe('unknown');
+    expect(task.activity.filter((a) => a.type === 'comment' && isFailureMarker(a.body))).toHaveLength(0);
+    expect(core.getRetryBudget(key, 'delivery')?.attemptsUsed ?? 0).toBe(0);
+  });
+
+  it('two cancelled suites, only one replaced by the same workflow -> unknown', async () => {
+    const fetchJson = suiteHost({
+      runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+      suites: {
+        check_suites: [
+          { id: 10, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions' } },
+          { id: 11, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:00:30Z', app: { slug: 'github-actions' } },
+          { id: 12, status: 'completed', conclusion: 'success', created_at: '2030-01-01T00:01:00Z', app: { slug: 'github-actions' } },
+        ],
+      },
+      workflowRuns: {
+        total_count: 3,
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 502, status: 'completed', conclusion: 'cancelled' },
+          { id: 3, check_suite_id: 12, workflow_id: 501, status: 'completed', conclusion: 'success' },
+        ],
+      },
+    });
+    const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+    expect(r.checks).toEqual({ state: 'unknown', failing: [] });
+    expect(r.incomplete).toBeUndefined();
+  });
+
+  it('workflow runs must confirm state: later run in progress, failure, or null conclusion, or cancelled run running again -> unknown, no merge', async () => {
+    const cases: Array<[string, Array<Record<string, unknown>>]> = [
+      ['later run in progress again', [
+        { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+        { id: 2, check_suite_id: 11, workflow_id: 501, status: 'in_progress', conclusion: null },
+      ]],
+      ['later run has failure conclusion', [
+        { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+        { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'failure' },
+      ]],
+      ['later run has null conclusion', [
+        { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+        { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: null },
+      ]],
+      ['cancelled suite is running again', [
+        { id: 1, check_suite_id: 10, workflow_id: 501, status: 'in_progress', conclusion: null },
+        { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+      ]],
+      ['cancelled suite has a second run still running', [
+        { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+        { id: 3, check_suite_id: 10, workflow_id: 501, status: 'queued', conclusion: null },
+        { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+      ]],
+      ['later suite has a second run that failed', [
+        { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+        { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+        { id: 3, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'failure' },
+      ]],
+    ];
+
+    for (const [label, workflow_runs] of cases) {
+      const core = makeCore(GH_ORIGIN);
+      const key = deliverApproved(core);
+      let merged = false;
+      const fetchJson = suiteHost({
+        runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+        suites: twoActionsSuites,
+        workflowRuns: { total_count: workflow_runs.length, workflow_runs },
+        onMerge: () => { merged = true; },
+      });
+      await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
+      expect(merged, label).toBe(false);
+      expect(core.getTask(key).status, label).toBe('delivering');
+      expect(core.getTask(key).delivery!.checksState, label).toBe('unknown');
+    }
+  });
+
+  it('403, 404, 500, incomplete list, missing check_suite_id, missing suite entry, and contradicting entries -> unknown, no throw', async () => {
+    const cases: Array<[string, unknown | ((url: string) => FetchResponse)]> = [
+      ['403 refused', () => ({ status: 403, headers: { 'x-ratelimit-remaining': '99' }, body: { message: 'Forbidden' } })],
+      ['404 not found', () => ({ status: 404, headers: {}, body: { message: 'Not Found' } })],
+      ['500 server error', () => ({ status: 500, headers: {}, body: { message: 'Internal Error' } })],
+      ['missing workflow_runs field', {}],
+      ['short page contradicting total_count', {
+        total_count: 3,
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+        ],
+      }],
+      ['10 full pages (incomplete)', (url: string) => {
+        const page = Number(new URL(url).searchParams.get('page') ?? '1');
+        return ok({
+          workflow_runs: range(100).map((i) => ({
+            id: page * 1000 + i,
+            check_suite_id: page === 1 && i === 1 ? 10 : page === 1 && i === 2 ? 11 : page * 1000 + i,
+            workflow_id: 501,
+            status: 'completed',
+            conclusion: page === 1 && i === 1 ? 'cancelled' : 'success',
+          })),
+        });
+      }],
+      ['missing check_suite_id', {
+        workflow_runs: [
+          { id: 1, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+        ],
+      }],
+      ['extra entry missing check_suite_id', {
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+          { id: 3, workflow_id: 999, status: 'completed', conclusion: 'success' },
+        ],
+      }],
+      ['suite without a run in the list', {
+        workflow_runs: [{ id: 1, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' }],
+      }],
+      ['contradicting workflow_id for one suite', {
+        workflow_runs: [
+          { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+          { id: 2, check_suite_id: 10, workflow_id: 502, status: 'completed', conclusion: 'cancelled' },
+          { id: 3, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+        ],
+      }],
+    ];
+
+    for (const [label, workflowRuns] of cases) {
+      const fetchJson = suiteHost({
+        runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+        suites: twoActionsSuites,
+        workflowRuns,
+      });
+      const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+      expect(r.checks, label).toEqual({ state: 'unknown', failing: [] });
+      expect(r.incomplete, label).toBeUndefined();
+    }
+  });
+
+  it('pages /actions/runs via getPaged and matches workflow_id on page 2', async () => {
+    const wfUrls: string[] = [];
+    const fetchJson = suiteHost({
+      runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+      suites: twoActionsSuites,
+      workflowRuns: (url) => {
+        const page = Number(new URL(url).searchParams.get('page') ?? '1');
+        if (page === 1) {
+          return ok({
+            total_count: 101,
+            workflow_runs: range(100).map((i) => ({
+              id: i,
+              check_suite_id: i === 1 ? 10 : 1000 + i,
+              workflow_id: 501,
+              status: 'completed',
+              conclusion: i === 1 ? 'cancelled' : 'success',
+            })),
+          });
+        }
+        return ok({ total_count: 101, workflow_runs: [{ id: 101, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' }] });
+      },
+      onWorkflowRunsCall: (u) => { wfUrls.push(u); },
+    });
+    const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+    expect(wfUrls).toEqual([
+      `${GH_REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`,
+      `${GH_REPO}/actions/runs?head_sha=${A}&per_page=100&page=2`,
+    ]);
+    expect(r.checks).toEqual({ state: 'passing', failing: [] });
+  });
+
+  it('no extra request when there is no cancelled suite, another suite already settles the verdict, or the cancelled suite is of another app', async () => {
+    const countWfCalls = async (suites: unknown, runs: unknown = { check_runs: [ghRun('ci', 'completed', 'success')] }) => {
+      let wfCalls = 0;
+      const r = await ghProvider(suiteHost({
+        runs,
+        suites,
+        workflowRuns: {
+          workflow_runs: [
+            { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+            { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+          ],
+        },
+        onWorkflowRunsCall: () => { wfCalls++; },
+      })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+      return { wfCalls, state: r.checks.state };
+    };
+
+    // No cancelled suite
+    expect(await countWfCalls({ check_suites: [{ id: 11, status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } }] }))
+      .toEqual({ wfCalls: 0, state: 'passing' });
+    // Cancelled suite of another app (even with a later green suite of that same other app) -> unknown, no request
+    expect(await countWfCalls({
+      check_suites: [
+        { id: 10, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:00:00Z', app: { slug: 'other-ci' } },
+        { id: 11, status: 'completed', conclusion: 'success', created_at: '2030-01-01T00:01:00Z', app: { slug: 'other-ci' } },
+      ],
+    })).toEqual({ wfCalls: 0, state: 'unknown' });
+    // Another suite already makes it failing / pending / unknown -> no request
+    expect(await countWfCalls({
+      check_suites: [
+        ...twoActionsSuites.check_suites,
+        { id: 12, status: 'completed', conclusion: 'startup_failure', app: { slug: 'github-actions' } },
+      ],
+    })).toEqual({ wfCalls: 0, state: 'failing' });
+    expect(await countWfCalls({
+      check_suites: [
+        ...twoActionsSuites.check_suites,
+        { id: 12, status: 'queued', conclusion: null, app: { slug: 'github-actions' } },
+      ],
+    })).toEqual({ wfCalls: 0, state: 'pending' });
+    expect(await countWfCalls({
+      check_suites: [
+        ...twoActionsSuites.check_suites,
+        { id: 12, status: 'completed', conclusion: 'action_required', app: { slug: 'github-actions' } },
+      ],
+    })).toEqual({ wfCalls: 0, state: 'unknown' });
+    // Two cancelled suites where the second has no later green suite -> no request
+    expect(await countWfCalls({
+      check_suites: [
+        { id: 10, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions' } },
+        { id: 11, status: 'completed', conclusion: 'success', created_at: '2030-01-01T00:01:00Z', app: { slug: 'github-actions' } },
+        { id: 12, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:02:00Z', app: { slug: 'github-actions' } },
+      ],
+    })).toEqual({ wfCalls: 0, state: 'unknown' });
+  });
+
+  it('ciMode required with green required names and an unreadable /actions/runs list stays passing and merges', async () => {
+    const core = makeCore(GH_ORIGIN);
+    core.updateWorkspace('default', { ciMode: 'required', requiredChecks: ['build'] });
+    const key = deliverApproved(core);
+    let merged = false;
+    const fetchJson = suiteHost({
+      runs: { check_runs: [ghRun('build', 'completed', 'success')] },
+      suites: twoActionsSuites,
+      workflowRuns: () => ({ status: 403, headers: { 'x-ratelimit-remaining': '99' }, body: { message: 'Forbidden' } }),
+      onMerge: () => { merged = true; },
+    });
+    await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
+    expect(merged).toBe(true);
+    expect(core.getTask(key).delivery).toMatchObject({ checksState: 'passing', ciMode: 'required', failing: [] });
+  });
+
+  it('merged PR with a cancelled suite is unknown without asking /actions/runs; its task completes and is let go after the window', async () => {
+    const core = makeCore(GH_ORIGIN);
+    const key = deliverApproved(core);
+    const mergedPr = ghPr({ state: 'closed', merged: true, merged_at: '2030-01-01T00:00:00Z', head: { sha: A }, merge_commit_sha: M });
+    let clock = Date.now();
+    let polls = 0;
+    let wfCalls = 0;
+    const fetchJson: FetchJson = async (url) => {
+      if (url.includes('/pulls?head=') || url.includes('/pulls/42')) { polls++; return ok(url.includes('/pulls?') ? [mergedPr] : mergedPr); }
+      if (url.includes('/check-runs')) return ok({ check_runs: [ghRun('ci', 'completed', 'success')] });
+      if (url.includes('/status')) return ok({ statuses: [] });
+      if (url.includes('/check-suites')) return ok(twoActionsSuites);
+      if (url.includes('/actions/runs')) {
+        wfCalls++;
+        return ok({
+          total_count: 2,
+          workflow_runs: [
+            { id: 1, check_suite_id: 10, workflow_id: 501, status: 'completed', conclusion: 'cancelled' },
+            { id: 2, check_suite_id: 11, workflow_id: 501, status: 'completed', conclusion: 'success' },
+          ],
+        });
+      }
+      throw new Error(`unrouted ${url}`);
+    };
+    const w = new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetchJson, { now: () => clock }));
+    await w.tick();
+    expect(core.getTask(key).status).toBe('done');
+    expect(core.getTask(key).delivery!.checksState).toBe('unknown');
+    expect(wfCalls).toBe(0);
+
+    polls = 0;
+    clock += POST_MERGE_CHECK_PUBLICATION_MS + 60_000;
+    await w.tick();
+    expect(polls).toBe(0);
+    expect(wfCalls).toBe(0);
   });
 });

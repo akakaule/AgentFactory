@@ -39,6 +39,8 @@ interface CheckSuite {
   html_url?: string | null;
   app?: { id?: number | null; slug?: string | null; name?: string | null } | null;
 }
+interface WorkflowRun { id?: number | string; check_suite_id?: number; workflow_id?: number; status?: string; conclusion?: string | null; }
+type SuiteWorkflow = { wf: number; completed: boolean; passing: boolean };
 
 const IDLE_APP_SUITE_MS = 10 * 60_000;
 const isGitHubActionsSuite = (s: CheckSuite): boolean => {
@@ -61,16 +63,16 @@ const runState = (r: CheckRun): ObservedCheck['state'] => r.status !== 'complete
 const statusState = (s: CommitStatus): ObservedCheck['state'] =>
   s.state === 'pending' ? 'pending' : FAILING_STATUS_STATES.has(s.state) ? 'failing' : s.state === 'success' ? 'passing' : 'unknown';
 const SUITE_FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
-const suiteAppKey = (s: CheckSuite): string | null =>
-  s.app?.slug?.trim() || (typeof s.app?.id === 'number' ? String(s.app.id) : null) || s.app?.name?.trim() || null;
 const suiteIsLater = (a: CheckSuite, b: CheckSuite): boolean => {
   const ta = Date.parse(a.created_at ?? ''), tb = Date.parse(b.created_at ?? '');
   return Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta > tb : typeof a.id === 'number' && typeof b.id === 'number' && a.id > b.id;
 };
-const isReplacedCancelled = (c: CheckSuite, suites: CheckSuite[]): boolean => {
-  const app = suiteAppKey(c);
-  return app !== null && suites.some((s) => s !== c && s.status === 'completed'
-    && s.conclusion !== null && PASSING_CONCLUSIONS.has(s.conclusion) && suiteAppKey(s) === app && suiteIsLater(s, c));
+const isReplacedCancelled = (c: CheckSuite, suites: CheckSuite[], workflows?: ReadonlyMap<number, SuiteWorkflow>): boolean => {
+  const cw = typeof c.id === 'number' ? workflows?.get(c.id) : undefined;
+  if (!isGitHubActionsSuite(c) || typeof c.id !== 'number' || (workflows && !cw?.completed)) return false;
+  return suites.some((s) => s !== c && s.status === 'completed' && s.conclusion !== null && PASSING_CONCLUSIONS.has(s.conclusion)
+    && isGitHubActionsSuite(s) && typeof s.id === 'number' && suiteIsLater(s, c)
+    && (!workflows || (!!workflows.get(s.id)?.passing && workflows.get(s.id)?.wf === cw!.wf)));
 };
 const failingSuites = (suites: CheckSuite[], runs: CheckRun[], conclusions = FAILING_CONCLUSIONS, suffix = ''): DeliveryFailingCheck[] =>
   runs.some((r) => runState(r) === 'failing') ? []
@@ -78,9 +80,9 @@ const failingSuites = (suites: CheckSuite[], runs: CheckRun[], conclusions = FAI
       .map((s) => ({ name: `${s.app?.name?.trim() || 'workflow'}${suffix}`, url: typeof s.html_url === 'string' && s.html_url.trim() ? s.html_url.trim() : null }));
 const hasUnknownSuite = (suites: CheckSuite[]): boolean =>
   suites.some((s) => s.status === 'completed' && !isKnownConclusion(s.conclusion));
-const hasUnresolvedSuite = (suites: CheckSuite[]): boolean =>
+const hasUnresolvedSuite = (suites: CheckSuite[], workflows?: ReadonlyMap<number, SuiteWorkflow>): boolean =>
   suites.some((s) => s.status === 'completed' && (!isKnownConclusion(s.conclusion)
-    || s.conclusion === 'action_required' || (s.conclusion === 'cancelled' && !isReplacedCancelled(s, suites))));
+    || s.conclusion === 'action_required' || (s.conclusion === 'cancelled' && !isReplacedCancelled(s, suites, workflows))));
 const hasPendingActionsSuite = (suites: CheckSuite[]): boolean =>
   suites.some((s) => s.status !== 'completed' && isGitHubActionsSuite(s));
 const CHECK_RUNS_PER_PAGE = 100;
@@ -183,7 +185,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
     const items: T[] = [], seen = new Set<string | number>();
     let malformed = false, total: number | null = null, distinct = 0;
     for (let page = 1; page <= CHECK_RUNS_MAX_PAGES; page++) {
-      const body = await get(`${path}?per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`);
+      const body = await get(`${path}${path.includes('?') ? '&' : '?'}per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`);
       if (!isObj(body) || !Array.isArray(body[field])) return { items, complete: false };
       if (typeof body.total_count === 'number' && Number.isFinite(body.total_count)) total = Math.max(total ?? 0, body.total_count);
       const raw = body[field] as unknown[];
@@ -202,6 +204,21 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
     const runs = await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs', 'name');
     const statuses = await getPaged<CommitStatus>(`${repo}/commits/${sha}/status`, 'statuses', 'context');
     return { runs: runs.items, statuses: statuses.items, complete: runs.complete && statuses.complete };
+  };
+  const readSuiteWorkflows = async (repo: string, sha: string): Promise<Map<number, SuiteWorkflow> | null> => {
+    const map = new Map<number, SuiteWorkflow>();
+    try {
+      const page = await getPaged<WorkflowRun>(`${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`, 'workflow_runs', 'status');
+      if (!page.complete) return null;
+      for (const { check_suite_id: sid, workflow_id: wf, status, conclusion } of page.items) {
+        if (typeof sid !== 'number' || !Number.isInteger(sid) || typeof wf !== 'number' || !Number.isInteger(wf)) return null;
+        const prev = map.get(sid);
+        if (prev && prev.wf !== wf) return null;
+        const done = status === 'completed', pass = done && typeof conclusion === 'string' && PASSING_CONCLUSIONS.has(conclusion);
+        map.set(sid, { wf, completed: (prev?.completed ?? true) && done, passing: (prev?.passing ?? true) && pass });
+      }
+      return map;
+    } catch { return null; }
   };
   const repoUrl = (remote: { owner: string; repo: string }): string =>
     `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
@@ -272,6 +289,9 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
           checks = { state: obs.state === 'merged' ? 'unknown' : 'pending', failing: [] };
         } else if (!complete || hasUnresolvedSuite(suitesPage.items)) {
           checks = { state: 'unknown', failing: [] };
+        } else if (suitesPage.items.some((s) => s.status === 'completed' && s.conclusion === 'cancelled')) {
+          const workflows = obs.state === 'open' ? await readSuiteWorkflows(repo, sha) : null;
+          if (!workflows || hasUnresolvedSuite(suitesPage.items, workflows)) checks = { state: 'unknown', failing: [] };
         }
       }
       return { pr: obs, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget };
