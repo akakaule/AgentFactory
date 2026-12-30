@@ -153,23 +153,29 @@ export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
     .map((entry) => entry.status);
 }
 
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const PASSING_ADO_STATUSES = new Set(['succeeded', 'notApplicable']), PASSING_BUILD_RESULTS = new Set(['succeeded', 'partiallySucceeded']);
+const ADO_PAGE_SIZE = 100, ADO_MAX_PAGES = 5;
+
 const isLocalCiAdoStatus = (s: AdoPrStatus): boolean =>
   s.context?.genre === LOCAL_CI_STATUS_GENRE && s.context?.name === LOCAL_CI_STATUS_NAME;
 
 /** Fold ADO PR statuses into one verdict (red beats pending beats green; none = no gate configured).
  *  Self-published local-CI attestation statuses (`agentfactory/local-ci`) are excluded from the
  *  legacy aggregate so the watcher never mistakes its own attestation for a completed host build. */
-export function combineAdoStatuses(statuses: AdoPrStatus[]): { state: DeliveryChecksState; failing: DeliveryFailingCheck[] } {
+export function combineAdoStatuses(statuses: AdoPrStatus[], complete = true): { state: DeliveryChecksState; failing: DeliveryFailingCheck[] } {
   const failing: DeliveryFailingCheck[] = [];
-  let pending = false;
+  let pending = false, unknown = !complete;
   const external = statuses.filter((s) => !isLocalCiAdoStatus(s));
   for (const s of external) {
     const name = s.context?.name ?? 'status';
     if (s.state === 'failed' || s.state === 'error') failing.push({ name, url: s.targetUrl ?? null });
     else if (s.state === 'pending' || s.state === 'notSet') pending = true;
+    else if (!PASSING_ADO_STATUSES.has(s.state)) unknown = true;
   }
   if (failing.length > 0) return { state: 'failing', failing };
   if (pending) return { state: 'pending', failing: [] };
+  if (unknown) return { state: 'unknown', failing: [] };
   if (external.length === 0) return { state: 'none', failing: [] };
   return { state: 'passing', failing: [] };
 }
@@ -178,13 +184,14 @@ export function combineAdoStatuses(statuses: AdoPrStatus[]): { state: DeliveryCh
 export function observedAdoStatuses(statuses: AdoPrStatus[]): ObservedCheck[] {
   return statuses.map((s) => ({
     name: s.context?.name ?? 'status', url: s.targetUrl ?? null,
-    state: s.state === 'failed' || s.state === 'error' ? 'failing' : s.state === 'pending' || s.state === 'notSet' ? 'pending' : 'passing',
+    state: s.state === 'failed' || s.state === 'error' ? 'failing' : s.state === 'pending' || s.state === 'notSet' ? 'pending'
+      : PASSING_ADO_STATUSES.has(s.state) ? 'passing' : 'unknown',
   }));
 }
 
 const POLICY_STATE: Record<string, string> = { approved: 'succeeded', rejected: 'failed', queued: 'pending', running: 'pending' };
 const severity = (s: AdoPrStatus): number =>
-  s.state === 'failed' || s.state === 'error' ? 2 : s.state === 'pending' || s.state === 'notSet' ? 1 : 0;
+  s.state === 'failed' || s.state === 'error' ? 3 : s.state === 'pending' || s.state === 'notSet' ? 2 : PASSING_ADO_STATUSES.has(s.state) ? 0 : 1;
 
 /**
  * Add each blocking build-validation policy to the PR statuses as a status named by its display name.
@@ -196,10 +203,10 @@ export function mergeAdoPolicyEvaluations(statuses: AdoPrStatus[], evaluations: 
   let merged = [...statuses];
   for (const ev of evaluations) {
     const cfg = ev.configuration;
-    const name = cfg?.settings?.displayName;
-    const state = POLICY_STATE[ev.status ?? ''];
-    if (cfg?.isBlocking !== true || cfg.type?.displayName !== 'Build' || !name || !state) continue;
-    const policy: AdoPrStatus = { state, context: { name }, targetUrl: null };
+    if (cfg?.isBlocking !== true || cfg.type?.displayName !== 'Build' || ev.status === 'notApplicable') continue;
+    const name = cfg.settings?.displayName?.trim();
+    const policy: AdoPrStatus = { state: name ? (POLICY_STATE[ev.status ?? ''] ?? 'unknown') : 'unknown', context: name ? { name } : null, targetUrl: null };
+    if (!name) { merged.push(policy); continue; }
     const same = merged.filter((s) => s.context?.name === name);
     if (same.length > 0 && Math.max(...same.map(severity)) >= severity(policy)) continue;
     merged = [...merged.filter((s) => s.context?.name !== name), policy];
@@ -212,18 +219,20 @@ export function mergeAdoPolicyEvaluations(statuses: AdoPrStatus[], evaluations: 
  * Only builds of `commitId` count; a failed/canceled build fails, an unfinished one is pending.
  */
 export function combineAdoMergeCommitChecks(
-  statuses: AdoPrStatus[], builds: AdoBuild[], commitId: string, buildUrl: (id: number) => string,
+  statuses: AdoPrStatus[], builds: AdoBuild[], commitId: string, buildUrl: (id: number) => string, complete = true,
 ): { state: DeliveryChecksState; failing: DeliveryFailingCheck[] } {
-  const fromStatuses = combineAdoStatuses(statuses);
+  const fromStatuses = combineAdoStatuses(statuses, complete);
   const failing = [...fromStatuses.failing];
-  let pending = fromStatuses.state === 'pending';
+  let pending = fromStatuses.state === 'pending', unknown = fromStatuses.state === 'unknown';
   const own = builds.filter((b) => b.sourceVersion === commitId);
   for (const b of own) {
     if (b.status !== 'completed') pending = true;
     else if (b.result === 'failed' || b.result === 'canceled') failing.push({ name: b.definition?.name ?? `build ${b.id}`, url: buildUrl(b.id) });
+    else if (!b.result || !PASSING_BUILD_RESULTS.has(b.result)) unknown = true;
   }
   if (failing.length > 0) return { state: 'failing', failing };
   if (pending) return { state: 'pending', failing: [] };
+  if (unknown) return { state: 'unknown', failing: [] };
   if (fromStatuses.state === 'none' && own.length === 0) return { state: 'none', failing: [] };
   return { state: 'passing', failing: [] };
 }
@@ -236,7 +245,8 @@ export function observedAdoMergeCommitChecks(
     ...observedAdoStatuses(statuses),
     ...builds.filter((b) => b.sourceVersion === commitId).map((b): ObservedCheck => ({
       name: b.definition?.name ?? `build ${b.id}`, url: buildUrl(b.id),
-      state: b.status !== 'completed' ? 'pending' : b.result === 'failed' || b.result === 'canceled' ? 'failing' : 'passing',
+      state: b.status !== 'completed' ? 'pending' : b.result === 'failed' || b.result === 'canceled' ? 'failing'
+        : b.result && PASSING_BUILD_RESULTS.has(b.result) ? 'passing' : 'unknown',
     })),
   ];
 }
@@ -252,7 +262,26 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
 
   const guard = (res: FetchResponse, url: string, write = false): FetchResponse =>
     write ? azdoGuard(res, url, 'Code (Read & write), needed to open the PR,', [200, 201]) : azdoGuard(res, url, 'Code (Read)');
-  const get = async (url: string): Promise<unknown> => guard(await fetchJson(url, { headers }), url).body;
+  const getRes = (url: string) => fetchJson(url, { headers }).then((r) => guard(r, url));
+  const get = async (url: string): Promise<unknown> => (await getRes(url)).body;
+  const extract = <T>(res: FetchResponse) => {
+    const token = res.headers['x-ms-continuationtoken']?.trim() || '';
+    const raw = isObj(res.body) && Array.isArray(res.body.value) ? (res.body.value as unknown[]) : null;
+    const items = raw ? (raw.filter(isObj) as T[]) : [];
+    return { items, rawLen: raw?.length ?? 0, ok: raw !== null && items.length === raw.length, token };
+  };
+  const getPaged = async <T>(nextUrl: (p: number, tok: string) => string, byTok = false): Promise<{ items: T[]; complete: boolean }> => {
+    const items: T[] = [];
+    let tok = '';
+    for (let p = 0; p < ADO_MAX_PAGES; p++) {
+      const part = extract<T>(await getRes(nextUrl(p, tok)));
+      items.push(...part.items);
+      if (!part.ok) return { items, complete: false };
+      if (byTok ? !part.token : part.rawLen < ADO_PAGE_SIZE) return { items, complete: !part.token };
+      tok = part.token;
+    }
+    return { items, complete: false };
+  };
   const repoBase = (remote: { organization: string; project: string; repo: string }): string => {
     const e = encodeURIComponent;
     return `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}/_apis/git/repositories/${e(remote.repo)}`;
@@ -296,27 +325,30 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         // Post-merge evidence: the merge commit's own statuses + the builds of that commit.
         const projectBase = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}`;
         const repoId = pr.repository?.id ?? ((await get(`${base}?api-version=${apiVersion}`)) as { id?: string }).id ?? remote.repo;
-        const commitStatuses = (await get(`${base}/commits/${e(mergeCommit)}/statuses?latestOnly=true&api-version=${apiVersion}`)) as { value?: AdoPrStatus[] };
-        const builds = (await get(
-          `${projectBase}/_apis/build/builds?repositoryId=${e(repoId)}&repositoryType=TfsGit` +
-          `${pr.targetRefName ? `&branchName=${e(pr.targetRefName)}` : ''}&queryOrder=queueTimeDescending&$top=50&api-version=${apiVersion}`,
-        )) as { value?: AdoBuild[] };
+        const commitStatuses = await getPaged<AdoPrStatus>((p) =>
+          `${base}/commits/${e(mergeCommit)}/statuses?latestOnly=true&top=${ADO_PAGE_SIZE}&skip=${p * ADO_PAGE_SIZE}&api-version=${apiVersion}`);
+        const buildsBase = `${projectBase}/_apis/build/builds?repositoryId=${e(repoId)}&repositoryType=TfsGit` +
+          `${pr.targetRefName ? `&branchName=${e(pr.targetRefName)}` : ''}${pr.creationDate ? `&minTime=${e(pr.creationDate)}` : ''}&queryOrder=queueTimeDescending&$top=${ADO_PAGE_SIZE}&api-version=${apiVersion}`;
+        const builds = await getPaged<AdoBuild>((_, t) => (t ? `${buildsBase}&continuationToken=${e(t)}` : buildsBase), true);
+        const complete = commitStatuses.complete && builds.complete && builds.items.every((b) => typeof b.sourceVersion === 'string' && b.sourceVersion.length > 0);
         const buildUrl = (id: number): string => `${projectBase}/_build/results?buildId=${id}`;
-        const checks = combineAdoMergeCommitChecks(commitStatuses.value ?? [], builds.value ?? [], mergeCommit, buildUrl);
-        const observed = observedAdoMergeCommitChecks(commitStatuses.value ?? [], builds.value ?? [], mergeCommit, buildUrl);
-        return { pr: obs, checks, observed, checksTarget: 'merge_commit' };
+        const checks = combineAdoMergeCommitChecks(commitStatuses.items, builds.items, mergeCommit, buildUrl, complete);
+        const observed = observedAdoMergeCommitChecks(commitStatuses.items, builds.items, mergeCommit, buildUrl);
+        return { pr: obs, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget: 'merge_commit' };
       }
-      const statuses = (await get(`${base}/pullRequests/${pr.pullRequestId}/statuses?api-version=${apiVersion}`)) as { value?: AdoPrStatus[] };
+      const statuses = extract<AdoPrStatus>(await getRes(`${base}/pullRequests/${pr.pullRequestId}/statuses?api-version=${apiVersion}`));
       const projectBase = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}`;
       const projectId = pr.repository?.project?.id
         ?? ((await get(`https://dev.azure.com/${e(remote.organization)}/_apis/projects/${e(remote.project)}?api-version=${apiVersion}`)) as { id?: string }).id
         ?? remote.project;
       const artifactId = `vstfs:///CodeReview/CodeReviewId/${projectId}/${pr.pullRequestId}`;
-      const evaluations = (await get(`${projectBase}/_apis/policy/evaluations?artifactId=${e(artifactId)}&api-version=${previewApiVersion}`)) as { value?: AdoPolicyEvaluation[] };
-      const merged = mergeAdoPolicyEvaluations(latestAdoPrStatuses(statuses.value ?? []), evaluations.value ?? []);
+      const evaluations = await getPaged<AdoPolicyEvaluation>((p) =>
+        `${projectBase}/_apis/policy/evaluations?artifactId=${e(artifactId)}&$top=${ADO_PAGE_SIZE}&$skip=${p * ADO_PAGE_SIZE}&api-version=${previewApiVersion}`);
+      const merged = mergeAdoPolicyEvaluations(latestAdoPrStatuses(statuses.items), evaluations.items);
+      const complete = statuses.ok && !statuses.token && evaluations.complete && !merged.some((s) => s.state === 'unknown' && !s.context?.name);
       // Merge completion is independent of checks; preserve the provider's actual status evidence.
       // PR statuses describe the PR, never the merge commit, so they are not post-merge evidence.
-      return { pr: obs, checks: combineAdoStatuses(merged), observed: observedAdoStatuses(merged), checksTarget: 'head' };
+      return { pr: obs, checks: combineAdoStatuses(merged, complete), observed: observedAdoStatuses(merged), ...(complete ? {} : { incomplete: true }), checksTarget: 'head' };
     },
 
     async describeFailures(remote, result): Promise<string[]> {

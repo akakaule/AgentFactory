@@ -80,7 +80,7 @@ describe('reopened task must not complete from a spent pull request', () => {
         return { status: 201, body: pr };
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
       if (method === 'PATCH' && /\/pulls\/\d+$/.test(url)) return { body: {} };
       return undefined;
     });
@@ -194,7 +194,7 @@ describe('reopened task must not complete from a spent pull request', () => {
         return { status: 201, body: pr };
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
       if (method === 'PATCH' && /\/pulls\/\d+$/.test(url)) return { body: {} };
       return undefined;
     });
@@ -227,7 +227,7 @@ describe('reopened task must not complete from a spent pull request', () => {
         return { body: [ghPr({ number: 12, html_url: 'https://github.com/acme/widgets/pull/12', state: 'closed', merged: true, merged_at: '2026-10-28T00:00:00Z', head: { sha: REBASED }, merge_commit_sha: MERGE_2 })] };
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
       return undefined;
     });
     await new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(core, fetchJson)).tick();
@@ -264,7 +264,7 @@ describe('reopened task must not complete from a spent pull request', () => {
         return { body: [ghPr({ number: 10, html_url: 'https://github.com/acme/widgets/pull/10', state: 'closed', merged: true, merged_at: '2026-10-28T00:00:00Z', head: { sha: HEAD_1 } })] };
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
       return undefined;
     });
     const w = new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(oldWatcherCore, fetchJson));
@@ -295,7 +295,7 @@ describe('reopened task must not complete from a spent pull request', () => {
         return { body: [ghPr({ number: 42, html_url: 'https://github.com/acme/widgets/pull/42', state: 'closed', merged: true, merged_at: '2026-10-28T00:00:00Z', head: { sha: HEAD_1 } })] };
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
       return undefined;
     });
     await new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(oldBoardCore, fetchJson)).tick();
@@ -308,7 +308,7 @@ describe('reopened task must not complete from a spent pull request', () => {
         return { body: [ghPr({ number: 10, state: 'closed', merged: true, merged_at: '2026-10-28T00:00:00Z' }), ghPr({ number: 11, html_url: 'https://github.com/acme/widgets/pull/11', state: 'open' })] };
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
       return undefined;
     });
     const gh = makeGitHubProvider({ fetchJson: ghFetch, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
@@ -391,7 +391,7 @@ describe('reopened task must not complete from a spent pull request', () => {
         return { status: 201, body: ghPr({ number: 11, html_url: 'https://github.com/acme/widgets/pull/11', head: { sha: HEAD_2 } }) };
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
       return undefined;
     });
     await new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(core, fetchJson)).tick();

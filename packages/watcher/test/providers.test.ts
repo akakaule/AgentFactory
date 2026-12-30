@@ -20,8 +20,9 @@ describe('combineChecks (github)', () => {
   it('no checks at all is "none" (check-less repos flow through)', () => {
     expect(combineChecks([], []).state).toBe('none');
   });
-  it('neutral/skipped/stale conclusions are not failures', () => {
-    expect(combineChecks([run('completed', 'neutral'), run('completed', 'skipped'), run('completed', 'stale')], []).state).toBe('passing');
+  it('neutral and skipped conclusions stay passing; stale is unknown (not passing)', () => {
+    expect(combineChecks([run('completed', 'neutral'), run('completed', 'skipped')], []).state).toBe('passing');
+    expect(combineChecks([run('completed', 'stale')], []).state).toBe('unknown');
   });
   it('timed_out, cancelled and action_required fail, with names + urls collected', () => {
     const r = combineChecks([run('completed', 'timed_out', 'e2e'), run('completed', 'cancelled', 'lint'), run('completed', 'action_required', 'deploy')], []);

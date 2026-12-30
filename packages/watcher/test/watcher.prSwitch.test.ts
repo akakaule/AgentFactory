@@ -15,7 +15,7 @@ function github(): FetchJson & { posts: number } {
     if (method === 'GET' && url.startsWith(`${GH_REPO}/pulls?head=`)) return ok([]);
     if (method === 'POST' && url === `${GH_REPO}/pulls`) { fn.posts++; return ok(ghPr({ number: 43, html_url: 'https://github.com/acme/widgets/pull/43' }), 201); }
     if (method === 'GET' && url.includes('/check-runs')) return ok({ check_runs: [] });
-    if (method === 'GET' && url.endsWith('/status')) return ok({ statuses: [] });
+    if (method === 'GET' && url.includes('/status')) return ok({ statuses: [] });
     throw new Error(`unrouted ${method} ${url}`);
   }) as FetchJson & { posts: number };
   fn.posts = 0;

@@ -533,8 +533,12 @@ export class Watcher {
       pr, checks, ...(result.checksTarget ? { checksTarget: result.checksTarget } : {}),
       // the provider's per-check evidence describes its own PR only, not one this poll dropped or opened
       ...(pr === result.pr && result.observed ? { observed: result.observed } : {}),
+      ...(pr === result.pr && result.incomplete ? { incomplete: true } : {}),
     });
     checks = judged.checks;
+    const recordedChecks = pr === result.pr && result.observed && !result.incomplete
+      ? result.observed.map((c) => ({ name: c.name, url: c.url, state: c.state === 'unknown' ? ('pending' as const) : c.state }))
+      : undefined;
     const recorded = await core.recordDeliveryCheck(key, {
       expected: { status: detail.status, branch: delivery.branch, prUrl: delivery.prUrl, stateChangedAt: delivery.stateChangedAt },
       prUrl: pr?.url ?? null,
@@ -544,7 +548,7 @@ export class Watcher {
       checksTarget: result.checksTarget ?? 'head',
       failing: checks.failing,
       // every check behind the verdict (the provider's verification evidence), for the PR it describes
-      ...(pr === result.pr && result.observed ? { checks: result.observed } : {}),
+      ...(recordedChecks ? { checks: recordedChecks } : {}),
       ...(judged.ciMode ? { ciMode: judged.ciMode } : {}),
       // the PR head as the host reports it: persisted next to the approved head, so a push after
       // approval marks the approved submission stale (only full SHAs — the board validates them)

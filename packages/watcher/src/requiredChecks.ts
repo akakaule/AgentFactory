@@ -1,19 +1,19 @@
 import type { CiMode, DeliveryChecksState, DeliveryFailingCheck } from '@agentfactory/core';
 import type { DeliveryCheckResult, ObservedCheck } from './providers/types.js';
 
-export type RequiredCheckState = 'passed' | 'pending' | 'failed' | 'missing';
+export type RequiredCheckState = 'passed' | 'pending' | 'failed' | 'missing' | 'unknown';
 export interface RequiredChecksVerdict {
   checks: Record<string, RequiredCheckState>;
-  verdict: 'failed' | 'waiting' | 'passed';
+  verdict: 'failed' | 'waiting' | 'unknown' | 'passed';
 }
 
-const RANK: Record<ObservedCheck['state'], number> = { passing: 0, pending: 1, failing: 2 };
-const AS_REQUIRED: Record<ObservedCheck['state'], RequiredCheckState> = { passing: 'passed', pending: 'pending', failing: 'failed' };
+const RANK: Record<ObservedCheck['state'], number> = { passing: 0, unknown: 1, pending: 2, failing: 3 };
+const AS_REQUIRED: Record<ObservedCheck['state'], RequiredCheckState> = { passing: 'passed', unknown: 'unknown', pending: 'pending', failing: 'failed' };
 
 /**
  * Judge a delivery on its required checks alone (workspace ciMode 'required'). A name the host
  * reported more than once counts by its worst report; a name it never reported is missing.
- * Any failed ⇒ 'failed'; else any pending or missing ⇒ 'waiting'; else 'passed'.
+ * Any failed ⇒ 'failed'; else any pending or missing ⇒ 'waiting'; else any unknown ⇒ 'unknown'; else 'passed'.
  */
 export function evaluateRequiredChecks(required: readonly string[], observed: ReadonlyArray<Pick<ObservedCheck, 'name' | 'state'>>): RequiredChecksVerdict {
   const worst = new Map<string, ObservedCheck['state']>();
@@ -29,6 +29,7 @@ export function evaluateRequiredChecks(required: readonly string[], observed: Re
   const states = Object.values(checks);
   const verdict = states.includes('failed') ? 'failed'
     : states.includes('pending') || states.includes('missing') ? 'waiting'
+    : states.includes('unknown') ? 'unknown'
     : 'passed';
   return { checks, verdict };
 }
@@ -55,19 +56,19 @@ export function judgeChecks(ciMode: CiMode | null, requiredChecks: readonly stri
   if (ciMode !== 'required' || !result.pr || !result.observed) return { checks: result.checks };
   const postMerge = result.checksTarget === 'merge_commit';
   const { checks: all, verdict: raw } = evaluateRequiredChecks(requiredChecks ?? [], result.observed);
-  const checks = postMerge ? Object.fromEntries(Object.entries(all).filter(([, s]) => s !== 'missing')) : all;
-  const verdict = postMerge && raw === 'waiting' && !Object.values(checks).includes('pending') ? 'passed' : raw;
-  if (postMerge && verdict === 'passed' && Object.keys(checks).length === 0) {
-    return { checks: { state: 'none', failing: [] }, ciMode: 'required' };
-  }
-  if (verdict === 'failed') {
+  if (raw === 'failed') {
     const urls = new Map(result.observed.filter((o) => o.state === 'failing').map((o) => [o.name, o.url]));
-    const failing = Object.entries(checks).filter(([, s]) => s === 'failed').map(([name]) => ({ name, url: urls.get(name) ?? null }));
+    const failing = Object.entries(all).filter(([, s]) => s === 'failed').map(([name]) => ({ name, url: urls.get(name) ?? null }));
     return { checks: { state: 'failing', failing }, ciMode: 'required' };
   }
-  if (verdict === 'waiting') {
+  if (result.incomplete) return { checks: { state: 'unknown', failing: [] }, ciMode: 'required' };
+  const checks = postMerge ? Object.fromEntries(Object.entries(all).filter(([, s]) => s !== 'missing')) : all;
+  const states = Object.values(checks);
+  if (states.includes('pending') || (!postMerge && states.includes('missing'))) {
     const failing = Object.entries(checks).filter(([, s]) => s === 'missing').map(([name]) => ({ name, url: null, missing: true }));
     return { checks: { state: 'pending', failing }, ciMode: 'required' };
   }
+  if (states.includes('unknown')) return { checks: { state: 'unknown', failing: [] }, ciMode: 'required' };
+  if (postMerge && Object.keys(checks).length === 0) return { checks: { state: 'none', failing: [] }, ciMode: 'required' };
   return { checks: { state: 'passing', failing: [] }, ciMode: 'required' };
 }

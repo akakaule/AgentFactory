@@ -35,7 +35,7 @@ const github = () => apiFake((method, url) => {
   if (method === 'GET' && url.startsWith(`${GH_REPO}/pulls?head=`)) return { body: [] };
   if (method === 'POST' && url === `${GH_REPO}/pulls`) return { status: 201, body: ghPr({ number: 9, html_url: 'https://github.com/o/r/pull/9' }) };
   if (method === 'GET' && url.includes('/check-runs')) return { body: { check_runs: [] } };
-  if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+  if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
   return undefined;
 });
 
