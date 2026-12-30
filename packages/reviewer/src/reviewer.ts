@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { buildFailureComment, refFromLabel, resolveServedWorkspaces, isPrFeedbackMarker, isFeedbackEvalMarker, parsePrFeedbackComment, InvalidTransitionError, NotFoundError } from '@agentfactory/core';
 import type { Task, TaskDetail, Stage, RetryReservation, EngineSettings, Execution, ExecutionProfile, ReviewRevision, AgentModels, AgentModelDefaults, ModelProfile, ResolvedCommand, QuotaView } from '@agentfactory/core';
-import { formatReviewRevision, formatChangeText, claudeOtelEnv, resolveHost, buildVersion, type AgentRole, type ChangeText, type OtelSession } from '@agentfactory/core';
+import { formatReviewRevision, formatChangeText, claudeOtelEnv, resolveHost, buildVersion, sanitizeSessionEnv, type AgentRole, type ChangeText, type OtelSession } from '@agentfactory/core';
 import { resolveEngine, defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, chooseModelForQuota, isResolvedExecutable, formatModelProfile, toExecutionProfile, quotaSwitchNote, detectQuotaStop, parseClaudeResult, parseClaudeResultError } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
 import type { ReviewerConfig, ReviewEngine, ReasoningEffort, ReviewerProfile } from './config.js';
@@ -66,21 +66,12 @@ interface ReviewSession {
   marked?: Promise<void> | undefined;
 }
 
-const REVIEW_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|AGENTFACTORY_SUPERVISOR_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
-
-/** Strip board tokens, host PATs, and managed git credentials from spawned review child env. */
+/** Strip board/service tokens, host PATs, and managed git credentials from spawned review child env. */
 export function sanitizeReviewEnv(
   baseEnv: NodeJS.ProcessEnv | undefined,
   board?: { tokenEnv?: string | undefined } | undefined,
 ): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = { ...(baseEnv ?? {}) };
-  const tokenEnv = board?.tokenEnv?.toUpperCase();
-  for (const key of Object.keys(out)) {
-    if (REVIEW_STRIP_ENV.test(key) || (tokenEnv !== undefined && key.toUpperCase() === tokenEnv)) {
-      delete out[key];
-    }
-  }
-  return out;
+  return sanitizeSessionEnv(baseEnv, { extraStrip: [board?.tokenEnv], stripGitConfig: true });
 }
 
 const LOG_TAIL_CHARS = 4000;

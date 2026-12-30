@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { resolve } from 'node:path';
 import { openCore } from '@agentfactory/core';
-import { Reviewer } from '../src/reviewer.js';
+import { Reviewer, sanitizeReviewEnv } from '../src/reviewer.js';
 import { makeCore, seedInReview, aiReviewBody, makeConfig, makeDeps, makeFakeSpawn, makeFakeConsole } from './helpers.js';
 import { expectedRevisionOf } from '@agentfactory/core';
 
@@ -698,5 +698,65 @@ describe('review child credential hygiene', () => {
     expect(env['GIT_CONFIG_COUNT']).toBeUndefined();
     expect(env['GIT_CONFIG_KEY_0']).toBeUndefined();
     expect(env['GIT_CONFIG_VALUE_0']).toBeUndefined();
+  });
+
+  it('strips other services token names case-insensitively while keeping non-token names and configured telemetry', async () => {
+    const clean = sanitizeReviewEnv({
+      PATH: '/usr/bin',
+      AF_DISPATCHER_TOKEN: 'd',
+      AF_WORKER_TOKEN: 'w',
+      AGENTFACTORY_INTAKE_TOKEN: 'i',
+      AF_TOKEN: 't',
+      AF_FOO_TOKEN_BAR: 'fb',
+      AF_OTEL_TOKEN: 'o',
+      af_dispatcher_token: 'd2',
+      AgentFactory_Intake_Token: 'i2',
+      af_token_v2: 'v2',
+      AF_TOKENS_PER_DAY: '100',
+      AGENTFACTORY_TOKENS_LIMIT: '500',
+      AF_MYTOKEN: 'keep1',
+      AF_TOKENIZED: 'keep2',
+      OTHER_TOKEN: 'keep3',
+      GIT_CONFIG_COUNT: '1',
+    });
+    for (const k of ['AF_DISPATCHER_TOKEN', 'AF_WORKER_TOKEN', 'AGENTFACTORY_INTAKE_TOKEN', 'AF_TOKEN', 'AF_FOO_TOKEN_BAR', 'AF_OTEL_TOKEN', 'af_dispatcher_token', 'AgentFactory_Intake_Token', 'af_token_v2', 'GIT_CONFIG_COUNT']) {
+      expect(clean[k]).toBeUndefined();
+    }
+    expect(clean['PATH']).toBe('/usr/bin');
+    expect(clean['AF_TOKENS_PER_DAY']).toBe('100');
+    expect(clean['AGENTFACTORY_TOKENS_LIMIT']).toBe('500');
+    expect(clean['AF_MYTOKEN']).toBe('keep1');
+    expect(clean['AF_TOKENIZED']).toBe('keep2');
+    expect(clean['OTHER_TOKEN']).toBe('keep3');
+
+    const core = makeCore('ws', '/repo/ws');
+    seedInReview(core, 'ws', 'Review with otel');
+    const { spawn, calls } = makeFakeSpawn();
+    const r = new Reviewer(
+      makeConfig({
+        db: undefined,
+        board: { url: 'http://board:8787', tokenEnv: 'AF_REVIEWER_TOKEN' },
+        otel: { endpoint: 'http://board:8787', token: 'otel-svc' },
+      }),
+      makeDeps(core, spawn, {
+        console: makeFakeConsole(),
+        baseEnv: {
+          PATH: '/usr/bin',
+          AF_REVIEWER_TOKEN: 'rev-secret',
+          AF_DISPATCHER_TOKEN: 'disp-secret',
+          AGENTFACTORY_INTAKE_TOKEN: 'intake-secret',
+          AF_OTEL_TOKEN: 'ambient-otel',
+          AF_TOKENS_PER_DAY: '42',
+        },
+      }),
+    );
+
+    await r.tick();
+    const env = calls[0]!.req.env;
+    expect(env['AF_OTEL_TOKEN']).toBe('otel-svc');
+    expect(env['AF_TOKENS_PER_DAY']).toBe('42');
+    for (const k of ['AF_REVIEWER_TOKEN', 'AF_DISPATCHER_TOKEN', 'AGENTFACTORY_INTAKE_TOKEN']) {
+      expect(env[k]).toBeUndefined();
+    }
   });
 });

@@ -61,10 +61,32 @@ describe('Antigravity worker engine', () => {
 
   it('never writes the worker token to disk or argv in board mode', async () => {
     const secret = 'tok-secret-123';
-    const { fake, dispatcher, written } = setup({ board: { url: 'http://board.test', token: 'supervisor-token', workerToken: secret } });
+    const { fake, dispatcher, runnerConfig, written } = setup(
+      { board: { url: 'http://board.test', token: 'supervisor-token', tokenEnv: 'AF_DISPATCHER_TOKEN', workerToken: secret, workerTokenEnv: 'AF_WORKER_TOKEN' } },
+      () => ({
+        baseEnv: {
+          PATH: '/usr/bin',
+          AF_DISPATCHER_TOKEN: 'supervisor-token',
+          AF_WORKER_TOKEN: secret,
+          AF_REVIEWER_TOKEN: 'rev-secret',
+          AGENTFACTORY_INTAKE_TOKEN: 'intake-secret',
+          af_watcher_token: 'watch-secret',
+          AF_TOKENS_PER_DAY: '42',
+          AF_MYTOKEN: 'keep',
+        },
+      }),
+    );
     await dispatcher.tick();
     expect(fake.calls).toHaveLength(1);
-    expect(fake.calls[0]!.req.env['AGENTFACTORY_TOKEN']).toBe(secret); // the runner forwards it from its env
+    const env = fake.calls[0]!.req.env;
+    expect(env['AGENTFACTORY_TOKEN']).toBe(secret); // the runner forwards it from its env
+    const envKeys = (runnerConfig()['mcpServers'] as { envKeys: string[] }[])[0]!.envKeys;
+    expect(envKeys).toContain('AGENTFACTORY_TOKEN');
+    for (const k of ['AF_DISPATCHER_TOKEN', 'AF_WORKER_TOKEN', 'AF_REVIEWER_TOKEN', 'AGENTFACTORY_INTAKE_TOKEN', 'af_watcher_token']) {
+      expect(env[k]).toBeUndefined();
+    }
+    expect(env['AF_TOKENS_PER_DAY']).toBe('42');
+    expect(env['AF_MYTOKEN']).toBe('keep');
     expect([...written.keys()].every((p) => p.endsWith('.agy.json'))).toBe(true);
     for (const contents of written.values()) expect(contents).not.toContain(secret);
     expect(fake.calls[0]!.req.args.join(' ')).not.toContain(secret);

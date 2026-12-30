@@ -70,7 +70,7 @@ export {
   ANTIGRAVITY_REPORTER_PREFIX, AGY_MODES, agyModeFor, resolveAgyCommand, agyProfileFromArgs, parseAgyMetrics, agyFailed, agyError, agyPermissionDenials,
   type AgyRunnerConfig, type AgyMcpServer, type AgyMode, type AgyMetrics,
 } from './antigravity.js';
-export { boardSchema, repoPathOverridesSchema, xorDbBoard, resolveBoardToken, assertAbsoluteOverrides, DEFAULT_TOKEN_ENV, type BoardConfig } from './boardConfig.js';
+export { boardSchema, repoPathOverridesSchema, xorDbBoard, resolveBoardToken, assertAbsoluteOverrides, sanitizeSessionEnv, DEFAULT_TOKEN_ENV, type BoardConfig } from './boardConfig.js';
 export { restartTask } from './ops/restartTask.js';
 export { reserveRetry, settleRetry, reconcileRetry, reconcileAbandonedRetryReservations, recordRetryFailure, getRetryBudget, resetRetryBudget, type ReserveRetryInput, type SettleRetryInput, type ReconcileRetryInput, type RecordRetryFailureInput } from './ops/retry.js';
 export { reviewApprove } from './ops/reviewApprove.js';

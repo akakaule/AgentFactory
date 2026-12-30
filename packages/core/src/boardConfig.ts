@@ -65,3 +65,20 @@ export function assertAbsoluteOverrides(overrides: Record<string, string> | unde
     }
   }
 }
+
+const SESSION_STRIP_ENV = /^(?:(?:AF|AGENTFACTORY)_(?:.*_)?TOKEN(?:_.*)?|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*)$/i;
+const GIT_CONFIG_ENV = /^(?:GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
+
+/** Strip board/service tokens, host PATs, extra named vars, and optionally GIT_CONFIG_* so a session starts only with what it needs. */
+export function sanitizeSessionEnv(
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  opts?: { extraStrip?: Iterable<string | undefined>; stripGitConfig?: boolean },
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...(baseEnv ?? {}) };
+  const extra = new Set<string>();
+  for (const name of opts?.extraStrip ?? []) if (name) extra.add(name.toUpperCase());
+  for (const key of Object.keys(out)) {
+    if (SESSION_STRIP_ENV.test(key) || (opts?.stripGitConfig && GIT_CONFIG_ENV.test(key)) || extra.has(key.toUpperCase())) delete out[key];
+  }
+  return out;
+}

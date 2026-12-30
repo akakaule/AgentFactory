@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, type ResolvedCommand } from '@agentfactory/core';
+import { removeCancelledWorktree, listTaskWorktreeKeys, buildFailureComment, InvalidTransitionError, NotFoundError, resolveServedWorkspaces, gitAuthConfigPairs, EXECUTION_LEASE_MS, claudeOtelEnv, resolveHost, buildVersion, sanitizeSessionEnv, type ResolvedCommand } from '@agentfactory/core';
 import type { AddTaskMetricsInput, Stage, FailureReason, TaskDetail, Task, AgentPromptKey, AgentSessionView, EngineSettings, AgentModels, AgentModelDefaults, ModelProfile, ReportedRoles, QuotaView, QuotaSkip, ReleaseClaimOpts } from '@agentfactory/core';
 import { defaultEngineSettings, normalizeEngineSettings, emptyAgentModels, resolveAgentModel, resolveReviewers, modelProfileArgs, profileFromArgs, stripModelArgs, chooseModelForQuota, isResolvedExecutable, toExecutionProfile, quotaSwitchNote, detectQuotaStop, parseClaudeResultError } from '@agentfactory/core';
 import { parseAgyMetrics, agyFailed, agyError, agyPermissionDenials, ANTIGRAVITY_REPORTER_PREFIX } from '@agentfactory/core';
@@ -59,21 +59,12 @@ interface Session {
   marked?: Promise<void>;
 }
 
-const WORKER_STRIP_ENV = /^(?:AGENTFACTORY_TOKEN|AGENTFACTORY_SUPERVISOR_TOKEN|GH_TOKEN|GITHUB_TOKEN(?:_.*)?|AZDO_PAT(?:_.*)?|AGENTFACTORY_GIT_PAT.*)$/i;
-
-/** Strip supervisor-only board tokens and host PAT env vars before merging a worker's scoped env. */
+/** Strip board/service tokens and host PAT env vars before merging a worker's scoped env. */
 export function sanitizeWorkerBaseEnv(
   baseEnv: NodeJS.ProcessEnv | undefined,
   board?: { tokenEnv?: string | undefined; workerTokenEnv?: string | undefined } | undefined,
 ): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = { ...(baseEnv ?? {}) };
-  const extraStrip = new Set<string>();
-  if (board?.tokenEnv) extraStrip.add(board.tokenEnv.toUpperCase());
-  if (board?.workerTokenEnv) extraStrip.add(board.workerTokenEnv.toUpperCase());
-  for (const key of Object.keys(out)) {
-    if (WORKER_STRIP_ENV.test(key) || extraStrip.has(key.toUpperCase())) delete out[key];
-  }
-  return out;
+  return sanitizeSessionEnv(baseEnv, { extraStrip: [board?.tokenEnv, board?.workerTokenEnv] });
 }
 
 const LOG_TAIL_CHARS = 4000;

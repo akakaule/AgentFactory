@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { InvalidTransitionError, openCore, createHttpCore, buildVersion, type Core } from '@agentfactory/core';
 import { buildApp } from '../../web/server/app.js';
-import { Dispatcher } from '../src/dispatcher.js';
+import { Dispatcher, sanitizeWorkerBaseEnv } from '../src/dispatcher.js';
 import {
   makeCore,
   seedQueued,
@@ -1718,6 +1718,89 @@ describe('worker credential hygiene', () => {
     expect(env['AZDO_PAT']).toBeUndefined();
     expect(env['AZDO_PAT_OTHER']).toBeUndefined();
     expect(env['AGENTFACTORY_GIT_PAT_X']).toBeUndefined();
+  });
+
+  it('strips other services token names case-insensitively while keeping non-token names and GIT_CONFIG_*', () => {
+    const clean = sanitizeWorkerBaseEnv({
+      PATH: '/usr/bin',
+      AF_DISPATCHER_TOKEN: 'd',
+      AF_WORKER_TOKEN: 'w',
+      AGENTFACTORY_INTAKE_TOKEN: 'i',
+      AF_TOKEN: 't',
+      AF_FOO_TOKEN_BAR: 'fb',
+      AF_OTEL_TOKEN: 'o',
+      af_reviewer_token: 'r',
+      AgentFactory_Watcher_Token: 'wt',
+      af_token_v2: 'v2',
+      AF_TOKENS_PER_DAY: '100',
+      AGENTFACTORY_TOKENS_LIMIT: '500',
+      AF_MYTOKEN: 'keep1',
+      AF_TOKENIZED: 'keep2',
+      OTHER_TOKEN: 'keep3',
+      GIT_CONFIG_COUNT: '1',
+    });
+    for (const k of ['AF_DISPATCHER_TOKEN', 'AF_WORKER_TOKEN', 'AGENTFACTORY_INTAKE_TOKEN', 'AF_TOKEN', 'AF_FOO_TOKEN_BAR', 'AF_OTEL_TOKEN', 'af_reviewer_token', 'AgentFactory_Watcher_Token', 'af_token_v2']) {
+      expect(clean[k]).toBeUndefined();
+    }
+    expect(clean['PATH']).toBe('/usr/bin');
+    expect(clean['AF_TOKENS_PER_DAY']).toBe('100');
+    expect(clean['AGENTFACTORY_TOKENS_LIMIT']).toBe('500');
+    expect(clean['AF_MYTOKEN']).toBe('keep1');
+    expect(clean['AF_TOKENIZED']).toBe('keep2');
+    expect(clean['OTHER_TOKEN']).toBe('keep3');
+    expect(clean['GIT_CONFIG_COUNT']).toBe('1');
+  });
+
+  it.each(['claude', 'codex'] as const)('gives a %s worker its own token and telemetry when configured names match the rule', async (engine) => {
+    const core = makeCore();
+    seedQueuedStage(core, 'ws', 'Scoped worker', 'implementation');
+    const { spawn, calls } = makeFakeSpawn();
+    const mcpFiles = new Map<string, string>();
+    const d = new Dispatcher(
+      makeConfig({
+        db: undefined,
+        stageEngines: { implementation: engine },
+        board: {
+          url: 'http://board:8787',
+          token: 'sup-secret',
+          tokenEnv: 'AF_DISPATCHER_TOKEN',
+          workerToken: 'worker-plain',
+          workerTokenEnv: 'AF_WORKER_TOKEN',
+        },
+        otel: { endpoint: 'http://board:8787', token: 'otel-svc' },
+      }),
+      makeDeps(core, spawn, {
+        console: makeFakeConsole(),
+        writeMcp: (p, c) => void mcpFiles.set(p, c),
+        baseEnv: {
+          PATH: '/usr/bin',
+          AF_DISPATCHER_TOKEN: 'sup-secret',
+          AF_WORKER_TOKEN: 'worker-plain',
+          AF_REVIEWER_TOKEN: 'rev-secret',
+          AGENTFACTORY_INTAKE_TOKEN: 'intake-secret',
+          af_watcher_token: 'watch-secret',
+          AF_OTEL_TOKEN: 'ambient-otel',
+          AF_TOKENS_PER_DAY: '42',
+        },
+      }),
+    );
+
+    await d.tick();
+    const req = calls[0]!.req;
+    expect(req.env['AGENTFACTORY_TOKEN']).toBe('worker-plain');
+    expect(req.env['AF_TOKENS_PER_DAY']).toBe('42');
+    for (const k of ['AF_DISPATCHER_TOKEN', 'AF_WORKER_TOKEN', 'AF_REVIEWER_TOKEN', 'AGENTFACTORY_INTAKE_TOKEN', 'af_watcher_token', 'AF_OTEL_TOKEN']) {
+      expect(req.env[k]).toBeUndefined();
+    }
+    if (engine === 'claude') {
+      const mcp = JSON.parse([...mcpFiles.values()][0]!) as { mcpServers: { agentfactory: { env: Record<string, string> } } };
+      expect(mcp.mcpServers.agentfactory.env['AGENTFACTORY_TOKEN']).toBe('worker-plain');
+      expect(req.env['OTEL_EXPORTER_OTLP_HEADERS']).toBe('Authorization=Bearer otel-svc');
+    } else {
+      const envVarsArg = req.args.find((a) => a.startsWith('mcp_servers.agentfactory.env_vars='));
+      expect(envVarsArg).toContain('AGENTFACTORY_TOKEN');
+      expect(req.args.some((a) => a.includes('Authorization="Bearer otel-svc"'))).toBe(true);
+    }
   });
 
   it('deletes temporary *.mcp.json files on reap and on dispatcher.stop()', async () => {
