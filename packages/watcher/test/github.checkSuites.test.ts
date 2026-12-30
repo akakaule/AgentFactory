@@ -109,7 +109,7 @@ describe('GitHub check() sees a workflow check-suite that failed without a run',
     ]);
   });
 
-  it.each(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'] as const)(
+  it.each(['failure', 'timed_out', 'startup_failure'] as const)(
     'completed suite with conclusion %s fails; falls back to "workflow" when app name is absent',
     async (conclusion) => {
       const fetchJson = suiteHost({
@@ -471,4 +471,165 @@ describe('traps for GitHub check-suites in check()', () => {
     expect(coreMerged.getTask(kMerged).status).toBe('done');
     expect(coreMerged.getTask(kMerged).delivery!.checksState).toBe('pending');
   });
+});
+
+describe('cancelled and action_required suites without a failing run', () => {
+  it('cancelled suite replaced by a later green suite of the same app (created_at, or higher id when equal/missing) -> passing, merges once, no repair', async () => {
+    const core = makeCore(GH_ORIGIN);
+    const key = deliverApproved(core);
+    let merges = 0;
+    const fetchJson = suiteHost({
+      runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+      suites: {
+        check_suites: [
+          { id: 10, status: 'completed', conclusion: 'cancelled', latest_check_runs_count: 0, created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions', name: 'GitHub Actions' } },
+          { id: 9, status: 'completed', conclusion: 'success', latest_check_runs_count: 1, created_at: '2030-01-01T00:01:00Z', app: { slug: 'github-actions', name: 'GitHub Actions' } },
+        ],
+      },
+      onMerge: () => { merges++; },
+    });
+    await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
+    expect(merges).toBe(1);
+    expect(core.getTask(key).delivery!.checksState).toBe('passing');
+    expect(core.getRetryBudget(key, 'delivery')?.attemptsUsed ?? 0).toBe(0);
+
+    // Equal created_at: higher id replaces; lower id does not
+    const eqHigher = await ghProvider(suiteHost({
+      runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+      suites: {
+        check_suites: [
+          { id: 10, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions' } },
+          { id: 11, status: 'completed', conclusion: 'skipped', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions' } },
+        ],
+      },
+    })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+    expect(eqHigher.checks).toEqual({ state: 'passing', failing: [] });
+
+    // Missing created_at: higher id replaces (neutral counts too); lower id stays unknown
+    const missingHigher = await ghProvider(suiteHost({
+      runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+      suites: {
+        check_suites: [
+          { id: 10, status: 'completed', conclusion: 'cancelled', app: { slug: 'github-actions' } },
+          { id: 11, status: 'completed', conclusion: 'neutral', app: { slug: 'github-actions' } },
+        ],
+      },
+    })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+    expect(missingHigher.checks).toEqual({ state: 'passing', failing: [] });
+
+    // Earlier green suite or different app does NOT replace cancelled -> unknown
+    const earlierGreen = await ghProvider(suiteHost({
+      runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+      suites: {
+        check_suites: [
+          { id: 10, status: 'completed', conclusion: 'success', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions' } },
+          { id: 11, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:01:00Z', app: { slug: 'github-actions' } },
+        ],
+      },
+    })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+    expect(earlierGreen.checks).toEqual({ state: 'unknown', failing: [] });
+
+    const otherApp = await ghProvider(suiteHost({
+      runs: { check_runs: [ghRun('ci', 'completed', 'success')] },
+      suites: {
+        check_suites: [
+          { id: 10, status: 'completed', conclusion: 'cancelled', created_at: '2030-01-01T00:00:00Z', app: { slug: 'github-actions' } },
+          { id: 11, status: 'completed', conclusion: 'success', created_at: '2030-01-01T00:01:00Z', app: { slug: 'other-app' } },
+        ],
+      },
+    })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+    expect(otherApp.checks).toEqual({ state: 'unknown', failing: [] });
+  });
+
+  it.each(['cancelled', 'action_required'] as const)(
+    '%s suite alone -> unknown, never merges, never bounces or spends a repair',
+    async (conclusion) => {
+      const core = makeCore(GH_ORIGIN);
+      const key = deliverApproved(core);
+      let merged = false;
+      const fetchJson = suiteHost({
+        runs: { check_runs: [] },
+        suites: {
+          check_suites: [{ id: 1, status: 'completed', conclusion, latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } }],
+        },
+        onMerge: () => { merged = true; },
+      });
+      await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
+      const task = core.getTask(key);
+      expect(merged).toBe(false);
+      expect(task.status).toBe('delivering');
+      expect(task.delivery!.checksState).toBe('unknown');
+      expect(task.activity.filter((a) => a.type === 'comment' && isFailureMarker(a.body))).toHaveLength(0);
+      expect(core.getRetryBudget(key, 'delivery')?.attemptsUsed ?? 0).toBe(0);
+    },
+  );
+
+  it.each(['cancelled', 'action_required'] as const)(
+    '%s suite beside a real startup_failure stays failing, and beside a waiting github-actions suite stays pending',
+    async (conclusion) => {
+      const withFail = await ghProvider(suiteHost({
+        suites: {
+          check_suites: [
+            { id: 1, status: 'completed', conclusion, latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } },
+            { id: 2, status: 'completed', conclusion: 'startup_failure', latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } },
+          ],
+        },
+      })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+      expect(withFail.checks).toEqual({ state: 'failing', failing: [{ name: 'GitHub Actions', url: null }] });
+
+      const withWaiting = await ghProvider(suiteHost({
+        suites: {
+          check_suites: [
+            { id: 1, status: 'completed', conclusion, latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } },
+            { id: 2, status: 'queued', conclusion: null, latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } },
+          ],
+        },
+      })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+      expect(withWaiting.checks).toEqual({ state: 'pending', failing: [] });
+    },
+  );
+
+  it.each(['cancelled', 'action_required'] as const)(
+    'merged PR with %s suite completes its task and the done task stops being watched past the publication window',
+    async (conclusion) => {
+      const core = makeCore(GH_ORIGIN);
+      const key = deliverApproved(core);
+      const mergedPr = ghPr({ state: 'closed', merged: true, merged_at: '2030-01-01T00:00:00Z', head: { sha: A }, merge_commit_sha: M });
+      let clock = Date.now();
+      let polls = 0;
+      const fetchJson: FetchJson = async (url) => {
+        if (url.includes('/pulls?head=') || url.includes('/pulls/42')) { polls++; return ok(url.includes('/pulls?') ? [mergedPr] : mergedPr); }
+        if (url.includes('/check-runs')) return ok({ check_runs: [] });
+        if (url.includes('/status')) return ok({ statuses: [] });
+        if (url.includes('/check-suites')) return ok({ check_suites: [{ id: 1, status: 'completed', conclusion, latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } }] });
+        throw new Error(`unrouted ${url}`);
+      };
+      const w = new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetchJson, { now: () => clock }));
+      await w.tick();
+      expect(core.getTask(key).status).toBe('done');
+      expect(core.getTask(key).delivery!.checksState).toBe('unknown');
+
+      polls = 0;
+      clock += POST_MERGE_CHECK_PUBLICATION_MS + 60_000;
+      await w.tick();
+      expect(polls).toBe(0);
+    },
+  );
+
+  it.each(['cancelled', 'action_required'] as const)(
+    'a %s check RUN stays failing as today, and readDraftChecks keeps %s suites failed',
+    async (conclusion) => {
+      const runRes = await ghProvider(suiteHost({
+        runs: { check_runs: [ghRun('ci', 'completed', conclusion)] },
+      })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
+      expect(runRes.checks.state).toBe('failing');
+
+      const mark = '<!-- mark -->';
+      const draftRes = await ghProvider(suiteHost({
+        pr: ghPr({ draft: true, body: mark, head: { sha: A } }),
+        suites: { check_suites: [{ id: 1, status: 'completed', conclusion, latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } }] },
+      })).readDraftChecks!(ghRemote, '#42', mark, A);
+      expect(draftRes.owned && !draftRes.headMismatch && draftRes.checks).toEqual([{ name: 'GitHub Actions', outcome: 'failed' }]);
+    },
+  );
 });

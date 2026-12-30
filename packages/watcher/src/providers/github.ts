@@ -33,10 +33,11 @@ interface CheckRun {
 }
 interface CommitStatus { state: string; context: string; target_url: string | null; }
 interface CheckSuite {
+  id?: number | string;
   status: string; conclusion: string | null; latest_check_runs_count?: number;
   created_at?: string | null; updated_at?: string | null;
   html_url?: string | null;
-  app?: { slug?: string | null; name?: string | null } | null;
+  app?: { id?: number | null; slug?: string | null; name?: string | null } | null;
 }
 
 const IDLE_APP_SUITE_MS = 10 * 60_000;
@@ -55,12 +56,27 @@ const runState = (r: CheckRun): ObservedCheck['state'] => r.status !== 'complete
   : r.conclusion !== null && FAILING_CONCLUSIONS.has(r.conclusion) ? 'failing' : r.conclusion !== null && PASSING_CONCLUSIONS.has(r.conclusion) ? 'passing' : 'unknown';
 const statusState = (s: CommitStatus): ObservedCheck['state'] =>
   s.state === 'pending' ? 'pending' : FAILING_STATUS_STATES.has(s.state) ? 'failing' : s.state === 'success' ? 'passing' : 'unknown';
-const failingSuites = (suites: CheckSuite[], runs: CheckRun[]): DeliveryFailingCheck[] =>
+const SUITE_FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
+const suiteAppKey = (s: CheckSuite): string | null =>
+  s.app?.slug?.trim() || (typeof s.app?.id === 'number' ? String(s.app.id) : null) || s.app?.name?.trim() || null;
+const suiteIsLater = (a: CheckSuite, b: CheckSuite): boolean => {
+  const ta = Date.parse(a.created_at ?? ''), tb = Date.parse(b.created_at ?? '');
+  return Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta > tb : typeof a.id === 'number' && typeof b.id === 'number' && a.id > b.id;
+};
+const isReplacedCancelled = (c: CheckSuite, suites: CheckSuite[]): boolean => {
+  const app = suiteAppKey(c);
+  return app !== null && suites.some((s) => s !== c && s.status === 'completed'
+    && s.conclusion !== null && PASSING_CONCLUSIONS.has(s.conclusion) && suiteAppKey(s) === app && suiteIsLater(s, c));
+};
+const failingSuites = (suites: CheckSuite[], runs: CheckRun[], conclusions = FAILING_CONCLUSIONS): DeliveryFailingCheck[] =>
   runs.some((r) => runState(r) === 'failing') ? []
-    : suites.filter((s) => s.status === 'completed' && s.conclusion !== null && FAILING_CONCLUSIONS.has(s.conclusion))
+    : suites.filter((s) => s.status === 'completed' && s.conclusion !== null && conclusions.has(s.conclusion))
       .map((s) => ({ name: s.app?.name?.trim() || 'workflow', url: typeof s.html_url === 'string' && s.html_url.trim() ? s.html_url.trim() : null }));
 const hasUnknownSuite = (suites: CheckSuite[]): boolean =>
   suites.some((s) => s.status === 'completed' && !isKnownConclusion(s.conclusion));
+const hasUnresolvedSuite = (suites: CheckSuite[]): boolean =>
+  suites.some((s) => s.status === 'completed' && (!isKnownConclusion(s.conclusion)
+    || s.conclusion === 'action_required' || (s.conclusion === 'cancelled' && !isReplacedCancelled(s, suites))));
 const hasPendingActionsSuite = (suites: CheckSuite[]): boolean =>
   suites.some((s) => s.status !== 'completed' && s.app?.slug === 'github-actions');
 const CHECK_RUNS_PER_PAGE = 100;
@@ -238,14 +254,14 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       let complete = runsComplete;
       if (checks.state === 'passing' || checks.state === 'none') {
         const suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${sha}/check-suites`, 'check_suites', 'status');
-        const suiteFails = failingSuites(suitesPage.items, runs);
+        const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS);
         complete = suitesPage.complete;
         if (suiteFails.length > 0) {
           checks = { state: 'failing', failing: suiteFails };
           observed.push(...suiteFails.map((f): ObservedCheck => ({ ...f, state: 'failing' })));
         } else if (hasPendingActionsSuite(suitesPage.items)) {
           checks = { state: 'pending', failing: [] };
-        } else if (!complete || hasUnknownSuite(suitesPage.items)) {
+        } else if (!complete || hasUnresolvedSuite(suitesPage.items)) {
           checks = { state: 'unknown', failing: [] };
         }
       }
