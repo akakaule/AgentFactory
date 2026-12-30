@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { boardSchema, xorDbBoard, resolveBoardToken, assertAbsoluteOverrides } from '../src/boardConfig.js';
+import { boardSchema, xorDbBoard, resolveBoardToken, assertAbsoluteOverrides, sanitizeSessionEnv } from '../src/boardConfig.js';
 
 describe('resolveBoardToken', () => {
   it('prefers the inline token', () => {
@@ -52,5 +52,41 @@ describe('xorDbBoard', () => {
 
   it('boardSchema is strict — unknown keys rejected', () => {
     expect(schema.safeParse({ board: { url: 'http://b', tokn: 'typo' } }).success).toBe(false);
+  });
+});
+
+describe('sanitizeSessionEnv', () => {
+  it('strips AF_/AGENTFACTORY_ TOKEN vars, host PATs, extras, and optional GIT_CONFIG_* while keeping non-token names', () => {
+    const base = {
+      PATH: '/usr/bin',
+      AF_DISPATCHER_TOKEN: 'd',
+      AF_WORKER_TOKEN: 'w',
+      AGENTFACTORY_INTAKE_TOKEN: 'i',
+      AF_TOKEN: 't',
+      af_token_v2: 'v2',
+      AgentFactory_Foo_Token_Bar: 'fb',
+      AF_TOKENS_PER_DAY: '10',
+      AF_MYTOKEN: 'keep',
+      AGENTFACTORY_GIT_PAT_WS: 'pat',
+      CUSTOM_TOK: 'extra',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.x.extraheader',
+      GIT_CONFIG_VALUE_0: 'v',
+    };
+    expect(resolveBoardToken({ tokenEnv: 'AF_DISPATCHER_TOKEN' }, base)).toBe('d');
+    const worker = sanitizeSessionEnv(base, { extraStrip: ['CUSTOM_TOK', undefined] });
+    for (const k of ['AF_DISPATCHER_TOKEN', 'AF_WORKER_TOKEN', 'AGENTFACTORY_INTAKE_TOKEN', 'AF_TOKEN', 'af_token_v2', 'AgentFactory_Foo_Token_Bar', 'AGENTFACTORY_GIT_PAT_WS', 'CUSTOM_TOK']) {
+      expect(worker[k]).toBeUndefined();
+    }
+    expect(worker['PATH']).toBe('/usr/bin');
+    expect(worker['AF_TOKENS_PER_DAY']).toBe('10');
+    expect(worker['AF_MYTOKEN']).toBe('keep');
+    expect(worker['GIT_CONFIG_COUNT']).toBe('1');
+
+    const review = sanitizeSessionEnv(base, { extraStrip: ['custom_tok'], stripGitConfig: true });
+    expect(review['GIT_CONFIG_COUNT']).toBeUndefined();
+    expect(review['GIT_CONFIG_KEY_0']).toBeUndefined();
+    expect(review['GIT_CONFIG_VALUE_0']).toBeUndefined();
+    expect(review['AF_TOKENS_PER_DAY']).toBe('10');
   });
 });
