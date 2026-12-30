@@ -15,9 +15,10 @@ const AS_REQUIRED: Record<ObservedCheck['state'], RequiredCheckState> = { passin
  * reported more than once counts by its worst report; a name it never reported is missing.
  * Any failed ⇒ 'failed'; else any pending or missing ⇒ 'waiting'; else any unknown ⇒ 'unknown'; else 'passed'.
  */
-export function evaluateRequiredChecks(required: readonly string[], observed: ReadonlyArray<Pick<ObservedCheck, 'name' | 'state'>>): RequiredChecksVerdict {
+export function evaluateRequiredChecks(required: readonly string[], observed: ReadonlyArray<Pick<ObservedCheck, 'name' | 'state' | 'suite'>>): RequiredChecksVerdict {
   const worst = new Map<string, ObservedCheck['state']>();
   for (const o of observed) {
+    if (o.suite) continue;
     const prev = worst.get(o.name);
     if (prev === undefined || RANK[o.state] > RANK[prev]) worst.set(o.name, o.state);
   }
@@ -57,7 +58,7 @@ export function judgeChecks(ciMode: CiMode | null, requiredChecks: readonly stri
   const postMerge = result.checksTarget === 'merge_commit';
   const { checks: all, verdict: raw } = evaluateRequiredChecks(requiredChecks ?? [], result.observed);
   if (raw === 'failed') {
-    const urls = new Map(result.observed.filter((o) => o.state === 'failing').map((o) => [o.name, o.url]));
+    const urls = new Map(result.observed.filter((o) => !o.suite && o.state === 'failing').map((o) => [o.name, o.url]));
     const failing = Object.entries(all).filter(([, s]) => s === 'failed').map(([name]) => ({ name, url: urls.get(name) ?? null }));
     return { checks: { state: 'failing', failing }, ciMode: 'required' };
   }

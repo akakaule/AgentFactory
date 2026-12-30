@@ -72,7 +72,7 @@ describe('GitHub check() sees a workflow check-suite that failed without a run',
 
     const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
     expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'GitHub Actions (workflow)', url: null }] });
-    expect(r.observed).toEqual([{ name: 'GitHub Actions (workflow)', state: 'failing', url: null }]);
+    expect(r.observed).toEqual([{ name: 'GitHub Actions (workflow)', state: 'failing', url: null, suite: true }]);
 
     await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
     const task = core.getTask(key);
@@ -638,6 +638,7 @@ describe('review follow-up fixes (PR #227)', () => {
   it('1. failing suite name cannot collide with a required check named after the app (or "workflow"); early draft keeps its names', async () => {
     for (const [reqName, app, expectedSuite] of [
       ['GitHub Actions', { slug: 'github-actions', name: 'GitHub Actions' }, 'GitHub Actions (workflow)'],
+      ['GitHub Actions (workflow)', { slug: 'github-actions', name: 'GitHub Actions' }, 'GitHub Actions (workflow)'],
       ['workflow', null, 'workflow (workflow)'],
     ] as const) {
       const core = makeCore(GH_ORIGIN);
@@ -658,6 +659,7 @@ describe('review follow-up fixes (PR #227)', () => {
         { name: reqName, url: `https://gh/${reqName}`, state: 'passing' },
         { name: expectedSuite, url: null, state: 'failing' },
       ]);
+      expect(task.delivery!.checks!.every((c) => !('suite' in c))).toBe(true);
       expect(core.getRetryBudget(key, 'delivery')?.attemptsUsed ?? 0).toBe(0);
     }
 

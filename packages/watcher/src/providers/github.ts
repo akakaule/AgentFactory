@@ -267,7 +267,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
         complete = suitesPage.complete;
         if (suiteFails.length > 0) {
           checks = { state: 'failing', failing: suiteFails };
-          observed.push(...suiteFails.map((f): ObservedCheck => ({ ...f, state: 'failing' })));
+          observed.push(...suiteFails.map((f): ObservedCheck => ({ ...f, state: 'failing', suite: true })));
         } else if (hasPendingActionsSuite(suitesPage.items)) {
           checks = { state: obs.state === 'merged' ? 'unknown' : 'pending', failing: [] };
         } else if (!complete || hasUnresolvedSuite(suitesPage.items)) {
