@@ -43,7 +43,7 @@ export { detectQuotaStop, parseClaudeResult, parseClaudeResultError, recordQuota
 export { QuotaReader, type QuotaReaderDeps } from './quotaReaders.js';
 export { DEFAULT_MODEL_PRICES, priceUsage, type ModelPrice, type ModelPrices } from './modelPrices.js';
 export { DISPLAY_CURRENCIES, type DisplayCurrency, type DisplayCurrencyCode } from './displayCurrency.js';
-export { getLocalUsageSettings, setLocalUsageSettings, hasActiveBoardWork, exactSplitFrom, isRealUtcDay, latestEligibleUtcDay, readDaysUsage, DAY_GRACE_MS, type LocalUsageSettings, type UsageNameRule, type DayUsageFile, type DayUsageRow } from './usage/daily.js';
+export { getLocalUsageSettings, setLocalUsageSettings, hasActiveBoardWork, runsKeptFrom, isRealUtcDay, latestEligibleUtcDay, readDaysUsage, DAY_GRACE_MS, type LocalUsageSettings, type UsageNameRule, type DayUsageFile, type DayUsageRow } from './usage/daily.js';
 export { PUBLIC_LIST_PRICES } from './usage/prices.js';
 export { summarizeLocalUsageMonth, type LocalUsageBucket, type LocalUsageMonthSummary, type LocalUsageProjectRow } from './usage/report.js';
 export { isPrFeedbackMarker, parsePrFeedbackComment, buildPrFeedbackComment, isFeedbackEvalMarker, parseFeedbackEvalComment, buildFeedbackEvalComment, FEEDBACK_DISPOSITIONS, type FeedbackDisposition, type ParsedPrFeedback, type ParsedFeedbackEval } from './prFeedback.js';
@@ -194,7 +194,7 @@ import { getAgentModels, setAgentModels, getAgentModelDefaults, reportAgentModel
 import { getModelPrices, setModelPrices } from './modelPrices.js';
 import { beginQuotaRead, recordQuotaRead, getQuota, setQuotaAlertAt, getQuotaFallbacks, setQuotaFallbacks, setQuotaWaits } from './quota.js';
 import { getDisplayCurrency, setDisplayCurrency } from './displayCurrency.js';
-import { getLocalUsageSettings, setLocalUsageSettings, hasActiveBoardWork, exactSplitFrom } from './usage/daily.js';
+import { getLocalUsageSettings, setLocalUsageSettings, hasActiveBoardWork, runsKeptFrom } from './usage/daily.js';
 import { estimatePastCosts } from './ops/estimatePastCosts.js';
 import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSource } from './ops/failureTriage.js';
 import { nowIso } from './time.js';
@@ -335,7 +335,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     getLocalUsageSettings: () => getLocalUsageSettings(db),
     setLocalUsageSettings: (input: unknown) => setLocalUsageSettings(db, input),
     hasActiveBoardWork: () => hasActiveBoardWork(db),
-    exactSplitFrom: () => exactSplitFrom(db),
+    runsKeptFrom: () => runsKeptFrom(db),
     getKv: (key: string) => getKv(db, key),
     setKv: (key: string, value: string) => setKv(db, key, value),
     captureNotifications: (input: CaptureNotificationsInput) => captureNotifications(db, input),

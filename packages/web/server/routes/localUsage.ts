@@ -18,7 +18,7 @@ export function localUsageRoutes(core: Core, opts: { usageDir: string; onChange?
   r.get('/', (c) => {
     const nowMs = (opts.now ?? Date.now)();
     const data = readMonthUsage(opts.usageDir, c.req.query('month') ?? new Date(nowMs).toISOString().slice(0, 7), nowMs);
-    return c.json({ ...data, hasAnyFiles: hasAnyDayFile(opts.usageDir), exactSplitFrom: core.exactSplitFrom(), summary: summarizeLocalUsageMonth(data.days) });
+    return c.json({ ...data, hasAnyFiles: hasAnyDayFile(opts.usageDir), runsKeptFrom: core.runsKeptFrom(), summary: summarizeLocalUsageMonth(data.days) });
   });
   return r;
 }

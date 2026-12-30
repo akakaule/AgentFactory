@@ -125,7 +125,7 @@ interface TrRow { task_id: number; engine: string; session_id: string | null; st
 interface BoardRun { taskId: number; startMs: number; endMs: number; sessionKey?: string }
 
 /** First full UTC day after the earliest kept run's last sign of life (end, else heartbeat, else start), or null if none yet. */
-export function exactSplitFrom(db: DB): string | null {
+export function runsKeptFrom(db: DB): string | null {
   const row = db.prepare(
     `SELECT MIN(COALESCE(s.ended_at, NULLIF(MAX(COALESCE(s.heartbeat_at, ''), COALESCE(e.heartbeat_at, '')), ''), s.started_at, e.started_at, e.reserved_at)) AS first
        FROM task_execution e LEFT JOIN agent_session s ON s.execution_id = e.id

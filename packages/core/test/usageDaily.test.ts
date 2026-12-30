@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCore, openDb, runMigrations } from '../src/index.js';
 import {
   cleanupStaleTemps,
-  exactSplitFrom,
+  runsKeptFrom,
   extractStartEventSessionId,
   getLocalUsageSettings,
   hasActiveBoardWork,
@@ -889,7 +889,7 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     expect(core.getTranscript(tb.key)).toMatchObject({ state: 'final', engine: 'claude', attempt: 1 });
   });
 
-  it('guards unfenced/overwrite writes, handles start events across chunks (Codex & Antigravity), and derives exactSplitFrom from kept runs', async () => {
+  it('guards unfenced/overwrite writes, handles start events across chunks (Codex & Antigravity), and derives runsKeptFrom from kept runs', async () => {
     const base = makeTempDir('af-run-sid-guards-');
     const db = makeBoardDb(), core = createCore(db);
     const repo = join(base, 'acme-g');
@@ -898,18 +898,18 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     const ts = '2026-12-12T10:05:00.000Z';
     const tsSec = Math.floor(Date.parse(ts) / 1000);
 
-    // Before any run keeps an id (even with a pre-migration row where session_id is NULL), exactSplitFrom is null
+    // Before any run keeps an id (even with a pre-migration row where session_id is NULL), runsKeptFrom is null
     const tPre = core.createTask({ title: 'Pre-fix run', spec: 's', acceptanceCriteria: 'a' });
     core.updateStatus(tPre.key, 'queued', 'human');
     const preClaim = core.claimNextTask({ taskKey: tPre.key, claimedBy: 'old-w', host: 'this-box' })!;
     core.submitResult(tPre.key, { summary: 'done', executionId: preClaim.executionId });
-    expect(exactSplitFrom(db)).toBeNull();
+    expect(runsKeptFrom(db)).toBeNull();
 
     // Without executionId: writes nothing to task_execution (older dispatcher keeps task_transcript behavior only)
     core.saveTranscript(tPre.key, { attempt: 1, sessionId: 'unfenced-ignored', engine: 'claude', raw: '{}\n' });
     expect(db.prepare('SELECT engine, session_id FROM task_execution WHERE id = ?').get(preClaim.executionId))
       .toEqual({ engine: null, session_id: null });
-    expect(exactSplitFrom(db)).toBeNull();
+    expect(runsKeptFrom(db)).toBeNull();
 
     // Codex: start event in chunk 1 only, chunk 2 has none, then killed (no saveTranscript) -> kept
     const tCodex = core.createTask({ title: 'Codex chunk1 kill', spec: 's', acceptanceCriteria: 'a' });
@@ -950,7 +950,7 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
       .run(cx.executionId, ag.executionId, lcx.executionId, lag.executionId);
     db.prepare("UPDATE task_execution SET reserved_at = '2026-12-12T10:00:00.000Z', started_at = '2026-12-12T10:00:00.000Z', heartbeat_at = '2026-12-12T10:10:00.000Z' WHERE id IN (?,?,?,?)")
       .run(cx.executionId, ag.executionId, lcx.executionId, lag.executionId);
-    expect(exactSplitFrom(db)).toBe('2026-12-13');
+    expect(runsKeptFrom(db)).toBe('2026-12-13');
 
     for (const [sid, rid, input] of [['codex-c1-kill', 'xr1', 35], ['codex-c2-fill', 'xr2', 45]] as const) {
       writeJsonl(join(codexDir, `rollout-${sid}.jsonl`), [
@@ -1008,9 +1008,9 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     const tLateId = (db.prepare('SELECT id FROM task WHERE key = ?').get(tLate.key) as { id: number }).id;
     db.prepare("INSERT INTO agent_session(task_id, label, host, workspace, stage, started_at, heartbeat_at) VALUES (?, 'new-open', 'this-box', 'default', 'implementation', '2026-12-12T10:00:00.000Z', '2026-12-12T10:00:00.000Z')")
       .run(tLateId);
-    // Unfenced save must NOT write any run session id (and leaves exactSplitFrom null)
+    // Unfenced save must NOT write any run session id (and leaves runsKeptFrom null)
     core.saveTranscript(tLate.key, { attempt: 1, sessionId: 'stale-previous-worker', engine: 'claude', raw: '{"type":"assistant"}\n' });
-    expect(exactSplitFrom(db)).toBeNull();
+    expect(runsKeptFrom(db)).toBeNull();
   });
 
   it('keeps the saved transcript if recording the run session id fails, and warns only once', () => {
@@ -1032,7 +1032,7 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     }
   });
 
-  it('bases exactSplitFrom on the first kept run last sign of life across UTC midnight (end, else heartbeat, else start)', () => {
+  it('bases runsKeptFrom on the first kept run last sign of life across UTC midnight (end, else heartbeat, else start)', () => {
     const db = makeBoardDb(), core = createCore(db);
     const t = core.createTask({ title: 'Midnight run', spec: 's', acceptanceCriteria: 'a' });
     core.updateStatus(t.key, 'queued', 'human');
@@ -1043,15 +1043,15 @@ describe('per-run session ids across steps, engines, restarts, and kills (SQLite
     // 1. Started Dec 11 23:50Z, ended Dec 12 00:05Z -> first full UTC day after last sign of life is Dec 13 (not Dec 12)
     db.prepare("UPDATE agent_session SET started_at = '2026-12-11T23:50:00.000Z', heartbeat_at = '2026-12-11T23:55:00.000Z', ended_at = '2026-12-12T00:05:00.000Z' WHERE execution_id = ?").run(cl.executionId);
     db.prepare("UPDATE task_execution SET reserved_at = '2026-12-11T23:50:00.000Z', started_at = '2026-12-11T23:50:00.000Z', heartbeat_at = '2026-12-11T23:55:00.000Z' WHERE id = ?").run(cl.executionId);
-    expect(exactSplitFrom(db)).toBe('2026-12-13');
+    expect(runsKeptFrom(db)).toBe('2026-12-13');
 
     // 2. Open run (ended_at NULL) with heartbeat after midnight -> uses heartbeat -> Dec 13
     db.prepare("UPDATE agent_session SET ended_at = NULL, heartbeat_at = '2026-12-12T00:05:00.000Z' WHERE execution_id = ?").run(cl.executionId);
-    expect(exactSplitFrom(db)).toBe('2026-12-13');
+    expect(runsKeptFrom(db)).toBe('2026-12-13');
 
     // 3. No end and no heartbeat -> falls back to start -> Dec 12
     db.prepare("DELETE FROM agent_session WHERE execution_id = ?").run(cl.executionId);
     db.prepare("UPDATE task_execution SET heartbeat_at = NULL, started_at = '2026-12-11T23:50:00.000Z' WHERE id = ?").run(cl.executionId);
-    expect(exactSplitFrom(db)).toBe('2026-12-12');
+    expect(runsKeptFrom(db)).toBe('2026-12-12');
   });
 });

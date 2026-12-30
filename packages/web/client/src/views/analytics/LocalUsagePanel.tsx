@@ -147,10 +147,10 @@ export function LocalUsagePanel({ ws = 'all', month, money }: { ws?: string; mon
   );
 
   const cur = data?.month === month ? data : null, s = cur?.summary;
-  const splitNote = cur?.exactSplitFrom === null
+  const splitNote = cur?.runsKeptFrom === null
     ? "Some of the board's work may be counted under 'Everything else'."
-    : typeof cur?.exactSplitFrom === 'string' && `${month}-01` < cur.exactSplitFrom
-      ? `The split is exact from ${longDate(cur.exactSplitFrom)}; on earlier days, some of the board's work may be counted under 'Everything else'.`
+    : typeof cur?.runsKeptFrom === 'string' && `${month}-01` < cur.runsKeptFrom
+      ? `Before ${longDate(cur.runsKeptFrom)}, some of the board's work may be counted under 'Everything else'.`
       : null;
   const named = s ? s.projects.filter((p) => p.project !== UNKNOWN) : [];
   const unknownRow = s?.projects.find((p) => p.project === UNKNOWN);
