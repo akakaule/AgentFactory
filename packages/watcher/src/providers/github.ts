@@ -45,8 +45,15 @@ const isIdleAppSuite = (s: CheckSuite, nowMs: number): boolean => {
   return Number.isFinite(at) && nowMs - at > IDLE_APP_SUITE_MS;
 };
 
-const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required']);
+const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure']);
+const PASSING_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
 const FAILING_STATUS_STATES = new Set(['failure', 'error']);
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isKnownConclusion = (c: string | null): boolean => c !== null && (PASSING_CONCLUSIONS.has(c) || FAILING_CONCLUSIONS.has(c));
+const runState = (r: CheckRun): ObservedCheck['state'] => r.status !== 'completed' ? 'pending'
+  : r.conclusion !== null && FAILING_CONCLUSIONS.has(r.conclusion) ? 'failing' : r.conclusion !== null && PASSING_CONCLUSIONS.has(r.conclusion) ? 'passing' : 'unknown';
+const statusState = (s: CommitStatus): ObservedCheck['state'] =>
+  s.state === 'pending' ? 'pending' : FAILING_STATUS_STATES.has(s.state) ? 'failing' : s.state === 'success' ? 'passing' : 'unknown';
 const CHECK_RUNS_PER_PAGE = 100;
 const CHECK_RUNS_MAX_PAGES = 10;
 const MARK_READY_MUTATION = 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}';
@@ -75,20 +82,23 @@ function toPr(pr: GitHubPr): PrObservation {
  *  Self-published local-CI attestation statuses (`agentfactory/local-ci`) are excluded from the
  *  legacy aggregate so the watcher never mistakes its own pre-PR status for a completed host CI run;
  *  they stay visible in `observedChecks` for explicit `requiredChecks` and deduplication. */
-export function combineChecks(runs: CheckRun[], statuses: CommitStatus[]): { state: DeliveryChecksState; failing: DeliveryFailingCheck[] } {
+export function combineChecks(runs: CheckRun[], statuses: CommitStatus[], complete = true): { state: DeliveryChecksState; failing: DeliveryFailingCheck[] } {
   const failing: DeliveryFailingCheck[] = [];
-  let pending = false;
+  let pending = false, unknown = !complete;
   for (const r of runs) {
     if (r.status !== 'completed') pending = true;
     else if (r.conclusion !== null && FAILING_CONCLUSIONS.has(r.conclusion)) failing.push({ name: r.name, url: r.html_url ?? r.details_url ?? null });
+    else if (r.conclusion === null || !PASSING_CONCLUSIONS.has(r.conclusion)) unknown = true;
   }
   const externalStatuses = statuses.filter((s) => s.context !== LOCAL_CI_STATUS_CONTEXT);
   for (const s of externalStatuses) {
     if (s.state === 'pending') pending = true;
     else if (FAILING_STATUS_STATES.has(s.state)) failing.push({ name: s.context, url: s.target_url ?? null });
+    else if (s.state !== 'success') unknown = true;
   }
   if (failing.length > 0) return { state: 'failing', failing };
   if (pending) return { state: 'pending', failing: [] };
+  if (unknown) return { state: 'unknown', failing: [] };
   if (runs.length === 0 && externalStatuses.length === 0) return { state: 'none', failing: [] };
   return { state: 'passing', failing: [] };
 }
@@ -96,14 +106,8 @@ export function combineChecks(runs: CheckRun[], statuses: CommitStatus[]): { sta
 /** Every check-run and commit status by name, in the states `combineChecks` folds them to. */
 export function observedChecks(runs: CheckRun[], statuses: CommitStatus[]): ObservedCheck[] {
   return [
-    ...runs.map((r): ObservedCheck => ({
-      name: r.name, url: r.html_url ?? r.details_url ?? null,
-      state: r.status !== 'completed' ? 'pending' : r.conclusion !== null && FAILING_CONCLUSIONS.has(r.conclusion) ? 'failing' : 'passing',
-    })),
-    ...statuses.map((s): ObservedCheck => ({
-      name: s.context, url: s.target_url ?? null,
-      state: s.state === 'pending' ? 'pending' : FAILING_STATUS_STATES.has(s.state) ? 'failing' : 'passing',
-    })),
+    ...runs.map((r): ObservedCheck => ({ name: r.name, url: r.html_url ?? r.details_url ?? null, state: runState(r) })),
+    ...statuses.map((s): ObservedCheck => ({ name: s.context, url: s.target_url ?? null, state: statusState(s) })),
   ];
 }
 
@@ -146,18 +150,30 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
 
   const get = async (url: string): Promise<unknown> => guard(await fetchJson(url, { headers }), url).body;
   // Every page up to CHECK_RUNS_MAX_PAGES; `complete` is true only when a short page ended the list.
-  const getPaged = async <T>(path: string, field: string): Promise<{ items: T[]; complete: boolean }> => {
-    const items: T[] = [];
+  const getPaged = async <T>(path: string, field: string, nameKey?: string): Promise<{ items: T[]; complete: boolean }> => {
+    const items: T[] = [], seen = new Set<string | number>();
+    let malformed = false, total: number | null = null, distinct = 0;
     for (let page = 1; page <= CHECK_RUNS_MAX_PAGES; page++) {
-      const body = (await get(`${path}?per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`)) as Record<string, T[] | undefined>;
-      const batch = body[field] ?? [];
-      items.push(...batch);
-      if (batch.length < CHECK_RUNS_PER_PAGE) return { items, complete: true };
+      const body = await get(`${path}?per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`);
+      if (!isObj(body) || !Array.isArray(body[field])) return { items, complete: false };
+      if (typeof body.total_count === 'number' && Number.isFinite(body.total_count)) total = Math.max(total ?? 0, body.total_count);
+      const raw = body[field] as unknown[];
+      for (const entry of raw) {
+        if (!isObj(entry) || (nameKey && (typeof entry[nameKey] !== 'string' || !entry[nameKey].trim()))) { malformed = true; continue; }
+        const id = entry.id, hasId = typeof id === 'number' || (typeof id === 'string' && id.length > 0);
+        if (hasId && seen.has(id)) malformed = true;
+        else { if (hasId) seen.add(id); distinct++; }
+        items.push(entry as T);
+      }
+      if (raw.length < CHECK_RUNS_PER_PAGE) return { items, complete: !malformed && (total === null || distinct >= total) };
     }
     return { items, complete: false };
   };
-  const getCheckRuns = async (repo: string, sha: string): Promise<CheckRun[]> =>
-    (await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs')).items;
+  const readCommitChecks = async (repo: string, sha: string) => {
+    const runs = await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs', 'name');
+    const statuses = await getPaged<CommitStatus>(`${repo}/commits/${sha}/status`, 'statuses', 'context');
+    return { runs: runs.items, statuses: statuses.items, complete: runs.complete && statuses.complete };
+  };
   const repoUrl = (remote: { owner: string; repo: string }): string =>
     `${apiBase}/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 
@@ -207,9 +223,8 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       const checksTarget = onMergeCommit ? 'merge_commit' : 'head';
       if (!sha) return { pr: obs, checks: { state: 'unknown', failing: [] }, checksTarget };
 
-      const runs = await getCheckRuns(repo, sha);
-      const statuses = ((await get(`${repo}/commits/${sha}/status`)) as { statuses?: CommitStatus[] }).statuses ?? [];
-      return { pr: obs, checks: combineChecks(runs, statuses), observed: observedChecks(runs, statuses), checksTarget };
+      const { runs, statuses, complete } = await readCommitChecks(repo, sha);
+      return { pr: obs, checks: combineChecks(runs, statuses, complete), observed: observedChecks(runs, statuses), ...(complete ? {} : { incomplete: true }), checksTarget };
     },
 
     async describeFailures(remote, result, { postMergeChecks }): Promise<string[]> {
@@ -222,7 +237,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       try {
         // Re-read the check-runs and lift the `output` (title/summary) of the failing ones — that
         // is where a workflow surfaces the actual error. Extra calls only at the bounce moment.
-        for (const run of await getCheckRuns(repo, sha)) {
+        for (const run of (await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs', 'name')).items) {
           if (run.status !== 'completed' || run.conclusion === null || !FAILING_CONCLUSIONS.has(run.conclusion)) continue;
           const parts = [run.output?.title, run.output?.summary].filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
           if (parts.length) messages.push(`${run.name}: ${parts.join(' — ')}`);
@@ -295,28 +310,26 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       }
       const repo = repoUrl(remote);
       const suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${commitSha}/check-suites`, 'check_suites');
-      const runsPage = await getPaged<CheckRun>(`${repo}/commits/${commitSha}/check-runs`, 'check_runs');
-      const statusesPage = await getPaged<CommitStatus>(`${repo}/commits/${commitSha}/status`, 'statuses');
-      const statuses = statusesPage.items.filter((s) => s.context !== LOCAL_CI_STATUS_CONTEXT);
+      const { runs, statuses: allStatuses, complete: commitComplete } = await readCommitChecks(repo, commitSha);
+      const statuses = allStatuses.filter((s) => s.context !== LOCAL_CI_STATUS_CONTEXT);
       const checks: SubmissionCheckItem[] = [
-        ...runsPage.items.map((r): SubmissionCheckItem => ({
+        ...runs.map((r): SubmissionCheckItem => ({
           name: r.name,
-          outcome: r.status !== 'completed' ? 'running'
-            : r.conclusion === 'success' ? 'success'
-            : r.conclusion === 'skipped' ? 'skipped'
-            : r.conclusion === 'neutral' || r.conclusion === 'stale' || r.conclusion === null ? 'neutral'
-            : 'failed',
+          outcome: r.status !== 'completed' ? 'running' : r.conclusion === 'success' ? 'success' : r.conclusion === 'skipped' ? 'skipped'
+            : r.conclusion !== null && FAILING_CONCLUSIONS.has(r.conclusion) ? 'failed' : 'neutral',
         })),
         ...statuses.map((s): SubmissionCheckItem => ({
           name: s.context,
-          outcome: s.state === 'success' ? 'success' : s.state === 'pending' ? 'running' : 'failed',
+          outcome: s.state === 'success' ? 'success' : s.state === 'pending' ? 'running' : FAILING_STATUS_STATES.has(s.state) ? 'failed' : 'neutral',
         })),
-        ...suitesPage.items
-          .filter((s) => s.status === 'completed' && (s.latest_check_runs_count ?? 0) === 0 && s.conclusion !== null && (FAILING_CONCLUSIONS.has(s.conclusion) || s.conclusion === 'startup_failure'))
-          .map((s): SubmissionCheckItem => ({ name: s.app?.name || 'workflow', outcome: 'failed' })),
+        ...(runs.some((r) => runState(r) === 'failing') ? [] : suitesPage.items
+          .filter((s) => s.status === 'completed' && s.conclusion !== null && FAILING_CONCLUSIONS.has(s.conclusion))
+          .map((s): SubmissionCheckItem => ({ name: s.app?.name || 'workflow', outcome: 'failed' }))),
       ];
       const activeSuites = suitesPage.items.filter((s) => !isIdleAppSuite(s, now()));
-      const suitesComplete = activeSuites.length > 0 && suitesPage.complete && runsPage.complete && statusesPage.complete
+      const hasUnknown = runs.some((r) => runState(r) === 'unknown') || statuses.some((s) => statusState(s) === 'unknown')
+        || activeSuites.some((s) => s.status === 'completed' && !isKnownConclusion(s.conclusion));
+      const suitesComplete = activeSuites.length > 0 && suitesPage.complete && commitComplete && !hasUnknown
         && activeSuites.every((s) => s.status === 'completed') && checks.every((c) => c.outcome !== 'running');
       return { owned: true, headSha: commitSha, suitesComplete, checks };
     },

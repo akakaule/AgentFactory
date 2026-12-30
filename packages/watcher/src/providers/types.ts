@@ -17,7 +17,7 @@ export interface PrObservation {
 /** One check the host reported, folded to the three states a verdict needs. */
 export interface ObservedCheck {
   name: string;
-  state: 'passing' | 'pending' | 'failing';
+  state: 'passing' | 'pending' | 'failing' | 'unknown';
   url: string | null;
 }
 
@@ -28,6 +28,7 @@ export interface DeliveryCheckResult {
   /** Every check behind `checks`, by name — what a workspace's requiredChecks are judged on. Absent
    *  when the poll read no checks (no PR, unknown commit, merge conflict). */
   observed?: ObservedCheck[];
+  incomplete?: true;
   /** The commit the checks describe; only 'merge_commit' is post-merge evidence. Absent = head. */
   checksTarget?: DeliveryChecksTarget;
 }

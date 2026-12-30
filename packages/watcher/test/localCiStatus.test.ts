@@ -140,7 +140,7 @@ describe('watcher publishes local-CI commit status attestation', () => {
       if (method === 'POST' && url === `${GH_REPO}/pulls`) { created = true; return { status: 201, body: ghPr({ number: 43, html_url: 'https://github.com/acme/widgets/pull/43', head: { sha: HEAD } }) }; }
       if (method === 'GET' && url === `${GH_REPO}/pulls/43`) return { body: ghPr({ number: 43, html_url: 'https://github.com/acme/widgets/pull/43', head: { sha: HEAD } }) };
       if (method === 'GET' && url.includes('/check-runs')) return { body: { check_runs: [] } };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [{ context: LOCAL_CI_STATUS_CONTEXT, state: 'success', target_url: null }] } };
+      if (method === 'GET' && /\/commits\/[^/]+\/status(?:$|\?)/.test(url)) return { body: { statuses: [{ context: LOCAL_CI_STATUS_CONTEXT, state: 'success', target_url: null }] } };
       return undefined;
     });
     const w = new Watcher(makeConfig(), makeDeps(core, fetchJson));
@@ -276,7 +276,7 @@ describe('watcher publishes local-CI commit status attestation', () => {
     const fetchJson = apiFake((method, url) => {
       if (method === 'GET' && url.startsWith(`${GH_REPO}/pulls?head=`)) return { body: [ghPr({ number: 43, head: { sha: OTHER } })] };
       if (method === 'GET' && url.includes('/check-runs')) return { body: { check_runs: [] } };
-      if (method === 'GET' && url.endsWith('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && /\/commits\/[^/]+\/status(?:$|\?)/.test(url)) return { body: { statuses: [] } };
       return undefined;
     });
     await new Watcher(makeConfig(), makeDeps(core, fetchJson)).tick();
