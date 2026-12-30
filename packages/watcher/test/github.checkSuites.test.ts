@@ -71,8 +71,8 @@ describe('GitHub check() sees a workflow check-suite that failed without a run',
     });
 
     const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
-    expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'GitHub Actions (workflow without a check run)', url: null }] });
-    expect(r.observed).toEqual([{ name: 'GitHub Actions (workflow without a check run)', state: 'failing', url: null }]);
+    expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'GitHub Actions (workflow)', url: null }] });
+    expect(r.observed).toEqual([{ name: 'GitHub Actions (workflow)', state: 'failing', url: null }]);
 
     await new Watcher(makeConfig({ mergePullRequests: true }), makeDeps(core, fetchJson, { now: () => NOW })).tick();
     const task = core.getTask(key);
@@ -80,9 +80,9 @@ describe('GitHub check() sees a workflow check-suite that failed without a run',
     expect(task.status).toBe('queued');
     expect(task.delivery).toMatchObject({
       checksState: 'failing',
-      failing: [{ name: 'GitHub Actions (workflow without a check run)', url: null }],
+      failing: [{ name: 'GitHub Actions (workflow)', url: null }],
     });
-    expect(task.delivery!.checks).toEqual([{ name: 'GitHub Actions (workflow without a check run)', url: null, state: 'failing' }]);
+    expect(task.delivery!.checks).toEqual([{ name: 'GitHub Actions (workflow)', url: null, state: 'failing' }]);
     expect(task.activity.filter((a) => a.type === 'comment' && isFailureMarker(a.body))).toHaveLength(1);
   });
 
@@ -105,7 +105,7 @@ describe('GitHub check() sees a workflow check-suite that failed without a run',
     expect(merged).toBe(false);
     expect(core.getTask(key).status).toBe('queued');
     expect(core.getTask(key).delivery!.failing).toEqual([
-      { name: 'GitHub Actions (workflow without a check run)', url: 'https://github.com/acme/widgets/actions/runs/99' },
+      { name: 'GitHub Actions (workflow)', url: 'https://github.com/acme/widgets/actions/runs/99' },
     ]);
   });
 
@@ -118,7 +118,7 @@ describe('GitHub check() sees a workflow check-suite that failed without a run',
         },
       });
       const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
-      expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'workflow (workflow without a check run)', url: null }] });
+      expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'workflow (workflow)', url: null }] });
     },
   );
 
@@ -139,7 +139,7 @@ describe('GitHub check() sees a workflow check-suite that failed without a run',
     const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
     expect(suiteUrls.some((u) => u.includes('page=2'))).toBe(true);
     expect(r.checks.state).toBe('failing');
-    expect(r.checks.failing).toEqual([{ name: 'GitHub Actions (workflow without a check run)', url: null }]);
+    expect(r.checks.failing).toEqual([{ name: 'GitHub Actions (workflow)', url: null }]);
   });
 
   it('only reads /check-suites when runs and statuses say passing or none (1 extra call when green, 0 when pending/failing/unknown)', async () => {
@@ -312,7 +312,7 @@ describe('traps for GitHub check-suites in check()', () => {
     expect(task.delivery).toMatchObject({ checksState: 'passing', ciMode: 'required', failing: [] });
     expect(task.delivery!.checks).toEqual([
       { name: 'build', url: 'https://gh/build', state: 'passing' },
-      { name: 'GitHub Actions (workflow without a check run)', url: 'https://github.com/acme/widgets/actions/runs/77', state: 'failing' },
+      { name: 'GitHub Actions (workflow)', url: 'https://github.com/acme/widgets/actions/runs/77', state: 'failing' },
     ]);
 
     // Incomplete suite list under ciMode required -> unknown (never merges)
@@ -469,7 +469,7 @@ describe('traps for GitHub check-suites in check()', () => {
       suites: { check_suites: [{ id: 2, status: 'queued', conclusion: null, app: { slug: 'github-actions', name: 'GitHub Actions' } }] },
     }), { now: () => NOW })).tick();
     expect(coreMerged.getTask(kMerged).status).toBe('done');
-    expect(coreMerged.getTask(kMerged).delivery!.checksState).toBe('pending');
+    expect(coreMerged.getTask(kMerged).delivery!.checksState).toBe('unknown');
   });
 });
 
@@ -575,7 +575,7 @@ describe('cancelled and action_required suites without a failing run', () => {
           ],
         },
       })).check(ghRemote, 'feature/x', PR_URL, { postMergeChecks: false });
-      expect(withFail.checks).toEqual({ state: 'failing', failing: [{ name: 'GitHub Actions (workflow without a check run)', url: null }] });
+      expect(withFail.checks).toEqual({ state: 'failing', failing: [{ name: 'GitHub Actions (workflow)', url: null }] });
 
       const withWaiting = await ghProvider(suiteHost({
         suites: {
@@ -637,8 +637,8 @@ describe('cancelled and action_required suites without a failing run', () => {
 describe('review follow-up fixes (PR #227)', () => {
   it('1. failing suite name cannot collide with a required check named after the app (or "workflow"); early draft keeps its names', async () => {
     for (const [reqName, app, expectedSuite] of [
-      ['GitHub Actions', { slug: 'github-actions', name: 'GitHub Actions' }, 'GitHub Actions (workflow without a check run)'],
-      ['workflow', null, 'workflow (workflow without a check run)'],
+      ['GitHub Actions', { slug: 'github-actions', name: 'GitHub Actions' }, 'GitHub Actions (workflow)'],
+      ['workflow', null, 'workflow (workflow)'],
     ] as const) {
       const core = makeCore(GH_ORIGIN);
       core.updateWorkspace('default', { ciMode: 'required', requiredChecks: [reqName] });
@@ -764,6 +764,30 @@ describe('review follow-up fixes (PR #227)', () => {
     expect(polls).toBe(0);
 
     clock += 7 * 24 * 60 * 60_000;
+    await w.tick();
+    expect(polls).toBe(0);
+  });
+
+  it('5. waiting GitHub Actions suite on a merged PR with no merge commit sha (postMergeChecks on) counts as unknown and stops watching after the window', async () => {
+    const core = makeCore(GH_ORIGIN);
+    const key = deliverApproved(core);
+    const mergedNoSha = ghPr({ state: 'closed', merged: true, merged_at: '2030-01-01T00:00:00Z', head: { sha: A }, merge_commit_sha: null });
+    let clock = Date.now();
+    let polls = 0;
+    const fetchJson: FetchJson = async (url) => {
+      if (url.includes('/pulls?head=') || url.includes('/pulls/42')) { polls++; return ok(url.includes('/pulls?') ? [mergedNoSha] : mergedNoSha); }
+      if (url.includes('/check-runs')) return ok({ check_runs: [] });
+      if (url.includes('/status')) return ok({ statuses: [] });
+      if (url.includes('/check-suites')) return ok({ check_suites: [{ id: 2, status: 'queued', conclusion: null, latest_check_runs_count: 0, app: { slug: 'github-actions', name: 'GitHub Actions' } }] });
+      throw new Error(`unrouted ${url}`);
+    };
+    const w = new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetchJson, { now: () => clock }));
+    await w.tick();
+    expect(core.getTask(key).status).toBe('done');
+    expect(core.getTask(key).delivery!.checksState).toBe('unknown');
+
+    polls = 0;
+    clock += POST_MERGE_CHECK_PUBLICATION_MS + 60_000;
     await w.tick();
     expect(polls).toBe(0);
   });

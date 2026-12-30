@@ -263,13 +263,13 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
           if (obs.state !== 'merged') throw err;
           return { pr: obs, checks: { state: 'unknown', failing: [] }, observed, incomplete: true, checksTarget };
         }
-        const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS, ' (workflow without a check run)');
+        const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS, ' (workflow)');
         complete = suitesPage.complete;
         if (suiteFails.length > 0) {
           checks = { state: 'failing', failing: suiteFails };
           observed.push(...suiteFails.map((f): ObservedCheck => ({ ...f, state: 'failing' })));
         } else if (hasPendingActionsSuite(suitesPage.items)) {
-          checks = { state: checksTarget === 'merge_commit' ? 'unknown' : 'pending', failing: [] };
+          checks = { state: obs.state === 'merged' ? 'unknown' : 'pending', failing: [] };
         } else if (!complete || hasUnresolvedSuite(suitesPage.items)) {
           checks = { state: 'unknown', failing: [] };
         }
