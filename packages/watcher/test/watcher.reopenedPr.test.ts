@@ -81,6 +81,7 @@ describe('reopened task must not complete from a spent pull request', () => {
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       if (method === 'PATCH' && /\/pulls\/\d+$/.test(url)) return { body: {} };
       return undefined;
     });
@@ -195,6 +196,7 @@ describe('reopened task must not complete from a spent pull request', () => {
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       if (method === 'PATCH' && /\/pulls\/\d+$/.test(url)) return { body: {} };
       return undefined;
     });
@@ -228,6 +230,7 @@ describe('reopened task must not complete from a spent pull request', () => {
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     await new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(core, fetchJson)).tick();
@@ -265,6 +268,7 @@ describe('reopened task must not complete from a spent pull request', () => {
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     const w = new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(oldWatcherCore, fetchJson));
@@ -296,6 +300,7 @@ describe('reopened task must not complete from a spent pull request', () => {
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     await new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(oldBoardCore, fetchJson)).tick();
@@ -309,6 +314,7 @@ describe('reopened task must not complete from a spent pull request', () => {
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     const gh = makeGitHubProvider({ fetchJson: ghFetch, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
@@ -392,6 +398,7 @@ describe('reopened task must not complete from a spent pull request', () => {
       }
       if (method === 'GET' && url.includes('/check-runs')) return { body: greenRuns };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     await new Watcher(makeConfig({ mergePullRequests: false }), makeDeps(core, fetchJson)).tick();

@@ -33,14 +33,20 @@ interface CheckRun {
 }
 interface CommitStatus { state: string; context: string; target_url: string | null; }
 interface CheckSuite {
+  id?: number | string;
   status: string; conclusion: string | null; latest_check_runs_count?: number;
   created_at?: string | null; updated_at?: string | null;
-  app?: { slug?: string | null; name?: string | null } | null;
+  html_url?: string | null;
+  app?: { id?: number | null; slug?: string | null; name?: string | null } | null;
 }
 
 const IDLE_APP_SUITE_MS = 10 * 60_000;
+const isGitHubActionsSuite = (s: CheckSuite): boolean => {
+  const slug = s.app?.slug?.trim();
+  return slug ? slug === 'github-actions' : s.app?.name?.trim() === 'GitHub Actions';
+};
 const isIdleAppSuite = (s: CheckSuite, nowMs: number): boolean => {
-  if (s.status === 'completed' || (s.latest_check_runs_count ?? 0) > 0 || s.app?.slug === 'github-actions') return false;
+  if (s.status === 'completed' || (s.latest_check_runs_count ?? 0) > 0 || isGitHubActionsSuite(s)) return false;
   const at = Date.parse(s.updated_at ?? s.created_at ?? '');
   return Number.isFinite(at) && nowMs - at > IDLE_APP_SUITE_MS;
 };
@@ -54,6 +60,29 @@ const runState = (r: CheckRun): ObservedCheck['state'] => r.status !== 'complete
   : r.conclusion !== null && FAILING_CONCLUSIONS.has(r.conclusion) ? 'failing' : r.conclusion !== null && PASSING_CONCLUSIONS.has(r.conclusion) ? 'passing' : 'unknown';
 const statusState = (s: CommitStatus): ObservedCheck['state'] =>
   s.state === 'pending' ? 'pending' : FAILING_STATUS_STATES.has(s.state) ? 'failing' : s.state === 'success' ? 'passing' : 'unknown';
+const SUITE_FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
+const suiteAppKey = (s: CheckSuite): string | null =>
+  s.app?.slug?.trim() || (typeof s.app?.id === 'number' ? String(s.app.id) : null) || s.app?.name?.trim() || null;
+const suiteIsLater = (a: CheckSuite, b: CheckSuite): boolean => {
+  const ta = Date.parse(a.created_at ?? ''), tb = Date.parse(b.created_at ?? '');
+  return Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta > tb : typeof a.id === 'number' && typeof b.id === 'number' && a.id > b.id;
+};
+const isReplacedCancelled = (c: CheckSuite, suites: CheckSuite[]): boolean => {
+  const app = suiteAppKey(c);
+  return app !== null && suites.some((s) => s !== c && s.status === 'completed'
+    && s.conclusion !== null && PASSING_CONCLUSIONS.has(s.conclusion) && suiteAppKey(s) === app && suiteIsLater(s, c));
+};
+const failingSuites = (suites: CheckSuite[], runs: CheckRun[], conclusions = FAILING_CONCLUSIONS, suffix = ''): DeliveryFailingCheck[] =>
+  runs.some((r) => runState(r) === 'failing') ? []
+    : suites.filter((s) => s.status === 'completed' && s.conclusion !== null && conclusions.has(s.conclusion))
+      .map((s) => ({ name: `${s.app?.name?.trim() || 'workflow'}${suffix}`, url: typeof s.html_url === 'string' && s.html_url.trim() ? s.html_url.trim() : null }));
+const hasUnknownSuite = (suites: CheckSuite[]): boolean =>
+  suites.some((s) => s.status === 'completed' && !isKnownConclusion(s.conclusion));
+const hasUnresolvedSuite = (suites: CheckSuite[]): boolean =>
+  suites.some((s) => s.status === 'completed' && (!isKnownConclusion(s.conclusion)
+    || s.conclusion === 'action_required' || (s.conclusion === 'cancelled' && !isReplacedCancelled(s, suites))));
+const hasPendingActionsSuite = (suites: CheckSuite[]): boolean =>
+  suites.some((s) => s.status !== 'completed' && isGitHubActionsSuite(s));
 const CHECK_RUNS_PER_PAGE = 100;
 const CHECK_RUNS_MAX_PAGES = 10;
 const MARK_READY_MUTATION = 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}';
@@ -223,8 +252,29 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       const checksTarget = onMergeCommit ? 'merge_commit' : 'head';
       if (!sha) return { pr: obs, checks: { state: 'unknown', failing: [] }, checksTarget };
 
-      const { runs, statuses, complete } = await readCommitChecks(repo, sha);
-      return { pr: obs, checks: combineChecks(runs, statuses, complete), observed: observedChecks(runs, statuses), ...(complete ? {} : { incomplete: true }), checksTarget };
+      const { runs, statuses, complete: runsComplete } = await readCommitChecks(repo, sha);
+      let checks = combineChecks(runs, statuses, runsComplete);
+      const observed = observedChecks(runs, statuses);
+      let complete = runsComplete;
+      if (checks.state === 'passing' || checks.state === 'none') {
+        let suitesPage: { items: CheckSuite[]; complete: boolean };
+        try { suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${sha}/check-suites`, 'check_suites', 'status'); }
+        catch (err) {
+          if (obs.state !== 'merged') throw err;
+          return { pr: obs, checks: { state: 'unknown', failing: [] }, observed, incomplete: true, checksTarget };
+        }
+        const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS, ' (workflow)');
+        complete = suitesPage.complete;
+        if (suiteFails.length > 0) {
+          checks = { state: 'failing', failing: suiteFails };
+          observed.push(...suiteFails.map((f): ObservedCheck => ({ ...f, state: 'failing', suite: true })));
+        } else if (hasPendingActionsSuite(suitesPage.items)) {
+          checks = { state: obs.state === 'merged' ? 'unknown' : 'pending', failing: [] };
+        } else if (!complete || hasUnresolvedSuite(suitesPage.items)) {
+          checks = { state: 'unknown', failing: [] };
+        }
+      }
+      return { pr: obs, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget };
     },
 
     async describeFailures(remote, result, { postMergeChecks }): Promise<string[]> {
@@ -309,7 +359,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
         return { owned: true, headSha: pr.head?.sha ?? null, headMismatch: true };
       }
       const repo = repoUrl(remote);
-      const suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${commitSha}/check-suites`, 'check_suites');
+      const suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${commitSha}/check-suites`, 'check_suites', 'status');
       const { runs, statuses: allStatuses, complete: commitComplete } = await readCommitChecks(repo, commitSha);
       const statuses = allStatuses.filter((s) => s.context !== LOCAL_CI_STATUS_CONTEXT);
       const checks: SubmissionCheckItem[] = [
@@ -322,13 +372,11 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
           name: s.context,
           outcome: s.state === 'success' ? 'success' : s.state === 'pending' ? 'running' : FAILING_STATUS_STATES.has(s.state) ? 'failed' : 'neutral',
         })),
-        ...(runs.some((r) => runState(r) === 'failing') ? [] : suitesPage.items
-          .filter((s) => s.status === 'completed' && s.conclusion !== null && FAILING_CONCLUSIONS.has(s.conclusion))
-          .map((s): SubmissionCheckItem => ({ name: s.app?.name || 'workflow', outcome: 'failed' }))),
+        ...failingSuites(suitesPage.items, runs).map((f): SubmissionCheckItem => ({ name: f.name, outcome: 'failed' })),
       ];
       const activeSuites = suitesPage.items.filter((s) => !isIdleAppSuite(s, now()));
       const hasUnknown = runs.some((r) => runState(r) === 'unknown') || statuses.some((s) => statusState(s) === 'unknown')
-        || activeSuites.some((s) => s.status === 'completed' && !isKnownConclusion(s.conclusion));
+        || hasUnknownSuite(activeSuites);
       const suitesComplete = activeSuites.length > 0 && suitesPage.complete && commitComplete && !hasUnknown
         && activeSuites.every((s) => s.status === 'completed') && checks.every((c) => c.outcome !== 'running');
       return { owned: true, headSha: commitSha, suitesComplete, checks };

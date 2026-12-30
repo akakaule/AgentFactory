@@ -176,6 +176,7 @@ const github: Host = {
       if (method === 'PATCH' && url === `${GH_REPO}/pulls/7`) { body = (sent as { body: string }).body; return { body: pr() }; }
       if (method === 'GET' && url.includes('/check-runs')) return { body: { check_runs: [] } };
       if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+      if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     return { fetchJson, deps: makeDeps(core, fetchJson, { resolveOrigin: () => 'https://github.com/o/r.git' }) };

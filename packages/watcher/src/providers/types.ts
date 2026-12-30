@@ -19,6 +19,7 @@ export interface ObservedCheck {
   name: string;
   state: 'passing' | 'pending' | 'failing' | 'unknown';
   url: string | null;
+  suite?: true;
 }
 
 export interface DeliveryCheckResult {

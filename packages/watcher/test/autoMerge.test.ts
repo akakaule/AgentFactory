@@ -52,6 +52,7 @@ function github(opts: {
       return ok({ check_runs: [{ name: 'build', html_url: null, details_url: null, ...run }] });
     }
     if (method === 'GET' && url.includes('/status')) return ok({ statuses: [] });
+    if (method === 'GET' && url.includes('/check-suites')) return ok({ check_suites: [] });
     if (method === 'PATCH' && url === `${GH_REPO}/pulls/42`) return ok(pr());
     throw new Error(`unrouted ${method} ${url}`);
   }) as FetchJson & { calls: Call[]; setDraft: (v: boolean) => void };

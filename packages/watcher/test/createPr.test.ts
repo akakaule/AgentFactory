@@ -41,6 +41,7 @@ function github(search: unknown[], create: Partial<FetchResponse> = { status: 20
     if (method === 'POST' && url === `${GH_REPO}/pulls`) return create;
     if (method === 'GET' && url.includes('/check-runs')) return { body: noChecks };
     if (method === 'GET' && url.includes('/status')) return { body: { statuses: [] } };
+    if (method === 'GET' && url.includes('/check-suites')) return { body: { check_suites: [] } };
     return undefined;
   });
 }
@@ -76,6 +77,7 @@ describe('watcher opens the PR after approval', () => {
       if (method === 'GET' && url === `${GH_REPO}/pulls/43`) return { body: ghPr({ number: 43, html_url: 'https://github.com/acme/widgets/pull/43' }) };
       if (url.includes('/check-runs')) return { body: noChecks };
       if (url.includes('/status')) return { body: { statuses: [] } };
+      if (url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     const w = new Watcher(makeConfig(), makeDeps(core, fetchJson));
@@ -96,6 +98,7 @@ describe('watcher opens the PR after approval', () => {
       if (method === 'POST' && url === `${GH_REPO}/pulls`) { created = true; throw new Error('request timed out'); }
       if (url.includes('/check-runs')) return { body: noChecks };
       if (url.includes('/status')) return { body: { statuses: [] } };
+      if (url.includes('/check-suites')) return { body: { check_suites: [] } };
       return undefined;
     });
     const w = new Watcher(makeConfig(), makeDeps(core, fetchJson, { now: () => clock }));

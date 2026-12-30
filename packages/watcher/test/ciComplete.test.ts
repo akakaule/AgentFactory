@@ -100,6 +100,7 @@ describe('claim 1: GitHub check() pages /commits/<sha>/status', () => {
       if (url.includes('/pulls/42')) return ok(ghPr({ head: { sha: A } }));
       if (url.includes('/check-runs')) return ok({ check_runs: [ghRun('ci', 'completed', 'success')] });
       if (url.includes('/status')) { statusCalls++; return ok({ statuses: [ghStatus('lint', 'success')] }); }
+      if (url.includes('/check-suites')) return ok({ check_suites: [] });
       throw new Error(`unrouted ${url}`);
     };
     const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false });

@@ -21,6 +21,7 @@ function github(checks: Check[]): FetchJson {
     const body = url.includes('/pulls?head=') ? [ghPr()]
       : url.includes('/check-runs') ? { check_runs: runs }
       : url.includes('/status') ? { statuses: [] }
+      : url.includes('/check-suites') ? { check_suites: [] }
       : null;
     if (body === null) throw new Error(`unrouted ${url}`);
     return { status: 200, headers: {}, body };
@@ -124,6 +125,7 @@ function githubMerged(checks: Check[]): FetchJson {
       : url.includes('/commits/mergesha/check-runs') ? { check_runs: runs }
       : url.includes('/check-runs') ? { check_runs: [] }
       : url.includes('/status') ? { statuses: [] }
+      : url.includes('/check-suites') ? { check_suites: [] }
       : null;
     if (body === null) throw new Error(`unrouted ${url}`);
     return { status: 200, headers: {}, body };
@@ -210,7 +212,8 @@ it('records a full mergeCommitSha on post-merge provider evidence instead of the
   const fetch: FetchJson = async (url) => {
     const body = url.includes('/pulls?') ? [mergedPr] : url.includes('/pulls/42') ? mergedPr
       : url.includes(`/commits/${mergeSha}/check-runs`) ? { check_runs: [{ name: 'deploy', status: 'completed', conclusion: 'success', html_url: null, details_url: null }] }
-      : url.includes('/status') ? { statuses: [] } : null;
+      : url.includes('/status') ? { statuses: [] }
+      : url.includes('/check-suites') ? { check_suites: [] } : null;
     if (body === null) throw new Error(`unrouted ${url}`);
     return { status: 200, headers: {}, body };
   };
