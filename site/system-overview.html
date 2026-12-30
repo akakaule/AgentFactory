@@ -133,8 +133,8 @@
   <tbody>
     <tr><td>Human</td><td>You, signed in to the board</td><td>Everything, including approve, delete and reopen.</td></tr>
     <tr><td>Delegate</td><td>An agent acting for you, such as an assistant in your editor</td><td>Human actions, recorded as you and the agent together.</td></tr>
-    <tr><td>Supervisor</td><td>Dispatcher, watcher</td><td>Agent actions, plus releasing claims, recording deliveries and reading the repo's git token.</td></tr>
-    <tr><td>Service</td><td>Reviewer, Task Intelligence, every worker session</td><td>Agent actions only. A worker cannot release another task's claim or read a token.</td></tr>
+    <tr><td>Supervisor</td><td>Dispatcher, watcher, reviewer</td><td>Agent actions, plus releasing claims, recording deliveries, refunding quota-stopped attempts and reading the repo's git token.</td></tr>
+    <tr><td>Service</td><td>Task Intelligence, every worker session (or reviewer without quota refunds)</td><td>Agent actions only. A worker cannot release another task's claim or read a token.</td></tr>
   </tbody>
 </table>
 </div></div>
