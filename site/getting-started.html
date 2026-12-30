@@ -169,7 +169,7 @@ and start it on that machine by itself, for example with <code>npm run dispatche
 <div class="even">
   <div class="box">
     <ul class="check arrow">
-      <li><span>Start the board with <code>AUTH_MODE=token</code> and create a token per supervisor. The dispatcher and the watcher need a supervisor token. The reviewer, Task Intelligence and the workers take a plain service token.</span></li>
+      <li><span>Start the board with <code>AUTH_MODE=token</code> and create a token per supervisor. The dispatcher and the watcher need a supervisor token. The reviewer takes a supervisor token, or a plain service token without quota refunds. Task Intelligence and the workers take a plain service token.</span></li>
       <li><span>In the supervisor's config, replace <code>"db"</code> with <code>"board"</code>. A config has one or the other, never both.</span></li>
       <li><span>Add <code>"repoPathOverrides"</code> so the supervisor uses <em>that machine's</em> clone of each repo. The clone must have the same HTTPS origin as the board's.</span></li>
       <li><span>Each supervisor checks its token at startup and stops with a clear error if the token cannot do its job.</span></li>

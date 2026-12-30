@@ -27,8 +27,8 @@ export const baseConfigSchema = z.object({
   /** Path to the agentfactory sqlite DB (read for in_review tasks, written via add_comment).
    *  XOR with `board`. */
   db: z.string().min(1).optional(),
-  /** Remote board (#46): url + a PLAIN service token (inline or via tokenEnv) — the reviewer
-   *  needs no supervisor capability. XOR with `db`. */
+  /** Remote board (#46): url + a supervisor token (inline or via tokenEnv), or a plain service
+   *  token without quota refunds. XOR with `db`. */
   board: boardSchema.optional(),
   /** workspace name → absolute machine-local clone path (diffs/fetches run against it). */
   repoPathOverrides: repoPathOverridesSchema.optional(),
@@ -105,4 +105,10 @@ export function parseConfig(raw: unknown): ReviewerConfig {
 /** Load + validate the config file via an injected reader (production passes `fs.readFileSync`). */
 export function loadConfig(path: string, readFile: (p: string) => string): ReviewerConfig {
   return parseConfig(JSON.parse(readFile(path)));
+}
+
+/** Startup note for a board-mode token: silent for a supervisor token, one-line note for a plain service token. */
+export function boardTokenNotice(id: { label: string; supervisor: boolean }): string | null {
+  if (id.supervisor) return null;
+  return `[reviewer] board token '${id.label}' is a plain service token: reviews work, but an attempt stopped by the provider's quota is not given back. For that, use a token made with: npm run token -- --label reviewer --supervisor`;
 }

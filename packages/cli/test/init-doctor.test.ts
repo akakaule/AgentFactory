@@ -154,6 +154,46 @@ describe('init and doctor', () => {
     expect(report.checks.find((c) => c.id === 'creds:intake')?.status).toBe('fail');
   });
 
+  it('doctor recommends --supervisor for a board-mode reviewer missing its token env', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cli-doctor-rev-token-'));
+    temps.push(dir);
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    writeFileSync(
+      join(dir, 'agentfactory.json'),
+      JSON.stringify({
+        version: 1,
+        dev: true,
+        services: {
+          web: { enabled: false },
+          dispatcher: { enabled: false },
+          reviewer: { enabled: true, config: 'reviewer.config.json' },
+          watcher: { enabled: false },
+          intake: { enabled: true, config: 'intake.config.json' },
+        },
+      }),
+      'utf8',
+    );
+    writeFileSync(join(dir, 'reviewer.config.json'), JSON.stringify({ board: { url: 'http://board:8787' } }), 'utf8');
+    writeFileSync(join(dir, 'intake.config.json'), JSON.stringify({ board: { url: 'http://board:8787' }, provider: { name: 'fixture' } }), 'utf8');
+
+    const report = await runDoctor({
+      rootDir: dir,
+      nodeVersion: 'v26.13.1',
+      probePort: false,
+      platform: 'linux',
+      env: {},
+      tools: { git: '/usr/bin/git', claude: null, codex: '/usr/bin/codex', agy: null },
+      log: () => {},
+    });
+
+    const rev = report.checks.find((c) => c.id === 'config:reviewer');
+    expect(rev?.status).toBe('fail');
+    expect(rev?.hint).toContain('npm run token -- --service --supervisor');
+    const intake = report.checks.find((c) => c.id === 'config:intake');
+    expect(intake?.status).toBe('fail');
+    expect(intake?.hint).toContain('npm run token -- --service"');
+  });
+
   it('doctor passes cleanly when prerequisites and configs are valid', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-cli-doctor-ok-'));
     temps.push(dir);

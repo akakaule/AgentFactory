@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { NotFoundError } from '@agentfactory/core';
+import { createHttpCore, NotFoundError } from '@agentfactory/core';
+import { buildApp } from '../../web/server/app.js';
 import { Reviewer } from '../src/reviewer.js';
 import { parseConfig } from '../src/config.js';
 import { aiReviewBody, makeCore, makeDeps, makeFakeConsole, makeFakeSpawn, seedInReview, sampleHtml, SEED_BASE, SEED_HEAD } from './helpers.js';
@@ -490,5 +491,78 @@ describe('reviewer quota stop refund and wait', () => {
       expect(log.warnings.filter((w) => w.includes(expectedWarn))).toHaveLength(1);
       rOld.stop();
     }
+  });
+
+  it('measures the same quota-stopped review across local SQLite, HTTP supervisor token, and HTTP plain service token', async () => {
+    const runMode = async (mode: 'sqlite' | 'http-supervisor' | 'http-plain') => {
+      const core = makeCore();
+      core.setEngineSettings({ claude: { enabled: false }, codex: { enabled: true }, antigravity: { enabled: false } });
+      const key = seedInReview(core, 'ws', `Quota stop (${mode})`, 'implementation');
+      const { spawn, calls } = makeFakeSpawn();
+      const log = makeFakeConsole();
+      let reviewerCore: ReturnType<typeof makeDeps>['core'] = core;
+      let configInput: Record<string, unknown> = { db: ':memory:' };
+
+      if (mode !== 'sqlite') {
+        const app = buildApp(core, { auth: { mode: 'token' } });
+        const token = core.createApiToken({
+          label: mode === 'http-supervisor' ? 'reviewer-sup' : 'reviewer-plain',
+          isService: true,
+          isSupervisor: mode === 'http-supervisor',
+        }).token;
+        reviewerCore = createHttpCore('http://board', token, {
+          fetchImpl: ((url: string | URL | Request, init?: RequestInit) => app.request(url as string, init)) as typeof fetch,
+        });
+        configInput = { board: { url: 'http://board', token } };
+      }
+
+      const r = new Reviewer(
+        parseConfig({ ...configInput, workspaces: ['ws'], visualization: { enabled: false }, engine: 'codex', model: 'gpt-6.3-astra', maxAttempts: 2 }),
+        { ...makeDeps(reviewerCore as never, spawn, { now: () => Date.now(), console: log }), host: 'pc1' },
+      );
+      await r.tick();
+      expect(calls).toHaveLength(1);
+      calls[0]!.child.emitStdout(CODEX_QUOTA_ERR);
+      await calls[0]!.child.exit(1);
+      r.stop();
+
+      return {
+        key,
+        budget: core.getRetryBudget(key, 'reviewer:implementation'),
+        failure: core.getTask(key).failure,
+        holds: core.getQuota().holds,
+        logs: log.logs,
+        warnings: log.warnings,
+        errors: log.errors,
+      };
+    };
+
+    const sqlite = await runMode('sqlite');
+    const httpSupervisor = await runMode('http-supervisor');
+    const httpPlain = await runMode('http-plain');
+
+    for (const res of [sqlite, httpSupervisor]) {
+      expect(res.budget).toMatchObject({ attemptsUsed: 1, baseMaxAttempts: 2, maxAttempts: 3, quotaRefunds: 1, exhausted: false });
+      expect(res.failure).toBeNull();
+      expect(res.holds).toHaveLength(1);
+      expect(res.logs).toEqual([
+        `[reviewer] reviewing ${res.key} (implementation) via codex — ws#${res.key}-r1, log /logs/${res.key}-review-1.log`,
+        `[reviewer] ws#${res.key}-r1 quota stop on ${res.key}: credit granted`,
+      ]);
+      expect(res.warnings).toEqual([]);
+      expect(res.errors).toEqual([]);
+    }
+
+    expect(httpPlain.budget).toMatchObject({ attemptsUsed: 1, baseMaxAttempts: 2, maxAttempts: 2, quotaRefunds: 0, exhausted: false });
+    expect(httpPlain.failure).toMatchObject({ source: 'reviewer', reason: 'review_failed', attempt: 1, maxAttempts: 2, skipListed: false });
+    expect(httpPlain.holds).toEqual([]);
+    expect(httpPlain.logs).toEqual([
+      `[reviewer] reviewing ${httpPlain.key} (implementation) via codex — ws#${httpPlain.key}-r1, log /logs/${httpPlain.key}-review-1.log`,
+    ]);
+    expect(httpPlain.warnings).toEqual([
+      "[reviewer] no refund for a quota stop: the reviewer's token has no supervisor right",
+      `[reviewer] review of ${httpPlain.key} failed (attempt 1/2): engine exited code 1 with no verdict`,
+    ]);
+    expect(httpPlain.errors).toEqual([]);
   });
 });
