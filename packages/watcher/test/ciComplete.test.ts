@@ -824,3 +824,155 @@ describe('counterexamples from design review', () => {
     expect(core.getTask(key).dependents).toHaveLength(1);
   });
 });
+
+describe('review follow-up fixes (PR #225)', () => {
+  it('GitHub getPaged: duplicate id across pages hiding another entry -> incomplete/unknown, never merges', async () => {
+    const core = makeCore(GH_ORIGIN);
+    const key = deliverApproved(core);
+    let merged = false;
+    const fetchJson: FetchJson = async (url, init) => {
+      if (init.method === 'PUT' && url.endsWith('/merge')) { merged = true; return ok({ merged: true }); }
+      if (url.includes('/pulls?head=')) return ok([ghPr({ head: { sha: A } })]);
+      if (url.includes('/check-runs')) return ok({ total_count: 0, check_runs: [] });
+      if (url.includes('/status')) {
+        const page = Number(new URL(url).searchParams.get('page') ?? '1');
+        if (page === 1) return ok({ total_count: 101, statuses: range(100).map((i) => ({ id: i, ...ghStatus(`s${i}`, 'success') })) });
+        return ok({ total_count: 101, statuses: [{ id: 100, ...ghStatus('s100', 'success') }] }); // shifted duplicate, hides #101
+      }
+      throw new Error(`unrouted ${url}`);
+    };
+    const r = await ghProvider(fetchJson).check(ghRemote, 'feature/x', null, { postMergeChecks: false });
+    expect(r.incomplete).toBe(true);
+    expect(r.checks.state).toBe('unknown');
+
+    await new Watcher(makeConfig(), makeDeps(core, fetchJson)).tick();
+    expect(merged).toBe(false);
+    expect(core.getTask(key).delivery!.checksState).toBe('unknown');
+
+    // Also catches duplicate id across pages even without total_count
+    const noTotalFetch: FetchJson = async (url) => {
+      if (url.includes('/pulls/42')) return ok(ghPr({ head: { sha: A } }));
+      if (url.includes('/check-runs')) {
+        const page = Number(new URL(url).searchParams.get('page') ?? '1');
+        if (page === 1) return ok({ check_runs: range(100).map((i) => ({ id: i, ...ghRun(`r${i}`, 'completed', 'success') })) });
+        return ok({ check_runs: [{ id: 50, ...ghRun('r50', 'completed', 'success') }] });
+      }
+      if (url.includes('/status')) return ok({ statuses: [] });
+      throw new Error(`unrouted ${url}`);
+    };
+    expect((await ghProvider(noTotalFetch).check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false })).checks.state).toBe('unknown');
+  });
+
+  it('early draft: completed failing suite with non-zero runs_count and only passing runs fails (never passes), without duplicating a listed failed run', async () => {
+    const core = openCore(':memory:', { resolveOrigin: () => GH_ORIGIN });
+    core.updateWorkspace('default', { draftAtReview: true, requiredChecks: ['ci'] });
+    const t = core.createTask({ title: 'Suite fail', spec: 's', acceptanceCriteria: '1. Green' });
+    core.updateStatus(t.key, 'queued', 'human');
+    core.claimNextTask({ claimedBy: 'w' });
+    core.submitResult(t.key, { summary: 'done', revision: { headSha: A, baseSha: null, source: 'origin' } });
+    let draftBody = '';
+    const fetchJson: FetchJson = async (url, init) => {
+      if (init.method === 'POST' && url === `${GH_REPO}/pulls`) {
+        draftBody = (JSON.parse(init.body!) as { body: string }).body;
+        return { status: 201, headers: {}, body: ghPr({ draft: true, body: draftBody, head: { sha: A } }) };
+      }
+      if (url === GH_REPO) return ok({ default_branch: 'main' });
+      if (url.includes('/pulls?head=')) return ok([]);
+      if (url === `${GH_REPO}/pulls/42`) return ok(ghPr({ draft: true, body: draftBody, head: { sha: A } }));
+      if (url.includes('/check-suites')) return ok({ check_suites: [{ status: 'completed', conclusion: 'failure', latest_check_runs_count: 1, app: { name: 'GitHub Actions' } }] });
+      if (url.includes('/check-runs')) return ok({ check_runs: [ghRun('ci', 'completed', 'success')] });
+      if (url.includes('/status')) return ok({ statuses: [] });
+      throw new Error(`unrouted ${url}`);
+    };
+    const w = new Watcher(makeConfig(), makeDeps(core, fetchJson, { now: () => Date.parse('2030-01-01T00:00:00.000Z') }));
+    await w.tick();
+    await w.tick();
+    const look = core.lookAtReview(t.key, null);
+    expect(look.lines.some((l) => l.text.includes('passed (CI)'))).toBe(false);
+    expect(look.cards.map((c) => c.kind)).toContain('ci_failed');
+
+    // Ordinary case: failed run already listed -> no second red suite item added
+    const mark = '<!-- mark -->';
+    const ordFetch: FetchJson = async (url) => {
+      if (url === `${GH_REPO}/pulls/42`) return ok(ghPr({ draft: true, body: mark, head: { sha: A } }));
+      if (url.includes('/check-suites')) return ok({ check_suites: [{ status: 'completed', conclusion: 'failure', latest_check_runs_count: 1, app: { name: 'GitHub Actions' } }] });
+      if (url.includes('/check-runs')) return ok({ check_runs: [ghRun('ci', 'completed', 'failure')] });
+      if (url.includes('/status')) return ok({ statuses: [] });
+      throw new Error(`unrouted ${url}`);
+    };
+    const res = await ghProvider(ordFetch).readDraftChecks!(ghRemote, '#42', mark, A);
+    expect(res.owned && !res.headMismatch && res.checks.filter((c) => c.outcome === 'failed')).toEqual([{ name: 'ci', outcome: 'failed' }]);
+  });
+
+  it('GitHub entry without non-empty name/context is left out and marks read incomplete; merged PR still completes against real core', async () => {
+    const core = makeCore(GH_ORIGIN);
+    const key = deliverApproved(core);
+    const mergedPr = ghPr({ state: 'closed', merged: true, merged_at: '2026-12-30T00:00:00Z', head: { sha: A }, merge_commit_sha: M });
+    const fetchMerged: FetchJson = async (url) => {
+      if (url.includes('/pulls?head=')) return ok([mergedPr]);
+      if (url.includes('/check-runs')) return ok({ check_runs: [{}, { name: '   ', status: 'completed', conclusion: 'success' }, ghRun('ci', 'completed', 'success')] });
+      if (url.includes('/status')) return ok({ statuses: [{}, { context: '', state: 'success' }] });
+      throw new Error(`unrouted ${url}`);
+    };
+    const provRes = await ghProvider(fetchMerged).check(ghRemote, 'feature/x', null, { postMergeChecks: false });
+    expect(provRes.incomplete).toBe(true);
+    expect(provRes.checks.state).toBe('unknown');
+    expect(provRes.observed?.every((o) => typeof o.name === 'string' && o.name.trim().length > 0)).toBe(true);
+
+    await new Watcher(makeConfig(), makeDeps(core, fetchMerged)).tick();
+    expect(core.getTask(key).status).toBe('done');
+    expect(core.getTask(key).delivery!.checksState).toBe('unknown');
+
+    // Early draft path also drops nameless entries and marks suitesComplete false
+    const mark = '<!-- mark -->';
+    const draftFetch: FetchJson = async (url) => {
+      if (url === `${GH_REPO}/pulls/42`) return ok(ghPr({ draft: true, body: mark, head: { sha: A } }));
+      if (url.includes('/check-suites')) return ok({ check_suites: [{ status: 'completed', conclusion: 'success', latest_check_runs_count: 1 }] });
+      if (url.includes('/check-runs')) return ok({ check_runs: [{}, ghRun('ci', 'completed', 'success')] });
+      if (url.includes('/status')) return ok({ statuses: [{ context: '   ', state: 'success' }] });
+      throw new Error(`unrouted ${url}`);
+    };
+    const draftRes = await ghProvider(draftFetch).readDraftChecks!(ghRemote, '#42', mark, A);
+    expect(draftRes).toMatchObject({ owned: true, suitesComplete: false });
+    if (draftRes.owned && !draftRes.headMismatch) {
+      expect(draftRes.checks.every((c) => typeof c.name === 'string' && c.name.trim().length > 0)).toBe(true);
+    }
+  });
+
+  it('ADO Build policy recognized by type GUID without displayName; blocking policy with neither type id nor name -> unknown', async () => {
+    const byGuid = mergeAdoPolicyEvaluations(
+      [{ state: 'succeeded', context: { name: 'CI' } }],
+      [{ status: 'rejected', configuration: { isBlocking: true, type: { id: '0609b952-1397-4640-95ec-e00a01b2c241' }, settings: { displayName: 'CI' } } }],
+    );
+    expect(combineAdoStatuses(byGuid).state).toBe('failing');
+
+    const fetchNoType: FetchJson = async (url) => {
+      if (url.includes('/pullrequests/7?api-version')) return ok(adoPr());
+      if (url.includes('/pullRequests/7/statuses')) return ok({ value: [{ state: 'succeeded', context: { name: 'CI' } }] });
+      if (url.includes('/policy/evaluations')) return ok({ value: [{ status: 'approved', configuration: { isBlocking: true, type: {}, settings: { displayName: 'Mystery' } } }] });
+      throw new Error(`unrouted ${url}`);
+    };
+    const r = await adoProvider(fetchNoType).check(adoRemote, 'feature/x', ADO_PR7, { postMergeChecks: false });
+    expect(r.checks.state).toBe('unknown');
+    expect(judgeChecks('required', ['CI'], r).checks.state).toBe('unknown');
+  });
+
+  it('ADO build with whitespace-only sourceVersion -> incomplete/unknown', async () => {
+    const fetchJson: FetchJson = async (url) => {
+      if (url.includes('/pullrequests/7?api-version')) return ok(adoPr({ status: 'completed' }));
+      if (url.includes(`/commits/${M}/statuses`)) return ok({ value: [] });
+      if (url.includes('/_apis/build/builds')) {
+        return ok({
+          value: [
+            { id: 1, status: 'completed', result: 'succeeded', sourceVersion: M, definition: { name: 'CI' } },
+            { id: 2, status: 'completed', result: 'succeeded', sourceVersion: '   ', definition: { name: 'BlankSha' } },
+          ],
+        });
+      }
+      throw new Error(`unrouted ${url}`);
+    };
+    const r = await adoProvider(fetchJson).check(adoRemote, 'feature/x', ADO_PR7, { postMergeChecks: true });
+    expect(r.incomplete).toBe(true);
+    expect(r.checks.state).toBe('unknown');
+  });
+});

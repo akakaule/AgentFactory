@@ -150,23 +150,28 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
 
   const get = async (url: string): Promise<unknown> => guard(await fetchJson(url, { headers }), url).body;
   // Every page up to CHECK_RUNS_MAX_PAGES; `complete` is true only when a short page ended the list.
-  const getPaged = async <T>(path: string, field: string): Promise<{ items: T[]; complete: boolean }> => {
-    const items: T[] = [];
-    let malformed = false, total: number | null = null;
+  const getPaged = async <T>(path: string, field: string, nameKey?: string): Promise<{ items: T[]; complete: boolean }> => {
+    const items: T[] = [], seen = new Set<string | number>();
+    let malformed = false, total: number | null = null, distinct = 0;
     for (let page = 1; page <= CHECK_RUNS_MAX_PAGES; page++) {
       const body = await get(`${path}?per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`);
       if (!isObj(body) || !Array.isArray(body[field])) return { items, complete: false };
       if (typeof body.total_count === 'number' && Number.isFinite(body.total_count)) total = Math.max(total ?? 0, body.total_count);
-      const raw = body[field] as unknown[], objs = raw.filter(isObj) as T[];
-      if (objs.length !== raw.length) malformed = true;
-      items.push(...objs);
-      if (raw.length < CHECK_RUNS_PER_PAGE) return { items, complete: !malformed && (total === null || items.length >= total) };
+      const raw = body[field] as unknown[];
+      for (const entry of raw) {
+        if (!isObj(entry) || (nameKey && (typeof entry[nameKey] !== 'string' || !entry[nameKey].trim()))) { malformed = true; continue; }
+        const id = entry.id, hasId = typeof id === 'number' || (typeof id === 'string' && id.length > 0);
+        if (hasId && seen.has(id)) malformed = true;
+        else { if (hasId) seen.add(id); distinct++; }
+        items.push(entry as T);
+      }
+      if (raw.length < CHECK_RUNS_PER_PAGE) return { items, complete: !malformed && (total === null || distinct >= total) };
     }
     return { items, complete: false };
   };
   const readCommitChecks = async (repo: string, sha: string) => {
-    const runs = await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs');
-    const statuses = await getPaged<CommitStatus>(`${repo}/commits/${sha}/status`, 'statuses');
+    const runs = await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs', 'name');
+    const statuses = await getPaged<CommitStatus>(`${repo}/commits/${sha}/status`, 'statuses', 'context');
     return { runs: runs.items, statuses: statuses.items, complete: runs.complete && statuses.complete };
   };
   const repoUrl = (remote: { owner: string; repo: string }): string =>
@@ -232,7 +237,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       try {
         // Re-read the check-runs and lift the `output` (title/summary) of the failing ones — that
         // is where a workflow surfaces the actual error. Extra calls only at the bounce moment.
-        for (const run of (await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs')).items) {
+        for (const run of (await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs', 'name')).items) {
           if (run.status !== 'completed' || run.conclusion === null || !FAILING_CONCLUSIONS.has(run.conclusion)) continue;
           const parts = [run.output?.title, run.output?.summary].filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
           if (parts.length) messages.push(`${run.name}: ${parts.join(' — ')}`);
@@ -317,9 +322,9 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
           name: s.context,
           outcome: s.state === 'success' ? 'success' : s.state === 'pending' ? 'running' : FAILING_STATUS_STATES.has(s.state) ? 'failed' : 'neutral',
         })),
-        ...suitesPage.items
-          .filter((s) => s.status === 'completed' && (s.latest_check_runs_count ?? 0) === 0 && s.conclusion !== null && FAILING_CONCLUSIONS.has(s.conclusion))
-          .map((s): SubmissionCheckItem => ({ name: s.app?.name || 'workflow', outcome: 'failed' })),
+        ...(runs.some((r) => runState(r) === 'failing') ? [] : suitesPage.items
+          .filter((s) => s.status === 'completed' && s.conclusion !== null && FAILING_CONCLUSIONS.has(s.conclusion))
+          .map((s): SubmissionCheckItem => ({ name: s.app?.name || 'workflow', outcome: 'failed' }))),
       ];
       const activeSuites = suitesPage.items.filter((s) => !isIdleAppSuite(s, now()));
       const hasUnknown = runs.some((r) => runState(r) === 'unknown') || statuses.some((s) => statusState(s) === 'unknown')

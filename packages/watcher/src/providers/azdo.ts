@@ -35,7 +35,7 @@ interface AdoPolicyEvaluation {
   status?: string; // queued | running | approved | rejected | notApplicable | broken
   configuration?: {
     isBlocking?: boolean;
-    type?: { displayName?: string } | null;
+    type?: { id?: string; displayName?: string } | null;
     settings?: { displayName?: string } | null;
   } | null;
 }
@@ -155,7 +155,7 @@ export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const PASSING_ADO_STATUSES = new Set(['succeeded', 'notApplicable']), PASSING_BUILD_RESULTS = new Set(['succeeded', 'partiallySucceeded']);
-const ADO_PAGE_SIZE = 100, ADO_MAX_PAGES = 5;
+const ADO_PAGE_SIZE = 100, ADO_MAX_PAGES = 5, ADO_BUILD_POLICY_TYPE_ID = '0609b952-1397-4640-95ec-e00a01b2c241';
 
 const isLocalCiAdoStatus = (s: AdoPrStatus): boolean =>
   s.context?.genre === LOCAL_CI_STATUS_GENRE && s.context?.name === LOCAL_CI_STATUS_NAME;
@@ -203,8 +203,11 @@ export function mergeAdoPolicyEvaluations(statuses: AdoPrStatus[], evaluations: 
   let merged = [...statuses];
   for (const ev of evaluations) {
     const cfg = ev.configuration;
-    if (cfg?.isBlocking !== true || cfg.type?.displayName !== 'Build' || ev.status === 'notApplicable') continue;
-    const name = cfg.settings?.displayName?.trim();
+    if (cfg?.isBlocking !== true || ev.status === 'notApplicable') continue;
+    const typeId = cfg.type?.id?.trim().toLowerCase(), typeName = cfg.type?.displayName?.trim();
+    const isBuild = typeId === ADO_BUILD_POLICY_TYPE_ID || typeName === 'Build';
+    if (!isBuild && (typeId || typeName)) continue;
+    const name = isBuild ? cfg.settings?.displayName?.trim() : undefined;
     const policy: AdoPrStatus = { state: name ? (POLICY_STATE[ev.status ?? ''] ?? 'unknown') : 'unknown', context: name ? { name } : null, targetUrl: null };
     if (!name) { merged.push(policy); continue; }
     const same = merged.filter((s) => s.context?.name === name);
@@ -277,6 +280,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       const part = extract<T>(await getRes(nextUrl(p, tok)));
       items.push(...part.items);
       if (!part.ok) return { items, complete: false };
+      // Token-paged endpoints (builds) end when x-ms-continuationtoken is absent, even on a full page; offset lists end on a short page.
       if (byTok ? !part.token : part.rawLen < ADO_PAGE_SIZE) return { items, complete: !part.token };
       tok = part.token;
     }
@@ -330,7 +334,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         const buildsBase = `${projectBase}/_apis/build/builds?repositoryId=${e(repoId)}&repositoryType=TfsGit` +
           `${pr.targetRefName ? `&branchName=${e(pr.targetRefName)}` : ''}${pr.creationDate ? `&minTime=${e(pr.creationDate)}` : ''}&queryOrder=queueTimeDescending&$top=${ADO_PAGE_SIZE}&api-version=${apiVersion}`;
         const builds = await getPaged<AdoBuild>((_, t) => (t ? `${buildsBase}&continuationToken=${e(t)}` : buildsBase), true);
-        const complete = commitStatuses.complete && builds.complete && builds.items.every((b) => typeof b.sourceVersion === 'string' && b.sourceVersion.length > 0);
+        const complete = commitStatuses.complete && builds.complete && builds.items.every((b) => typeof b.sourceVersion === 'string' && b.sourceVersion.trim().length > 0);
         const buildUrl = (id: number): string => `${projectBase}/_build/results?buildId=${id}`;
         const checks = combineAdoMergeCommitChecks(commitStatuses.items, builds.items, mergeCommit, buildUrl, complete);
         const observed = observedAdoMergeCommitChecks(commitStatuses.items, builds.items, mergeCommit, buildUrl);
