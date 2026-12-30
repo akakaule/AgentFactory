@@ -273,15 +273,21 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
     const items = raw ? (raw.filter(isObj) as T[]) : [];
     return { items, rawLen: raw?.length ?? 0, ok: raw !== null && items.length === raw.length, token };
   };
-  const getPaged = async <T>(nextUrl: (p: number, tok: string) => string, byTok = false): Promise<{ items: T[]; complete: boolean }> => {
-    const items: T[] = [];
-    let tok = '';
+  const getPaged = async <T>(nextUrl: (p: number, tok: string) => string, idKey: string, byTok = false): Promise<{ items: T[]; complete: boolean }> => {
+    const items: T[] = [], seen = new Set<string | number>();
+    let tok = '', dup = false;
     for (let p = 0; p < ADO_MAX_PAGES; p++) {
       const part = extract<T>(await getRes(nextUrl(p, tok)));
-      items.push(...part.items);
+      for (const entry of part.items) {
+        const id = (entry as Record<string, unknown>)[idKey];
+        if (typeof id === 'number' || (typeof id === 'string' && id.length > 0)) {
+          if (seen.has(id)) dup = true; else seen.add(id);
+        }
+        items.push(entry);
+      }
       if (!part.ok) return { items, complete: false };
       // Token-paged endpoints (builds) end when x-ms-continuationtoken is absent, even on a full page; offset lists end on a short page.
-      if (byTok ? !part.token : part.rawLen < ADO_PAGE_SIZE) return { items, complete: !part.token };
+      if (byTok ? !part.token : part.rawLen < ADO_PAGE_SIZE) return { items, complete: !dup && !part.token };
       tok = part.token;
     }
     return { items, complete: false };
@@ -330,10 +336,10 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         const projectBase = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}`;
         const repoId = pr.repository?.id ?? ((await get(`${base}?api-version=${apiVersion}`)) as { id?: string }).id ?? remote.repo;
         const commitStatuses = await getPaged<AdoPrStatus>((p) =>
-          `${base}/commits/${e(mergeCommit)}/statuses?latestOnly=true&top=${ADO_PAGE_SIZE}&skip=${p * ADO_PAGE_SIZE}&api-version=${apiVersion}`);
+          `${base}/commits/${e(mergeCommit)}/statuses?latestOnly=true&top=${ADO_PAGE_SIZE}&skip=${p * ADO_PAGE_SIZE}&api-version=${apiVersion}`, 'id');
         const buildsBase = `${projectBase}/_apis/build/builds?repositoryId=${e(repoId)}&repositoryType=TfsGit` +
           `${pr.targetRefName ? `&branchName=${e(pr.targetRefName)}` : ''}${pr.creationDate ? `&minTime=${e(pr.creationDate)}` : ''}&queryOrder=queueTimeDescending&$top=${ADO_PAGE_SIZE}&api-version=${apiVersion}`;
-        const builds = await getPaged<AdoBuild>((_, t) => (t ? `${buildsBase}&continuationToken=${e(t)}` : buildsBase), true);
+        const builds = await getPaged<AdoBuild>((_, t) => (t ? `${buildsBase}&continuationToken=${e(t)}` : buildsBase), 'id', true);
         const complete = commitStatuses.complete && builds.complete && builds.items.every((b) => typeof b.sourceVersion === 'string' && b.sourceVersion.trim().length > 0);
         const buildUrl = (id: number): string => `${projectBase}/_build/results?buildId=${id}`;
         const checks = combineAdoMergeCommitChecks(commitStatuses.items, builds.items, mergeCommit, buildUrl, complete);
@@ -347,7 +353,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         ?? remote.project;
       const artifactId = `vstfs:///CodeReview/CodeReviewId/${projectId}/${pr.pullRequestId}`;
       const evaluations = await getPaged<AdoPolicyEvaluation>((p) =>
-        `${projectBase}/_apis/policy/evaluations?artifactId=${e(artifactId)}&$top=${ADO_PAGE_SIZE}&$skip=${p * ADO_PAGE_SIZE}&api-version=${previewApiVersion}`);
+        `${projectBase}/_apis/policy/evaluations?artifactId=${e(artifactId)}&$top=${ADO_PAGE_SIZE}&$skip=${p * ADO_PAGE_SIZE}&api-version=${previewApiVersion}`, 'evaluationId');
       const merged = mergeAdoPolicyEvaluations(latestAdoPrStatuses(statuses.items), evaluations.items);
       const complete = statuses.ok && !statuses.token && evaluations.complete && !merged.some((s) => s.state === 'unknown' && !s.context?.name);
       // Merge completion is independent of checks; preserve the provider's actual status evidence.

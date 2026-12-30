@@ -975,4 +975,61 @@ describe('review follow-up fixes (PR #225)', () => {
     expect(r.incomplete).toBe(true);
     expect(r.checks.state).toBe('unknown');
   });
+
+  it('ADO getPaged: duplicate id across pages on commit statuses, builds, and policy evaluations (evaluationId) -> incomplete/unknown', async () => {
+    // Shifting commit statuses page hides a failed status -> unknown in both legacy and required modes
+    const statusShift: FetchJson = async (url) => {
+      if (url.includes('/pullrequests/7?api-version')) return ok(adoPr({ status: 'completed' }));
+      if (url.includes(`/commits/${M}/statuses`)) {
+        const skip = Number(new URL(url).searchParams.get('skip') ?? '0');
+        if (skip === 0) return ok({ value: range(100).map((i) => ({ id: i, state: 'succeeded', context: { name: i === 1 ? 'CI' : `s${i}` } })) });
+        return ok({ value: [{ id: 100, state: 'succeeded', context: { name: 's100' } }] }); // shifted duplicate hiding a failed status
+      }
+      if (url.includes('/_apis/build/builds')) return ok({ value: [] });
+      throw new Error(`unrouted ${url}`);
+    };
+    const rSt = await adoProvider(statusShift).check(adoRemote, 'feature/x', ADO_PR7, { postMergeChecks: true });
+    expect(rSt.incomplete).toBe(true);
+    expect(rSt.checks.state).toBe('unknown');
+    expect(judgeChecks('required', ['CI'], rSt).checks.state).toBe('unknown');
+
+    // Duplicate build id across continuation pages -> incomplete/unknown
+    const buildShift: FetchJson = async (url) => {
+      if (url.includes('/pullrequests/7?api-version')) return ok(adoPr({ status: 'completed' }));
+      if (url.includes(`/commits/${M}/statuses`)) return ok({ value: [] });
+      if (url.includes('/_apis/build/builds')) {
+        const tok = new URL(url).searchParams.get('continuationToken');
+        if (!tok) return ok({ value: [{ id: 10, status: 'completed', result: 'succeeded', sourceVersion: M, definition: { name: 'CI' } }] }, { 'x-ms-continuationtoken': 'p2' });
+        return ok({ value: [{ id: 10, status: 'completed', result: 'succeeded', sourceVersion: M, definition: { name: 'CI' } }] });
+      }
+      throw new Error(`unrouted ${url}`);
+    };
+    const rBuild = await adoProvider(buildShift).check(adoRemote, 'feature/x', ADO_PR7, { postMergeChecks: true });
+    expect(rBuild.incomplete).toBe(true);
+    expect(rBuild.checks.state).toBe('unknown');
+
+    // Duplicate evaluationId across policy evaluation pages -> incomplete/unknown
+    const polShift: FetchJson = async (url) => {
+      if (url.includes('/pullrequests/7?api-version')) return ok(adoPr());
+      if (url.includes('/pullRequests/7/statuses')) return ok({ value: [] });
+      if (url.includes('/policy/evaluations')) {
+        const skip = Number(new URL(url).searchParams.get('$skip') ?? '0');
+        if (skip === 0) {
+          return ok({
+            value: range(100).map((i) => ({
+              evaluationId: `ev-${i}`, status: 'approved',
+              configuration: { isBlocking: true, type: { displayName: 'Build' }, settings: { displayName: `B${i}` } },
+            })),
+          });
+        }
+        return ok({
+          value: [{ evaluationId: 'ev-100', status: 'approved', configuration: { isBlocking: true, type: { displayName: 'Build' }, settings: { displayName: 'B100' } } }],
+        });
+      }
+      throw new Error(`unrouted ${url}`);
+    };
+    const rPol = await adoProvider(polShift).check(adoRemote, 'feature/x', ADO_PR7, { postMergeChecks: false });
+    expect(rPol.incomplete).toBe(true);
+    expect(rPol.checks.state).toBe('unknown');
+  });
 });
