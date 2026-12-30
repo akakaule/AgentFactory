@@ -50,6 +50,7 @@ describe('watcher tick', () => {
       ['/pulls?head=', { body: [ghPr({ merged: true, state: 'closed' })] }],
       ['/check-runs', { body: green }],
       ['/status', { body: { statuses: [] } }],
+      ['/check-suites', { body: { check_suites: [] } }],
     ]);
     await new Watcher(makeConfig(), makeDeps(core, fetchJson)).tick();
     expect(core.getTask(key)).toMatchObject({ status: 'done', claimedBy: 'repair-worker',
@@ -63,6 +64,7 @@ describe('watcher tick', () => {
       ['/pulls?head=', { body: [ghPr({ merged_at: '2026-01-01T00:00:00Z', state: 'closed' })] }],
       ['/check-runs', { body: green }],
       ['/status', { body: { statuses: [] } }],
+      ['/check-suites', { body: { check_suites: [] } }],
     ]);
     const w = new Watcher(makeConfig(), makeDeps(core, fetchJson));
     await w.tick();
@@ -81,6 +83,7 @@ describe('watcher tick', () => {
       ['/pulls?head=', { body: [ghPr({ merged_at: '2026-01-01T00:00:00Z', state: 'closed' })] }],
       ['/check-runs', { body: green }],
       ['/status', { body: { statuses: [] } }],
+      ['/check-suites', { body: { check_suites: [] } }],
     ]);
     // simulate the listTasks → checkTask race (task deleted / non-transition core error):
     // getTask on the first key throws something that is NOT an InvalidTransitionError
@@ -346,6 +349,7 @@ describe('watcher tick', () => {
       ['/pulls?head=', { body: [ghPr({ merged_at: '2026-01-01T00:00:00Z', state: 'closed' })] }],
       ['/check-runs', { body: green }],
       ['/status', { body: { statuses: [] } }],
+      ['/check-suites', { body: { check_suites: [] } }],
     ]);
     const w = new Watcher(makeConfig({ workspaces: undefined }), makeDeps(core, fetchJson));
     await w.tick();
@@ -374,6 +378,7 @@ describe('watcher tick', () => {
       ['/pulls?head=', { body: [ghPr({ merged_at: '2026-01-01T00:00:00Z', state: 'closed' })] }],
       ['/check-runs', { body: green }],
       ['/status', { body: { statuses: [] } }],
+      ['/check-suites', { body: { check_suites: [] } }],
     ]);
     const w = new Watcher(makeConfig(), makeDeps(core, fetchJson));
     await w.tick();
@@ -518,7 +523,7 @@ describe('watcher tick', () => {
     const fetchJson = async (url: string) => {
       const mergedPr = ghPr({ merged: true, merged_at: '2026-01-01T00:00:00Z', state: 'closed' });
       const body = url.includes('/pulls?') ? [mergedPr] : url.includes('/pulls/42') ? mergedPr
-        : url.includes('/check-runs') ? checks : { statuses: [] };
+        : url.includes('/check-runs') ? checks : url.includes('/check-suites') ? { check_suites: [] } : { statuses: [] };
       return { status: 200, headers: {}, body };
     };
     const w = new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetchJson));
@@ -541,7 +546,7 @@ describe('watcher tick', () => {
     const fetchJson = async (url: string) => {
       const mergedPr = ghPr({ merged: true, merged_at: '2026-01-01T00:00:00Z', state: 'closed' });
       const body = url.includes('/pulls?') ? [mergedPr] : url.includes('/pulls/42') ? mergedPr
-        : url.includes('/check-runs') ? checks : { statuses: [] };
+        : url.includes('/check-runs') ? checks : url.includes('/check-suites') ? { check_suites: [] } : { statuses: [] };
       return { status: 200, headers: {}, body };
     };
     const w = new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetchJson));
@@ -566,7 +571,7 @@ describe('watcher tick', () => {
     const fetchJson = async (url: string) => {
       const mergedPr = ghPr({ merged: true, merged_at: '2026-01-01T00:00:00Z', state: 'closed' });
       const body = url.includes('/pulls?') ? [mergedPr] : url.includes('/pulls/42') ? mergedPr
-        : url.includes('/check-runs') ? checks : { statuses: [] };
+        : url.includes('/check-runs') ? checks : url.includes('/check-suites') ? { check_suites: [] } : { statuses: [] };
       return { status: 200, headers: {}, body };
     };
     const w = new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetchJson));
@@ -589,7 +594,7 @@ describe('watcher tick', () => {
     const fetchJson = async (url: string) => {
       const mergedPr = ghPr({ merged: true, merged_at: '2026-01-01T00:00:00Z', state: 'closed' });
       const body = url.includes('/pulls?') ? [mergedPr] : url.includes('/pulls/42') ? mergedPr
-        : url.includes('/commits/headsha/check-runs') ? red : url.includes('/commits/mergesha/check-runs') ? green : { statuses: [] };
+        : url.includes('/commits/headsha/check-runs') ? red : url.includes('/commits/mergesha/check-runs') ? green : url.includes('/check-suites') ? { check_suites: [] } : { statuses: [] };
       return { status: 200, headers: {}, body };
     };
     const w = new Watcher(makeConfig({ postMergeChecks }), makeDeps(core, fetchJson));
@@ -642,6 +647,7 @@ describe('watcher tick', () => {
       ['/pulls?head=', { body: [ghPr({ merged_at: '2026-01-01T00:00:00Z', state: 'closed' })] }],
       ['/check-runs', { body: green }],
       ['/status', { body: { statuses: [] } }],
+      ['/check-suites', { body: { check_suites: [] } }],
     ]);
     // hijack the observation write to sneak a human force-complete in between it and completeDelivery
     const hijacked = {
@@ -827,6 +833,7 @@ describe('per-workspace credentials', () => {
       if (url.includes('/pulls/')) return { status: 200, headers: {}, body: ghPr() };
       if (url.includes('/check-runs')) return { status: 200, headers: {}, body: { check_runs: [] } };
       if (url.includes('/status')) return { status: 200, headers: {}, body: { state: 'pending', statuses: [] } };
+      if (url.includes('/check-suites')) return { status: 200, headers: {}, body: { check_suites: [] } };
       throw new Error(`unexpected ${url}`);
     }) as FetchJson;
 

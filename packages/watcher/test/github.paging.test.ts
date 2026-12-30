@@ -19,6 +19,7 @@ function pagedFetch(pageOf: (page: number) => unknown[]): FetchJson & { runCalls
     }
     if (url.includes('/pulls/42')) return { status: 200, headers: {}, body: ghPr() };
     if (url.includes('/status')) return { status: 200, headers: {}, body: { statuses: [] } };
+    if (url.includes('/check-suites')) return { status: 200, headers: {}, body: { check_suites: [] } };
     throw new Error(`unrouted url ${url}`);
   }) as FetchJson & { runCalls: string[] };
   fn.runCalls = runCalls;

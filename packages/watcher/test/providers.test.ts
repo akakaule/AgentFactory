@@ -43,6 +43,7 @@ describe('github provider', () => {
       ['/pulls/42', { body: ghPr({ merged: true, state: 'closed' }) }],
       ['/commits/headsha/check-runs', { body: { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success', html_url: null, details_url: null }] } }],
       ['/commits/headsha/status', { body: { statuses: [] } }],
+      ['/commits/headsha/check-suites', { body: { check_suites: [] } }],
     ]);
     const p = makeGitHubProvider({ fetchJson, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
     const r = await p.check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false });
@@ -55,6 +56,7 @@ describe('github provider', () => {
       ['/pulls?head=', { body: [ghPr({ number: 50, state: 'closed', merged_at: null }), ghPr({ number: 42, state: 'closed', merged_at: '2026-01-01T00:00:00Z' })] }],
       ['/commits/headsha/check-runs', { body: { check_runs: [] } }],
       ['/commits/headsha/status', { body: { statuses: [] } }],
+      ['/commits/headsha/check-suites', { body: { check_suites: [] } }],
     ]);
     const p = makeGitHubProvider({ fetchJson, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
     const r = await p.check(ghRemote, 'feature/x', null, { postMergeChecks: false });
@@ -114,6 +116,7 @@ describe('github provider', () => {
       ['/pulls/42', { body: ghPr({ merged: true, state: 'closed' }) }],
       ['/commits/headsha/check-runs', { body: { check_runs: [] } }],
       ['/commits/headsha/status', { body: { statuses: [] } }],
+      ['/commits/headsha/check-suites', { body: { check_suites: [] } }],
     ]);
     const p = makeGitHubProvider({ fetchJson, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
     const r = await p.check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false });
@@ -125,6 +128,7 @@ describe('github provider', () => {
       ['/pulls/42', { body: ghPr({ merged: true, state: 'closed', merge_commit_sha: null }) }],
       ['/commits/headsha/check-runs', { body: { check_runs: [] } }],
       ['/commits/headsha/status', { body: { statuses: [] } }],
+      ['/commits/headsha/check-suites', { body: { check_suites: [] } }],
     ]);
     const p = makeGitHubProvider({ fetchJson, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
     const r = await p.check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: true });
@@ -153,6 +157,7 @@ describe('github provider', () => {
       ['/pulls/42', { body: ghPr({ draft: true }) }],
       ['/commits/headsha/check-runs', { body: { check_runs: [] } }],
       ['/commits/headsha/status', { body: { statuses: [] } }],
+      ['/commits/headsha/check-suites', { body: { check_suites: [] } }],
     ]);
     const p = makeGitHubProvider({ fetchJson, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
     const r = await p.check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false });
