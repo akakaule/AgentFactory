@@ -140,7 +140,7 @@ function validateSupervisorConfigFile(
         label: `${sup} config`,
         status: 'fail',
         detail: `Board-mode config requires token env ${tokenEnv} (not set)`,
-        hint: `Set ${tokenEnv} in .env or your shell, or mint one via "npm run token -- --service${sup === 'dispatcher' || sup === 'watcher' ? ' --supervisor' : ''}".`,
+        hint: `Set ${tokenEnv} in .env or your shell, or mint one via "npm run token -- --service${sup === 'dispatcher' || sup === 'watcher' || sup === 'reviewer' ? ' --supervisor' : ''}".`,
       });
     } else {
       checks.push({

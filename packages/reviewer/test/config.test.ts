@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseConfig, loadConfig } from '../src/config.js';
+import { parseConfig, loadConfig, boardTokenNotice } from '../src/config.js';
 
 describe('reviewer config', () => {
   it('requires multiple profiles and finite bounds when consensus is enabled', () => {
@@ -101,5 +101,12 @@ describe('reviewer config', () => {
     const c = loadConfig('/cfg.json', () => JSON.stringify({ db: './x.db', workspaces: ['ws'] }));
     expect(c.workspaces).toEqual(['ws']);
     expect(c.engine).toBe('codex');
+  });
+
+  it('boardTokenNotice is silent for a supervisor token and prints a one-line note for a plain service token', () => {
+    expect(boardTokenNotice({ label: 'rev-sup', supervisor: true })).toBeNull();
+    expect(boardTokenNotice({ label: 'rev-plain', supervisor: false })).toBe(
+      "[reviewer] board token 'rev-plain' is a plain service token: reviews work, but an attempt stopped by the provider's quota is not given back. For that, use a token made with: npm run token -- --label <name> --supervisor",
+    );
   });
 });

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { openCore, createHttpCore, branchDiff, fetchRemoteRef, revisionDiff, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, resolveHost, QuotaReader } from '@agentfactory/core';
-import { loadConfig } from './config.js';
+import { loadConfig, boardTokenNotice } from './config.js';
 import { Reviewer, sanitizeReviewEnv } from './reviewer.js';
 import { resolveEngineCommand, pickFromWhich } from './engine.js';
 import type { ReviewerDeps, LogWriter, SpawnFn } from './types.js';
@@ -14,7 +14,7 @@ const configPath = resolve(process.argv[2] ?? 'reviewer.config.json');
 const config = loadConfig(configPath, (p) => readFileSync(p, 'utf8'));
 console.log(`[reviewer] AgentFactory ${versionLabel(buildVersion())}`);
 
-// Backend branch (#46): a board URL + plain service token over HTTP — or the local SQLite
+// Backend branch (#46): a board URL + service token over HTTP — or the local SQLite
 // file as always. The config schema guarantees exactly one of the two is set.
 let core: import('./types.js').ReviewerCore;
 if (config.board) {
@@ -23,9 +23,8 @@ if (config.board) {
   const http = createHttpCore(config.board.url, token);
   try {
     const id = await http.whoami();
-    // A plain service token is all the reviewer needs; flag an over-privileged credential
-    // (supervisor can release claims / drive delivery) but keep running.
-    if (id.supervisor) console.warn(`[reviewer] board token '${id.label}' has the supervisor capability it does not need — prefer a plain service token`);
+    const tokenNotice = boardTokenNotice(id);
+    if (tokenNotice) console.warn(tokenNotice);
     try { assertBoardCapabilities(id); } catch (err) {
       console.error(`[reviewer] ${(err as Error).message}`);
       process.exit(1);
