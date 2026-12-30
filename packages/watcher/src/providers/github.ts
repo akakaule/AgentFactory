@@ -41,8 +41,12 @@ interface CheckSuite {
 }
 
 const IDLE_APP_SUITE_MS = 10 * 60_000;
+const isGitHubActionsSuite = (s: CheckSuite): boolean => {
+  const slug = s.app?.slug?.trim();
+  return slug ? slug === 'github-actions' : s.app?.name?.trim() === 'GitHub Actions';
+};
 const isIdleAppSuite = (s: CheckSuite, nowMs: number): boolean => {
-  if (s.status === 'completed' || (s.latest_check_runs_count ?? 0) > 0 || s.app?.slug === 'github-actions') return false;
+  if (s.status === 'completed' || (s.latest_check_runs_count ?? 0) > 0 || isGitHubActionsSuite(s)) return false;
   const at = Date.parse(s.updated_at ?? s.created_at ?? '');
   return Number.isFinite(at) && nowMs - at > IDLE_APP_SUITE_MS;
 };
@@ -68,17 +72,17 @@ const isReplacedCancelled = (c: CheckSuite, suites: CheckSuite[]): boolean => {
   return app !== null && suites.some((s) => s !== c && s.status === 'completed'
     && s.conclusion !== null && PASSING_CONCLUSIONS.has(s.conclusion) && suiteAppKey(s) === app && suiteIsLater(s, c));
 };
-const failingSuites = (suites: CheckSuite[], runs: CheckRun[], conclusions = FAILING_CONCLUSIONS): DeliveryFailingCheck[] =>
+const failingSuites = (suites: CheckSuite[], runs: CheckRun[], conclusions = FAILING_CONCLUSIONS, suffix = ''): DeliveryFailingCheck[] =>
   runs.some((r) => runState(r) === 'failing') ? []
     : suites.filter((s) => s.status === 'completed' && s.conclusion !== null && conclusions.has(s.conclusion))
-      .map((s) => ({ name: s.app?.name?.trim() || 'workflow', url: typeof s.html_url === 'string' && s.html_url.trim() ? s.html_url.trim() : null }));
+      .map((s) => ({ name: `${s.app?.name?.trim() || 'workflow'}${suffix}`, url: typeof s.html_url === 'string' && s.html_url.trim() ? s.html_url.trim() : null }));
 const hasUnknownSuite = (suites: CheckSuite[]): boolean =>
   suites.some((s) => s.status === 'completed' && !isKnownConclusion(s.conclusion));
 const hasUnresolvedSuite = (suites: CheckSuite[]): boolean =>
   suites.some((s) => s.status === 'completed' && (!isKnownConclusion(s.conclusion)
     || s.conclusion === 'action_required' || (s.conclusion === 'cancelled' && !isReplacedCancelled(s, suites))));
 const hasPendingActionsSuite = (suites: CheckSuite[]): boolean =>
-  suites.some((s) => s.status !== 'completed' && s.app?.slug === 'github-actions');
+  suites.some((s) => s.status !== 'completed' && isGitHubActionsSuite(s));
 const CHECK_RUNS_PER_PAGE = 100;
 const CHECK_RUNS_MAX_PAGES = 10;
 const MARK_READY_MUTATION = 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}';
@@ -253,14 +257,19 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       const observed = observedChecks(runs, statuses);
       let complete = runsComplete;
       if (checks.state === 'passing' || checks.state === 'none') {
-        const suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${sha}/check-suites`, 'check_suites', 'status');
-        const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS);
+        let suitesPage: { items: CheckSuite[]; complete: boolean };
+        try { suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${sha}/check-suites`, 'check_suites', 'status'); }
+        catch (err) {
+          if (obs.state !== 'merged') throw err;
+          return { pr: obs, checks: { state: 'unknown', failing: [] }, observed, incomplete: true, checksTarget };
+        }
+        const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS, ' (workflow without a check run)');
         complete = suitesPage.complete;
         if (suiteFails.length > 0) {
           checks = { state: 'failing', failing: suiteFails };
           observed.push(...suiteFails.map((f): ObservedCheck => ({ ...f, state: 'failing' })));
         } else if (hasPendingActionsSuite(suitesPage.items)) {
-          checks = { state: 'pending', failing: [] };
+          checks = { state: checksTarget === 'merge_commit' ? 'unknown' : 'pending', failing: [] };
         } else if (!complete || hasUnresolvedSuite(suitesPage.items)) {
           checks = { state: 'unknown', failing: [] };
         }
