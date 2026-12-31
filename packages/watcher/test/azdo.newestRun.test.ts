@@ -96,13 +96,90 @@ describe('azdo PR statuses: newest build id wins per (genre, name)', () => {
     expect(r.checks).toEqual({ state: 'passing', failing: [] });
   });
 
-  it('compares build ids numerically (100 > 99) and accepts vstfs and query/hash forms', async () => {
-    const r = await checkPrStatuses([
+  it('compares build ids numerically (100 > 99) within the same place for web and vstfs forms', async () => {
+    const web = await checkPrStatuses([
       { id: 1, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: `${buildUrl(100)}&view=results` },
+      { id: 2, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: `${buildUrl(99)}#step` },
+    ]);
+    expect(web.checks.state).toBe('failing');
+    expect(web.checks.failing[0]!.url).toBe(`${buildUrl(100)}&view=results`);
+
+    const vstfs = await checkPrStatuses([
+      { id: 1, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: 'vstfs:///Build/Build/100' },
       { id: 2, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: 'vstfs:///Build/Build/99#step' },
     ]);
-    expect(r.checks.state).toBe('failing');
-    expect(r.checks.failing[0]!.url).toBe(`${buildUrl(100)}&view=results`);
+    expect(vstfs.checks.state).toBe('failing');
+    expect(vstfs.checks.failing[0]!.url).toBe('vstfs:///Build/Build/100');
+  });
+
+  it('does not compare build ids across different hosts or Azure organisations, in both CI modes', async () => {
+    const externalUrl = 'https://ci.example/_build/results?buildId=900';
+    const otherOrgUrl = 'https://dev.azure.com/otherorg/Widgets/_build/results?buildId=900';
+
+    const poll = async (statuses: unknown[], ciMode: 'legacy' | 'required') => {
+      const core = makeCore(ADO_ORIGIN);
+      core.updateWorkspace('default', ciMode === 'required' ? { ciMode: 'required', requiredChecks: ['Build'] } : { ciMode: 'legacy' });
+      const key = deliverTask(core);
+      const pr = adoPr();
+      const fetch: FetchJson = async (url) => {
+        const body = url.includes('/pullrequests?searchCriteria') ? { value: [pr] }
+          : url.includes('/pullrequests/7?') ? pr
+          : url.includes('/pullRequests/7/statuses') ? { value: statuses }
+          : url.includes('/policy/evaluations') ? { value: [] }
+          : url.includes('/timeline') ? { records: [] }
+          : null;
+        if (body === null) throw new Error(`unrouted ${url}`);
+        return { status: 200, headers: {}, body };
+      };
+      await new Watcher(makeConfig(), makeDeps(core, fetch, { resolveOrigin: () => ADO_ORIGIN })).tick();
+      return core.getTask(key);
+    };
+
+    for (const otherUrl of [externalUrl, otherOrgUrl]) {
+      for (const mode of ['legacy', 'required'] as const) {
+        const ownRed = await poll([
+          { id: 1, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: otherUrl },
+          { id: 2, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: buildUrl(100) },
+        ], mode);
+        expect(ownRed.status).toBe('queued');
+        expect(ownRed.delivery!.checksState).toBe('failing');
+        expect(ownRed.activity.some((a) => a.type === 'comment' && isFailureMarker(a.body))).toBe(true);
+
+        const ownGreen = await poll([
+          { id: 1, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: otherUrl },
+          { id: 2, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: buildUrl(100) },
+        ], mode);
+        expect(ownGreen.status).toBe('delivering');
+        expect(ownGreen.delivery!.checksState).toBe('passing');
+        expect(ownGreen.activity.some((a) => a.type === 'comment' && isFailureMarker(a.body))).toBe(false);
+      }
+    }
+  });
+
+  it('two places each with an old and a new build give the same result in every list order', () => {
+    const placeA = (id: number) => `https://dev.azure.com/acme/Widgets/_build/results?buildId=${id}`;
+    const placeB = (id: number) => `https://dev.azure.com/otherorg/Widgets/_build/results?buildId=${id}`;
+    const bNew = { id: 1, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: placeB(600) };
+    const aNew = { id: 2, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: placeA(200) };
+    const bOld = { id: 3, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: placeB(500) };
+    const aOld = { id: 4, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: placeA(100) };
+    for (const order of permutations([aNew, bNew, bOld, aOld])) {
+      expect(latestAdoPrStatuses(order)).toEqual([aNew]);
+    }
+  });
+
+  it('treats the same place written with different upper and lower case as one place', async () => {
+    const r = await checkPrStatuses([
+      { id: 1, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: 'HTTPS://DEV.AZURE.COM/ACME/WIDGETS/_build/results?buildId=200' },
+      { id: 2, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: 'https://dev.azure.com/acme/widgets/_build/results?buildId=100' },
+    ]);
+    expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'Build', url: 'HTTPS://DEV.AZURE.COM/ACME/WIDGETS/_build/results?buildId=200' }] });
+
+    const vstfsVsWeb = await checkPrStatuses([
+      { id: 1, iterationId: 1, state: 'succeeded', context: { genre: 'ci', name: 'Build' }, targetUrl: 'vstfs:///Build/Build/900' },
+      { id: 2, iterationId: 1, state: 'failed', context: { genre: 'ci', name: 'Build' }, targetUrl: buildUrl(100) },
+    ]);
+    expect(vstfsVsWeb.checks).toEqual({ state: 'failing', failing: [{ name: 'Build', url: buildUrl(100) }] });
   });
 
   it('non-build links (?buildId=900abc, ?buildId=100def, or another site page) fall back to newest status', async () => {

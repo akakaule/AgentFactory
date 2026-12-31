@@ -74,10 +74,11 @@ export function parseBuildId(url: string | null | undefined): string | null {
   return m ? m[1]! : null;
 }
 
-const ADO_BUILD_URL = /^[^?#]*(?:\/_build\/results\?(?:[^#]*?&)?buildId=|\/Build\/Build\/)(\d+)(?=$|[&#])/i;
-const statusBuildId = (url: string | null | undefined): number | null => {
-  const n = url ? Number(ADO_BUILD_URL.exec(url)?.[1]) : NaN;
-  return Number.isSafeInteger(n) ? n : null;
+const ADO_BUILD_URL = /^([^?#]*)(?:\/_build\/results\?(?:[^#]*?&)?buildId=|\/Build\/Build\/)(\d+)(?=$|[&#])/i;
+const statusBuild = (url: string | null | undefined): { place: string; id: number } | null => {
+  const m = url ? ADO_BUILD_URL.exec(url) : null;
+  const id = m ? Number(m[2]) : NaN;
+  return m && Number.isSafeInteger(id) ? { place: m[1]!.toLowerCase(), id } : null;
 };
 
 /** Human PR web URL (the REST payload's `url` is an API self-link, not a browser link). */
@@ -141,7 +142,7 @@ export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
     ? statuses.filter((s) => s.iterationId === maxIterationId || s.iterationId == null || s.iterationId <= 0)
     : statuses;
 
-  const groups = new Map<string, Array<{ idx: number; status: AdoPrStatus; buildId: number | null }>>();
+  const groups = new Map<string, Array<{ idx: number; status: AdoPrStatus; build: { place: string; id: number } | null }>>();
   const unkeyed: Array<{ idx: number; status: AdoPrStatus }> = [];
   currentIter.forEach((status, idx) => {
     const name = status.context?.name;
@@ -150,11 +151,12 @@ export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
       return;
     }
     const key = `${status.context?.genre ?? ''}\0${name}`;
-    (groups.get(key) ?? groups.set(key, []).get(key)!).push({ idx, status, buildId: statusBuildId(status.targetUrl) });
+    (groups.get(key) ?? groups.set(key, []).get(key)!).push({ idx, status, build: statusBuild(status.targetUrl) });
   });
   const winners = [...groups.values()].map((g) => {
-    const max = g.reduce((m, e) => (e.buildId !== null && e.buildId > m ? e.buildId : m), -1);
-    return g.filter((e) => max < 0 || e.buildId === null || e.buildId === max).reduce((a, b) => (isNewerAdoStatus(b.status, a.status) ? b : a));
+    const max = new Map<string, number>();
+    for (const e of g) if (e.build && e.build.id > (max.get(e.build.place) ?? -1)) max.set(e.build.place, e.build.id);
+    return g.filter((e) => !e.build || e.build.id === max.get(e.build.place)).reduce((a, b) => (isNewerAdoStatus(b.status, a.status) ? b : a));
   });
   return [...unkeyed, ...winners]
     .sort((a, b) => a.idx - b.idx)
