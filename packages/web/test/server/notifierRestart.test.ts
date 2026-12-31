@@ -140,3 +140,127 @@ describe('notifier disk and receiver recovery', () => {
     }
   });
 });
+
+describe('notifier removed notification addresses', () => {
+  const quiet = { log() {}, warn() {}, error() {} };
+
+  it('stops sending to a removed address after restart, keeps its row intact, and sends it once if configured again', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'af-notifier-'));
+    const open = () => {
+      const db = openDb(join(directory, 'board.db')); runMigrations(db);
+      return { db, core: createCore(db) };
+    };
+    const a = 'http://a.invalid/hook';
+    const b = 'http://b.invalid/hook';
+    let db: DB | undefined;
+    try {
+      const firstRound: string[] = [];
+      const failFetch: NotifyFetch = async (url) => { firstRound.push(url); return { ok: false, status: 500 }; };
+      let board = open(); db = board.db;
+      const baseCfg = { events: new Set<NotifyEvent>(['blocked']), pollMs: 1000, retryBaseMs: 0, retryMaxMs: 0, maxAttempts: 5 };
+      const initial = new Notifier({ ...baseCfg, webhooks: [a, b] }, { core: board.core, fetch: failFetch, console: quiet });
+      await initial.tick();
+      const task = board.core.createTask({ title: 'Removed webhook fixture', spec: 'test', acceptanceCriteria: 'test' });
+      board.core.updateStatus(task.key, 'queued', 'human'); board.core.claimNextTask();
+      board.core.updateStatus(task.key, 'blocked', 'agent', 'test blocker');
+      await initial.tick();
+      expect(firstRound).toEqual([a, b]);
+      db.close(); db = undefined;
+
+      const afterRemove: string[] = [];
+      const okFetch = (log: string[]): NotifyFetch => async (url) => { log.push(url); return { ok: true, status: 200 }; };
+      board = open(); db = board.db;
+      await new Notifier({ ...baseCfg, webhooks: [a] }, { core: board.core, fetch: okFetch(afterRemove), console: quiet }).tick();
+      expect(afterRemove).toEqual([a]);
+      const rowsAfterRemove = board.core.listAllNotificationOutbox();
+      expect(rowsAfterRemove.find((r) => r.destination === a)).toMatchObject({ state: 'succeeded', attempts: 2 });
+      expect(rowsAfterRemove.find((r) => r.destination === b)).toMatchObject({ state: 'failed', attempts: 1 });
+      db.close(); db = undefined;
+
+      const afterRestore: string[] = [];
+      board = open(); db = board.db;
+      const restored = new Notifier({ ...baseCfg, webhooks: [a, b] }, { core: board.core, fetch: okFetch(afterRestore), console: quiet });
+      await restored.tick();
+      await restored.tick();
+      expect(afterRestore).toEqual([b]);
+      const rowsAfterRestore = board.core.listAllNotificationOutbox();
+      expect(rowsAfterRestore.find((r) => r.destination === a)).toMatchObject({ state: 'succeeded', attempts: 2 });
+      expect(rowsAfterRestore.find((r) => r.destination === b)).toMatchObject({ state: 'succeeded', attempts: 2 });
+    } finally {
+      db?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('sends a configured address in the first round even behind more than 100 due rows of a removed address', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'af-notifier-'));
+    const open = () => {
+      const db = openDb(join(directory, 'board.db')); runMigrations(db);
+      return { db, core: createCore(db) };
+    };
+    const removed = 'http://removed.invalid/hook';
+    const kept = 'http://kept.invalid/hook';
+    const past = '2000-01-01T00:00:00.000Z';
+    let db: DB | undefined;
+    try {
+      let board = open(); db = board.db;
+      board.core.captureNotifications({
+        sourceCursor: 0, destinations: [removed], maxAttempts: 5, now: past,
+        occurrences: Array.from({ length: 105 }, (_, i) => ({
+          key: `old:${i}`, eventType: 'failed', reason: 'failed', target: 'AF-1', text: `old ${i}`,
+        })),
+      });
+      board.core.captureNotifications({
+        sourceCursor: 0, destinations: [kept], maxAttempts: 5, now: past,
+        occurrences: [{ key: 'live:1', eventType: 'failed', reason: 'failed', target: 'AF-2', text: 'live' }],
+      });
+      db.close(); db = undefined;
+
+      const sent: string[] = [];
+      const fetch: NotifyFetch = async (url) => { sent.push(url); return { ok: true, status: 200 }; };
+      board = open(); db = board.db;
+      await new Notifier({ webhooks: [kept], events: new Set<NotifyEvent>(['failed']), pollMs: 1000 }, { core: board.core, fetch, console: quiet }).tick();
+      expect(sent).toEqual([kept]);
+      const removedRows = board.core.listAllNotificationOutbox().filter((r) => r.destination === removed);
+      expect(removedRows).toHaveLength(105);
+      expect(removedRows.every((r) => r.state === 'pending' && r.attempts === 0)).toBe(true);
+    } finally {
+      db?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('treats a one-character or path-case difference as another address on restart', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'af-notifier-'));
+    const open = () => {
+      const db = openDb(join(directory, 'board.db')); runMigrations(db);
+      return { db, core: createCore(db) };
+    };
+    const past = '2000-01-01T00:00:00.000Z';
+    let db: DB | undefined;
+    try {
+      let board = open(); db = board.db;
+      board.core.captureNotifications({
+        sourceCursor: 0, destinations: ['http://a.invalid/Hook', 'http://a.invalid/hook1'], maxAttempts: 5, now: past,
+        occurrences: [{ key: 'diff:1', eventType: 'failed', reason: 'failed', target: 'AF-1', text: 'diff' }],
+      });
+      for (const row of board.core.listAllNotificationOutbox()) {
+        board.core.settleNotificationOutbox(row.id, { ok: false, now: past, retryAt: past, error: '500' });
+      }
+      db.close(); db = undefined;
+
+      const sent: string[] = [];
+      const fetch: NotifyFetch = async (url) => { sent.push(url); return { ok: true, status: 200 }; };
+      board = open(); db = board.db;
+      await new Notifier({ webhooks: ['http://a.invalid/hook'], events: new Set<NotifyEvent>(['failed']), pollMs: 1000 }, { core: board.core, fetch, console: quiet }).tick();
+      expect(sent).toEqual([]);
+      expect(board.core.listAllNotificationOutbox().map((r) => ({ d: r.destination, s: r.state, a: r.attempts }))).toEqual([
+        { d: 'http://a.invalid/Hook', s: 'failed', a: 1 },
+        { d: 'http://a.invalid/hook1', s: 'failed', a: 1 },
+      ]);
+    } finally {
+      db?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});

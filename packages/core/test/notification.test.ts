@@ -184,4 +184,59 @@ describe('recoverable attention notifications', () => {
     expect(core.listNotificationOutbox('2026-09-14T18:02:00.000Z')).toHaveLength(1);
     expect(core.listAttentionOccurrences().filter((a) => a.stateKey === 'supervisor:dispatcher:down')).toHaveLength(2);
   });
+
+  it('filters ready outbox rows to exact destinations, returns none for an empty list, and leaves calls without a list unchanged', () => {
+    const { core } = makeCore();
+    const addresses = [
+      'http://a.invalid/hook',
+      'http://a.invalid/hook1',
+      'http://a.invalid/Hook',
+      'http://b.invalid/hook',
+    ];
+    core.captureNotifications({
+      sourceCursor: 1,
+      destinations: addresses,
+      maxAttempts: 5,
+      now: NOW,
+      occurrences: [{ key: 'activity:1', eventType: 'failed', reason: 'failed', target: 'AF-1', text: 'failure' }],
+    });
+
+    expect(core.listNotificationOutbox(NOW, 100, ['http://a.invalid/hook']).map((r) => r.destination))
+      .toEqual(['http://a.invalid/hook']);
+    expect(core.listNotificationOutbox(NOW, 100, ['http://a.invalid/Hook']).map((r) => r.destination))
+      .toEqual(['http://a.invalid/Hook']);
+    expect(core.listNotificationOutbox(NOW, 100, [])).toEqual([]);
+    expect(core.listNotificationOutbox(NOW).map((r) => r.destination)).toEqual(addresses);
+    expect(core.listNotificationOutbox(NOW, 100).map((r) => r.destination)).toEqual(addresses);
+  });
+
+  it('filters destinations in SQL before applying the limit', () => {
+    const { core } = makeCore();
+    core.captureNotifications({
+      sourceCursor: 1,
+      destinations: ['http://removed.invalid/hook'],
+      maxAttempts: 5,
+      now: NOW,
+      occurrences: Array.from({ length: 105 }, (_, i) => ({
+        key: `removed:${i}`,
+        eventType: 'failed' as const,
+        reason: 'failed' as const,
+        target: 'AF-1',
+        text: `old ${i}`,
+      })),
+    });
+    core.captureNotifications({
+      sourceCursor: 2,
+      destinations: ['http://kept.invalid/hook'],
+      maxAttempts: 5,
+      now: NOW,
+      occurrences: [{ key: 'kept:1', eventType: 'failed', reason: 'failed', target: 'AF-2', text: 'kept' }],
+    });
+
+    expect(core.listNotificationOutbox(NOW, 100, ['http://kept.invalid/hook']).map((r) => r.destination))
+      .toEqual(['http://kept.invalid/hook']);
+    const unfiltered = core.listNotificationOutbox(NOW, 100);
+    expect(unfiltered).toHaveLength(100);
+    expect(unfiltered.every((r) => r.destination === 'http://removed.invalid/hook')).toBe(true);
+  });
 });
