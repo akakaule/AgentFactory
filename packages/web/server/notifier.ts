@@ -51,7 +51,7 @@ export interface NotifierCore {
   /** Resolves a task an activity row names that the scoped listing left out (a long-done one). */
   getTask?(key: string): Task;
   captureNotifications?: (input: CaptureNotificationsInput) => void | Promise<void>;
-  listNotificationOutbox?: (now?: string, limit?: number) => NotificationOutboxEntry[] | Promise<NotificationOutboxEntry[]>;
+  listNotificationOutbox?: (now?: string, limit?: number, destinations?: readonly string[]) => NotificationOutboxEntry[] | Promise<NotificationOutboxEntry[]>;
   settleNotificationOutbox?: (id: number, input: { ok: boolean; now?: string; retryAt?: string; error?: string }) => boolean | Promise<boolean>;
 }
 
@@ -416,7 +416,7 @@ export class Notifier {
   }
 
   private async deliverOutbox(): Promise<void> {
-    const ready = await this.deps.core.listNotificationOutbox!(new Date().toISOString(), 100);
+    const ready = await this.deps.core.listNotificationOutbox!(new Date().toISOString(), 100, this.cfg.webhooks);
     for (const item of ready) {
       const now = new Date().toISOString();
       try {

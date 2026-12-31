@@ -341,7 +341,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     captureNotifications: (input: CaptureNotificationsInput) => captureNotifications(db, input),
     listAttentionOccurrences: () => listAttentionOccurrences(db),
     listOpenAttention: (opts: { taskKey?: string | undefined } = {}) => listOpenAttention(db, opts),
-    listNotificationOutbox: (now?: string, limit?: number) => listNotificationOutbox(db, now, limit),
+    listNotificationOutbox: (now?: string, limit?: number, destinations?: readonly string[]) => listNotificationOutbox(db, now, limit, destinations),
     listAllNotificationOutbox: () => listAllNotificationOutbox(db),
     settleNotificationOutbox: (id: number, input: SettleNotificationInput) => settleNotificationOutbox(db, id, input),
     resolveAttention: (id: number) => resolveAttention(db, id),

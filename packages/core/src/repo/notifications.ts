@@ -124,15 +124,16 @@ function outboxFromRow(r: OutboxRow): NotificationOutboxEntry {
   };
 }
 
-export function selectReadyNotificationOutbox(db: DB, now: string, limit: number): NotificationOutboxEntry[] {
+export function selectReadyNotificationOutbox(db: DB, now: string, limit: number, destinations?: readonly string[]): NotificationOutboxEntry[] {
   const rows = db.prepare(
       `SELECT o.*, a.event_type, a.reason, a.target, a.task_key
        FROM notification_outbox o JOIN attention_occurrence a ON a.id = o.occurrence_id
       WHERE o.state IN ('pending','failed') AND o.next_attempt_at <= ?
         AND a.resolved_at IS NULL
         AND (a.snoozed_until IS NULL OR a.snoozed_until <= ?)
+        ${destinations ? 'AND o.destination IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY o.id ASC LIMIT ?`,
-  ).all(now, now, limit) as unknown as OutboxRow[];
+  ).all(...(destinations ? [now, now, JSON.stringify(destinations), limit] : [now, now, limit])) as unknown as OutboxRow[];
   return rows.map(outboxFromRow);
 }
 

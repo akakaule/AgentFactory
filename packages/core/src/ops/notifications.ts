@@ -34,9 +34,9 @@ export function listOpenAttention(db: DB, opts: { taskKey?: string | undefined }
   return selectOpenAttention(db, opts.taskKey ?? null);
 }
 
-export function listNotificationOutbox(db: DB, now: string = nowIso(), limit = 100): NotificationOutboxEntry[] {
+export function listNotificationOutbox(db: DB, now: string = nowIso(), limit = 100, destinations?: readonly string[]): NotificationOutboxEntry[] {
   if (!Number.isInteger(limit) || limit < 1) throw new ValidationError('notification outbox limit must be a positive integer');
-  return selectReadyNotificationOutbox(db, now, limit);
+  return selectReadyNotificationOutbox(db, now, limit, destinations);
 }
 
 export function listAllNotificationOutbox(db: DB): NotificationOutboxEntry[] {
