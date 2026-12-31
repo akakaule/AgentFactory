@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, resolveHost, QuotaReader } from '@agentfactory/core';
 import { loadConfig } from './config.js';
-import { Dispatcher, sanitizeWorkerBaseEnv } from './dispatcher.js';
+import { Dispatcher, sanitizeWorkerBaseEnv, HOST_SHORTAGE_CODES, errorCode } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
 import { resolveCodexCommand } from './codex.js';
 import { encodeProjectDir } from './transcript.js';
@@ -78,39 +78,28 @@ const agyRunner: McpServerSpec = { command: process.execPath, args: [requireFrom
 const logDir = resolve(dirname(configPath), 'logs');
 mkdirSync(logDir, { recursive: true });
 
+function feedStdin(child: ReturnType<typeof spawn>, stdin: string | undefined): ReturnType<typeof spawn> {
+  const noop = (): void => {};
+  child.on('error', noop);
+  if (stdin !== undefined && child.stdin) { child.stdin.on('error', noop); child.stdin.end(stdin); }
+  child.off('error', noop);
+  return child;
+}
+
 const realSpawn: SpawnFn = ({ command, args, cwd, env, stdin }) => {
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) {
     // Prefer resolving an npm `.cmd` shim directly to `node <entry.js>` so `cmd.exe` is never
     // invoked. For any non-npm `.cmd`/`.bat` fallback, drive `cmd.exe /d /s /c` with outer
     // quoting and double-escaped metacharacters (CVE-2024-27980 / BatBadBut).
     const direct = resolveNpmCmdShim(command);
-    if (direct) {
-      const child = spawn(direct.command, [...direct.args, ...args], { cwd, env });
-      if (stdin !== undefined) {
-        child.stdin.on('error', () => { /* exit/error handles a CLI closing stdin early */ });
-        child.stdin.end(stdin);
-      }
-      return child;
-    }
-    const shim = spawn(process.env['ComSpec'] ?? 'cmd.exe', buildCmdExeArgs(command, args), {
-      cwd,
-      env,
-      windowsVerbatimArguments: true,
-    });
+    if (direct) return feedStdin(spawn(direct.command, [...direct.args, ...args], { cwd, env }), stdin);
     // cmd.exe passes its stdin through, so the prompt reaches the CLI on this path too
-    if (stdin !== undefined) {
-      shim.stdin.on('error', () => { /* exit/error handles a CLI closing stdin early */ });
-      shim.stdin.end(stdin);
-    }
-    return shim;
+    return feedStdin(spawn(process.env['ComSpec'] ?? 'cmd.exe', buildCmdExeArgs(command, args), {
+      cwd, env, windowsVerbatimArguments: true,
+    }), stdin);
   }
   // POSIX, or a Windows .exe — spawn directly; Node applies correct argument quoting.
-  const child = spawn(command, args, { cwd, env });
-  if (stdin !== undefined) {
-    child.stdin.on('error', () => { /* exit/error handles a CLI closing stdin early */ });
-    child.stdin.end(stdin);
-  }
-  return child;
+  return feedStdin(spawn(command, args, { cwd, env }), stdin);
 };
 
 const openLog = (path: string): LogWriter => {
@@ -196,7 +185,8 @@ function lookupClaude(name: string): string | null {
   try {
     const out = execFileSync(finder, [name], { encoding: 'utf8' });
     return pickFromWhich(process.platform, out);
-  } catch {
+  } catch (err) {
+    if (HOST_SHORTAGE_CODES.has(errorCode(err) ?? '')) throw err;
     return null;
   }
 }

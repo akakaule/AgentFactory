@@ -57,6 +57,7 @@ interface Session {
   workerRecord?: { repo: string; key: string; pid: number; executionId: string | null } | undefined;
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
   marked?: Promise<void>;
+  spawnRefund?: string | undefined;
 }
 
 /** Strip board/service tokens and host PAT env vars before merging a worker's scoped env. */
@@ -66,6 +67,15 @@ export function sanitizeWorkerBaseEnv(
 ): NodeJS.ProcessEnv {
   return sanitizeSessionEnv(baseEnv, { extraStrip: [board?.tokenEnv, board?.workerTokenEnv] });
 }
+
+export const HOST_SHORTAGE_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', 'ENOMEM', 'EAGAIN']);
+export const errorCode = (err: unknown): string | null =>
+  err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string' ? (err as { code: string }).code.trim() || null : null;
+const formatLaunchError = (engine: WorkerEngine, err: unknown): string => {
+  const code = errorCode(err);
+  if (code) return `could not start ${engine}: ${code}`;
+  return (((err instanceof Error ? err.message : String(err)).split(/\r?\n/, 1)[0] ?? '').trim() || `could not start ${engine}`).slice(0, 300);
+};
 
 const LOG_TAIL_CHARS = 4000;
 const COMMENT_TAIL_LINES = 40;
@@ -852,18 +862,21 @@ export class Dispatcher {
         this.skipList(task.key);
         continue;
       }
+      let outcome: 'started' | 'no-pid' | false | { failed: string } | { refund: string } = 'started';
       try {
         const launched = await this.spawnSession(workspace, task.key, task.stage, reservation, launch, folder.replaces);
-        if (launched === true) {
+        if (launched === 'started' || launched === 'no-pid') {
           spawned += 1;
-          if (launch.switchedFrom) {
+          if (launched === 'started' && launch.switchedFrom) {
             try { await this.deps.core.addComment(task.key, { actor: 'agent', body: quotaSwitchNote('worker', launch.profile, launch.switchedFrom), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) }); } catch { /* best-effort */ }
           }
-        } else if (launched === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
+        }
+        outcome = launched;
       } catch (err) {
-        await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: `spawn failed: ${(err as Error).message}` });
-        throw err;
+        outcome = { refund: formatLaunchError(launch.engine, err) };
       }
+      if (outcome === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
+      else if (typeof outcome === 'object') await ('refund' in outcome ? this.refundStart(task.key, reservation.id, outcome.refund) : this.recordLaunchFailure(task.key, reservation, outcome.failed));
     }
     await this.syncQuotaWaits(workspace, waits);
   }
@@ -953,12 +966,12 @@ export class Dispatcher {
       : this.config.claudeArgs;
   }
 
-  /** Spawn one session using the pre-resolved launch plan; false = workspace cannot be launched; 'failed' = launch failure spending the attempt. */
+  /** Spawn one session using the pre-resolved launch plan; false = workspace cannot be launched; { failed } / { refund } = pre-spawn start error. */
   private async spawnSession(
     workspace: string, key: string, stage: Stage, reservation: LaunchReservation,
     launch: { engine: WorkerEngine; profile: ModelProfile; globalArgs: string[]; stageArgs: string[]; engineFallbackFrom?: WorkerEngine | undefined },
     replaces?: string,
-  ): Promise<boolean | 'failed'> {
+  ): Promise<'started' | 'no-pid' | false | { failed: string } | { refund: string }> {
     const attempt = reservation.attempt;
     const cwd = await this.repoPath(workspace);
     if (!cwd) {
@@ -968,24 +981,12 @@ export class Dispatcher {
     const identitySuffix = reservation.executionId ? `-${reservation.executionId.slice(0, 8)}` : '';
     const { engine, globalArgs, stageArgs } = launch;
     if (launch.engineFallbackFrom) this.console.log(`[dispatcher] ${key}: ${launch.engineFallbackFrom} is disabled on the board; falling back to ${engine} for ${stage}`);
-    const codexCommand = engine === 'codex' ? this.deps.resolveCodex() : null;
-    let agy: string | null = null;
-    if (engine === 'antigravity') {
-      // A host that cannot run agy is a launch failure, not a free retry: it spends the attempt
-      // (and skip-lists at the cap) like a worker that crashed before claiming.
-      try {
-        if (!this.deps.resolveAgy || !this.deps.agyRunner) throw new Error('Antigravity is not wired into this dispatcher');
-        agy = this.deps.resolveAgy();
-      } catch (err) {
-        await this.recordLaunchFailure(key, reservation, `could not launch Antigravity: ${(err as Error).message}`);
-        return 'failed';
-      }
-    }
+    const systemPrompt = await this.deps.core.resolveAgentPrompt(`worker.${stage}` as AgentPromptKey, workspace);
+    const auth = await this.deps.core.resolveGitAuth(workspace);
     const label = `${workspace}#${key}-a${attempt}`;
     const logPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.log`;
     const mcpConfigPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.mcp.json`;
     const agyConfigPath = `${this.deps.logDir}/${key}-attempt-${attempt}${identitySuffix}.agy.json`;
-    const logWriter = this.deps.openLog(logPath);
 
     // ALL backend keys are written every time, the unused ones as '' (the MCP entry treats
     // blank as unset) — an inherited shell export can never flip a worker's backend or trip
@@ -1009,14 +1010,16 @@ export class Dispatcher {
     // spawn path) strips the JSON's embedded quotes from argv. Only Claude reads it, and it holds
     // the worker token, so no other engine gets one on disk.
     const tempConfigPaths: string[] = [];
+    let logWriter: LogWriter | null = null;
     let child: SpawnedChild;
     const sessionId = this.deps.uuid();
     try {
+      const codexCommand = engine === 'codex' ? this.deps.resolveCodex() : null;
+      const agy = engine === 'antigravity' ? (this.deps.resolveAgy && this.deps.agyRunner ? this.deps.resolveAgy() : (() => { throw new Error('Antigravity is not wired into this dispatcher'); })()) : null;
       if (engine === 'claude') {
-        this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
         tempConfigPaths.push(mcpConfigPath);
+        this.deps.writeMcp(mcpConfigPath, buildMcpConfig(this.deps.mcp, mcpEnv));
       }
-      const systemPrompt = await this.deps.core.resolveAgentPrompt(`worker.${stage}` as AgentPromptKey, workspace);
       const env: NodeJS.ProcessEnv = {
         ...sanitizeWorkerBaseEnv(this.deps.baseEnv, board),
         ...mcpEnv,
@@ -1030,7 +1033,6 @@ export class Dispatcher {
       // credential embedded in the on-disk origin URL) via GIT_CONFIG_* — so the worker authenticates
       // with the managed credential without the secret ever touching the claim payload or `.git/config`.
       // Null (no PAT anywhere) injects nothing — the worker uses ambient git credentials.
-      const auth = await this.deps.core.resolveGitAuth(workspace);
       const shellEnvKeys: string[] = [];
       if (auth) {
         const pairs = gitAuthConfigPairs(auth);
@@ -1055,12 +1057,12 @@ export class Dispatcher {
 
       if (agy !== null) {
         // the runner reads every MCP env value from its own (spawn) env by key, so the file holds no secret
+        tempConfigPaths.push(agyConfigPath);
         this.deps.writeMcp(agyConfigPath, JSON.stringify(buildAgyRunnerConfig({
           agy, cwd, mcp: this.deps.mcp, mcpEnvKeys: Object.keys(mcpEnv),
           permissionMode: this.config.antigravityPermissionMode ?? this.config.permissionMode,
           profileArgs: [...globalArgs, ...stageArgs],
         }), null, 2));
-        tempConfigPaths.push(agyConfigPath);
       }
       const args = agy !== null ? [...this.deps.agyRunner!.args, '--config', agyConfigPath] : engine === 'codex' ? buildCodexArgs({
         mcp: this.deps.mcp, mcpEnv, permissionMode: this.config.codexPermissionMode ?? this.config.permissionMode,
@@ -1077,14 +1079,17 @@ export class Dispatcher {
       });
 
       const claudeCommand = agy === null && codexCommand === null ? this.resolveCommand() : null;
+      logWriter = this.deps.openLog(logPath);
       child = this.deps.spawn({
         command: agy !== null ? this.deps.agyRunner!.command : codexCommand?.command ?? claudeCommand!.command,
         args: [...(codexCommand?.args ?? claudeCommand?.args ?? []), ...args], cwd, env,
         ...(engine !== 'claude' ? { stdin: [systemPrompt, this.prompt].filter(Boolean).join('\n\n') } : {}),
       });
     } catch (err) {
+      try { logWriter?.end(); } catch { /* best-effort */ }
       this.removeTempFiles(tempConfigPaths);
-      throw err;
+      const detail = formatLaunchError(engine, err);
+      return HOST_SHORTAGE_CODES.has(errorCode(err) ?? '') ? { refund: detail } : { failed: detail };
     }
     const session: Session = {
       engine,
@@ -1116,14 +1121,6 @@ export class Dispatcher {
       tempConfigPaths,
     };
     this.running.set(label, session);
-    if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)
-        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard, replaces))
-      session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId };
-    // Listen before awaiting the board: a worker that exits during that call must still be reaped.
-    session.marked = Promise.resolve(this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
-      this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
-    });
-
     child.stdout?.on('data', (chunk) => {
       const text = chunk.toString();
       session.stdout += text;
@@ -1131,7 +1128,9 @@ export class Dispatcher {
     });
     child.stderr?.on('data', (chunk) => this.appendLog(session, chunk.toString()));
     child.on('error', (err) => {
-      this.appendLog(session, `\n[dispatcher] spawn error: ${err.message}\n`);
+      const detail = formatLaunchError(engine, err);
+      if (!child.pid && HOST_SHORTAGE_CODES.has(errorCode(err) ?? '')) session.spawnRefund = detail;
+      this.appendLog(session, `\n[dispatcher] spawn error: ${detail}\n`);
       this.trackReap(session, null);
     });
     // Reap on 'close' — every output line read, so a final result line printed just before exit
@@ -1147,10 +1146,16 @@ export class Dispatcher {
       if (closeTimer) clearTimeout(closeTimer);
       this.trackReap(session, closeTimer ? exitCode : code);
     });
+    if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)
+        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard, replaces))
+      session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId };
+    session.marked = Promise.resolve().then(() => this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
+      this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
+    });
     await session.marked;
 
     this.console.log(`[dispatcher] spawned ${label} via ${engine} (${stage}, cwd ${cwd}, log ${logPath})`);
-    return true;
+    return child.pid && Number.isInteger(child.pid) && child.pid > 0 ? 'started' : 'no-pid';
   }
 
   private appendLog(session: Session, text: string): void {
@@ -1262,6 +1267,7 @@ export class Dispatcher {
         this.console.log(`[dispatcher] ${session.label} stopped after merged delivery completion`);
         return;
       }
+      if (session.spawnRefund) { await this.refundStart(session.predictedKey, session.reservationId, session.spawnRefund); return; }
       // The session never claimed: empty queue, a lost race, a permission denial,
       // or a crash before claim. A denial is a misconfiguration — respawning would
       // burn a session per poll forever, so it consumes an attempt like a crash.
@@ -1362,14 +1368,19 @@ export class Dispatcher {
     }
   }
 
+  private async refundStart(key: string, reservationId: string, detail: string): Promise<void> {
+    this.console.warn(`[dispatcher] ${key}: ${detail} (attempt refunded)`);
+    if (reservationId) await this.deps.core.settleRetry(reservationId, { state: 'cancelled', reason: detail.slice(0, 200) });
+  }
+
   /** A session that could not even be launched: note it on the task, spend the attempt, skip-list at the cap. */
   private async recordLaunchFailure(key: string, reservation: LaunchReservation, detail: string): Promise<void> {
     this.console.warn(`[dispatcher] ${key}: ${detail}`);
+    await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason: detail.slice(0, 200) });
     await this.deps.core.addComment(key, { actor: 'agent', body: buildFailureComment({
       source: 'dispatcher', reason: 'crashed', detail,
       attempt: reservation.attempt, maxAttempts: reservation.maxAttempts,
     }), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) });
-    await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason: detail.slice(0, 200) });
     if (reservation.attempt >= reservation.maxAttempts) this.skipList(key);
   }
 
