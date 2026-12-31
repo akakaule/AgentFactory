@@ -45,7 +45,9 @@ interface AdoBuild {
   status?: string; // notStarted | inProgress | cancelling | postponed | completed
   result?: string | null; // succeeded | partiallySucceeded | failed | canceled
   sourceVersion?: string;
-  definition?: { name?: string } | null;
+  definition?: { id?: number; name?: string } | null;
+  parameters?: string | Record<string, unknown> | null;
+  templateParameters?: Record<string, unknown> | null;
 }
 interface AdoPrStatus {
   id?: number;
@@ -72,6 +74,11 @@ export function parseBuildId(url: string | null | undefined): string | null {
   return m ? m[1]! : null;
 }
 
+const ADO_BUILD_URL = /^[^?#]*(?:\/_build\/results\?(?:[^#]*?&)?buildId=|\/Build\/Build\/)(\d+)(?=$|[&#])/i;
+const statusBuildId = (url: string | null | undefined): number | null => {
+  const n = url ? Number(ADO_BUILD_URL.exec(url)?.[1]) : NaN;
+  return Number.isSafeInteger(n) ? n : null;
+};
 
 /** Human PR web URL (the REST payload's `url` is an API self-link, not a browser link). */
 function prWebUrl(remote: { organization: string; project: string; repo: string }, id: number): string {
@@ -134,7 +141,7 @@ export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
     ? statuses.filter((s) => s.iterationId === maxIterationId || s.iterationId == null || s.iterationId <= 0)
     : statuses;
 
-  const byContext = new Map<string, { idx: number; status: AdoPrStatus }>();
+  const groups = new Map<string, Array<{ idx: number; status: AdoPrStatus; buildId: number | null }>>();
   const unkeyed: Array<{ idx: number; status: AdoPrStatus }> = [];
   currentIter.forEach((status, idx) => {
     const name = status.context?.name;
@@ -143,12 +150,13 @@ export function latestAdoPrStatuses(statuses: AdoPrStatus[]): AdoPrStatus[] {
       return;
     }
     const key = `${status.context?.genre ?? ''}\0${name}`;
-    const prev = byContext.get(key);
-    if (!prev || isNewerAdoStatus(status, prev.status)) {
-      byContext.set(key, { idx, status });
-    }
+    (groups.get(key) ?? groups.set(key, []).get(key)!).push({ idx, status, buildId: statusBuildId(status.targetUrl) });
   });
-  return [...unkeyed, ...byContext.values()]
+  const winners = [...groups.values()].map((g) => {
+    const max = g.reduce((m, e) => (e.buildId !== null && e.buildId > m ? e.buildId : m), -1);
+    return g.filter((e) => max < 0 || e.buildId === null || e.buildId === max).reduce((a, b) => (isNewerAdoStatus(b.status, a.status) ? b : a));
+  });
+  return [...unkeyed, ...winners]
     .sort((a, b) => a.idx - b.idx)
     .map((entry) => entry.status);
 }
@@ -217,6 +225,28 @@ export function mergeAdoPolicyEvaluations(statuses: AdoPrStatus[], evaluations: 
   return merged;
 }
 
+const canonicalJson = (v: unknown): string => Array.isArray(v) ? `[${v.map(canonicalJson).join(',')}]`
+  : !isObj(v) ? (JSON.stringify(v) ?? 'null')
+  : `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}`;
+const normBuildParams = (v: unknown): string => {
+  if (v == null || (typeof v === 'string' && !v.trim())) return '';
+  if (typeof v === 'string') { const t = v.trim(); try { v = JSON.parse(t); } catch { return `s:${t}`; } }
+  const c = canonicalJson(v);
+  return c === '{}' ? '' : `j:${c}`;
+};
+function latestAdoCommitBuilds(builds: AdoBuild[], commitId: string): AdoBuild[] {
+  const byKey = new Map<string, { idx: number; build: AdoBuild }>(), kept: Array<{ idx: number; build: AdoBuild }> = [];
+  builds.forEach((build, idx) => {
+    if (build.sourceVersion !== commitId) return;
+    const defId = build.definition?.id;
+    if (typeof defId !== 'number' || !Number.isFinite(defId)) { kept.push({ idx, build }); return; }
+    const key = JSON.stringify([defId, normBuildParams(build.parameters), normBuildParams(build.templateParameters)]);
+    const prev = byKey.get(key);
+    if (!prev || build.id > prev.build.id) byKey.set(key, { idx, build });
+  });
+  return [...kept, ...byKey.values()].sort((a, b) => a.idx - b.idx).map((e) => e.build);
+}
+
 /**
  * Fold a merge commit's statuses and builds into one verdict (red beats pending beats green).
  * Only builds of `commitId` count; a failed/canceled build fails, an unfinished one is pending.
@@ -227,7 +257,7 @@ export function combineAdoMergeCommitChecks(
   const fromStatuses = combineAdoStatuses(statuses, complete);
   const failing = [...fromStatuses.failing];
   let pending = fromStatuses.state === 'pending', unknown = fromStatuses.state === 'unknown';
-  const own = builds.filter((b) => b.sourceVersion === commitId);
+  const own = latestAdoCommitBuilds(builds, commitId);
   for (const b of own) {
     if (b.status !== 'completed') pending = true;
     else if (b.result === 'failed' || b.result === 'canceled') failing.push({ name: b.definition?.name ?? `build ${b.id}`, url: buildUrl(b.id) });
@@ -246,7 +276,7 @@ export function observedAdoMergeCommitChecks(
 ): ObservedCheck[] {
   return [
     ...observedAdoStatuses(statuses),
-    ...builds.filter((b) => b.sourceVersion === commitId).map((b): ObservedCheck => ({
+    ...latestAdoCommitBuilds(builds, commitId).map((b): ObservedCheck => ({
       name: b.definition?.name ?? `build ${b.id}`, url: buildUrl(b.id),
       state: b.status !== 'completed' ? 'pending' : b.result === 'failed' || b.result === 'canceled' ? 'failing'
         : b.result && PASSING_BUILD_RESULTS.has(b.result) ? 'passing' : 'unknown',

@@ -163,6 +163,22 @@ describe('github provider', () => {
     const r = await p.check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false });
     expect(r.pr).toMatchObject({ id: '#42', state: 'open', draft: true });
   });
+
+  it('requests check runs with no filter (GitHub default latest) and keeps failing if the response holds old red and new green runs of one name', async () => {
+    const fetchJson = fakeFetch([
+      ['/pulls/42', { body: ghPr() }],
+      ['/commits/headsha/check-runs', { body: { check_runs: [
+        { id: 1, name: 'build', status: 'completed', conclusion: 'failure', html_url: 'https://x/1', details_url: null },
+        { id: 2, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://x/2', details_url: null },
+      ] } }],
+      ['/commits/headsha/status', { body: { statuses: [] } }],
+    ]);
+    const p = makeGitHubProvider({ fetchJson, token: 'tok', apiBase: 'https://api.github.com', now: () => 0 });
+    const r = await p.check(ghRemote, 'feature/x', 'https://github.com/acme/widgets/pull/42', { postMergeChecks: false });
+    const runsUrl = fetchJson.calls.find((u) => u.includes('/check-runs'))!;
+    expect(new URL(runsUrl).searchParams.has('filter')).toBe(false);
+    expect(r.checks).toEqual({ state: 'failing', failing: [{ name: 'build', url: 'https://x/1' }] });
+  });
 });
 
 describe('combineAdoStatuses', () => {
