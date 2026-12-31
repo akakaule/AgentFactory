@@ -301,4 +301,117 @@ describe('worker start failures', () => {
     expect(core.getTask(k3).failure).toBeNull();
     d.stop();
   });
+
+  it('keeps listeners attached and respects maxConcurrent when settleRetry(running) throws synchronously', async () => {
+    const core = makeCore();
+    const k1 = seedQueued(core, 'ws', 'First');
+    seedQueued(core, 'ws', 'Second');
+    const fake = makeFakeSpawn();
+    const log = makeFakeConsole();
+    const throwingCore = new Proxy(core, {
+      get(target, prop, receiver) {
+        if (prop === 'settleRetry') {
+          return (id: string, input: Parameters<typeof target.settleRetry>[1]) => {
+            if (input.state === 'running') throw new Error('SQLITE_BUSY');
+            return target.settleRetry(id, input);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const d = new Dispatcher(makeConfig({ maxConcurrent: 1, maxAttempts: 2 }), makeDeps(throwingCore, fake.spawn, { console: log }));
+
+    await d.tick();
+    expect(fake.calls.map((c) => c.req.env['AGENTFACTORY_TASK_KEY'])).toEqual([k1]);
+    expect(d.runningCount('ws')).toBe(1);
+    expect(log.warnings.some((w) => w.includes('could not mark') && w.includes('SQLITE_BUSY'))).toBe(true);
+
+    await fake.calls[0]!.child.exit(1);
+    expect(d.runningCount('ws')).toBe(0);
+    expect(core.getTask(k1).failure).toMatchObject({ attempt: 1, maxAttempts: 2 });
+    d.stop();
+  });
+
+  it.each(['claude', 'codex', 'antigravity'] as const)('async EAGAIN error on %s child without a pid refunds the attempt without a note and logs it', async (engine) => {
+    const core = makeCore();
+    if (engine === 'antigravity') core.setEngineSettings({ antigravity: { enabled: true } });
+    const key = seedQueuedStage(core, 'ws', 'Async shortage', 'implementation');
+    const fake = makeFakeSpawn();
+    const log = makeFakeConsole();
+    const cfg = parseConfig({ db: ':memory:', workspaces: ['ws'], maxAttempts: 2, stageEngines: { implementation: engine } });
+    const deps = {
+      ...makeDeps(core, (req) => {
+        const child = fake.spawn(req);
+        Object.defineProperty(child, 'pid', { value: undefined });
+        return child;
+      }, { console: log }),
+      resolveAgy: () => 'agy.exe',
+      agyRunner: { command: 'node', args: ['/abs/runner.js'] },
+    };
+    const d = new Dispatcher(cfg, deps);
+
+    await d.tick();
+    expect(fake.calls).toHaveLength(1);
+    await fake.calls[0]!.child.fail(Object.assign(new Error('spawn EAGAIN secret-tok'), { code: 'EAGAIN' }));
+    expect(core.getTask(key).failure).toBeNull();
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')?.attemptsUsed ?? 0).toBe(0);
+    expect(log.warnings.some((w) => w.includes(key) && w.includes(`could not start ${engine}: EAGAIN`))).toBe(true);
+    expect(log.warnings.join('\n')).not.toContain('secret-tok');
+    d.stop();
+  });
+
+  it('async ENOENT error on a child without a pid still spends the attempt and posts a note', async () => {
+    const core = makeCore();
+    const key = seedQueuedStage(core, 'ws', 'Async ENOENT', 'implementation');
+    const fake = makeFakeSpawn();
+    const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, (req) => {
+      const child = fake.spawn(req);
+      Object.defineProperty(child, 'pid', { value: undefined });
+      return child;
+    }, { console: makeFakeConsole() }));
+
+    await d.tick();
+    await fake.calls[0]!.child.fail(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 1, maxAttempts: 2 });
+    expect(core.getRetryBudget(key, 'dispatcher:implementation')?.attemptsUsed).toBe(1);
+    d.stop();
+  });
+
+  it('spends the attempt even when addComment throws after storing the note, so the next attempt is 2/2', async () => {
+    const core = makeCore();
+    const key = seedQueuedStage(core, 'ws', 'Lost response', 'plan');
+    const fake = makeFakeSpawn();
+    let dropFirstResponse = true;
+    const flakyCore = new Proxy(core, {
+      get(target, prop, receiver) {
+        if (prop === 'addComment') {
+          return (k: string, input: Parameters<typeof target.addComment>[1]) => {
+            const stored = target.addComment(k, input);
+            if (dropFirstResponse) {
+              dropFirstResponse = false;
+              throw new Error('socket hang up after commit');
+            }
+            return stored;
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const cfg = parseConfig({ db: ':memory:', workspaces: ['ws'], maxAttempts: 2, stageEngines: { plan: 'codex' } });
+    const deps = {
+      ...makeDeps(flakyCore, fake.spawn, { console: makeFakeConsole() }),
+      resolveCodex: () => { throw new Error('Codex CLI not found'); },
+    };
+    const d = new Dispatcher(cfg, deps);
+
+    await expect(d.tick()).rejects.toThrow('socket hang up after commit');
+    core.reconcileExecutions(0);
+    expect(core.getRetryBudget(key, 'dispatcher:plan')?.attemptsUsed).toBe(1);
+
+    await d.tick();
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 2, maxAttempts: 2, skipListed: true });
+    d.stop();
+  });
 });

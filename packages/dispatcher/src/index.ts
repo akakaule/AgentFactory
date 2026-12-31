@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, resolveHost, QuotaReader } from '@agentfactory/core';
 import { loadConfig } from './config.js';
-import { Dispatcher, sanitizeWorkerBaseEnv } from './dispatcher.js';
+import { Dispatcher, sanitizeWorkerBaseEnv, HOST_SHORTAGE_CODES, errorCode } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
 import { resolveCodexCommand } from './codex.js';
 import { encodeProjectDir } from './transcript.js';
@@ -185,7 +185,8 @@ function lookupClaude(name: string): string | null {
   try {
     const out = execFileSync(finder, [name], { encoding: 'utf8' });
     return pickFromWhich(process.platform, out);
-  } catch {
+  } catch (err) {
+    if (HOST_SHORTAGE_CODES.has(errorCode(err) ?? '')) throw err;
     return null;
   }
 }

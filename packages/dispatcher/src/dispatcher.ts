@@ -57,6 +57,7 @@ interface Session {
   workerRecord?: { repo: string; key: string; pid: number; executionId: string | null } | undefined;
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
   marked?: Promise<void>;
+  spawnRefund?: string | undefined;
 }
 
 /** Strip board/service tokens and host PAT env vars before merging a worker's scoped env. */
@@ -67,8 +68,8 @@ export function sanitizeWorkerBaseEnv(
   return sanitizeSessionEnv(baseEnv, { extraStrip: [board?.tokenEnv, board?.workerTokenEnv] });
 }
 
-const HOST_SHORTAGE_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', 'ENOMEM', 'EAGAIN']);
-const errorCode = (err: unknown): string | null =>
+export const HOST_SHORTAGE_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', 'ENOMEM', 'EAGAIN']);
+export const errorCode = (err: unknown): string | null =>
   err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string' ? (err as { code: string }).code.trim() || null : null;
 const formatLaunchError = (engine: WorkerEngine, err: unknown): string => {
   const code = errorCode(err);
@@ -861,19 +862,21 @@ export class Dispatcher {
         this.skipList(task.key);
         continue;
       }
-      let outcome: boolean | { failed: string } | { refund: string };
-      try { outcome = await this.spawnSession(workspace, task.key, task.stage, reservation, launch, folder.replaces); }
-      catch (err) { outcome = { refund: formatLaunchError(launch.engine, err) }; }
-      if (outcome === true) {
-        spawned += 1;
-        if (launch.switchedFrom) {
-          try { await this.deps.core.addComment(task.key, { actor: 'agent', body: quotaSwitchNote('worker', launch.profile, launch.switchedFrom), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) }); } catch { /* best-effort */ }
+      let outcome: boolean | { failed: string } | { refund: string } = true;
+      try {
+        const launched = await this.spawnSession(workspace, task.key, task.stage, reservation, launch, folder.replaces);
+        if (launched === true) {
+          spawned += 1;
+          if (launch.switchedFrom) {
+            try { await this.deps.core.addComment(task.key, { actor: 'agent', body: quotaSwitchNote('worker', launch.profile, launch.switchedFrom), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) }); } catch { /* best-effort */ }
+          }
         }
-      } else if (outcome === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
-      else if ('refund' in outcome) {
-        this.console.warn(`[dispatcher] ${task.key}: ${outcome.refund} (attempt refunded)`);
-        await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: outcome.refund.slice(0, 200) });
-      } else await this.recordLaunchFailure(task.key, reservation, outcome.failed);
+        outcome = launched;
+      } catch (err) {
+        outcome = { refund: formatLaunchError(launch.engine, err) };
+      }
+      if (outcome === false) await this.deps.core.settleRetry(reservation.id, { state: 'cancelled', reason: 'workspace could not be launched' });
+      else if (typeof outcome === 'object') await ('refund' in outcome ? this.refundStart(task.key, reservation.id, outcome.refund) : this.recordLaunchFailure(task.key, reservation, outcome.failed));
     }
     await this.syncQuotaWaits(workspace, waits);
   }
@@ -1118,14 +1121,6 @@ export class Dispatcher {
       tempConfigPaths,
     };
     this.running.set(label, session);
-    if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)
-        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard, replaces))
-      session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId };
-    // Listen before awaiting the board: a worker that exits during that call must still be reaped.
-    session.marked = Promise.resolve(this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
-      this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
-    });
-
     child.stdout?.on('data', (chunk) => {
       const text = chunk.toString();
       session.stdout += text;
@@ -1133,7 +1128,9 @@ export class Dispatcher {
     });
     child.stderr?.on('data', (chunk) => this.appendLog(session, chunk.toString()));
     child.on('error', (err) => {
-      this.appendLog(session, `\n[dispatcher] spawn error: ${err.message}\n`);
+      const detail = formatLaunchError(engine, err);
+      if (!child.pid && HOST_SHORTAGE_CODES.has(errorCode(err) ?? '')) session.spawnRefund = detail;
+      this.appendLog(session, `\n[dispatcher] spawn error: ${detail}\n`);
       this.trackReap(session, null);
     });
     // Reap on 'close' — every output line read, so a final result line printed just before exit
@@ -1148,6 +1145,12 @@ export class Dispatcher {
     child.on('close', (code) => {
       if (closeTimer) clearTimeout(closeTimer);
       this.trackReap(session, closeTimer ? exitCode : code);
+    });
+    if (stage === 'implementation' && child.pid && Number.isInteger(child.pid) && child.pid > 0 && existsSync(cwd)
+        && recordWorkerStart(cwd, key, this.host, child.pid, session.executionId, (m) => this.console.warn(`[dispatcher] ${m}`), this.deps.folderGuard, replaces))
+      session.workerRecord = { repo: cwd, key, pid: child.pid, executionId: session.executionId };
+    session.marked = Promise.resolve().then(() => this.deps.core.settleRetry(reservation.id, { state: 'running' })).then(() => {}, (err: unknown) => {
+      this.console.warn(`[dispatcher] could not mark ${label} running: ${(err as Error).message}`);
     });
     await session.marked;
 
@@ -1264,6 +1267,7 @@ export class Dispatcher {
         this.console.log(`[dispatcher] ${session.label} stopped after merged delivery completion`);
         return;
       }
+      if (session.spawnRefund) { await this.refundStart(session.predictedKey, session.reservationId, session.spawnRefund); return; }
       // The session never claimed: empty queue, a lost race, a permission denial,
       // or a crash before claim. A denial is a misconfiguration — respawning would
       // burn a session per poll forever, so it consumes an attempt like a crash.
@@ -1364,15 +1368,20 @@ export class Dispatcher {
     }
   }
 
+  private async refundStart(key: string, reservationId: string, detail: string): Promise<void> {
+    this.console.warn(`[dispatcher] ${key}: ${detail} (attempt refunded)`);
+    if (reservationId) await this.deps.core.settleRetry(reservationId, { state: 'cancelled', reason: detail.slice(0, 200) });
+  }
+
   /** A session that could not even be launched: note it on the task, spend the attempt, skip-list at the cap. */
   private async recordLaunchFailure(key: string, reservation: LaunchReservation, detail: string): Promise<void> {
     this.console.warn(`[dispatcher] ${key}: ${detail}`);
+    await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason: detail.slice(0, 200) });
+    if (reservation.attempt >= reservation.maxAttempts) this.skipList(key);
     await this.deps.core.addComment(key, { actor: 'agent', body: buildFailureComment({
       source: 'dispatcher', reason: 'crashed', detail,
       attempt: reservation.attempt, maxAttempts: reservation.maxAttempts,
     }), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) });
-    await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason: detail.slice(0, 200) });
-    if (reservation.attempt >= reservation.maxAttempts) this.skipList(key);
   }
 
   private async recordUnclaimedFailure(session: Session, detail: string, reason: string): Promise<void> {
