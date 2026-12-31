@@ -862,12 +862,12 @@ export class Dispatcher {
         this.skipList(task.key);
         continue;
       }
-      let outcome: boolean | { failed: string } | { refund: string } = true;
+      let outcome: 'started' | 'no-pid' | false | { failed: string } | { refund: string } = 'started';
       try {
         const launched = await this.spawnSession(workspace, task.key, task.stage, reservation, launch, folder.replaces);
-        if (launched === true) {
+        if (launched === 'started' || launched === 'no-pid') {
           spawned += 1;
-          if (launch.switchedFrom) {
+          if (launched === 'started' && launch.switchedFrom) {
             try { await this.deps.core.addComment(task.key, { actor: 'agent', body: quotaSwitchNote('worker', launch.profile, launch.switchedFrom), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) }); } catch { /* best-effort */ }
           }
         }
@@ -971,7 +971,7 @@ export class Dispatcher {
     workspace: string, key: string, stage: Stage, reservation: LaunchReservation,
     launch: { engine: WorkerEngine; profile: ModelProfile; globalArgs: string[]; stageArgs: string[]; engineFallbackFrom?: WorkerEngine | undefined },
     replaces?: string,
-  ): Promise<boolean | { failed: string } | { refund: string }> {
+  ): Promise<'started' | 'no-pid' | false | { failed: string } | { refund: string }> {
     const attempt = reservation.attempt;
     const cwd = await this.repoPath(workspace);
     if (!cwd) {
@@ -1155,7 +1155,7 @@ export class Dispatcher {
     await session.marked;
 
     this.console.log(`[dispatcher] spawned ${label} via ${engine} (${stage}, cwd ${cwd}, log ${logPath})`);
-    return true;
+    return child.pid && Number.isInteger(child.pid) && child.pid > 0 ? 'started' : 'no-pid';
   }
 
   private appendLog(session: Session, text: string): void {
@@ -1377,11 +1377,11 @@ export class Dispatcher {
   private async recordLaunchFailure(key: string, reservation: LaunchReservation, detail: string): Promise<void> {
     this.console.warn(`[dispatcher] ${key}: ${detail}`);
     await this.deps.core.settleRetry(reservation.id, { state: 'failed', reason: detail.slice(0, 200) });
-    if (reservation.attempt >= reservation.maxAttempts) this.skipList(key);
     await this.deps.core.addComment(key, { actor: 'agent', body: buildFailureComment({
       source: 'dispatcher', reason: 'crashed', detail,
       attempt: reservation.attempt, maxAttempts: reservation.maxAttempts,
     }), ...(reservation.executionId ? { executionId: reservation.executionId } : {}) });
+    if (reservation.attempt >= reservation.maxAttempts) this.skipList(key);
   }
 
   private async recordUnclaimedFailure(session: Session, detail: string, reason: string): Promise<void> {

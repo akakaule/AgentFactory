@@ -414,4 +414,107 @@ describe('worker start failures', () => {
     expect(core.getTask(key).failure).toMatchObject({ attempt: 2, maxAttempts: 2, skipListed: true });
     d.stop();
   });
+
+  it('does not locally skip-list when posting the final 2/2 failure note fails before storage, so a later round posts the spent-budget note once and Restart works', async () => {
+    const core = makeCore();
+    const key = seedQueuedStage(core, 'ws', 'Drop final note', 'plan');
+    const fake = makeFakeSpawn();
+    let missing = true;
+    let commentCalls = 0;
+    const flakyCore = new Proxy(core, {
+      get(target, prop, receiver) {
+        if (prop === 'addComment') {
+          return (k: string, input: Parameters<typeof target.addComment>[1]) => {
+            commentCalls += 1;
+            if (commentCalls === 2) throw new Error('board 503 before storing 2/2 note');
+            return target.addComment(k, input);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const cfg = parseConfig({ db: ':memory:', workspaces: ['ws'], maxAttempts: 2, stageEngines: { plan: 'codex' } });
+    const deps = {
+      ...makeDeps(flakyCore, fake.spawn, { console: makeFakeConsole() }),
+      resolveCodex: () => {
+        if (missing) throw new Error('Codex CLI not found');
+        return { command: 'codex.exe', args: [] };
+      },
+    };
+    const d = new Dispatcher(cfg, deps);
+
+    await d.tick(); // attempt 1/2 succeeds posting note
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 1, maxAttempts: 2, skipListed: false });
+
+    await expect(d.tick()).rejects.toThrow('board 503 before storing 2/2 note'); // attempt 2/2 spent, note not stored
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 1, skipListed: false });
+
+    await d.tick(); // reportSpentBudget posts the missing skip-list note once, no process started
+    expect(core.getTask(key).failure).toMatchObject({ reason: 'max_attempts', attempt: 2, maxAttempts: 2, skipListed: true });
+    expect(fake.calls).toHaveLength(0);
+    const notesAfterRepair = core.getTask(key).activity.filter((a) => a.type === 'comment').length;
+
+    await d.tick(); // already skip-listed; posts no second note and starts no process
+    expect(core.getTask(key).activity.filter((a) => a.type === 'comment')).toHaveLength(notesAfterRepair);
+    expect(fake.calls).toHaveLength(0);
+
+    missing = false;
+    core.restartTask(key);
+    await d.tick();
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.req.env['AGENTFACTORY_TASK_KEY']).toBe(key);
+    d.stop();
+  });
+
+  it('posts no quota-switch note while async EAGAIN prevents startup, then posts exactly one when a start succeeds', async () => {
+    const core = makeCore();
+    const now = Date.now();
+    const reset = new Date(now + 60 * 60_000).toISOString();
+    core.setEngineSettings({ claude: { enabled: true }, codex: { enabled: true }, antigravity: { enabled: true } });
+    core.setAgentModels({
+      global: {
+        stages: { implementation: { engine: 'antigravity', model: 'gemini-4-neon' } },
+        reviewers: [{ engine: 'claude', model: 'claude-sonnet-5-6' }],
+      },
+      workspaces: {},
+    });
+    core.setQuotaFallbacks({ workspace: 'ws', fallbacks: [{ engine: 'codex', model: 'gpt-6.3-astra' }] });
+    // exhaust antigravity on host pc1
+    const prev = core.getEngineSettings();
+    core.setEngineSettings({ claude: { enabled: false }, codex: { enabled: false }, antigravity: { enabled: true } });
+    const ticket = core.beginQuotaRead('pc1')!;
+    core.recordQuotaRead({ host: 'pc1', ...ticket, result: { windows: [{ pool: 'Gemini Models', minutes: 10080, usedPercent: 100, resetsAt: reset }], allowed: null } });
+    core.setEngineSettings(prev);
+
+    const key = seedQueuedStage(core, 'ws', 'Switched work', 'implementation');
+    const fake = makeFakeSpawn();
+    let failCount = 3;
+    const deps = {
+      ...makeDeps(core, (req) => {
+        const child = fake.spawn(req);
+        if (failCount > 0) {
+          failCount -= 1;
+          Object.defineProperty(child, 'pid', { value: undefined });
+        }
+        return child;
+      }, { now: () => now, console: makeFakeConsole() }),
+      host: 'pc1',
+      resolveAgy: () => 'agy.exe',
+      agyRunner: { command: 'node', args: ['/abs/runner.js'] },
+    };
+    const d = new Dispatcher(parseConfig({ db: ':memory:', workspaces: ['ws'], maxAttempts: 2 }), deps);
+
+    for (let i = 0; i < 3; i++) {
+      await d.tick();
+      await fake.calls[i]!.child.fail(Object.assign(new Error('spawn EAGAIN'), { code: 'EAGAIN' }));
+      expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('Quota switch'))).toHaveLength(0);
+      expect(core.getRetryBudget(key, 'dispatcher:implementation')?.attemptsUsed ?? 0).toBe(0);
+    }
+
+    await d.tick();
+    expect(fake.calls).toHaveLength(4);
+    expect(core.getTask(key).activity.filter((a) => a.type === 'comment' && a.body.includes('Quota switch'))).toHaveLength(1);
+    d.stop();
+  });
 });
