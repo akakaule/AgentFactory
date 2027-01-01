@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Notifier, notifierConfigFromEnv, type NotifierCore, type NotifyFetch, type NotifyEvent } from '../../server/notifier.js';
-import { buildFailureComment, openDb, runMigrations, createCore } from '@agentfactory/core';
-import type { ActivityFeedRow, CaptureNotificationsInput, NotificationOutboxEntry, SupervisorView, Task } from '@agentfactory/core';
+import { ALL_NOTIFY_EVENTS, Notifier, notifierConfigFromEnv, type NotifierCore, type NotifyFetch, type NotifyEvent } from '../../server/notifier.js';
+import { buildFailureComment, formatBlockNote, formatReviewRevision, needsYou, openDb, runMigrations, createCore, recordSupervisorHeartbeat } from '@agentfactory/core';
+import type { ActivityFeedRow, AiReviewSummary, CaptureNotificationsInput, DeliverySummary, FailureSummary, NotificationOutboxEntry, SupervisorView, Task } from '@agentfactory/core';
 
 function makeFakeCore() {
   const activity: ActivityFeedRow[] = [];
@@ -105,8 +105,7 @@ describe('Notifier — activity events', () => {
     fc.push({ type: 'status_change', toStatus: 'in_review', taskKey: 'AF-2', taskTitle: 'Ship it' });
     await n.tick();
     expect(ff.calls).toHaveLength(1);
-    expect(ff.calls[0]!.text).toContain('AF-2');
-    expect(ff.calls[0]!.text).toContain('needs review');
+    expect(ff.calls[0]!.text).toBe('AF-2 is ready for review.');
     expect(fc.kv.get('notify_cursor')).toBe('2');
   });
 
@@ -121,9 +120,8 @@ describe('Notifier — activity events', () => {
     await n.tick();
 
     expect(ff.calls).toHaveLength(2);
-    expect(ff.calls[0]!.text).toContain('failed: timeout');
-    expect(ff.calls[1]!.text).toContain('skip-listed');
-    expect(ff.calls[1]!.text).toContain('needs you');
+    expect(ff.calls[0]!.text).toBe('AF-1: an attempt failed.');
+    expect(ff.calls[1]!.text).toBe('AF-1 has no attempts left.');
   });
 
   it('only sends events the config enables', async () => {
@@ -138,7 +136,7 @@ describe('Notifier — activity events', () => {
     await n.tick();
 
     expect(ff.calls).toHaveLength(1);
-    expect(ff.calls[0]!.text).toContain('skip-listed');
+    expect(ff.calls[0]!.text).toBe('AF-1 has no attempts left.');
   });
 
   it('ignores ordinary comments and posts to every configured webhook', async () => {
@@ -163,13 +161,12 @@ describe('Notifier — state events', () => {
     await n.tick();
     await n.tick(); // still down — no repeat
     expect(ff.calls).toHaveLength(1);
-    expect(ff.calls[0]!.text).toContain('dispatcher');
-    expect(ff.calls[0]!.text).toContain('is down');
+    expect(ff.calls[0]!.text).toBe('A service is down: dispatcher.');
 
     fc.setSupervisors([{ name: 'dispatcher', kind: 'dispatcher', healthy: true, staleSeconds: 1 }]);
     await n.tick();
     expect(ff.calls).toHaveLength(2);
-    expect(ff.calls[1]!.text).toContain('recovered');
+    expect(ff.calls[1]!.text).toBe('A service recovered: dispatcher.');
   });
 
   it('alerts on the queue draining to empty, on the edge only', async () => {
@@ -184,7 +181,7 @@ describe('Notifier — state events', () => {
     await n.tick(); // drained → alert
     await n.tick(); // still empty → no repeat
     expect(ff.calls).toHaveLength(1);
-    expect(ff.calls[0]!.text).toContain('queue is empty');
+    expect(ff.calls[0]!.text).toBe('The queue is empty.');
   });
 });
 
@@ -208,8 +205,7 @@ describe('Notifier — durable delivery', () => {
     expect(ff.calls).toHaveLength(2);
     expect(ff.calls[0]!.text).toBe('existing retry');
     expect(ff.calls[1]!.text.length).toBeLessThanOrEqual(16384);
-    expect(ff.calls[1]!.text).toContain('http://board/?task=AF-1');
-    expect(ff.calls[1]!.text).toContain('1/3');
+    expect(ff.calls[1]!.text).toBe('AF-1: an attempt failed. — <http://board/?task=AF-1|open task>');
     expect(core.getKv('notify_cursor')).toBe('1');
     db.close();
   });
@@ -242,7 +238,12 @@ describe('Notifier — durable delivery', () => {
     ]);
     await new Notifier(cfg(['skip_listed', 'blocked', 'setup_needed', 'delivery_stalled']), { core: fc.core, fetch: ff.fetch }).tick();
     expect(fc.outbox.map(o => o.reason).sort()).toEqual(['attempts_exhausted', 'blocked', 'delivery_stalled', 'setup_needed']);
-    expect(ff.calls.every(c => /Action:/.test(c.text))).toBe(true);
+    expect(ff.calls.map(c => c.text).sort()).toEqual([
+      'AF-1 waits for an answer.',
+      'AF-2 needs a repair of the set-up.',
+      'AF-3 has no attempts left.',
+      'AF-4: delivery is stuck.',
+    ]);
   });
 
   it('alerts on document findings immediately and clears attention after stage advancement', async () => {
@@ -312,7 +313,10 @@ describe('Notifier — durable delivery', () => {
       };
       const n = new Notifier(cfg(['in_review']), { core: racing, fetch: ff.fetch });
       await n.tick();
-      race = () => { core.updateStatus(task.key, 'in_review', 'agent'); };
+      race = () => {
+        core.updateStatus(task.key, 'in_review', 'agent');
+        core.addComment(task.key, { actor: 'agent', body: 'ai-review/v1 — clean\n\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```' });
+      };
       await n.tick();
       await n.tick();
       await n.tick();
@@ -528,7 +532,7 @@ describe('Notifier — board deep links', () => {
     await n.tick();
     fc.push({ type: 'status_change', toStatus: 'in_review', taskKey: 'AF-12', taskTitle: 'Ship it' });
     await n.tick();
-    expect(ff.calls[0]!.text).toBe(':eyes: *AF-12* needs review — Ship it _(default)_');
+    expect(ff.calls[0]!.text).toBe('AF-12 is ready for review.');
   });
 
   it('reads AF_NOTIFY_BOARD_URL from env', () => {
@@ -599,5 +603,454 @@ describe('Notifier — board deep links', () => {
     fc.push({ taskKey: 'AF-10', body: fail({ reason: 'timeout', attempt: 1, maxAttempts: 3 }) });
     await n.tick();
     expect(ff.calls).toHaveLength(0);
+  });
+});
+
+describe('Notifier — short texts without names, links, review wait, setup rules and retries', () => {
+  const aiReviewComment = (verdict: 'clean' | 'findings', rev?: { submissionId: number; headSha: string | null }) => {
+    const body = `ai-review/v1 — ${verdict}\n\n\`\`\`json\n${JSON.stringify({
+      reviewer: 'codex',
+      verdict,
+      findings: verdict === 'findings' ? [{ severity: 'error', title: 'Contoso secret issue', file: 'contoso.ts', line: 1 }] : [],
+    })}\n\`\`\``;
+    return rev ? `${body}\n\n${formatReviewRevision(rev)}` : body;
+  };
+
+  it('keeps customer, workspace, computer, pool and error names out of every event in ALL_NOTIFY_EVENTS (durable and old paths)', async () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    core.createWorkspace({ name: 'contoso', repoPath: '/repos/contoso' });
+    const base = Date.UTC(2027, 0, 1, 10, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    try {
+      const bodies: string[] = [];
+      const seenEvents = new Set<NotifyEvent>();
+      const fetch: NotifyFetch = async (_url, init) => {
+        bodies.push(init.body);
+        return { ok: true, status: 200 };
+      };
+      const n = new Notifier(
+        { webhooks: ['http://127.0.0.1:9/hook'], events: new Set(ALL_NOTIFY_EVENTS), pollMs: 1000, retryBaseMs: 0, retryMaxMs: 0 },
+        { core, fetch, console: { log() {}, warn() {}, error() {} } },
+      );
+      await n.tick(); // init cursor
+
+      const mk = (suffix: string) => core.createTask({
+        title: `Contoso ${suffix}`, spec: `Spec for Contoso ${suffix}`, acceptanceCriteria: 'Contoso passes', workspace: 'contoso',
+      });
+
+      // 1. queue_empty (already no queued tasks on tick above -> recorded below)
+      // 2. in_review
+      const tReview = mk('review');
+      core.updateStatus(tReview.key, 'queued', 'human'); core.claimNextTask({ workspace: 'contoso', taskKey: tReview.key });
+      core.updateStatus(tReview.key, 'in_review', 'agent');
+      core.addComment(tReview.key, { actor: 'agent', body: aiReviewComment('clean') });
+
+      // 3. blocked
+      const tBlocked = mk('blocked');
+      core.updateStatus(tBlocked.key, 'queued', 'human'); core.claimNextTask({ workspace: 'contoso', taskKey: tBlocked.key });
+      core.updateStatus(tBlocked.key, 'blocked', 'agent', null, formatBlockNote('Contoso blocker', {
+        question: 'Which Contoso tenant?',
+        options: [{ id: 'a', label: 'Contoso A' }, { id: 'b', label: 'Contoso B' }],
+        recommended: 'a',
+      }));
+
+      // 4. setup_needed
+      const tSetup = mk('setup');
+      core.updateStatus(tSetup.key, 'queued', 'human');
+      core.addComment(tSetup.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: 'crashed', detail: 'could not start codex: ENOENT (Contoso)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+      });
+
+      // 5. skip_listed
+      const tSkip = mk('skip');
+      core.updateStatus(tSkip.key, 'queued', 'human');
+      core.addComment(tSkip.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: 'max_attempts', detail: 'Contoso timed out', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+      });
+
+      // 6. failed (transient)
+      const tFail = mk('fail');
+      core.updateStatus(tFail.key, 'queued', 'human');
+      core.addComment(tFail.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: 'crashed', detail: 'Contoso crashed on attempt 1', source: 'dispatcher', attempt: 1, maxAttempts: 3 }),
+      });
+
+      // 7. delivery_wait
+      const tDelWait = mk('delivery-wait');
+      core.updateStatus(tDelWait.key, 'queued', 'human'); core.claimNextTask({ workspace: 'contoso', taskKey: tDelWait.key });
+      core.updateStatus(tDelWait.key, 'in_review', 'agent');
+      core.updateStatus(tDelWait.key, 'delivering', 'human');
+      core.beginDelivery(tDelWait.key, { provider: 'github', branch: 'feature/contoso-wait' });
+
+      // 8. delivery_stalled
+      const tDelStall = mk('delivery-stalled');
+      core.updateStatus(tDelStall.key, 'queued', 'human'); core.claimNextTask({ workspace: 'contoso', taskKey: tDelStall.key });
+      core.updateStatus(tDelStall.key, 'in_review', 'agent');
+      core.updateStatus(tDelStall.key, 'delivering', 'human');
+      core.beginDelivery(tDelStall.key, { provider: 'github', branch: 'feature/contoso-stall' });
+      core.recordDeliveryCheck(tDelStall.key, { prUrl: 'https://github.com/contoso/repo/pull/1', prId: '1', prState: 'open', checksState: 'failing', failing: [{ name: 'contoso-ci', url: null }] });
+
+      // 9. supervisor_down (known kind + unknown kind, both with contoso in name)
+      const stale = new Date(base - 10 * 60_000).toISOString();
+      recordSupervisorHeartbeat(db, { name: 'contoso-watcher', kind: 'watcher', workspaces: ['contoso'], inFlight: 0, capacity: 1, pollSeconds: 15 }, () => stale);
+
+      // 10. quota: limit, refusal, sign-in ends, sign-in ended (on contoso-pc, pool contoso)
+      core.setEngineSettings({ codex: { enabled: false } });
+      const t1 = core.beginQuotaRead('contoso-pc')!;
+      core.recordQuotaRead({
+        host: 'contoso-pc', engine: t1.engine, ticket: t1.ticket,
+        loginExpiresAt: new Date(base + 2 * 24 * 60 * 60_000).toISOString(),
+        result: { allowed: false, windows: [{ pool: 'contoso', minutes: 10080, usedPercent: 85, resetsAt: '2027-01-08T08:00:00.000Z' }] },
+      });
+
+      await n.tick();
+
+      // Also bring out sign-in ended
+      vi.setSystemTime(base + 3 * 24 * 60 * 60_000);
+      await n.tick();
+
+      // Also clear queued tasks so queue_empty definitely fires in this round if it hadn't
+      for (const q of core.listTasks({ status: 'queued' })) core.updateStatus(q.key, 'cancelled', 'human');
+      await n.tick();
+
+      for (const o of core.listAttentionOccurrences()) seenEvents.add(o.eventType);
+      expect([...seenEvents].sort()).toEqual([...ALL_NOTIFY_EVENTS].sort());
+      // All 3 quota forms (limit, refusal, sign-in ends & ended) must have been sent
+      const texts = bodies.map((b) => (JSON.parse(b) as { text: string }).text);
+      expect(texts.some((t) => /Claude quota: 85% of the 7-day limit used/.test(t))).toBe(true);
+      expect(texts.some((t) => t === 'Claude refuses included use.')).toBe(true);
+      expect(texts.some((t) => /Claude: the sign-in ends on /.test(t))).toBe(true);
+      expect(texts.some((t) => /Claude: the sign-in has ended \(/.test(t))).toBe(true);
+      expect(texts).toContain('A service is down: watcher.');
+      expect(texts).toContain('The queue is empty.');
+
+      // Also verify unknown supervisor kind, unknown engine, and bogus resetsAt never leak contoso
+      const fake = makeFakeCore();
+      const fakeTexts: string[] = [];
+      const fakeCore: NotifierCore = {
+        ...fake.core,
+        getQuota: () => ({
+          alertAt: [80, 95], engines: ['claude'], waits: [], fallbacks: {},
+          entries: [{
+            host: 'contoso-pc', engine: 'contoso-engine' as never, state: 'ok', allowed: false,
+            loginExpiresAt: new Date(base + 3 * 24 * 60 * 60_000).toISOString(),
+            windows: [{ pool: 'contoso', minutes: 10080, usedPercent: 90, resetsAt: 'contoso-not-a-date' }],
+            readAt: new Date(base).toISOString(), freshUntil: new Date(base + 30 * 60_000).toISOString(), error: null,
+          }],
+        }),
+      };
+      // durable fake core for unknown kind + unknown engine quota
+      const dfc = makeDurableFakeCore();
+      dfc.setSupervisors([{ name: 'contoso-sup', kind: 'contoso-kind' as never, healthy: false, staleSeconds: 99 }]);
+      await new Notifier(cfg(['supervisor_down', 'quota']), {
+        core: { ...dfc.core, getQuota: fakeCore.getQuota },
+        fetch: async (_u, init) => { bodies.push(init.body); fakeTexts.push((JSON.parse(init.body) as { text: string }).text); return { ok: true, status: 200 }; },
+      }).tick();
+      expect(fakeTexts).toContain('A service is down.');
+      expect(fakeTexts).toContain('An engine refuses included use.');
+      expect(fakeTexts).toContain('Quota: 90% of the 7-day limit used.');
+      expect(fakeTexts.some((t) => /^The sign-in (?:ends on|has ended)/.test(t))).toBe(true);
+
+      // Old path (no outbox): processActivity + processState
+      const oldFc = makeFakeCore();
+      const oldNotifier = new Notifier(cfg(['in_review', 'failed', 'skip_listed', 'supervisor_down', 'queue_empty']), {
+        core: oldFc.core,
+        fetch: async (_u, init) => { bodies.push(init.body); return { ok: true, status: 200 }; },
+      });
+      await oldNotifier.tick();
+      oldFc.push({ type: 'status_change', toStatus: 'in_review', taskKey: 'AF-99', taskTitle: 'Contoso old', workspace: 'contoso' });
+      oldFc.push({ type: 'comment', taskKey: 'AF-99', taskTitle: 'Contoso old', workspace: 'contoso', body: buildFailureComment({ reason: 'crashed', detail: 'Contoso detail', source: 'dispatcher', attempt: 1, maxAttempts: 2 }) });
+      oldFc.push({ type: 'comment', taskKey: 'AF-99', taskTitle: 'Contoso old', workspace: 'contoso', body: buildFailureComment({ reason: 'max_attempts', detail: 'Contoso detail', source: 'dispatcher', attempt: 2, maxAttempts: 2 }) });
+      oldFc.setSupervisors([
+        { name: 'contoso-watcher', kind: 'watcher', healthy: false, staleSeconds: 120 },
+        { name: 'contoso-other', kind: 'contoso-kind' as never, healthy: false, staleSeconds: 120 },
+      ]);
+      oldFc.setTasks([]);
+      await oldNotifier.tick();
+      oldFc.setSupervisors([
+        { name: 'contoso-watcher', kind: 'watcher', healthy: true, staleSeconds: 0 },
+        { name: 'contoso-other', kind: 'contoso-kind' as never, healthy: true, staleSeconds: 0 },
+      ]);
+      await oldNotifier.tick();
+
+      expect(bodies.length).toBeGreaterThan(15);
+      for (const body of bodies) {
+        expect(body).not.toMatch(/contoso/i);
+      }
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
+  it('omits task links by default and adds them only when AF_NOTIFY_BOARD_URL or AF_APP_URL is set', async () => {
+    const def = notifierConfigFromEnv({ AF_NOTIFY_WEBHOOKS: 'http://127.0.0.1:9/hook', PORT: '8787' })!;
+    expect(def.boardUrl).toBeUndefined();
+    expect(def.appUrl).toBeUndefined();
+
+    const run = async (env: Record<string, string>) => {
+      const fc = makeFakeCore(); const ff = makeFakeFetch();
+      const n = new Notifier(notifierConfigFromEnv({ AF_NOTIFY_WEBHOOKS: 'http://127.0.0.1:9/hook', AF_NOTIFY_EVENTS: 'in_review', PORT: '8787', ...env })!, { core: fc.core, fetch: ff.fetch });
+      await n.tick();
+      fc.push({ type: 'status_change', toStatus: 'in_review', taskKey: 'AF-12', taskTitle: 'Contoso' });
+      await n.tick();
+      return ff.calls[0]!.text;
+    };
+
+    expect(await run({})).toBe('AF-12 is ready for review.');
+    expect(await run({ AF_NOTIFY_BOARD_URL: 'http://board.local:8787' })).toBe('AF-12 is ready for review. http://board.local:8787/#task=AF-12');
+    expect(await run({ AF_APP_URL: 'http://app.local:8787' })).toBe('AF-12 is ready for review. — <http://app.local:8787/?task=AF-12|open task>');
+  });
+
+  it('waits for AI review on implementation, handles second round, stale replacement, wait timeout and pr-review', async () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    const base = Date.UTC(2027, 0, 1, 10, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    try {
+      const ff = makeFakeFetch();
+      const n = new Notifier({ webhooks: ['http://127.0.0.1:9/hook'], events: new Set<NotifyEvent>(['in_review']), pollMs: 1000, retryBaseMs: 0, retryMaxMs: 0 }, { core, fetch: ff.fetch });
+      await n.tick();
+
+      // Implementation handed in -> nothing
+      const task = core.createTask({ title: 'Impl', spec: 's', acceptanceCriteria: 'a' });
+      core.updateStatus(task.key, 'queued', 'human');
+      const claim1 = core.claimNextTask()!;
+      const HEAD_1 = '1'.repeat(40);
+      const HEAD_2 = '2'.repeat(40);
+      core.submitResult(task.key, { summary: 'round 1', executionId: claim1.executionId, revision: { headSha: HEAD_1, source: 'origin' } });
+      await n.tick();
+      expect(ff.calls).toHaveLength(0);
+      expect(needsYou(core.listTasks(), Date.now())).toEqual([]);
+
+      // AI review arrives -> one message
+      const sub1 = core.getTask(task.key).submission!;
+      core.addComment(task.key, { actor: 'agent', body: aiReviewComment('clean', { submissionId: sub1.id, headSha: HEAD_1 }) });
+      await n.tick();
+      expect(ff.calls).toHaveLength(1);
+      expect(ff.calls[0]!.text).toBe(`${task.key} is ready for review.`);
+
+      // Review goes stale (branch moved) -> inactive (as needsYou), then replaced (branch matches again / new review) -> alerts again
+      core.observeRevision(task.key, { submissionId: sub1.id, headSha: HEAD_2, source: 'git' });
+      expect(core.getTask(task.key).aiReview?.binding).toBe('stale');
+      expect(needsYou(core.listTasks(), Date.now())).toEqual([]);
+      await n.tick();
+      expect(ff.calls).toHaveLength(1);
+      expect(core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(0);
+
+      // Replacing the stale review (after the submitted head is restored or a fresh submission is reviewed) alerts again as needsYou() does
+      core.observeRevision(task.key, { submissionId: sub1.id, headSha: HEAD_1, source: 'git' });
+      core.addComment(task.key, { actor: 'agent', body: aiReviewComment('clean', { submissionId: sub1.id, headSha: HEAD_1 }) });
+      expect(needsYou(core.listTasks(), Date.now()).map((x) => `${x.task.key}:${x.kind}`)).toEqual([`${task.key}:review`]);
+      await n.tick();
+      expect(ff.calls).toHaveLength(2);
+
+      // Second round without a new review -> nothing
+      core.reviewRequestChanges(task.key, { feedback: 'please adjust' });
+      const claim2 = core.claimNextTask()!;
+      core.submitResult(task.key, { summary: 'round 2', executionId: claim2.executionId, revision: { headSha: '3'.repeat(40), source: 'origin' } });
+      await n.tick();
+      expect(ff.calls).toHaveLength(2);
+
+      // Without a review: nothing before waiting time (29m), one after it (30m)
+      vi.setSystemTime(Date.now() + 29 * 60_000);
+      await n.tick();
+      expect(ff.calls).toHaveLength(2);
+      vi.setSystemTime(Date.now() + 1 * 60_000);
+      await n.tick();
+      expect(ff.calls).toHaveLength(3);
+
+      // pr-review task alerts at once
+      const pr = core.createTask({
+        title: 'PR review', spec: 's', acceptanceCriteria: 'a', kind: 'pr-review',
+        links: [{ kind: 'branch', label: 'feature/x', url: 'https://github.com/o/r/tree/feature/x' }],
+      });
+      core.updateStatus(pr.key, 'in_review', 'human');
+      await n.tick();
+      expect(ff.calls).toHaveLength(4);
+      expect(ff.calls[3]!.text).toBe(`${pr.key} is ready for review.`);
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
+  it('defers an active task observation when a newer status row arrived between listTasks and activitySince, and reports it next round if still true', async () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    const base = Date.UTC(2027, 0, 1, 10, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'], now: base });
+    try {
+      const ff = makeFakeFetch();
+      let betweenReads: (() => void) | null = null;
+      const racingCore: NotifierCore = {
+        ...core,
+        listTasks: (opts) => {
+          const res = core.listTasks(opts);
+          const fn = betweenReads; betweenReads = null; fn?.();
+          return res;
+        },
+      };
+      const n = new Notifier(
+        { webhooks: ['http://127.0.0.1:9/hook'], events: new Set<NotifyEvent>(['in_review']), pollMs: 1000, retryBaseMs: 0, retryMaxMs: 0 },
+        { core: racingCore, fetch: ff.fetch },
+      );
+      await n.tick();
+
+      // Round 1: implementation submitted + AI review -> 1 alert
+      const task = core.createTask({ title: 'Race resubmit', spec: 's', acceptanceCriteria: 'a' });
+      core.updateStatus(task.key, 'queued', 'human');
+      const c1 = core.claimNextTask()!;
+      core.submitResult(task.key, { summary: 'r1', executionId: c1.executionId, revision: { headSha: 'a'.repeat(40), source: 'origin' } });
+      core.addComment(task.key, { actor: 'agent', body: aiReviewComment('clean', { submissionId: core.getTask(task.key).submission!.id, headSha: 'a'.repeat(40) }) });
+      await n.tick();
+      expect(ff.calls).toHaveLength(1);
+
+      // Between listTasks (old picture: ready) and activitySince: resubmit WITHOUT a new AI review
+      betweenReads = () => {
+        vi.setSystemTime(base + 5_000);
+        core.reviewRequestChanges(task.key, { feedback: 'round 2' });
+        const c2 = core.claimNextTask()!;
+        core.submitResult(task.key, { summary: 'r2', executionId: c2.executionId, revision: { headSha: 'b'.repeat(40), source: 'origin' } });
+      };
+      await n.tick();
+      // Old episode closed; no false alert from the old picture
+      expect(ff.calls).toHaveLength(1);
+      expect(core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(0);
+
+      // Next round still has no AI review -> still silent
+      await n.tick();
+      expect(ff.calls).toHaveLength(1);
+
+      // Once AI review lands -> alerts once
+      core.addComment(task.key, { actor: 'agent', body: aiReviewComment('clean', { submissionId: core.getTask(task.key).submission!.id, headSha: 'b'.repeat(40) }) });
+      await n.tick();
+      expect(ff.calls).toHaveLength(2);
+
+      // Now resubmit AND immediately get an AI review between the two reads: deferred on this round, reported on the next round
+      betweenReads = () => {
+        vi.setSystemTime(base + 10_000);
+        core.reviewRequestChanges(task.key, { feedback: 'round 3' });
+        const c3 = core.claimNextTask()!;
+        core.submitResult(task.key, { summary: 'r3', executionId: c3.executionId, revision: { headSha: 'c'.repeat(40), source: 'origin' } });
+        core.addComment(task.key, { actor: 'agent', body: aiReviewComment('clean', { submissionId: core.getTask(task.key).submission!.id, headSha: 'c'.repeat(40) }) });
+      };
+      await n.tick();
+      expect(ff.calls).toHaveLength(2); // deferred this round; old episode closed
+      await n.tick();
+      expect(ff.calls).toHaveLength(3); // reported on the next round because it is still true
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
+  it('agrees with needsYou() across a table of tasks for review, blocked, setup, skip_listed, delivery and inactive statuses', async () => {
+    const now = Date.UTC(2030, 0, 1, 12, 0, 0);
+    const ago = (min: number) => new Date(now - min * 60_000).toISOString();
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const mkTask = (key: string, over: Partial<Task>): Task => ({
+        id: 1, key, title: key, status: 'queued', stage: 'implementation', kind: 'code', spec: 's', acceptanceCriteria: 'a',
+        resultSummary: null, seq: 1, workspace: 'default', claimedBy: null, claimedAt: null, archivedAt: null,
+        aiReview: null, failure: null, delivery: null, unmetDependencyCount: 0,
+        createdAt: ago(600), updatedAt: ago(5), ...over,
+      } as Task);
+      const rev = (verdict: AiReviewSummary['verdict'], binding: AiReviewSummary['binding'] = 'current'): AiReviewSummary =>
+        ({ verdict, findings: verdict === 'findings' ? 1 : 0, reviewer: 'codex', items: [], binding });
+      const failSum = (detail: string, over: Partial<FailureSummary> = {}): FailureSummary =>
+        ({ reason: 'crashed', detail, source: 'dispatcher', attempt: 3, maxAttempts: 3, skipListed: true, at: ago(10), ...over });
+      const del = (over: Partial<DeliverySummary> = {}): DeliverySummary =>
+        ({ provider: 'github', branch: 'b', prUrl: 'https://github.com/o/r/pull/1', prId: '1', prState: 'open', checksState: 'pending', failing: [], checkedAt: ago(1), stateChangedAt: ago(5), ...over });
+
+      const table: Task[] = [
+        mkTask('AF-1', { status: 'in_review', aiReview: null, updatedAt: ago(5) }),
+        mkTask('AF-2', { status: 'in_review', aiReview: rev('clean'), updatedAt: ago(5) }),
+        mkTask('AF-3', { status: 'in_review', aiReview: rev('pending', 'stale'), updatedAt: ago(5) }),
+        mkTask('AF-4', { status: 'in_review', aiReview: rev('pending', 'unverified'), updatedAt: ago(5) }),
+        mkTask('AF-5', { status: 'in_review', aiReview: null, updatedAt: ago(45) }),
+        mkTask('AF-6', { status: 'in_review', kind: 'pr-review', aiReview: null, updatedAt: ago(1) }),
+        mkTask('AF-7', { status: 'in_review', stage: 'plan', aiReview: rev('clean'), updatedAt: ago(5) }),
+        mkTask('AF-8', { status: 'in_review', stage: 'plan', aiReview: rev('findings'), updatedAt: ago(5) }),
+        mkTask('AF-9', { status: 'blocked', failure: failSum('could not start codex: ENOENT') }),
+        mkTask('AF-10', { status: 'queued', failure: failSum('could not start codex: ENOENT') }),
+        mkTask('AF-11', { status: 'queued', failure: failSum('could not start codex: EMFILE') }),
+        mkTask('AF-12', { status: 'queued', failure: failSum('tests failed: ENOENT missing file') }),
+        mkTask('AF-13', { status: 'delivering', delivery: del({ checksState: 'pending', stateChangedAt: ago(5) }) }),
+        mkTask('AF-14', { status: 'delivering', delivery: del({ checksState: 'failing', stateChangedAt: ago(5) }) }),
+        mkTask('AF-15', { status: 'delivering', delivery: del({ checksState: 'pending', stateChangedAt: ago(90) }) }),
+        mkTask('AF-16', { status: 'done', failure: failSum('could not start codex: ENOENT') }),
+        mkTask('AF-17', { status: 'cancelled', failure: failSum('could not start codex: ENOENT') }),
+        mkTask('AF-18', { status: 'cancelled', failure: failSum('could not start codex: EMFILE') }),
+        mkTask('AF-19', { status: 'backlog', failure: failSum('could not start codex: ENOENT') }),
+      ];
+
+      const fc = makeDurableFakeCore();
+      fc.setTasks(table);
+      await new Notifier(cfg(['in_review', 'blocked', 'setup_needed', 'skip_listed', 'delivery_stalled']), { core: fc.core, fetch: makeFakeFetch().fetch }).tick();
+
+      const mapEvent = (e: NotifyEvent): string =>
+        e === 'in_review' ? 'review' : e === 'blocked' ? 'question' : e === 'setup_needed' ? 'setup' : e === 'skip_listed' ? 'attempts' : 'delivery';
+      const notified = fc.outbox.map((o) => `${o.taskKey}:${mapEvent(o.eventType)}`).sort();
+      const board = needsYou(table, now).map((n) => `${n.task.key}:${n.kind}`).sort();
+      expect(notified).toEqual(board);
+      expect(notified).toContain('AF-9:question'); // blocked beats older setup failure
+      expect(notified).toContain('AF-10:setup');   // could not start codex: ENOENT -> setup
+      expect(notified).toContain('AF-11:attempts'); // EMFILE -> attempts, not setup
+      expect(notified).toContain('AF-12:attempts'); // tests failed: ENOENT -> attempts, not setup
+      expect(notified.some((x) => /^(?:AF-16|AF-17|AF-18|AF-19):/.test(x))).toBe(false); // done/cancelled/backlog ignored
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('defaults to 12 delivery attempts whose retry pauses add up to 5,445 seconds', async () => {
+    const envCfg = notifierConfigFromEnv({ AF_NOTIFY_WEBHOOKS: 'http://127.0.0.1:9/hook' })!;
+    expect(envCfg.maxAttempts).toBe(12);
+
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    const start = Date.UTC(2027, 0, 1, 0, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
+    try {
+      const n = new Notifier(
+        { webhooks: ['http://127.0.0.1:9/hook'], events: new Set<NotifyEvent>(['blocked']), pollMs: 1000 },
+        { core, fetch: async () => ({ ok: false, status: 500 }), console: { log() {}, warn() {}, error() {} } },
+      );
+      await n.tick();
+      const task = core.createTask({ title: 'Retry budget', spec: 's', acceptanceCriteria: 'a' });
+      core.updateStatus(task.key, 'queued', 'human'); core.claimNextTask();
+      core.updateStatus(task.key, 'blocked', 'agent', null, 'stuck');
+
+      const pausesSec: number[] = [];
+      for (let attempt = 1; attempt <= 12; attempt++) {
+        const before = Date.now();
+        await n.tick();
+        const row = core.listAllNotificationOutbox()[0]!;
+        expect(row.maxAttempts).toBe(12);
+        expect(row.attempts).toBe(attempt);
+        if (attempt < 12) {
+          expect(row.state).toBe('failed');
+          const nextMs = Date.parse(row.nextAttemptAt);
+          pausesSec.push(Math.round((nextMs - before) / 1000));
+          vi.setSystemTime(nextMs);
+        } else {
+          expect(row.state).toBe('permanently_failed');
+        }
+      }
+      expect(pausesSec).toEqual([15, 30, 60, 120, 240, 480, 900, 900, 900, 900, 900]);
+      expect(pausesSec.reduce((a, b) => a + b, 0)).toBe(5445);
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
   });
 });

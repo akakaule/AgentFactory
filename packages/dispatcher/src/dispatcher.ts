@@ -58,6 +58,7 @@ interface Session {
   /** The board's `running` mark for this attempt; a reap waits for it so `failed` never lands first. */
   marked?: Promise<void>;
   spawnRefund?: string | undefined;
+  spawnError?: string | undefined;
 }
 
 /** Strip board/service tokens and host PAT env vars before merging a worker's scoped env. */
@@ -1130,6 +1131,7 @@ export class Dispatcher {
     child.on('error', (err) => {
       const detail = formatLaunchError(engine, err);
       if (!child.pid && HOST_SHORTAGE_CODES.has(errorCode(err) ?? '')) session.spawnRefund = detail;
+      else if (!child.pid) session.spawnError = detail;
       this.appendLog(session, `\n[dispatcher] spawn error: ${detail}\n`);
       this.trackReap(session, null);
     });
@@ -1268,6 +1270,7 @@ export class Dispatcher {
         return;
       }
       if (session.spawnRefund) { await this.refundStart(session.predictedKey, session.reservationId, session.spawnRefund); return; }
+      if (session.spawnError) { await this.recordUnclaimedFailure(session, session.spawnError, session.spawnError); return; }
       // The session never claimed: empty queue, a lost race, a permission denial,
       // or a crash before claim. A denial is a misconfiguration — respawning would
       // burn a session per poll forever, so it consumes an attempt like a crash.

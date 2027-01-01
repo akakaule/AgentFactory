@@ -1,4 +1,4 @@
-import { parseFailureComment } from '@agentfactory/core';
+import { DELIVERY_WAIT_MS, REVIEW_WAIT_MS, isAgentEngine, isReviewReady, needsSetup, parseFailureComment } from '@agentfactory/core';
 import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, NotificationOutboxEntry, NotificationEventType, QuotaView, SupervisorView, Task, Status } from '@agentfactory/core';
 
 /**
@@ -25,14 +25,57 @@ export const DEFAULT_NOTIFY_EVENTS: readonly NotifyEvent[] = ['in_review', 'skip
 const CURSOR_KEY = 'notify_cursor';
 /** The quota alerts that are on, each with the reset time of its window. */
 const QUOTA_ALERTS_KEY = 'notify_quota_alerts';
+const DEFAULT_MAX_ATTEMPTS = 12;
+const SUPERVISOR_KINDS = new Set<string>(['dispatcher', 'reviewer', 'watcher', 'intake']);
 type QuotaAlerts = Record<string, string | null>;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const utcStamp = (iso: string): string => {
   const d = new Date(iso), p = (n: number) => String(n).padStart(2, '0');
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
 };
+const validUtcStamp = (iso: string | null | undefined): string | null =>
+  iso && Number.isFinite(Date.parse(iso)) ? utcStamp(iso) : null;
 const ACTIVITY_PAGE = 200;
 const MAX_NOTIFICATION_TEXT = 16384;
+
+type TaskNotifyEvent = Exclude<NotifyEvent, 'supervisor_down' | 'queue_empty' | 'quota'>;
+const TASK_MESSAGES: Record<TaskNotifyEvent, (key: string) => string> = {
+  in_review: (k) => `${k} is ready for review.`,
+  blocked: (k) => `${k} waits for an answer.`,
+  setup_needed: (k) => `${k} needs a repair of the set-up.`,
+  skip_listed: (k) => `${k} has no attempts left.`,
+  delivery_wait: (k) => `${k} waits for its delivery.`,
+  delivery_stalled: (k) => `${k}: delivery is stuck.`,
+  failed: (k) => `${k}: an attempt failed.`,
+};
+
+type MessageSpec =
+  | { event: TaskNotifyEvent; taskKey: string }
+  | { event: 'queue_empty' }
+  | { event: 'supervisor_down'; kind: string; recovered?: boolean }
+  | { event: 'quota'; kind: 'limit'; engine: string; pct: number; span: string; resetsAt: string | null }
+  | { event: 'quota'; kind: 'refused'; engine: string }
+  | { event: 'quota'; kind: 'login'; engine: string; ended: boolean; at: string };
+
+function formatNotification(spec: MessageSpec): string {
+  if (spec.event === 'queue_empty') return 'The queue is empty.';
+  if (spec.event === 'supervisor_down') {
+    const kind = SUPERVISOR_KINDS.has(spec.kind) ? `: ${spec.kind}` : '';
+    return spec.recovered ? `A service recovered${kind}.` : `A service is down${kind}.`;
+  }
+  if (spec.event === 'quota') {
+    const engine = isAgentEngine(spec.engine) ? `${spec.engine[0]!.toUpperCase()}${spec.engine.slice(1)}` : null;
+    if (spec.kind === 'refused') return `${engine ?? 'An engine'} refuses included use.`;
+    if (spec.kind === 'login') {
+      const when = utcStamp(spec.at);
+      const head = engine ? `${engine}: the sign-in` : 'The sign-in';
+      return spec.ended ? `${head} has ended (${when}).` : `${head} ends on ${when}.`;
+    }
+    const reset = validUtcStamp(spec.resetsAt);
+    return `${engine ? `${engine} quota` : 'Quota'}: ${spec.pct}% of the ${spec.span} limit used${reset ? `, resets ${reset}` : ''}.`;
+  }
+  return TASK_MESSAGES[spec.event](spec.taskKey);
+}
 
 /** Task-state attention whose episodes begin when the task enters a status (see durableTick). */
 const STATUS_EPISODES: Partial<Record<Status, readonly NotifyEvent[]>> = {
@@ -112,24 +155,24 @@ export function notifierConfigFromEnv(env: Record<string, string | undefined>, l
   );
   const pollSec = Number(env['AF_NOTIFY_POLL_SEC'] ?? '15');
   const timeoutMs = Number(env['AF_NOTIFY_TIMEOUT_MS'] ?? '10000');
-  const maxAttempts = Number(env['AF_NOTIFY_MAX_ATTEMPTS'] ?? '5');
+  const maxAttempts = Number(env['AF_NOTIFY_MAX_ATTEMPTS'] ?? String(DEFAULT_MAX_ATTEMPTS));
   const retryBaseSec = Number(env['AF_NOTIFY_RETRY_BASE_SEC'] ?? '15');
   const retryMaxSec = Number(env['AF_NOTIFY_RETRY_MAX_SEC'] ?? '900');
-  const port = env['PORT'] ?? '8787';
-  const reviewWait = Number(env['AF_NOTIFY_REVIEW_WAIT_SEC'] ?? '1800');
-  const deliveryWait = Number(env['AF_NOTIFY_DELIVERY_WAIT_SEC'] ?? '3600');
+  const reviewWait = Number(env['AF_NOTIFY_REVIEW_WAIT_SEC'] ?? String(REVIEW_WAIT_MS / 1000));
+  const deliveryWait = Number(env['AF_NOTIFY_DELIVERY_WAIT_SEC'] ?? String(DELIVERY_WAIT_MS / 1000));
   const boardUrl = (env['AF_NOTIFY_BOARD_URL'] ?? '').trim();
+  const appUrl = (env['AF_APP_URL'] ?? '').trim();
   return {
     webhooks: [...new Set(webhooks)], events: new Set(chosen),
     pollMs: (Number.isFinite(pollSec) && pollSec > 0 ? pollSec : 15) * 1000,
-    appUrl: boardUrl || env['AF_APP_URL']?.trim() || `http://localhost:${port}`,
+    ...(appUrl ? { appUrl } : {}),
     ...(boardUrl ? { boardUrl } : {}),
     timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10000,
-    maxAttempts: Number.isInteger(maxAttempts) && maxAttempts > 0 ? maxAttempts : 5,
+    maxAttempts: Number.isInteger(maxAttempts) && maxAttempts > 0 ? maxAttempts : DEFAULT_MAX_ATTEMPTS,
     retryBaseMs: Number.isFinite(retryBaseSec) && retryBaseSec > 0 ? retryBaseSec * 1000 : 15000,
     retryMaxMs: Number.isFinite(retryMaxSec) && retryMaxSec > 0 ? retryMaxSec * 1000 : 900000,
-    reviewWaitMs: Number.isFinite(reviewWait) && reviewWait >= 0 ? reviewWait * 1000 : 1800000,
-    deliveryWaitMs: Number.isFinite(deliveryWait) && deliveryWait >= 0 ? deliveryWait * 1000 : 3600000,
+    reviewWaitMs: Number.isFinite(reviewWait) && reviewWait >= 0 ? reviewWait * 1000 : REVIEW_WAIT_MS,
+    deliveryWaitMs: Number.isFinite(deliveryWait) && deliveryWait >= 0 ? deliveryWait * 1000 : DELIVERY_WAIT_MS,
   };
 }
 
@@ -217,14 +260,14 @@ export class Notifier {
 
   private classifyText(row: ActivityFeedRow): { type: NotifyEvent; text: string } | null {
     if (row.type === 'status_change' && row.toStatus === 'in_review') {
-      return { type: 'in_review', text: this.taskText(`:eyes: *${row.taskKey}* needs review — ${row.taskTitle} _(${row.workspace})_`, row.taskKey) };
+      return { type: 'in_review', text: this.taskText(formatNotification({ event: 'in_review', taskKey: row.taskKey }), row.taskKey) };
     }
     if (row.type === 'comment') {
       const f = parseFailureComment(row.body);
       if (f) {
         const skip = f.reason === 'max_attempts' || (f.attempt !== null && f.maxAttempts !== null && f.attempt >= f.maxAttempts);
-        if (skip) return { type: 'skip_listed', text: this.taskText(`:rotating_light: *${row.taskKey}* skip-listed (${f.reason}, attempt ${f.attempt ?? '?'}/${f.maxAttempts ?? '?'}) — needs you. Action: fix the cause, then restart the task. ${row.taskTitle}`, row.taskKey) };
-        return { type: 'failed', text: this.taskText(`:warning: *${row.taskKey}* failed: ${f.reason} (attempt ${f.attempt ?? '?'}/${f.maxAttempts ?? '?'}). Action: automatic retry within the remaining budget; inspect the task if it persists.${f.detail ? ` — ${f.detail}` : ''}`, row.taskKey) };
+        const event: TaskNotifyEvent = skip ? 'skip_listed' : 'failed';
+        return { type: event, text: this.taskText(formatNotification({ event, taskKey: row.taskKey }), row.taskKey) };
       }
     }
     return null;
@@ -235,10 +278,10 @@ export class Notifier {
       for (const s of this.deps.core.listSupervisors()) {
         if (!s.healthy && !this.down.has(s.name)) {
           this.down.add(s.name);
-          await this.send(`:red_circle: supervisor *${s.name}* (${s.kind}) is down — not seen in ${s.staleSeconds}s`);
+          await this.send(formatNotification({ event: 'supervisor_down', kind: s.kind }));
         } else if (s.healthy && this.down.has(s.name)) {
           this.down.delete(s.name);
-          await this.send(`:large_green_circle: supervisor *${s.name}* recovered`);
+          await this.send(formatNotification({ event: 'supervisor_down', kind: s.kind, recovered: true }));
         }
       }
     }
@@ -246,7 +289,7 @@ export class Notifier {
       const queued = this.deps.core.listTasks({ status: 'queued' }).length;
       if (queued === 0 && !this.queueEmpty) {
         this.queueEmpty = true;
-        await this.send(':inbox_tray: the queue is empty — no work left to dispatch');
+        await this.send(formatNotification({ event: 'queue_empty' }));
       } else if (queued > 0) {
         this.queueEmpty = false;
       }
@@ -263,6 +306,8 @@ export class Notifier {
     // alert still open keeps its task listed until it is resolved.
     const tasks = this.deps.core.listTasks({ doneSince: new Date(Date.now() - DONE_SETTLE_MS).toISOString() });
     const current = this.taskOccurrences(tasks);
+    const taskUpdatedMs = new Map(tasks.map((t) => [t.key, Date.parse(t.updatedAt)]));
+    const newestStatusMs = new Map<string, number>();
     const outside = new Map<string, Task | undefined>();
     const taskFor = (key: string): Task | undefined => {
       const listed = tasks.find(t => t.key === key);
@@ -284,8 +329,15 @@ export class Notifier {
       const episodeStarts = new Set<string>();
       for (const row of rows) {
         const task = taskFor(row.taskKey);
-        if (task && row.type === 'status_change' && row.toStatus) {
-          for (const eventType of STATUS_EPISODES[row.toStatus] ?? []) episodeStarts.add(`task:${task.key}:${eventType}`);
+        if (row.type === 'status_change') {
+          const ms = Date.parse(row.createdAt);
+          if (Number.isFinite(ms)) {
+            const prev = newestStatusMs.get(row.taskKey);
+            if (prev === undefined || ms > prev) newestStatusMs.set(row.taskKey, ms);
+          }
+          if (task && row.toStatus) {
+            for (const eventType of STATUS_EPISODES[row.toStatus] ?? []) episodeStarts.add(`task:${task.key}:${eventType}`);
+          }
         }
         // Current task state owns review/blocked/setup/exhaustion edges; activity still captures
         // transient failures and tasks that cannot be resolved through listTasks. Review entries are
@@ -294,7 +346,7 @@ export class Notifier {
         if (row.type === 'status_change' && row.toStatus === 'in_review') continue;
         const event = this.classify(row);
         if (!event || !this.cfg.events.has(event.type)) continue;
-        if (task && (event.type === 'skip_listed' || this.needsSetup(task))) continue;
+        if (task && (event.type === 'skip_listed' || needsSetup(task))) continue;
         if (task?.status === 'backlog' && event.type === 'failed') continue;
         occurrences.push({
           key: `activity:${row.id}`, eventType: event.type,
@@ -304,15 +356,23 @@ export class Notifier {
       const nextCursor = rows.length ? rows[rows.length - 1]!.id : this.cursor;
       // A logged entry into a status starts a new episode of its attention, even when the task left
       // and re-entered that status between two polls (or while the notifier was down). Close the
-      // previous episode first, so its delivered or acknowledged alert can't absorb the new one; the
-      // current-state observation after the drain then decides (doc-stage deferral included) whether to alert.
+      // previous episode first, so its delivered or acknowledged alert can't absorb the new one; an
+      // active observation from a task snapshot older than its newest status row waits for next tick.
       occurrences.push(...current.filter(o => o.stateKey !== undefined && episodeStarts.has(o.stateKey)).map(o => ({ ...o, active: false })));
-      if (drained) occurrences.push(...this.stateOccurrences(), ...current);
+      if (drained) {
+        const fresh = current.filter((o) => {
+          if (o.active === false || !o.taskKey) return true;
+          const statusMs = newestStatusMs.get(o.taskKey);
+          const updatedMs = taskUpdatedMs.get(o.taskKey);
+          return statusMs === undefined || updatedMs === undefined || !Number.isFinite(updatedMs) || updatedMs >= statusMs;
+        });
+        occurrences.push(...this.stateOccurrences(), ...fresh);
+      }
       const quotaAlerts = this.quotaAlerts;
       this.quotaAlerts = null; // if the write fails, the next round starts from what is stored
       await this.deps.core.captureNotifications!({
         sourceCursor: nextCursor, destinations: this.cfg.webhooks,
-        maxAttempts: this.cfg.maxAttempts ?? 5, occurrences,
+        maxAttempts: this.cfg.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, occurrences,
         ...(quotaAlerts !== null && quotaAlerts !== this.deps.core.getKv(QUOTA_ALERTS_KEY) ? { state: { key: QUOTA_ALERTS_KEY, value: quotaAlerts } } : {}),
         now: new Date().toISOString(),
       });
@@ -329,7 +389,7 @@ export class Notifier {
         out.push({
           key: `supervisor:${s.name}:down`, stateKey: `supervisor:${s.name}:down`, eventType: 'supervisor_down',
           reason: 'supervisor_unavailable', target: s.name,
-          text: this.supervisorText(s), active: !s.healthy,
+          text: formatNotification({ event: 'supervisor_down', kind: s.kind }), active: !s.healthy,
         });
       }
     }
@@ -337,7 +397,7 @@ export class Notifier {
       const empty = this.deps.core.listTasks({ status: 'queued' }).length === 0;
       out.push({
         key: 'queue:empty', stateKey: 'queue:empty', eventType: 'queue_empty', reason: 'queue_empty', target: 'queue',
-        text: ':inbox_tray: the queue is empty — no work left to dispatch', active: empty,
+        text: formatNotification({ event: 'queue_empty' }), active: empty,
       });
     }
     if (this.cfg.events.has('quota')) out.push(...this.quotaOccurrences());
@@ -370,14 +430,10 @@ export class Notifier {
       const ms = Date.parse(e.loginExpiresAt) - now;
       const tier = ms <= 0 ? 'ended' : ms <= 2 * DAY ? '2d' : ms <= 7 * DAY ? '7d' : null;
       if (!tier) continue;
-      const name = `${e.engine[0]!.toUpperCase()}${e.engine.slice(1)}`;
       const key = `quota-login:${e.host}:${e.engine}:${tier}`;
       const sentKey = `quota-login-sent:${e.host}:${e.engine}:${tier}`;
       if (!(key in before) && before[sentKey] === e.loginExpiresAt) continue;
-      const when = utcStamp(e.loginExpiresAt);
-      const text = tier === 'ended'
-        ? `${name}: the sign-in on ${e.host} has ended (${when}). Sign in again there.`
-        : `${name}: the sign-in on ${e.host} ends on ${when}. Sign in again there before then.`;
+      const text = formatNotification({ event: 'quota', kind: 'login', engine: e.engine, ended: tier === 'ended', at: e.loginExpiresAt });
       if (key in before && before[key] !== e.loginExpiresAt) add(key, e.engine, text, false);
       add(key, e.engine, text, true);
       after[key] = e.loginExpiresAt;
@@ -387,11 +443,11 @@ export class Notifier {
       if (e.allowed === false) {
         const key = `quota-refused:${e.host}:${e.engine}`;
         after[key] = null;
-        add(key, e.engine, `:no_entry: *${e.engine[0]!.toUpperCase()}${e.engine.slice(1)} refuses included use* on ${e.host}.`, true);
+        add(key, e.engine, formatNotification({ event: 'quota', kind: 'refused', engine: e.engine }), true);
       }
       for (const w of e.windows.filter((q) => q.usedPercent >= low && !over(q.resetsAt))) {
         const span = w.minutes % 1440 === 0 ? `${w.minutes / 1440}-day` : `${w.minutes / 60}-hour`;
-        const text = `:hourglass: *${e.engine}* quota on ${e.host}: ${Math.floor(w.usedPercent * 10) / 10}% of the ${span} limit used (${w.pool})${w.resetsAt ? `, resets ${w.resetsAt}` : ''}.`;
+        const text = formatNotification({ event: 'quota', kind: 'limit', engine: e.engine, pct: Math.floor(w.usedPercent * 10) / 10, span, resetsAt: w.resetsAt });
         const key = `quota:${e.host}:${e.engine}:${w.pool}:${w.minutes}:${w.usedPercent >= high ? 'high' : 'low'}`;
         const reset = before[key] ?? null;
         // a provider may name the reset of one window a little differently each time, or not at all
@@ -405,7 +461,7 @@ export class Notifier {
       if (key in after) continue;
       if (key.startsWith('quota-login-sent:')) { after[key] = reset; continue; }
       if (held(key) && !over(reset)) after[key] = reset;
-      else add(key, key.split(':')[2]!, key, false); // closing sends no text
+      else add(key, key.split(':')[2]!, 'closed', false); // closing sends no text
     }
     this.quotaAlerts = JSON.stringify(after);
     return out;
@@ -471,37 +527,34 @@ export class Notifier {
     return 'failed';
   }
 
-  private needsSetup(task: Task): boolean {
-    return !!task.failure && (task.failure.reason === 'spawn_failed' ||
-      /credentials?|authentication|unauthorized|permission|not found|missing (?:cli|checkout|token)/i.test(task.failure.detail ?? ''));
-  }
-
   private taskOccurrences(tasks: Task[]): CaptureNotificationsInput['occurrences'] {
+    const now = Date.now();
     const out: CaptureNotificationsInput['occurrences'] = [];
     for (const task of tasks) {
-      const age = Date.now() - Date.parse(task.updatedAt);
-      const reviewReady = task.status === 'in_review' && (task.stage === 'implementation' ||
-        task.aiReview?.verdict === 'findings' || task.aiReview?.verdict === 'disputed' ||
-        task.failure?.skipListed === true || age >= (this.cfg.reviewWaitMs ?? 1800000));
-      const deliveryAge = Date.now() - Date.parse(task.delivery?.stateChangedAt ?? task.updatedAt);
+      const reviewReady = isReviewReady(task, now, this.cfg.reviewWaitMs ?? REVIEW_WAIT_MS)
+        || (task.status === 'in_review' && task.failure?.skipListed === true);
+      const deliveryAge = now - Date.parse(task.delivery?.stateChangedAt ?? task.updatedAt);
       const stalled = task.status === 'delivering' && (task.delivery?.checksState === 'failing' ||
-        deliveryAge >= (this.cfg.deliveryWaitMs ?? 3600000));
-      const setup = this.needsSetup(task) && task.status !== 'done' && task.status !== 'backlog';
-      const attempts = task.failure ? ` Attempt ${task.failure.attempt ?? '?'}/${task.failure.maxAttempts ?? '?'}.` : '';
-      const states: Array<[NotifyEvent, boolean, string]> = [
-        ['in_review', reviewReady, 'needs review. Action: inspect the findings and deliverable, then approve or request changes.'],
-        ['blocked', task.status === 'blocked' && !setup, 'is blocked. Automatic work is paused. Action: answer the blocker shown on the task, then unblock it.'],
-        ['setup_needed', setup, `needs setup repair.${attempts} Action: repair credentials, permissions or tool installation before restarting the task.`],
-        ['skip_listed', task.status !== 'done' && task.status !== 'backlog' && task.failure?.skipListed === true && !setup,
-          `is skip-listed and needs you.${attempts} No automatic retries remain. Action: inspect the failure, fix its cause, then restart the task.`],
-        ['delivery_wait', task.status === 'delivering' && !stalled, 'is awaiting delivery. Action: inspect PR checks and merge readiness; the watcher is monitoring.'],
-        ['delivery_stalled', stalled, 'has stalled delivery. Action: inspect the PR and failing or pending checks; resolve the delivery blocker.'],
+        deliveryAge >= (this.cfg.deliveryWaitMs ?? DELIVERY_WAIT_MS));
+      const activeTask = task.status !== 'done' && task.status !== 'cancelled' && task.status !== 'backlog';
+      const blocked = task.status === 'blocked';
+      const setup = activeTask && !blocked && needsSetup(task);
+      const skipListed = activeTask && !blocked && !setup && task.failure?.skipListed === true;
+      const states: Array<[TaskNotifyEvent, boolean]> = [
+        ['in_review', reviewReady],
+        ['blocked', blocked],
+        ['setup_needed', setup],
+        ['skip_listed', skipListed],
+        ['delivery_wait', task.status === 'delivering' && !stalled],
+        ['delivery_stalled', stalled],
       ];
-      for (const [eventType, active, message] of states) {
+      for (const [eventType, active] of states) {
         if (!this.cfg.events.has(eventType)) continue;
         const stateKey = `task:${task.key}:${eventType}`;
-        out.push({ key: stateKey, stateKey, eventType, reason: this.reasonFor(eventType), target: task.key,
-          taskKey: task.key, active, text: this.taskText(`*${task.key}* ${message} ${task.title}`, task.key) });
+        out.push({
+          key: stateKey, stateKey, eventType, reason: this.reasonFor(eventType), target: task.key,
+          taskKey: task.key, active, text: this.taskText(formatNotification({ event: eventType, taskKey: task.key }), task.key),
+        });
       }
     }
     return out;
@@ -526,10 +579,6 @@ export class Notifier {
       url.searchParams.set('task', taskKey);
       return url.toString().length <= 2048 ? url.toString() : null;
     } catch { return null; }
-  }
-
-  private supervisorText(s: SupervisorView): string {
-    return `:red_circle: supervisor *${s.name.slice(0, 500)}* (${s.kind}) is down — not seen in ${s.staleSeconds}s. Action: inspect its logs and restart the supervisor.`;
   }
 
   private async send(text: string): Promise<void> {
