@@ -89,4 +89,9 @@ describe('sanitizeSessionEnv', () => {
     expect(review['GIT_CONFIG_VALUE_0']).toBeUndefined();
     expect(review['AF_TOKENS_PER_DAY']).toBe('10');
   });
+
+  it('keeps the board\'s notification settings from a session, so a board it starts sends nothing to the real address', () => {
+    const env = sanitizeSessionEnv({ PATH: '/usr/bin', AF_NOTIFY_WEBHOOKS: 'http://127.0.0.1:1/hook', AF_NOTIFY_EVENTS: 'blocked', af_notify_board_url: 'http://board' });
+    expect(env).toEqual({ PATH: '/usr/bin' });
+  });
 });

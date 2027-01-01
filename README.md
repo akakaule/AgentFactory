@@ -141,7 +141,7 @@ For a loop you leave running, the web server can push webhook alerts so you find
 AF_NOTIFY_WEBHOOKS="https://hooks.slack.com/services/…" npm run web:dev:server
 ```
 
-An entry that is not an absolute `http(s)` URL is dropped at startup with a warning naming its position, so the remaining destinations keep working. When no valid entry remains, the notifier stays off. Messages hold the task's key and fixed words only (no titles, workspaces, computer names, pools or error text); task links are added only when `AF_NOTIFY_BOARD_URL` or `AF_APP_URL` is set.
+An entry that is not an absolute `http(s)` URL is dropped at startup with a warning naming its position, so the remaining destinations keep working. When no valid entry remains, the notifier stays off. Messages hold the task's key and fixed words only (no titles, workspaces, computer names, pools or error text); task links are added only when `AF_NOTIFY_BOARD_URL` or `AF_APP_URL` is set. A message goes to the configured address only: a redirect is not followed and counts as a failed attempt. Agent sessions do not inherit the `AF_NOTIFY_*` settings.
 
 - `AF_NOTIFY_EVENTS` — which events to send (default `in_review,skip_listed,supervisor_down,blocked,setup_needed,delivery_stalled,quota`; also `failed`, `queue_empty`, `delivery_wait`).
 - `AF_NOTIFY_POLL_SEC` — poll interval (default 15).
