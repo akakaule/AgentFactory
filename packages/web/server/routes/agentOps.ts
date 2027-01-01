@@ -20,7 +20,7 @@ const progressBody = z.object({
   tokensIn: z.number().int().nonnegative().optional(),
   tokensOut: z.number().int().nonnegative().optional(),
 });
-const agentCommentBody = z.object({ body: z.string().min(1), executionId: z.string().min(1).optional() });
+const agentCommentBody = z.object({ body: z.string().min(1), executionId: z.string().min(1).optional(), mayApprove: z.boolean().optional() });
 const agentStatusBody = z.object({ status: z.string().min(1), note: z.string().optional(), executionId: z.string().min(1).optional() });
 const agentRestartBody = z.object({ reason: z.string().trim().min(1).max(500) });
 const releaseClaimBody = z.object({ executionId: z.string().min(1).optional(), staleBefore: z.string().datetime().optional(), agentSessionId: z.number().int().positive().optional(), attempt: z.number().int().positive().optional(), maxAttempts: z.number().int().positive().optional() });
@@ -205,7 +205,10 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
 
   r.post('/tasks/:key/comments', validated('json', agentCommentBody), (c) => {
     const b = c.req.valid('json');
-    return c.json(agentCore.addComment(c.req.param('key'), { actor: 'agent', body: b.body, ...(b.executionId ? { executionId: b.executionId } : {}) }), 201);
+    // Over the network the reviewer is known by its run and by its token's supervisor capability; a
+    // review may approve only with both. The request can decline approval, never grant it.
+    const p = principalOf(c);
+    return c.json(agentCore.addComment(c.req.param('key'), { actor: 'agent', body: b.body, mayApprove: b.mayApprove !== false && p.kind === 'service' && p.supervisor, ...(b.executionId ? { executionId: b.executionId } : {}) }), 201);
   });
 
   r.post('/tasks/:key/status', validated('json', agentStatusBody), (c) => {

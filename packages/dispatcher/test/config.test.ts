@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseConfig, loadConfig } from '../src/config.js';
+import { parseConfig, loadConfig, workerTokenProblem } from '../src/config.js';
 
 describe('config', () => {
   it('applies defaults for everything but db + workspaces', () => {
@@ -115,6 +115,12 @@ describe('config', () => {
     const cfg = parseConfig({ board: { url: 'http://b', token: 't', workerTokenEnv: 'AF_WORKER' } });
     expect(cfg.board?.workerTokenEnv).toBe('AF_WORKER');
     expect(() => parseConfig({ board: { url: 'http://b', tokn: 'typo' } })).toThrow();
+  });
+
+  it('board mode needs a worker token of its own, without the supervisor capability', () => {
+    expect(workerTokenProblem(null)).toMatch(/no board\.workerToken\(Env\) configured/);
+    expect(workerTokenProblem({ label: 'dispatcher', supervisor: true })).toMatch(/'dispatcher' has the supervisor capability/);
+    expect(workerTokenProblem({ label: 'worker', supervisor: false })).toBeNull();
   });
 
   it('accepts repoPathOverrides (workspace → local clone path)', () => {

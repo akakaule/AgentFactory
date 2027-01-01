@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { makeTestDb } from './helpers.js';
+import { makeTestDb, publishReview } from './helpers.js';
 import type { DB } from '../src/db.js';
 import { createCore, intakeRevision, buildIntakeComment, formatReviewRevision, defaultIntakeSettings, normalizeIntakeSettings, ValidationError, InvalidTransitionError,
   type Complexity, type Risk, type IntakeAssessmentV1 } from '../src/index.js';
@@ -70,7 +70,7 @@ const statusOf = (db: DB, key: string) => findRowByKey(db, key)!.status;
 describe('auto-approve: a clean, low-risk implementation review approves itself', () => {
   it('approves to delivering when risk ≤ medium, complexity ≤ medium and the bound review is clean', () => {
     const { db, key, submissionId } = seed({ risk: 'medium', complexity: 'medium' });
-    addComment(db, key, { actor: 'agent', body: cleanReview(submissionId) }, now, GITHUB);
+    publishReview(db, key, cleanReview(submissionId), now, GITHUB);
 
     expect(statusOf(db, key)).toBe('delivering');
     const detail = getTask(db, key);
@@ -97,31 +97,31 @@ describe('auto-approve: a clean, low-risk implementation review approves itself'
     ['Task Intelligence flags it for attention (low readiness)', { ready: 0.3 }],
   ])('stays in review when %s', (_why, setup) => {
     const { db, key, submissionId } = seed(setup);
-    addComment(db, key, { actor: 'agent', body: cleanReview(submissionId) }, now, GITHUB);
+    publishReview(db, key, cleanReview(submissionId), now, GITHUB);
     expect(statusOf(db, key)).toBe('in_review');
   });
 
   it('stays in review when the review has findings', () => {
     const { db, key, submissionId } = seed();
-    addComment(db, key, { actor: 'agent', body: findingsReview(submissionId) }, now, GITHUB);
+    publishReview(db, key, findingsReview(submissionId), now, GITHUB);
     expect(statusOf(db, key)).toBe('in_review');
   });
 
   it('stays in review when the review is unbound (names no submission)', () => {
     const { db, key } = seed();
-    addComment(db, key, { actor: 'agent', body: 'ai-review/v1 - clean (codex)\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```' }, now, GITHUB);
+    publishReview(db, key, 'ai-review/v1 - clean (codex)\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```', now, GITHUB);
     expect(statusOf(db, key)).toBe('in_review');
   });
 
   it('stays in review when the submission recorded no head (nothing proves what was reviewed)', () => {
     const { db, key, submissionId } = seed({ head: null });
-    addComment(db, key, { actor: 'agent', body: cleanReview(submissionId, null) }, now, GITHUB);
+    publishReview(db, key, cleanReview(submissionId, null), now, GITHUB);
     expect(statusOf(db, key)).toBe('in_review');
   });
 
   it('stays in review when the workspace origin is not a git host (no PR or CI would follow)', () => {
     const { db, key, submissionId } = seed();
-    addComment(db, key, { actor: 'agent', body: cleanReview(submissionId) }, now, () => null);
+    publishReview(db, key, cleanReview(submissionId), now, () => null);
     expect(statusOf(db, key)).toBe('in_review');
   });
 

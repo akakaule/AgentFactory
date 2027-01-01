@@ -58,8 +58,10 @@ describe('consensus review safety', () => {
     core.updateStatus(t.key, 'queued', 'human');
     core.claimNextTask({ claimedBy: 'worker' });
     core.submitResult(t.key, { summary: 'Description', spec: 'Intent', acceptanceCriteria: 'Proof' });
-    core.addComment(t.key, { actor: 'agent', body: `${consensusBody()}\n\n${formatReviewRevision({ submissionId: core.getTask(t.key).submission!.id, headSha: null })}` });
+    const run = core.reserveExecution(t.key, { operation: 'reviewer:description', maxAttempts: 2, startImmediately: true })!;
+    core.addComment(t.key, { actor: 'agent', executionId: run.id, body: `${consensusBody()}\n\n${formatReviewRevision({ submissionId: core.getTask(t.key).submission!.id, headSha: null })}` });
     expect(core.getTask(t.key)).toMatchObject({ status: 'in_review', stage: 'description', aiReview: { verdict: 'disputed' } });
+    core.settleRetry(run.id, { state: 'succeeded' });
     expect(core.listTasks({ status: 'in_review' })[0]?.aiReview?.verdict).toBe('disputed');
     expect(() => core.reviewApprove(t.key, undefined, undefined, expectedRevisionOf(core.getTask(t.key)))).toThrow(/needs a reason/); // the dispute is an open decision
     core.reviewApprove(t.key, null, 'The guard covers it.', expectedRevisionOf(core.getTask(t.key)));

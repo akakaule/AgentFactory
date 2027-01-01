@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALL_NOTIFY_EVENTS, Notifier, notifierConfigFromEnv, type NotifierCore, type NotifyFetch, type NotifyEvent } from '../../server/notifier.js';
+import { publishReview } from './helpers/publishReview.js';
 import { buildFailureComment, formatBlockNote, formatReviewRevision, needsYou, openDb, runMigrations, createCore, recordSupervisorHeartbeat } from '@agentfactory/core';
 import type { ActivityFeedRow, AiReviewSummary, CaptureNotificationsInput, DeliverySummary, FailureSummary, NotificationOutboxEntry, SupervisorView, Task } from '@agentfactory/core';
 
@@ -322,7 +323,7 @@ describe('Notifier — durable delivery', () => {
       await n.tick();
       race = () => {
         core.updateStatus(task.key, 'in_review', 'agent');
-        core.addComment(task.key, { actor: 'agent', body: 'ai-review/v1 — clean\n\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```' });
+        publishReview(core, task.key, 'ai-review/v1 — clean\n\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```');
       };
       await n.tick();
       await n.tick();
@@ -674,7 +675,7 @@ describe('Notifier — short texts without names, links, review wait, setup rule
       const tReview = mk('review');
       core.updateStatus(tReview.key, 'queued', 'human'); core.claimNextTask({ workspace: 'contoso', taskKey: tReview.key });
       core.updateStatus(tReview.key, 'in_review', 'agent');
-      core.addComment(tReview.key, { actor: 'agent', body: aiReviewComment('clean') });
+      publishReview(core, tReview.key, aiReviewComment('clean'));
 
       // 3. blocked
       const tBlocked = mk('blocked');

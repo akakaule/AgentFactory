@@ -16,7 +16,7 @@ export function registerAddComment(server: McpServer, core: McpCore, opts: Serve
     },
     async ({ key, body }) => {
       try {
-        const input: { actor: 'agent'; body: string; executionId?: string } = { actor: 'agent', body };
+        const input: { actor: 'agent'; body: string; mayApprove: false; executionId?: string } = { actor: 'agent', body, mayApprove: false }; // a session's comment never approves
         const executionId = opts.executionContext?.get() ?? opts.executionId;
         if (executionId !== undefined) input.executionId = executionId;
         const activity = await core.addComment(key, input);

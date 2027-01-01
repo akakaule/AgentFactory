@@ -107,7 +107,7 @@ See `packages/dispatcher/README.md` for the config reference (workspaces, concur
 
 ### Run the reviewer (unattended AI review)
 
-Beside the dispatcher, the **reviewer** turns the `in_review` column into automated first-pass review with no human in the loop. It polls for tasks that still need a review and spawns **one fresh headless engine session per task** — **codex** by default (an independent second opinion on the dispatcher's Claude work), **claude**, or **antigravity** (`agy`, once enabled on the board) — feeding the diff (implementation) or deliverable (the spec, or a legacy plan) on STDIN and posting an `ai-review/v1` verdict back. The reviewer only posts the verdict; the board decides what follows. A doc-stage verdict with no `error` finding auto-advances the task, and an `error` finding stays for the human gate. An implementation review waits for a human approval by default; a workspace can opt in to [auto-approval of clean reviews](#ai-first-pass-review-advisory).
+Beside the dispatcher, the **reviewer** turns the `in_review` column into automated first-pass review with no human in the loop. It polls for tasks that still need a review and spawns **one fresh headless engine session per task** — **codex** by default (an independent second opinion on the dispatcher's Claude work), **claude**, or **antigravity** (`agy`, once enabled on the board) — feeding the diff (implementation) or deliverable (the spec, or a legacy plan) on STDIN and posting an `ai-review/v1` verdict back. The reviewer only posts the verdict; the board decides what follows, and only a verdict from the reviewer's own run can approve anything automatically. A doc-stage verdict with no `error` finding auto-advances the task, and an `error` finding stays for the human gate. An implementation review waits for a human approval by default; a workspace can opt in to [auto-approval of clean reviews](#ai-first-pass-review-advisory).
 
 ```bash
 npm run reviewer -- path/to/reviewer.config.json
@@ -232,7 +232,21 @@ When a worker submits a result with a `branch` link (the convention: `feature/<k
 
 A reviewer can examine each `in_review` task's diff (implementation) or deliverable (description/plan) and post its findings back as a comment using the **`ai-review/v1` marker convention** (marker line + summary + fenced JSON: `{ reviewer, verdict, findings }`). The board surfaces the verdict as a chip on the card (**clean** / **N findings** / **pending** after a resubmission), renders the findings as a checklist in the drawer, and **Request changes** composes the checked findings plus your own note into one attributed feedback body. Uncurated findings never reach the implementing agent — MCP payloads strip ai-review comments; only your curated feedback rides the re-claim. Approving past open findings is logged as an override, and past must-fix findings or open decisions it needs a written reason.
 
-The board itself never runs the engine — a supervisor posts the verdict, and two are interchangeable: the in-repo **`reviewer`** supervisor (`npm run reviewer`, default engine **codex** — see [Run the reviewer](#run-the-reviewer-unattended-ai-review) above), or, outside this repo, `Run-ReviewerLoop.ps1` (`-Reviewer claude|codex`) in the **ado-bridge** repo (the third of its loops beside the `Run-AdoBridgeLoop.ps1` producer and the `Run-AgentFactoryLoop.ps1` worker). A verdict with no `error` finding on a **doc stage** auto-advances the task to its next stage (warnings and notes are recorded and do not stop it); an **`error` finding** or a disputed review escalates to the human gate.
+The board itself never runs the engine — a supervisor posts the verdict: the in-repo **`reviewer`** supervisor (`npm run reviewer`, default engine **codex** — see [Run the reviewer](#run-the-reviewer-unattended-ai-review) above). Outside this repo, `Run-ReviewerLoop.ps1` (`-Reviewer claude|codex`) in the **ado-bridge** repo (the third of its loops beside the `Run-AdoBridgeLoop.ps1` producer and the `Run-AgentFactoryLoop.ps1` worker) can post verdicts too, but those are advice: a person approves. A verdict from the reviewer with no `error` finding on a **doc stage** auto-advances the task to its next stage (warnings and notes are recorded and do not stop it); an **`error` finding** or a disputed review escalates to the human gate.
+
+**Only the reviewer approves automatically**, at every stage. The board reads who is publishing from the run it recorded (`reviewer:<stage>`, still running) and, over the network, from the token, which must have the supervisor capability. It never reads it from the comment:
+
+| Who publishes the review | What happens |
+| --- | --- |
+| the reviewer, from its run | published; may approve |
+| the reviewer on a plain service token (board mode) | published; approves nothing |
+| the reviewer, from a run that has ended but is still the latest | published; approves nothing |
+| a person, `/review-task`, or an outside review loop | kept as advice; approves nothing |
+| any other run (a worker's, another stage's, a cancelled or replaced one), or an agent that names no run while one is live | refused |
+
+A review kept as advice that names the current submission counts as its review: the reviewer does not review that submission again, so a person decides.
+
+A program that opens the database file directly has full access to it, so in local mode (`db`) this is a rule between AgentFactory's own programs, not a barrier against someone who can write to the file.
 
 An **implementation** review waits for a human approval by default. Task Intelligence can approve it instead, as an opt-in per workspace: turn Task Intelligence on for the workspace (it is off by default), then pick the workspace under **Auto-approve clean implementation reviews** in the Task Intelligence settings. An implementation is auto-approved only when all of this holds:
 

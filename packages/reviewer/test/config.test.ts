@@ -103,10 +103,10 @@ describe('reviewer config', () => {
     expect(c.engine).toBe('codex');
   });
 
-  it('boardTokenNotice is silent for a supervisor token and prints a one-line note for a plain service token', () => {
+  it('boardTokenNotice is silent for a supervisor token and prints a note for a plain service token', () => {
     expect(boardTokenNotice({ label: 'rev-sup', supervisor: true })).toBeNull();
     expect(boardTokenNotice({ label: 'rev-plain', supervisor: false })).toBe(
-      "[reviewer] board token 'rev-plain' is a plain service token: reviews work, but an attempt stopped by the provider's quota is not given back. For that, use a token made with: npm run token -- --label reviewer --supervisor",
+      "[reviewer] board token 'rev-plain' is a plain service token: reviews are published, but they approve nothing automatically, and an attempt stopped by the provider's quota is not given back. For both, use a token made with: npm run token -- --label reviewer --supervisor",
     );
   });
 });

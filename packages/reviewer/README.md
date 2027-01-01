@@ -15,9 +15,9 @@ ado-bridge `Run-ReviewerLoop.ps1` for in-repo use.
 
 The reviewer **only posts a verdict**; it never approves, requests changes, or moves a task.
 The leverage is the board's existing `add_comment` hook: a **verdict with no `error` finding on a doc stage**
-(description/plan) **auto-advances** the task to its next stage, while an **`error` finding** and the
-**implementation** stage stay `in_review` for the human gate (the curated-findings flow is
-unchanged). So review is a pure function — read the task, run the engine, post the marker.
+(description/plan) **auto-advances** the task to its next stage, while an **`error` finding** stays
+`in_review` for the human gate (the curated-findings flow is unchanged). So does an
+**implementation**, unless its workspace opted in to auto-approval of clean reviews. So review is a pure function — read the task, run the engine, post the marker.
 
 - **codex** (default) — an independent second opinion on the (typically Claude) dispatcher's
   work: `codex exec --sandbox read-only --skip-git-repo-check --output-last-message <file> -`.
@@ -83,7 +83,7 @@ reviews them) and the web server, all pointed at the same DB.
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `db` | — (XOR with `board`) | Path to the agentfactory sqlite DB. |
-| `board` | — (XOR with `db`) | Remote board `{ url, token \| tokenEnv }`. Reviewer: a supervisor token (`npm run token -- --label reviewer --supervisor`), or a plain one without quota refunds. |
+| `board` | — (XOR with `db`) | Remote board `{ url, token \| tokenEnv }`. Reviewer: a supervisor token (`npm run token -- --label reviewer --supervisor`), or a plain one: its reviews are published, but approve nothing automatically, and it gets no quota refunds. |
 | `workspaces` | — (optional) | Workspace slugs to watch. **Omit to watch every workspace in the DB** (opt-out model) — the list is re-read each tick, so a workspace created on the board is reviewed automatically, with no config edit and no restart. When present, pins the reviewer to exactly these slugs (opt-in back-compat). |
 | `excludeWorkspaces` | `[]` | Workspace slugs to **never** watch — the opt-out escape hatch. Applied whether or not `workspaces` is set. |
 | `engine` | `codex` | Review engine: `codex` or `claude`. |
@@ -141,7 +141,8 @@ server's `/v1/logs` receiver with `task.key` set — see [`docs/token-telemetry.
   one session per task labelled `<ws>#<key>-r<attempt>`.
 - **Reaps** each exit: reads the verdict (codex output file / claude stdout), ensures the
   `ai-review/v1` marker, and posts it via `add_comment` (actor `agent`). A doc-stage
-  verdict with no `error` finding auto-advances; everything else stays `in_review`.
+  verdict with no `error` finding auto-advances; everything else stays `in_review`, except a clean
+  implementation review in a workspace that opted in to auto-approval.
 - **Fails visibly** (advisory): a timeout, crash, or empty verdict posts a `failure/v1` note,
   burns an attempt, and skip-lists after `maxAttempts`. Restart resets that budget in place.
 - **Cleans up the full process tree** on timeout/shutdown, including Windows CLI shims. A completed
