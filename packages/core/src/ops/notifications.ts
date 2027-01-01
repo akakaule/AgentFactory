@@ -2,8 +2,8 @@ import type { DB } from '../db.js';
 import { transaction } from '../transaction.js';
 import { ValidationError } from '../errors.js';
 import { nowIso } from '../time.js';
-import type { AttentionOccurrence, CaptureNotificationsInput, NotificationOutboxEntry, OpenAttention, SettleNotificationInput, Task } from '../types.js';
-import { captureNotifications as captureRows, MAX_NOTIFICATION_TEXT, selectAllNotificationOutbox, selectAttentionOccurrences, selectOpenAttention, selectReadyNotificationOutbox, settleNotificationOutbox as settleRow, resolveAttention as resolveRow, snoozeAttention as snoozeRow } from '../repo/notifications.js';
+import type { AttentionOccurrence, CaptureNotificationsInput, NotificationEventType, NotificationOutboxEntry, OpenAttention, SettleNotificationInput, Task } from '../types.js';
+import { captureNotifications as captureRows, closeDisabledAttention as closeDisabledRows, MAX_NOTIFICATION_TEXT, selectAllNotificationOutbox, selectAttentionOccurrences, selectOpenAttention, selectReadyNotificationOutbox, settleNotificationOutbox as settleRow, resolveAttention as resolveRow, snoozeAttention as snoozeRow } from '../repo/notifications.js';
 import { latestActivityId } from '../repo/activity.js';
 import { listTasks } from './listTasks.js';
 
@@ -77,6 +77,10 @@ export function settleNotificationOutbox(db: DB, id: number, input: SettleNotifi
 export function resolveAttention(db: DB, id: number, now: () => string = nowIso): boolean {
   if (!Number.isInteger(id) || id < 1) throw new ValidationError('attention id must be a positive integer');
   return transaction(db, () => resolveRow(db, id, now()));
+}
+
+export function closeDisabledAttention(db: DB, enabledTypes: readonly NotificationEventType[], now: () => string = nowIso): number {
+  return transaction(db, () => closeDisabledRows(db, enabledTypes, now()));
 }
 
 export function snoozeAttention(db: DB, id: number, until: string): boolean {

@@ -97,6 +97,7 @@ export interface NotifierCore {
   getTask?(key: string): Task;
   captureNotifications?: (input: CaptureNotificationsInput) => void | Promise<void>;
   listNotificationOutbox?: (now?: string, limit?: number, destinations?: readonly string[]) => NotificationOutboxEntry[] | Promise<NotificationOutboxEntry[]>;
+  closeDisabledAttention?: (enabledTypes: readonly NotificationEventType[]) => number | Promise<number>;
   settleNotificationOutbox?: (id: number, input: { ok: boolean; now?: string; retryAt?: string; error?: string }) => boolean | Promise<boolean>;
 }
 
@@ -467,6 +468,7 @@ export class Notifier {
   }
 
   private async deliverOutbox(): Promise<void> {
+    await this.deps.core.closeDisabledAttention?.([...this.cfg.events]);
     const ready = await this.deps.core.listNotificationOutbox!(new Date().toISOString(), 100, this.cfg.webhooks);
     for (const item of ready) {
       const now = new Date().toISOString();

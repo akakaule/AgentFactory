@@ -1315,4 +1315,180 @@ describe('Notifier — short texts without names, links, review wait, setup rule
       db.close();
     }
   });
+
+  describe('restarting with an event type removed from AF_NOTIFY_EVENTS', () => {
+    function setupRestart(initialEvents: NotifyEvent[]) {
+      const db = openDb(':memory:');
+      runMigrations(db);
+      const base = Date.UTC(2027, 0, 1, 12, 0, 0);
+      vi.useFakeTimers({ toFake: ['Date'], now: base });
+      const core = createCore(db);
+      let failDelivery = true;
+      const delivered: string[] = [];
+      const quiet = { log() {}, warn() {}, error() {} };
+      const fetch: NotifyFetch = async (_u, init) => {
+        if (failDelivery) return { ok: false, status: 500 };
+        delivered.push((JSON.parse(init.body) as { text: string }).text);
+        return { ok: true, status: 200 };
+      };
+      const makeNotifier = (events: NotifyEvent[]) => new Notifier(
+        { webhooks: ['http://127.0.0.1:9/hook'], events: new Set<NotifyEvent>(events), pollMs: 1000, retryBaseMs: 15_000, retryMaxMs: 60_000 },
+        { core: createCore(db), fetch, console: quiet },
+      );
+      const n1 = makeNotifier(initialEvents);
+      const restartOnlyBlocked = () => {
+        failDelivery = false;
+        vi.setSystemTime(Date.now() + 15_000);
+        return makeNotifier(['blocked']);
+      };
+      return { db, base, core, delivered, n1, makeNotifier, restartOnlyBlocked, cleanup: () => { vi.useRealTimers(); db.close(); } };
+    }
+
+    it('closes a waiting skip_listed alert after cancel, reopen and restart with only blocked enabled', async () => {
+      const s = setupRestart(['skip_listed', 'blocked']);
+      try {
+        await s.n1.tick();
+        const task = s.core.createTask({ title: 'Spent reopened', spec: 's', acceptanceCriteria: 'a' });
+        s.core.updateStatus(task.key, 'queued', 'human');
+        for (let i = 1; i <= 2; i++) {
+          const r = s.core.reserveRetry(task.key, { operation: 'dispatcher:implementation', maxAttempts: 2 })!;
+          s.core.settleRetry(r.id, { state: 'failed', reason: 'crash' });
+        }
+        s.core.addComment(task.key, {
+          actor: 'agent',
+          body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+        });
+        await s.n1.tick();
+        expect(s.delivered).toEqual([]);
+        expect(s.core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(1);
+
+        s.core.updateStatus(task.key, 'cancelled', 'human');
+        s.core.updateStatus(task.key, 'queued', 'human');
+        const n2 = s.restartOnlyBlocked();
+        await n2.tick();
+
+        expect(s.delivered).toEqual([]);
+        expect(s.core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(0);
+      } finally {
+        s.cleanup();
+      }
+    });
+
+    it('closes a waiting setup_needed alert after cancel, archive and restart with only blocked enabled', async () => {
+      const s = setupRestart(['setup_needed', 'blocked']);
+      try {
+        await s.n1.tick();
+        const task = s.core.createTask({ title: 'Setup archived', spec: 's', acceptanceCriteria: 'a' });
+        s.core.updateStatus(task.key, 'queued', 'human');
+        s.core.addComment(task.key, {
+          actor: 'agent',
+          body: buildFailureComment({ reason: 'crashed', detail: 'could not start codex: ENOENT', source: 'dispatcher', attempt: 1, maxAttempts: 3 }),
+        });
+        await s.n1.tick();
+        expect(s.delivered).toEqual([]);
+        expect(s.core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(1);
+
+        s.core.updateStatus(task.key, 'cancelled', 'human');
+        s.core.archiveTask(task.key);
+        const n2 = s.restartOnlyBlocked();
+        await n2.tick();
+
+        expect(s.delivered).toEqual([]);
+        expect(s.core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(0);
+      } finally {
+        s.cleanup();
+      }
+    });
+
+    it.each<NotifyEvent>(['failed', 'supervisor_down', 'queue_empty', 'quota'])(
+      'closes a waiting %s alert when restarted without that event type',
+      async (eventType) => {
+        const s = setupRestart([eventType, 'blocked']);
+        try {
+          if (eventType === 'failed') {
+            await s.n1.tick();
+            const task = s.core.createTask({ title: 'Failed once', spec: 's', acceptanceCriteria: 'a' });
+            s.core.updateStatus(task.key, 'queued', 'human');
+            s.core.addComment(task.key, {
+              actor: 'agent',
+              body: buildFailureComment({ reason: 'timeout', detail: 'timed out', source: 'dispatcher', attempt: 1, maxAttempts: 3 }),
+            });
+          } else if (eventType === 'supervisor_down') {
+            const stale = new Date(s.base - 10 * 60_000).toISOString();
+            recordSupervisorHeartbeat(s.db, { name: 'disp-1', kind: 'dispatcher', workspaces: ['default'], inFlight: 0, capacity: 1, pollSeconds: 15 }, () => stale);
+          } else if (eventType === 'quota') {
+            s.core.setEngineSettings({ codex: { enabled: false } });
+            const ticket = s.core.beginQuotaRead('host-1')!;
+            s.core.recordQuotaRead({
+              host: 'host-1', engine: ticket.engine, ticket: ticket.ticket,
+              result: { allowed: false, windows: [{ pool: 'default', minutes: 10080, usedPercent: 85, resetsAt: '2027-01-08T08:00:00.000Z' }] },
+            });
+          }
+          await s.n1.tick();
+          expect(s.delivered).toEqual([]);
+          expect(s.core.listOpenAttention().occurrences.some((o) => o.eventType === eventType)).toBe(true);
+
+          const n2 = s.restartOnlyBlocked();
+          await n2.tick();
+
+          expect(s.delivered).toEqual([]);
+          expect(s.core.listOpenAttention().occurrences).toHaveLength(0);
+        } finally {
+          s.cleanup();
+        }
+      },
+    );
+
+    it('closes a waiting skip_listed alert when switched off while spent, and reports once when switched back on', async () => {
+      const s = setupRestart(['skip_listed', 'blocked']);
+      try {
+        await s.n1.tick();
+        const task = s.core.createTask({ title: 'Spent unchanged', spec: 's', acceptanceCriteria: 'a' });
+        s.core.updateStatus(task.key, 'queued', 'human');
+        s.core.addComment(task.key, {
+          actor: 'agent',
+          body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+        });
+        await s.n1.tick();
+        expect(s.delivered).toEqual([]);
+        expect(s.core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(1);
+
+        const n2 = s.restartOnlyBlocked();
+        await n2.tick();
+
+        expect(s.delivered).toEqual([]);
+        expect(s.core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(0);
+
+        // Restart with skip_listed enabled again: the state still holds, so it reports once (not lost).
+        const n3 = s.makeNotifier(['skip_listed', 'blocked']);
+        await n3.tick();
+        await n3.tick();
+        expect(s.delivered).toEqual([`${task.key} has no attempts left.`]);
+      } finally {
+        s.cleanup();
+      }
+    });
+
+    it('still delivers a waiting message once after restart for an event type that remains enabled', async () => {
+      const s = setupRestart(['skip_listed', 'blocked']);
+      try {
+        await s.n1.tick();
+        const task = s.core.createTask({ title: 'Still blocked', spec: 's', acceptanceCriteria: 'a' });
+        s.core.updateStatus(task.key, 'queued', 'human');
+        s.core.claimNextTask({ taskKey: task.key });
+        s.core.updateStatus(task.key, 'blocked', 'agent', null, 'need a decision');
+        await s.n1.tick();
+        expect(s.delivered).toEqual([]);
+        expect(s.core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(1);
+
+        const n2 = s.restartOnlyBlocked();
+        await n2.tick();
+        await n2.tick();
+
+        expect(s.delivered).toEqual([`${task.key} waits for an answer.`]);
+      } finally {
+        s.cleanup();
+      }
+    });
+  });
 });

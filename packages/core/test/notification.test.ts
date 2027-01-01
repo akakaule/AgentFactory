@@ -295,4 +295,27 @@ describe('recoverable attention notifications', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('closes open attention of disabled event types in one transaction and marks state keys inactive', () => {
+    const { core } = makeCore();
+    core.captureNotifications({
+      sourceCursor: 1, destinations: ['http://a'], maxAttempts: 3, now: NOW,
+      occurrences: [
+        { key: 'task:AF-1:skip_listed', stateKey: 'task:AF-1:skip_listed', eventType: 'skip_listed', reason: 'attempts_exhausted', target: 'AF-1', taskKey: 'AF-1', text: 'skip', active: true },
+        { key: 'activity:1', eventType: 'failed', reason: 'failed', target: 'AF-1', taskKey: 'AF-1', text: 'fail' },
+        { key: 'task:AF-2:blocked', stateKey: 'task:AF-2:blocked', eventType: 'blocked', reason: 'blocked', target: 'AF-2', taskKey: 'AF-2', text: 'blocked', active: true },
+      ],
+    });
+
+    expect(core.closeDisabledAttention(['blocked'])).toBe(2);
+    expect(core.listOpenAttention().occurrences.map((o) => o.eventType)).toEqual(['blocked']);
+    expect(core.getKv('notify_state:task:AF-1:skip_listed')).toBe('inactive');
+    expect(core.getKv('notify_state:task:AF-2:blocked')).toBe('active');
+    expect(core.listNotificationOutbox(NOW).map((o) => o.eventType)).toEqual(['blocked']);
+
+    // Empty enabled list closes remaining open occurrences too
+    expect(core.closeDisabledAttention([])).toBe(1);
+    expect(core.listOpenAttention().occurrences).toEqual([]);
+    expect(core.getKv('notify_state:task:AF-2:blocked')).toBe('inactive');
+  });
 });
