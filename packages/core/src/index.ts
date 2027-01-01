@@ -79,7 +79,7 @@ export { reviewPrReviewed, PR_REVIEW_FEEDBACK_MARKER } from './ops/reviewPrRevie
 export { reviewRequestChanges } from './ops/reviewRequestChanges.js';
 export { answerBlock, type AnswerBlockInput } from './ops/answerBlock.js';
 export { DECISION_MARKER, decisionRequestSchema, formatBlockNote, parseBlockNote, type DecisionOption, type DecisionRequest } from './decision.js';
-export { needsYou, canQuickApprove, needsSetup, REVIEW_WAIT_MS, DELIVERY_WAIT_MS, type Need, type NeedKind } from './needsYou.js';
+export { needsYou, canQuickApprove, needsSetup, isReviewReady, REVIEW_WAIT_MS, DELIVERY_WAIT_MS, type Need, type NeedKind } from './needsYou.js';
 export { analyticsRows, type AnalyticsTaskRow, type StrandedRelease, type FailureEvent, type AnalyticsData, type ResultCostData } from './ops/analyticsRows.js';
 export { type ResultEvent, type ResultKind, type CostBucket } from './resultCosts.js';
 export { spendByDay, type SpendRow, type SpendMonth } from './ops/spendByDay.js';
@@ -112,7 +112,7 @@ export { getIntakeSettings, setIntakeSettings } from './ops/intakeSettings.js';
 export { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideIntake, queueWithIntakeAcknowledgment, intakeRuntimeSettings, type BeginIntakeAssessmentResult } from './ops/intake.js';
 export { activitySince, latestActivityId } from './repo/activity.js';
 export { getKv, setKv } from './repo/kv.js';
-export { captureNotifications, listAttentionOccurrences, listOpenAttention, listNotificationOutbox, listAllNotificationOutbox, settleNotificationOutbox, resolveAttention, snoozeAttention } from './ops/notifications.js';
+export { captureNotifications, notificationSnapshot, listAttentionOccurrences, listOpenAttention, listNotificationOutbox, listAllNotificationOutbox, settleNotificationOutbox, resolveAttention, closeDisabledAttention, snoozeAttention, type NotificationSnapshot } from './ops/notifications.js';
 export { SELF_REPORTER, SELF_REPORTER_PREFIX, isSelfReporter, type RecentTokenMetric } from './repo/metrics.js';
 export {
   FAILURE_TRIAGE_MARKER, FAILURE_TRIAGE_FEEDBACK_MARKER, FAILURE_TRIAGE_MARKER_PREFIXES, FAILURE_TRIAGE_CATEGORIES, FAILURE_TRIAGE_TAXONOMY,
@@ -186,7 +186,7 @@ import type { UpsertSupervisor } from './repo/supervisors.js';
 import { activitySince, latestActivityId } from './repo/activity.js';
 import { recentTokenMetrics } from './repo/metrics.js';
 import { getKv, setKv } from './repo/kv.js';
-import { captureNotifications, listAttentionOccurrences, listOpenAttention, listNotificationOutbox, listAllNotificationOutbox, settleNotificationOutbox, resolveAttention, snoozeAttention } from './ops/notifications.js';
+import { captureNotifications, notificationSnapshot, listAttentionOccurrences, listOpenAttention, listNotificationOutbox, listAllNotificationOutbox, settleNotificationOutbox, resolveAttention, closeDisabledAttention, snoozeAttention } from './ops/notifications.js';
 import { getIntakeSettings, setIntakeSettings } from './ops/intakeSettings.js';
 import { recordIntakeAssessment, beginIntakeAssessment, intakeHistory, overrideIntake, queueWithIntakeAcknowledgment, intakeRuntimeSettings } from './ops/intake.js';
 import { getEngineSettings, setEngineSettings } from './engineSettings.js';
@@ -200,7 +200,7 @@ import { recordFailureTriageFeedback, failureTriageHistory, getFailureTriageSour
 import { nowIso } from './time.js';
 import type { ExpectedRevision, SubmissionSummary } from './types.js';
 import type { GitAuth, GitAuthScope } from './gitAuth.js';
-import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordBaseCheckInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, SettleNotificationInput, ExecutionProfile } from './types.js';
+import type { Status, Actor, CreateTaskInput, UpdateTaskInput, AgentUpdateTaskInput, SubmitResultInput, CreateWorkspaceInput, UpdateWorkspaceInput, AddTaskMetricsInput, RecordBaseCheckInput, RecordVerificationInput, AddAttachmentInput, DeliveryProvider, RetryOperation, AddCommentInput, FailureTriageFeedbackInput, CaptureNotificationsInput, NotificationEventType, SettleNotificationInput, ExecutionProfile } from './types.js';
 
 export interface CoreOptions {
   /** Injectable origin-URL resolver for the approve→delivering routing (tests pass a fake;
@@ -339,12 +339,14 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     getKv: (key: string) => getKv(db, key),
     setKv: (key: string, value: string) => setKv(db, key, value),
     captureNotifications: (input: CaptureNotificationsInput) => captureNotifications(db, input),
+    notificationSnapshot: (opts: { doneSince?: string | undefined } = {}) => notificationSnapshot(db, opts),
     listAttentionOccurrences: () => listAttentionOccurrences(db),
     listOpenAttention: (opts: { taskKey?: string | undefined } = {}) => listOpenAttention(db, opts),
     listNotificationOutbox: (now?: string, limit?: number, destinations?: readonly string[]) => listNotificationOutbox(db, now, limit, destinations),
     listAllNotificationOutbox: () => listAllNotificationOutbox(db),
     settleNotificationOutbox: (id: number, input: SettleNotificationInput) => settleNotificationOutbox(db, id, input),
     resolveAttention: (id: number) => resolveAttention(db, id),
+    closeDisabledAttention: (enabledTypes: readonly NotificationEventType[]) => closeDisabledAttention(db, enabledTypes),
     snoozeAttention: (id: number, until: string) => snoozeAttention(db, id, until),
     addComment: (key: string, input: AddCommentInput) => addComment(db, key, fenced(key, input)),
     submitResult: (key: string, input: SubmitResultInput) => submitResult(db, key, fenced(key, input)),

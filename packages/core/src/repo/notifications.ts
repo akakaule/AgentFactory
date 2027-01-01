@@ -1,6 +1,6 @@
 import type { DB } from '../db.js';
 import { setKv } from './kv.js';
-import type { AttentionOccurrence, CaptureNotificationsInput, NotificationOutboxEntry, NotificationOutboxState, OpenAttention, SettleNotificationInput } from '../types.js';
+import type { AttentionOccurrence, CaptureNotificationsInput, NotificationEventType, NotificationOutboxEntry, NotificationOutboxState, OpenAttention, SettleNotificationInput } from '../types.js';
 
 export const MAX_NOTIFICATION_TEXT = 16_384;
 
@@ -165,6 +165,22 @@ export function settleNotificationOutbox(db: DB, id: number, input: SettleNotifi
 export function resolveAttention(db: DB, id: number, now: string): boolean {
   const result = db.prepare('UPDATE attention_occurrence SET resolved_at = COALESCE(resolved_at, ?), last_seen_at = ? WHERE id = ?').run(now, now, id);
   return result.changes > 0;
+}
+
+export function closeDisabledAttention(db: DB, enabledTypes: readonly NotificationEventType[], now: string): number {
+  const json = JSON.stringify(enabledTypes);
+  const notEnabled = `resolved_at IS NULL AND event_type NOT IN (SELECT value FROM json_each(?))`;
+  db.prepare(
+    `INSERT INTO app_kv(key, value)
+     SELECT DISTINCT 'notify_state:' || state_key, 'inactive'
+       FROM attention_occurrence
+      WHERE ${notEnabled} AND state_key IS NOT NULL
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(json);
+  return Number(db.prepare(
+    `UPDATE attention_occurrence SET resolved_at = COALESCE(resolved_at, ?), last_seen_at = ?
+      WHERE ${notEnabled}`,
+  ).run(now, now, json).changes);
 }
 
 export function snoozeAttention(db: DB, id: number, until: string, now: string): boolean {

@@ -1,4 +1,4 @@
-import type { Task } from './types.js';
+import type { FailureSummary, Task } from './types.js';
 
 /** What a task needs from the human. Ordered by how directly the human unblocks work. */
 export type NeedKind = 'question' | 'review' | 'attempts' | 'setup' | 'host' | 'delivery' | 'spec';
@@ -17,10 +17,26 @@ export const REVIEW_WAIT_MS = 30 * 60000;
 export const DELIVERY_WAIT_MS = 60 * 60000;
 
 /** A failure only a human can fix (credentials, permissions, a missing tool) — same rule as the notifier. */
-export function needsSetup(task: Pick<Task, 'failure'>): boolean {
+export function needsSetup(task: { failure?: Pick<FailureSummary, 'reason' | 'detail'> | null | undefined }): boolean {
   const f = task.failure;
   return !!f && (f.reason === 'spawn_failed' ||
+    /^could not start [a-z0-9_-]+: ENOENT\b/.test(f.detail ?? '') ||
     /credentials?|authentication|unauthorized|permission|not found|missing (?:cli|checkout|token)/i.test(f.detail ?? ''));
+}
+
+/** Whether an in-review task is ready for a human: pr-review immediately, implementation once the
+ *  AI review has spoken, doc stages on findings/dispute, or any review after the wait time. */
+export function isReviewReady(
+  task: Pick<Task, 'status' | 'kind' | 'stage' | 'aiReview' | 'updatedAt'> & { archivedAt?: string | null },
+  now: number = Date.now(),
+  waitMs: number = REVIEW_WAIT_MS,
+): boolean {
+  if (task.archivedAt || task.status !== 'in_review') return false;
+  const verdict = task.aiReview?.verdict;
+  const waited = now - Date.parse(task.updatedAt) >= waitMs;
+  return task.kind === 'pr-review' || waited || task.aiReview?.binding === 'unverified' || (task.stage === 'implementation'
+    ? verdict !== undefined && verdict !== 'pending'
+    : verdict === 'findings' || verdict === 'disputed');
 }
 
 function needOf(t: Task, now: number): Need | null {
@@ -38,12 +54,7 @@ function needOf(t: Task, now: number): Need | null {
     return null;
   }
   if (t.status === 'in_review') {
-    const verdict = t.aiReview?.verdict;
-    const waited = now - Date.parse(t.updatedAt) >= REVIEW_WAIT_MS;
-    const ready = t.kind === 'pr-review' || waited || t.aiReview?.binding === 'unverified' || (t.stage === 'implementation'
-      ? verdict !== undefined && verdict !== 'pending'
-      : verdict === 'findings' || verdict === 'disputed');
-    return ready ? { task: t, kind: 'review', since: t.updatedAt } : null;
+    return isReviewReady(t, now) ? { task: t, kind: 'review', since: t.updatedAt } : null;
   }
   if (t.status === 'backlog' && !t.parked && t.queueGate?.action === 'block') return { task: t, kind: 'spec', since: t.updatedAt };
   return null;

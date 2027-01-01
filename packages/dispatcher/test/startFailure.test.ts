@@ -361,19 +361,26 @@ describe('worker start failures', () => {
     d.stop();
   });
 
-  it('async ENOENT error on a child without a pid still spends the attempt and posts a note', async () => {
+  it.each(['claude', 'codex', 'antigravity'] as const)('async ENOENT error on %s child without a pid still spends the attempt and posts a note with could not start detail', async (engine) => {
     const core = makeCore();
+    if (engine === 'antigravity') core.setEngineSettings({ antigravity: { enabled: true } });
     const key = seedQueuedStage(core, 'ws', 'Async ENOENT', 'implementation');
     const fake = makeFakeSpawn();
-    const d = new Dispatcher(makeConfig({ maxAttempts: 2 }), makeDeps(core, (req) => {
-      const child = fake.spawn(req);
-      Object.defineProperty(child, 'pid', { value: undefined });
-      return child;
-    }, { console: makeFakeConsole() }));
+    const cfg = parseConfig({ db: ':memory:', workspaces: ['ws'], maxAttempts: 2, stageEngines: { implementation: engine } });
+    const deps = {
+      ...makeDeps(core, (req) => {
+        const child = fake.spawn(req);
+        Object.defineProperty(child, 'pid', { value: undefined });
+        return child;
+      }, { console: makeFakeConsole() }),
+      resolveAgy: () => 'agy.exe',
+      agyRunner: { command: 'node', args: ['/abs/runner.js'] },
+    };
+    const d = new Dispatcher(cfg, deps);
 
     await d.tick();
     await fake.calls[0]!.child.fail(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
-    expect(core.getTask(key).failure).toMatchObject({ attempt: 1, maxAttempts: 2 });
+    expect(core.getTask(key).failure).toMatchObject({ attempt: 1, maxAttempts: 2, detail: `could not start ${engine}: ENOENT` });
     expect(core.getRetryBudget(key, 'dispatcher:implementation')?.attemptsUsed).toBe(1);
     d.stop();
   });

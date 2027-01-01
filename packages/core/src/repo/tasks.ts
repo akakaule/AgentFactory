@@ -383,6 +383,11 @@ export function submissionFor(db: DB, r: TaskRow): SubmissionSummary | null {
   return s ? toSubmissionSummary(s, r) : null;
 }
 
+/** Current failure for one task (or null). */
+export function failureFor(db: DB, taskId: number): FailureSummary | null {
+  return currentFailureEvents(db, [taskId]).get(taskId)?.summary ?? null;
+}
+
 /** Latest ai-review verdict for one task (or null). Used by the approve path. */
 export function aiReviewFor(db: DB, taskId: number): AiReviewSummary | null {
   const task = reviewedTaskFor(db, taskId);
@@ -519,8 +524,12 @@ export function setArchived(db: DB, id: number, archivedAt: string | null, ts: s
   db.prepare('UPDATE task SET archived_at = ?, updated_at = ? WHERE id = ?').run(archivedAt, ts, id);
 }
 export function listRows(db: DB, opts: { status?: Status | undefined; workspaceId?: number | undefined; archived?: boolean | undefined; deliverySince?: string | undefined; doneSince?: string | undefined } = {}): Task[] {
-  // archived rows are opt-in: every default listing (board, queue, MCP list_tasks) hides them
-  const where: string[] = [opts.archived ? 'task.archived_at IS NOT NULL' : 'task.archived_at IS NULL'];
+  const hasOpenAlert = 'EXISTS (SELECT 1 FROM attention_occurrence a WHERE a.task_key = task.key AND a.resolved_at IS NULL)';
+  // archived rows are opt-in: every default listing (board, queue, MCP list_tasks) hides them;
+  // doneSince keeps an archived task only while it still has an open alert to close
+  const where: string[] = [opts.archived
+    ? 'task.archived_at IS NOT NULL'
+    : opts.doneSince !== undefined ? `(task.archived_at IS NULL OR ${hasOpenAlert})` : 'task.archived_at IS NULL'];
   const vals: (string | number)[] = [];
   if (opts.status) { where.push('task.status = ?'); vals.push(opts.status); }
   // the watcher's candidates (see listTasks): delivering, or a delivery row on a task it can still act on
@@ -531,7 +540,7 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
     vals.push(opts.deliverySince);
   }
   if (opts.doneSince !== undefined) {
-    where.push(`(task.status != 'done' OR task.updated_at >= ? OR EXISTS (SELECT 1 FROM attention_occurrence a WHERE a.task_key = task.key AND a.resolved_at IS NULL))`);
+    where.push(`(task.status != 'done' OR task.updated_at >= ? OR ${hasOpenAlert})`);
     vals.push(opts.doneSince);
   }
   if (opts.workspaceId !== undefined) { where.push('task.workspace_id = ?'); vals.push(opts.workspaceId); }

@@ -82,6 +82,25 @@ describe('listTasks({ doneSince })', () => {
 
     expect(listTasks(db, { doneSince: since }).map((t) => t.key)).toEqual([queuedOld, doneRecent, doneAlerted]);
   });
+
+  it('keeps an archived task only while it has an open alert, and default listTasks hides archived tasks', () => {
+    const db = makeTestDb();
+    const old = '2020-01-01T00:00:00.000Z';
+    const since = '2030-01-01T00:00:00.000Z';
+    const mk = (title: string, status: string, archivedAt: string | null) => {
+      const t = createTask(db, { title, spec: 'S', acceptanceCriteria: 'A' });
+      db.prepare('UPDATE task SET status = ?, updated_at = ?, archived_at = ? WHERE key = ?').run(status, old, archivedAt, t.key);
+      return t.key;
+    };
+    const active = mk('active queued', 'queued', null);
+    const archivedAlerted = mk('cancelled and archived with open alert', 'cancelled', '2030-01-02T00:00:00.000Z');
+    mk('cancelled and archived without alert', 'cancelled', '2030-01-02T00:00:00.000Z');
+    db.prepare(`INSERT INTO attention_occurrence (event_key, state_key, event_type, reason, target, task_key, text, first_seen_at, last_seen_at)
+                VALUES ('k-arch', 'task:arch:setup', 'setup_needed', 'setup_needed', ?, ?, 'x', ?, ?)`).run(archivedAlerted, archivedAlerted, old, old);
+
+    expect(listTasks(db, { doneSince: since }).map((t) => t.key)).toEqual([active, archivedAlerted]);
+    expect(listTasks(db).map((t) => t.key)).toEqual([active]);
+  });
 });
 
 // listRows runs these for every listing (board, supervisors' polls, notifier). Reading the whole

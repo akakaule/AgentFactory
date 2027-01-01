@@ -31,6 +31,7 @@ describe('notifier review episodes across restarts', () => {
       const task = board.core.createTask({ title: 'Review episode fixture', spec: 'test', acceptanceCriteria: 'test' });
       board.core.updateStatus(task.key, 'queued', 'human'); board.core.claimNextTask();
       board.core.updateStatus(task.key, 'in_review', 'agent');
+      board.core.addComment(task.key, { actor: 'agent', body: 'ai-review/v1 — clean\n\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```' });
       await new Notifier(config, { core: board.core, fetch, console: quiet }).tick();
       expect(posts).toHaveLength(1);
       if (acknowledge) board.core.resolveAttention(board.core.listAttentionOccurrences()[0]!.id);
@@ -40,6 +41,7 @@ describe('notifier review episodes across restarts', () => {
       board = open(); db = board.db;
       board.core.updateStatus(task.key, 'queued', 'human'); board.core.claimNextTask();
       board.core.updateStatus(task.key, 'in_review', 'agent');
+      board.core.addComment(task.key, { actor: 'agent', body: 'ai-review/v1 — clean\n\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```' });
       db.close(); db = undefined;
 
       board = open(); db = board.db;
@@ -82,6 +84,7 @@ describe('notifier review episodes across restarts', () => {
       const task = board.core.createTask({ title: 'Backlogged review', spec: 'test', acceptanceCriteria: 'test' });
       board.core.updateStatus(task.key, 'queued', 'human'); board.core.claimNextTask();
       board.core.updateStatus(task.key, 'in_review', 'agent');
+      board.core.addComment(task.key, { actor: 'agent', body: 'ai-review/v1 — clean\n\n```json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n```' });
       db.close(); db = undefined;
 
       board = open(); db = board.db;

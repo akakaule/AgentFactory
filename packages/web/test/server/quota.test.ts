@@ -138,7 +138,7 @@ describe('quota alerts', () => {
     await read(reading(80));
     await read(reading(85));
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain('*claude* quota on one: 80% of the 7-day limit used (all models), resets 2099-01-01T08:00:00.000Z.');
+    expect(sent[0]).toBe('Claude quota: 80% of the 7-day limit used, resets 1 January 2099, 08:00 UTC.');
     await read(reading(96));
     expect(sent).toHaveLength(2);
     expect(open()).toEqual(['quota:one:claude:all models:10080:high']);
@@ -159,7 +159,7 @@ describe('quota alerts', () => {
   it('gives refused use an alert of its own and keeps the real percentages', async () => {
     const { sent, read, open } = setup();
     await read(reading(33, false));
-    expect(sent).toEqual([expect.stringContaining('*Claude refuses included use* on one')]);
+    expect(sent).toEqual(['Claude refuses included use.']);
     expect(sent[0]).not.toContain('%');
     await read(reading(85, false));
     expect(sent).toHaveLength(2);
@@ -178,7 +178,7 @@ describe('quota alerts', () => {
     expect(sent).toHaveLength(1);
     await read(reading(98, null, '2099-01-08T08:00:00.000Z'));
     expect(sent).toHaveLength(2);
-    expect(sent[1]).toContain('resets 2099-01-08');
+    expect(sent[1]).toContain('resets 8 January 2099, 08:00 UTC');
     expect(open()).toEqual(['quota:one:claude:all models:10080:high']);
   });
 
@@ -315,7 +315,7 @@ describe('quota alerts', () => {
       vi.setSystemTime(base + 4 * DAY);
       await read(reading(10), end1);
       await read(reading(11), end1);
-      expect(sent).toEqual(['Claude: the sign-in on one ends on 4 January 2027, 02:52 UTC. Sign in again there before then.']);
+      expect(sent).toEqual(['Claude: the sign-in ends on 4 January 2027, 02:52 UTC.']);
       expect(open()).toEqual(['quota-login:one:claude:7d']);
 
       // board restart (new Notifier on same DB) does not repeat alert
@@ -350,7 +350,7 @@ describe('quota alerts', () => {
       await read({ error: 'failed' });
       await read({ error: 'failed' });
       expect(sent).toHaveLength(3);
-      expect(sent[2]).toBe('Claude: the sign-in on one has ended (4 January 2027, 02:52 UTC). Sign in again there.');
+      expect(sent[2]).toBe('Claude: the sign-in has ended (4 January 2027, 02:52 UTC).');
       expect(open()).toEqual(['quota-login:one:claude:ended']);
 
       // successful quota read after end without a date clears the ended alert
