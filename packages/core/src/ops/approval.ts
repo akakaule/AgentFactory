@@ -140,13 +140,13 @@ function openIssuesPhrase(brief: ReviewBrief): string {
 
 /**
  * The approve action for an in_review task: a doc stage (description, or legacy plan) advances to
- * the next stage and re-queues; the implementation stage closes the task (human-only —
- * the final gate is never automated). With a `delivery` seed the implementation approve
+ * the next stage and re-queues; the implementation stage closes the task (by a human,
+ * or by the opt-in auto-approve policy, which always passes a delivery seed). With a `delivery` seed the implementation approve
  * routes to 'delivering' instead of 'done' — done then means the watcher verified the PR
  * merged, with actual check results retained (or a human force-completed). Runs INSIDE an
  * already-open transaction: `transaction()` cannot nest, and this body is shared by
- * `reviewApprove` (human) and `addComment`'s auto-approve hook (agent, doc-stage reviews
- * with no must-fix issue — that path never passes a delivery seed).
+ * `reviewApprove` (human) and `addComment`'s auto-approve hook (agent, on the reviewer's
+ * verdict: doc stages without a seed, an opted-in implementation with one).
  *
  * `note` rides the status_change body, prefixing the stage-advance trail
  * (e.g. 'auto-approved: clean AI review; stage description → implementation').
@@ -179,7 +179,7 @@ export function applyApproval(db: DB, row: TaskRow, actor: Actor, ts: string, no
   if (row.stage === 'implementation') {
     // A human approves an implementation — except under the Task Intelligence auto-approve policy
     // (core/src/autoApprove.ts), which always routes through delivery so a PR and CI gate follow.
-    if (actor !== 'human' && autoApproval === null) throw new InvalidTransitionError('the implementation review is approved by a human, never auto-approved');
+    if (actor !== 'human' && autoApproval === null) throw new InvalidTransitionError('the implementation review is approved by a human or the auto-approve policy');
     if (autoApproval !== null && (actor !== 'agent' || delivery === null || revision?.headSha == null))
       throw new InvalidTransitionError('an auto-approval needs a delivery and a reviewed head');
     const to: Status = delivery ? 'delivering' : 'done';

@@ -134,6 +134,8 @@ function validateSupervisorConfigFile(
     const tokenInline = typeof board['token'] === 'string' && board['token'].trim().length > 0;
     const tokenEnv = typeof board['tokenEnv'] === 'string' ? board['tokenEnv'] : 'AGENTFACTORY_TOKEN';
     const hasToken = tokenInline || Boolean(env[tokenEnv]?.trim());
+    const workerEnv = typeof board['workerTokenEnv'] === 'string' ? board['workerTokenEnv'] : null;
+    const lacksWorkerToken = sup === 'dispatcher' && !((typeof board['workerToken'] === 'string' && board['workerToken'].trim().length > 0) || Boolean(workerEnv && env[workerEnv]?.trim()));
     if (!hasToken) {
       checks.push({
         id: `config:${sup}`,
@@ -142,7 +144,7 @@ function validateSupervisorConfigFile(
         detail: `Board-mode config requires token env ${tokenEnv} (not set)`,
         hint: `Set ${tokenEnv} in .env or your shell, or mint one via "npm run token -- --service${sup === 'dispatcher' || sup === 'watcher' || sup === 'reviewer' ? ' --supervisor' : ''}".`,
       });
-    } else {
+    } else if (!lacksWorkerToken) {
       checks.push({
         id: `config:${sup}`,
         label: `${sup} config`,
@@ -150,9 +152,7 @@ function validateSupervisorConfigFile(
         detail: `Valid board-mode config (${String(board['url'] ?? 'url unset')})`,
       });
     }
-    const workerEnv = typeof board['workerTokenEnv'] === 'string' ? board['workerTokenEnv'] : null;
-    const hasWorkerToken = (typeof board['workerToken'] === 'string' && board['workerToken'].trim().length > 0) || Boolean(workerEnv && env[workerEnv]?.trim());
-    if (sup === 'dispatcher' && !hasWorkerToken) {
+    if (lacksWorkerToken) {
       checks.push({
         id: 'config:dispatcher:worker-token',
         label: 'dispatcher worker token',
