@@ -104,7 +104,7 @@ export interface NotifierCore {
 /** Minimal fetch surface (global `fetch` satisfies it); injectable so tests don't hit the network. */
 export type NotifyFetch = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
+  init: { method: string; headers: Record<string, string>; body: string; redirect: 'manual'; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; body?: { cancel?: () => Promise<unknown> | unknown } | null }>;
 
 export interface NotifierConfig {
@@ -507,6 +507,7 @@ export class Notifier {
       return await Promise.race([
         this.deps.fetch(url, {
           method: 'POST', headers: { 'content-type': 'application/json', 'X-AgentFactory-Event-Id': String(occurrenceId) }, body: JSON.stringify({ text }), signal: controller.signal,
+          redirect: 'manual', // a message goes to the configured address only; a redirect counts as a failed attempt
         }),
         timeout,
       ]);
@@ -581,7 +582,7 @@ export class Notifier {
   private async send(text: string): Promise<void> {
     for (const url of this.cfg.webhooks) {
       try {
-        const res = await this.deps.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+        const res = await this.deps.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), redirect: 'manual' });
         void Promise.resolve(res.body?.cancel?.()).catch(() => {});
         if (!res.ok) this.console.warn(`[notifier] webhook returned ${res.status}`);
       } catch (err) {

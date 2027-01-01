@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALL_NOTIFY_EVENTS, Notifier, notifierConfigFromEnv, type NotifierCore, type NotifyFetch, type NotifyEvent } from '../../server/notifier.js';
@@ -457,6 +459,27 @@ describe('Notifier — durable delivery', () => {
     release();
     await Promise.all([first, second]);
     expect(fc.outbox[0]!.state).toBe('succeeded');
+  });
+});
+
+describe('redirects', () => {
+  it('sends no message on to the address a webhook redirects to, and tries again', async () => {
+    const moved: string[] = [];
+    const other = createServer((req, res) => { moved.push(req.url ?? ''); res.end(); });
+    const hook = createServer((_req, res) => { res.writeHead(307, { location: `http://127.0.0.1:${(other.address() as AddressInfo).port}/elsewhere` }); res.end(); });
+    for (const s of [other, hook]) await new Promise<void>((resolve) => { s.listen(0, '127.0.0.1', resolve); });
+    try {
+      const fc = makeDurableFakeCore();
+      const url = `http://127.0.0.1:${(hook.address() as AddressInfo).port}/hook`;
+      const n = new Notifier({ ...cfg(['failed']), webhooks: [url] }, { core: fc.core, fetch: (u, init) => fetch(u, init), console: { log: () => {}, warn: () => {}, error: () => {} } });
+      await n.tick();
+      fc.push({ type: 'comment', body: fail() });
+      await n.tick();
+      expect(moved).toEqual([]);
+      expect(fc.outbox[0]).toMatchObject({ state: 'failed', lastError: 'webhook returned 307' });
+    } finally {
+      for (const s of [other, hook]) await new Promise<void>((resolve) => { s.close(() => resolve()); s.closeAllConnections(); });
+    }
   });
 });
 
