@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { makeTestDb } from './helpers.js';
+import { makeTestDb, publishReview } from './helpers.js';
 import { createTask } from '../src/ops/createTask.js';
 import { addComment } from '../src/ops/addComment.js';
 import { reviewApprove } from '../src/ops/reviewApprove.js';
@@ -78,7 +78,7 @@ describe('attribution (actor_user_id)', () => {
     db.prepare("UPDATE task SET status='in_review' WHERE key=?").run(task.key);
     const clean = 'ai-review/v1 — clean (claude)\n```json\n' + JSON.stringify({ reviewer: 'claude', verdict: 'clean', findings: [] }) + '\n```';
 
-    addComment(db, task.key, { actor: 'agent', body: clean }, fixedNow);
+    publishReview(db, task.key, clean, fixedNow);
 
     const advance = recentActivity(db, task.id, 50).find(a => a.type === 'status_change' && a.toStatus === 'queued')!;
     expect(advance.actor).toBe('agent');

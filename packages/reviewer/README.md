@@ -83,7 +83,7 @@ reviews them) and the web server, all pointed at the same DB.
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `db` | — (XOR with `board`) | Path to the agentfactory sqlite DB. |
-| `board` | — (XOR with `db`) | Remote board `{ url, token \| tokenEnv }`. Reviewer: a supervisor token (`npm run token -- --label reviewer --supervisor`), or a plain one without quota refunds. |
+| `board` | — (XOR with `db`) | Remote board `{ url, token \| tokenEnv }`. Reviewer: a supervisor token (`npm run token -- --label reviewer --supervisor`), or a plain one: its reviews are published, but approve nothing automatically, and it gets no quota refunds. |
 | `workspaces` | — (optional) | Workspace slugs to watch. **Omit to watch every workspace in the DB** (opt-out model) — the list is re-read each tick, so a workspace created on the board is reviewed automatically, with no config edit and no restart. When present, pins the reviewer to exactly these slugs (opt-in back-compat). |
 | `excludeWorkspaces` | `[]` | Workspace slugs to **never** watch — the opt-out escape hatch. Applied whether or not `workspaces` is set. |
 | `engine` | `codex` | Review engine: `codex` or `claude`. |

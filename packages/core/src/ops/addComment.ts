@@ -48,8 +48,14 @@ export function addComment(
     if (!row) throw new NotFoundError(`task not found: ${key}`);
     // A settled fence may still comment while it is the task's LATEST execution (a recovery note
     // after release, a note after submit): nothing newer exists, so nothing can be overwritten.
-    if (input.actor === 'agent') assertExecutionOwnership(db, row.id, key, input.executionId, { allowSettledSuccess: true, allowSettledFailure: true });
+    const run = input.actor === 'agent' ? assertExecutionOwnership(db, row.id, key, input.executionId, { allowSettledSuccess: true, allowSettledFailure: true }) : undefined;
     const current = row;
+    // Who publishes a review is read from the stored run, never from the comment. A review from any other
+    // run is refused: kept, it would show as the task's verdict and the reviewer would skip the task. One
+    // from a caller without a run (a person, /review-task, an outside review loop) is kept as advice.
+    const reviewRun = run?.operation === `reviewer:${row.stage}`;
+    if (parsed && run && !reviewRun) throw new InvalidTransitionError('a review is published by the reviewer, from its own run on this stage');
+    const byReviewer = reviewRun && run?.state === 'running' && input.mayApprove !== false;
     const submission = parsed?.consensus?.submission;
     if (submission && (submission.key !== key || submission.fingerprint !== reviewSubmissionFingerprint(toDetail(db, current)))) {
       throw new InvalidTransitionError('review submission changed before publication');
@@ -69,9 +75,9 @@ export function addComment(
     const comment = recentActivity(db, row.id, 1)[0]!; // capture before the hook appends more rows
     // Auto-approve policy: an ai-review/v1 verdict with no must-fix issue (no finding, or only
     // warnings and notes) on an in-review doc stage advances the task to its next stage. Keyed
-    // on the incoming body itself (the newest activity by construction), regardless of actor —
-    // the reviewer loop posts via HTTP (human) or MCP (agent). An error finding, a dispute, a
-    // malformed marker, and the implementation stage all escalate to the human gate instead.
+    // on the incoming body itself (the newest activity by construction), and only from the
+    // reviewer's own live run. An error finding, a dispute, a malformed marker, a review from
+    // anyone else, and the implementation stage all escalate to the human gate instead.
     // Reviewers stay advisory; this policy lives here, in core.
     // A review bound to content that changed since its submission is not proof: no auto-approve.
     // Nor is an unbound review of a stage whose submission is tracked — it names no revision, so
@@ -80,12 +86,12 @@ export function addComment(
     const stale = revision
       ? reviewBinding(db, current, revision) !== 'current'
       : latestSubmissionFor(db, row.id, current.stage) !== undefined;
-    if (parsed && !stale && advancesDocStage(parsed) && current.status === 'in_review' && current.stage !== 'implementation') {
+    if (parsed && byReviewer && !stale && advancesDocStage(parsed) && current.status === 'in_review' && current.stage !== 'implementation') {
       const minor = parsed.findings.length;
       applyApproval(db, current, 'agent', ts, minor === 0
         ? 'auto-approved: clean AI review'
         : `auto-approved: AI review found no must-fix issues (${minor} minor finding${minor === 1 ? '' : 's'})`);
-    } else if (parsed && current.stage === 'implementation' && autoApproveCandidate(settings, current.workspace_name, { kind: current.kind, stage: current.stage, status: current.status, branch: current.branch })) {
+    } else if (parsed && byReviewer && current.stage === 'implementation' && autoApproveCandidate(settings, current.workspace_name, { kind: current.kind, stage: current.stage, status: current.status, branch: current.branch })) {
       // Task Intelligence auto-approve (core/src/autoApprove.ts): every fact is read after this
       // comment was stored, so the review being judged is the one just published.
       const review = aiReviewFor(db, current.id);

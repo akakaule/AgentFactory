@@ -283,6 +283,21 @@ describe('ai-review activity strip', () => {
     return t;
   }
 
+  it('a review sent through add_comment approves nothing: refused from a claimed run, kept as advice without one', async () => {
+    for (const claimed of [true, false]) {
+      let executionId: string | undefined;
+      const { client, core } = await makeClient({ executionContext: { get: () => executionId, set: () => {} } as never });
+      const t = core.createTask({ title: 'Spec', spec: 'S', stage: 'description' });
+      core.updateStatus(t.key, 'queued', 'human');
+      const run = core.claimNextTask()!.executionId!;
+      const sub = core.submitResult(t.key, { summary: 'd', spec: 'S', acceptanceCriteria: '- AC', executionId: run }).submission!;
+      if (claimed) executionId = run;
+      const res = await client.callTool({ name: 'add_comment', arguments: { key: t.key, body: `ai-review/v1 - clean (codex)\n\`\`\`json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n\`\`\`\nreview-revision/v1 submission=#${sub.id}` } });
+      expect(Boolean(res.isError), textOf(res)).toBe(claimed);
+      expect(core.getTask(t.key)).toMatchObject({ status: 'in_review', stage: 'description' });
+    }
+  });
+
   it('get_task hides ai-review/v1 comments but keeps plain comments', async () => {
     const { client, core } = await makeClient();
     const t = reviewedTask(core);

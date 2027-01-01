@@ -780,7 +780,12 @@ export interface AddTaskMetricsInput {
    *  prices it from `model_prices` (Antigravity reports tokens only, and exports no OTel). */
   tokensCached?: number;
 }
-export interface AddCommentInput { actor: Actor; body: string; actorUserId?: number | null; actorDelegate?: string | null; executionId?: string | undefined; }
+export interface AddCommentInput {
+  actor: Actor; body: string; actorUserId?: number | null; actorDelegate?: string | null; executionId?: string | undefined;
+  /** Set by the adapter from what it knows about the caller, never from the request: false = a review in
+   *  this comment approves nothing, whatever run it names. Absent = the run alone decides (direct database). */
+  mayApprove?: boolean | undefined;
+}
 export interface AddAttachmentInput { filename: string; mime: string; dataBase64: string; }
 
 export const ATTACHMENT_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { makeTestDb } from './helpers.js';
+import { makeTestDb, publishReview } from './helpers.js';
 import { createTask } from '../src/ops/createTask.js';
 import { submitResult } from '../src/ops/submitResult.js';
 import { reviewApprove } from '../src/ops/reviewApprove.js';
@@ -383,7 +383,7 @@ describe('round 4: unbound doc reviews, the rebind fence, the raw-close audit', 
     db.prepare("UPDATE task SET status='in_progress' WHERE key=?").run(t.key);
     submitResult(db, t.key, { summary: 'd1', spec: 'Spec v1', acceptanceCriteria: '- AC1 works' }, now);
     db.prepare("UPDATE task SET spec='edited' WHERE key=?").run(t.key);
-    addComment(db, t.key, { actor: 'agent', body: unboundClean }, now);
+    publishReview(db, t.key, unboundClean, now);
     expect(getTask(db, t.key)).toMatchObject({ status: 'in_review', stage: 'description' });
   });
 
@@ -391,7 +391,7 @@ describe('round 4: unbound doc reviews, the rebind fence, the raw-close audit', 
     const db = makeTestDb();
     const t = createTask(db, { title: 'T', spec: 'S', stage: 'description' });
     db.prepare("UPDATE task SET status='in_review' WHERE key=?").run(t.key);
-    addComment(db, t.key, { actor: 'agent', body: unboundClean }, now);
+    publishReview(db, t.key, unboundClean, now);
     expect(getTask(db, t.key)).toMatchObject({ status: 'queued', stage: 'implementation' });
   });
 

@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { makeTestDb } from './helpers.js';
+import { makeTestDb, publishReview } from './helpers.js';
 import type { DB } from '../src/db.js';
 import { createTask } from '../src/ops/createTask.js';
 import { addComment } from '../src/ops/addComment.js';
+import { reserveExecution } from '../src/ops/execution.js';
 import { findRowByKey } from '../src/repo/tasks.js';
 import { recentActivity } from '../src/repo/activity.js';
 import { isValidTransition } from '../src/transitions.js';
@@ -27,7 +28,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'description');
 
-    const activity = addComment(db, task.key, { actor: 'human', body: CLEAN }, fixedNow);
+    const activity = publishReview(db, task.key, CLEAN, fixedNow);
 
     // the returned activity is still the comment itself, not the advance
     expect(activity.type).toBe('comment');
@@ -53,7 +54,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'plan');
 
-    addComment(db, task.key, { actor: 'agent', body: CLEAN }, fixedNow); // MCP path posts as agent
+    publishReview(db, task.key, CLEAN, fixedNow);
 
     const row = findRowByKey(db, task.key)!;
     expect(row.status).toBe('queued');
@@ -64,7 +65,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'description');
 
-    addComment(db, task.key, { actor: 'human', body: FINDINGS }, fixedNow);
+    publishReview(db, task.key, FINDINGS, fixedNow);
 
     const row = findRowByKey(db, task.key)!;
     expect(row.status).toBe('in_review');
@@ -76,10 +77,10 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'description');
 
-    addComment(db, task.key, { actor: 'human', body: review([
+    publishReview(db, task.key, review([
       { severity: 'warning', title: 'criterion is vague', detail: 'AC2 names no limit' },
       { severity: 'info', title: 'naming', detail: 'consider a shorter name' },
-    ]) }, fixedNow);
+    ]), fixedNow);
 
     const row = findRowByKey(db, task.key)!;
     expect(row.status).toBe('queued');
@@ -97,10 +98,10 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'description');
 
-    addComment(db, task.key, { actor: 'human', body: review([
+    publishReview(db, task.key, review([
       { severity: 'warning', title: 'criterion is vague', detail: 'd' },
       { severity: 'error', title: 'contradicts the request', detail: 'd' },
-    ]) }, fixedNow);
+    ]), fixedNow);
 
     expect(findRowByKey(db, task.key)!.status).toBe('in_review');
   });
@@ -109,7 +110,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'description');
 
-    addComment(db, task.key, { actor: 'human', body: review([{ severity: 'blocker', title: 'unknown level', detail: 'd' }]) }, fixedNow);
+    publishReview(db, task.key, review([{ severity: 'blocker', title: 'unknown level', detail: 'd' }]), fixedNow);
 
     expect(findRowByKey(db, task.key)!.status).toBe('in_review');
   });
@@ -118,7 +119,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'implementation');
 
-    addComment(db, task.key, { actor: 'human', body: review([{ severity: 'warning', title: 'nit', detail: 'd' }]) }, fixedNow);
+    publishReview(db, task.key, review([{ severity: 'warning', title: 'nit', detail: 'd' }]), fixedNow);
 
     expect(findRowByKey(db, task.key)!.status).toBe('in_review');
   });
@@ -127,7 +128,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'description');
 
-    addComment(db, task.key, { actor: 'human', body: 'ai-review/v1 — oops, no json here' }, fixedNow);
+    publishReview(db, task.key, 'ai-review/v1 — oops, no json here', fixedNow);
 
     const row = findRowByKey(db, task.key)!;
     expect(row.status).toBe('in_review');
@@ -138,7 +139,7 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
     const db = makeTestDb();
     const task = seedInReview(db, 'implementation');
 
-    addComment(db, task.key, { actor: 'human', body: CLEAN }, fixedNow);
+    publishReview(db, task.key, CLEAN, fixedNow);
 
     const row = findRowByKey(db, task.key)!;
     expect(row.status).toBe('in_review');
@@ -148,9 +149,11 @@ describe('addComment — auto-approve clean doc-stage reviews', () => {
   it('a clean review on a task that is not in_review does NOT advance', () => {
     const db = makeTestDb();
     const task = createTask(db, { title: 'T', spec: 'S', acceptanceCriteria: 'A', stage: 'description' });
+    db.prepare("UPDATE task SET status='in_review' WHERE key=?").run(task.key);
+    const run = reserveExecution(db, task.key, { operation: 'reviewer:description', maxAttempts: 2, startImmediately: true })!;
     db.prepare("UPDATE task SET status='queued' WHERE key=?").run(task.key);
 
-    addComment(db, task.key, { actor: 'human', body: CLEAN }, fixedNow);
+    addComment(db, task.key, { actor: 'agent', body: CLEAN, executionId: run.id }, fixedNow);
 
     const row = findRowByKey(db, task.key)!;
     expect(row.status).toBe('queued');

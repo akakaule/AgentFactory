@@ -9,7 +9,7 @@ import type { Activity, ActivityType, Actor, Status } from '../src/types.js';
 import {
   addComment, addTaskMetrics, claimNextTask, createTask, formatReviewRevision, getTask, submitResult, updateStatus,
 } from '../src/index.js';
-import { makeTestDb } from './helpers.js';
+import { makeTestDb, publishReview } from './helpers.js';
 
 const BASE = Date.parse('2026-12-11T10:00:00.000Z');
 const at = (sec: number) => new Date(BASE + sec * 1000).toISOString();
@@ -220,10 +220,7 @@ describe('attributeActivities', () => {
         model: 'gemini-4-neon', reportedBy: 'antigravity:worker-r1', role: 'review', tokensIn: 5_000, tokensOut: 200,
       }, clock);
       const revLine = formatReviewRevision({ submissionId: submitted.submission!.id, headSha: null });
-      addComment(db, created.key, {
-        actor: 'agent',
-        body: `ai-review/v1 - clean (antigravity)\n\`\`\`json\n{"reviewer":"antigravity","verdict":"clean","findings":[]}\n\`\`\`\n\n${revLine}`,
-      }, clock);
+      publishReview(db, created.key, `ai-review/v1 - clean (antigravity)\n\`\`\`json\n{"reviewer":"antigravity","verdict":"clean","findings":[]}\n\`\`\`\n\n${revLine}`, clock);
 
       const detail = getTask(db, created.key);
       const claimRow = detail.activity.find((a) => a.toStatus === 'in_progress');

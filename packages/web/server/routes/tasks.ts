@@ -323,7 +323,7 @@ export function taskRoutes(core: Core, opts: TaskRouteOptions = {}) {
   r.post('/:key/comment', validated('json', commentBody), (c) =>
     // actorOf, not a hardcoded 'human': a producer bridge's service token commenting here must
     // not masquerade as a human in the activity log (the agent surface is the preferred route).
-    c.json(core.addComment(c.req.param('key'), { actor: actorOf(c), body: c.req.valid('json').body, actorUserId: actorUserIdOf(c), actorDelegate: actorDelegateOf(c) }), 201));
+    c.json(core.addComment(c.req.param('key'), { actor: actorOf(c), mayApprove: false, body: c.req.valid('json').body, actorUserId: actorUserIdOf(c), actorDelegate: actorDelegateOf(c) }), 201));
 
   r.post('/:key/status', rejectService, validated('json', statusBody), async (c) => {
     const b = c.req.valid('json');

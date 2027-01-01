@@ -205,7 +205,10 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
 
   r.post('/tasks/:key/comments', validated('json', agentCommentBody), (c) => {
     const b = c.req.valid('json');
-    return c.json(agentCore.addComment(c.req.param('key'), { actor: 'agent', body: b.body, ...(b.executionId ? { executionId: b.executionId } : {}) }), 201);
+    // Over the network the reviewer is known by its run and by its token's supervisor capability; a
+    // review may approve only with both.
+    const p = principalOf(c);
+    return c.json(agentCore.addComment(c.req.param('key'), { actor: 'agent', body: b.body, mayApprove: p.kind === 'service' && p.supervisor, ...(b.executionId ? { executionId: b.executionId } : {}) }), 201);
   });
 
   r.post('/tasks/:key/status', validated('json', agentStatusBody), (c) => {

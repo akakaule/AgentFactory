@@ -19,8 +19,8 @@ export const baseConfigSchema = z.object({
    *  XOR with `board`. */
   db: z.string().min(1).optional(),
   /** Remote board (#46): url + supervisor token (inline or via tokenEnv). Workers' MCP
-   *  sessions get `workerToken` (a PLAIN service token — least privilege); when omitted,
-   *  they inherit the supervisor token with a startup warning. XOR with `db`. */
+   *  sessions get `workerToken`, a PLAIN service token (least privilege); the dispatcher does
+   *  not start without one. XOR with `db`. */
   board: boardSchema
     .extend({
       workerToken: z.string().min(1).optional(),
@@ -132,4 +132,12 @@ export function parseConfig(raw: unknown): DispatcherConfig {
 /** Load + validate the config file via an injected reader (production passes `fs.readFileSync`). */
 export function loadConfig(path: string, readFile: (p: string) => string): DispatcherConfig {
   return parseConfig(JSON.parse(readFile(path)));
+}
+
+/** Why this worker token cannot be used in board mode, or null. Workers need a token of their own without the
+ *  supervisor capability: that capability is what tells the supervisors, the reviewer included, from a worker. */
+export function workerTokenProblem(id: { label: string; supervisor: boolean } | null): string | null {
+  const mint = 'mint a plain service token with: npm run token -- --label worker --service, and set board.workerToken or board.workerTokenEnv';
+  if (id === null) return `no board.workerToken(Env) configured; ${mint}`;
+  return id.supervisor ? `the worker token '${id.label}' has the supervisor capability; ${mint}` : null;
 }

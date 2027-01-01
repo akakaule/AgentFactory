@@ -6,7 +6,7 @@ import { resolve, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { openCore, createHttpCore, resolveBoardToken, assertAbsoluteOverrides, NotFoundError, assertBoardCapabilities, buildMismatchNote, buildVersion, versionLabel, resolveAgyCommand, installCrashGuard, killProcessTree, resolveNpmCmdShim, buildCmdExeArgs, resolveHost, QuotaReader } from '@agentfactory/core';
-import { loadConfig } from './config.js';
+import { loadConfig, workerTokenProblem } from './config.js';
 import { Dispatcher, sanitizeWorkerBaseEnv, HOST_SHORTAGE_CODES, errorCode } from './dispatcher.js';
 import { resolveClaudeCommand, pickFromWhich } from './claude.js';
 import { resolveCodexCommand } from './codex.js';
@@ -24,11 +24,14 @@ let core: import('./types.js').DispatcherCore;
 if (config.board) {
   const token = resolveBoardToken(config.board, process.env, 'dispatcher board token');
   // Workers get a PLAIN service token (least privilege — a worker must never release
-  // another worker's claim); fall back to the supervisor token loudly, not silently.
+  // another worker's claim, nor pass for a supervisor); without one the dispatcher does not start.
   const workerToken =
     config.board.workerToken?.trim() ||
-    (config.board.workerTokenEnv ? process.env[config.board.workerTokenEnv]?.trim() : undefined) ||
-    (console.warn('[dispatcher] no board.workerToken(Env) configured — workers will inherit the SUPERVISOR token; mint a plain service token instead'), token);
+    (config.board.workerTokenEnv ? process.env[config.board.workerTokenEnv]?.trim() : undefined);
+  if (!workerToken) {
+    console.error(`[dispatcher] ${workerTokenProblem(null)}`);
+    process.exit(1);
+  }
   assertAbsoluteOverrides(config.repoPathOverrides, 'dispatcher');
   const http = createHttpCore(config.board.url, token);
   // Fail fast at startup — not as a 403 mid-tick on releaseClaim — when the token can't do the job.
@@ -40,6 +43,11 @@ if (config.board) {
     }
     try { assertBoardCapabilities(id); } catch (err) {
       console.error(`[dispatcher] ${(err as Error).message}`);
+      process.exit(1);
+    }
+    const problem = workerTokenProblem(await createHttpCore(config.board.url, workerToken).whoami());
+    if (problem) {
+      console.error(`[dispatcher] ${problem}`);
       process.exit(1);
     }
     console.log(`[dispatcher] board ${config.board.url} as '${id.label}' (supervisor)`);

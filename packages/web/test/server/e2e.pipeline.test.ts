@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { rmSync, existsSync } from 'node:fs';
 import { openDb, runMigrations, createCore, formatReviewRevision, type DB } from '@agentfactory/core';
 import { buildApp } from '../../server/app.js';
+import { publishReview } from './helpers/publishReview.js';
 
 const DB_PATH = join(tmpdir(), 'agentfactory_e2e_pipeline_test.db');
 
@@ -83,9 +84,13 @@ describe('e2e: default flow (spec/description → implementation)', () => {
       acceptanceCriteria: '- GET /ping responds 200 with {"ok":true}\n- responds within 100ms',
     });
 
-    // reviewer posts a CLEAN verdict through the HTTP comment route (the bridge's path)
-    const reviewRes = await post(app, `/api/tasks/${KEY}/comment`, { body: cleanFor(described.submission!.id) });
-    expect(reviewRes.status).toBe(201);
+    // a clean review typed on the board is advice: the stage waits for a person or the reviewer
+    const typed = await post(app, `/api/tasks/${KEY}/comment`, { body: cleanFor(described.submission!.id) });
+    expect(typed.status).toBe(201);
+    expect(coreAgent.getTask(KEY)).toMatchObject({ status: 'in_review', stage: 'description' });
+
+    // the reviewer posts its CLEAN verdict from its own run
+    publishReview(coreAgent, KEY, cleanFor(described.submission!.id));
 
     // auto-advance: queued at the implementation stage, claimant cleared, agent-actor trail
     const afterDesc = await (await get(app, `/api/tasks/${KEY}`)).json() as {
@@ -160,7 +165,7 @@ describe('e2e: default flow (spec/description → implementation)', () => {
     expect(reclaim!.activity.some((a) => a.type === 'feedback' && a.body.includes('measurable'))).toBe(true);
 
     const v2 = coreAgent.submitResult(KEY, { summary: 'v2', spec: 'tight draft', acceptanceCriteria: '- responds in <100ms' });
-    await post(app, `/api/tasks/${KEY}/comment`, { body: cleanFor(v2.submission!.id) });
+    publishReview(coreAgent, KEY, cleanFor(v2.submission!.id));
 
     detail = await (await get(app, `/api/tasks/${KEY}`)).json() as { status: string; stage: string };
     expect(detail).toMatchObject({ status: 'queued', stage: 'implementation' });

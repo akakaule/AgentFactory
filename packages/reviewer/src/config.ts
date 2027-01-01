@@ -107,8 +107,8 @@ export function loadConfig(path: string, readFile: (p: string) => string): Revie
   return parseConfig(JSON.parse(readFile(path)));
 }
 
-/** Startup note for a board-mode token: silent for a supervisor token, one-line note for a plain service token. */
+/** Startup note for a board-mode token: silent for a supervisor token, a note for a plain service token. */
 export function boardTokenNotice(id: { label: string; supervisor: boolean }): string | null {
   if (id.supervisor) return null;
-  return `[reviewer] board token '${id.label}' is a plain service token: reviews work, but an attempt stopped by the provider's quota is not given back. For that, use a token made with: npm run token -- --label reviewer --supervisor`;
+  return `[reviewer] board token '${id.label}' is a plain service token: reviews are published, but they approve nothing automatically, and an attempt stopped by the provider's quota is not given back. For both, use a token made with: npm run token -- --label reviewer --supervisor`;
 }
