@@ -315,8 +315,8 @@ export class Notifier {
       if (listed || !this.deps.core.getTask) return listed;
       if (!outside.has(key)) {
         let found: Task | undefined;
-        // archived tasks were never listed; a deleted one is simply gone
-        try { const t = this.deps.core.getTask(key); found = t.archivedAt ? undefined : t; } catch { found = undefined; }
+        // a deleted task is simply gone; archived tasks return with archivedAt so their rows stay ignored
+        try { found = this.deps.core.getTask(key); } catch { found = undefined; }
         outside.set(key, found);
       }
       return outside.get(key);
@@ -335,6 +335,7 @@ export class Notifier {
       const episodeStarts = new Set<string>();
       for (const row of rows) {
         const task = taskFor(row.taskKey);
+        if (task?.archivedAt) continue;
         if (task && row.type === 'status_change' && row.toStatus) {
           for (const eventType of STATUS_EPISODES[row.toStatus] ?? []) episodeStarts.add(`task:${task.key}:${eventType}`);
         }
@@ -547,7 +548,7 @@ export class Notifier {
         const stateKey = `task:${task.key}:${eventType}`;
         out.push({
           key: stateKey, stateKey, eventType, reason: this.reasonFor(eventType), target: task.key,
-          taskKey: task.key, active, text: this.taskText(formatNotification({ event: eventType, taskKey: task.key }), task.key),
+          taskKey: task.key, active: !task.archivedAt && active, text: this.taskText(formatNotification({ event: eventType, taskKey: task.key }), task.key),
         });
       }
     }

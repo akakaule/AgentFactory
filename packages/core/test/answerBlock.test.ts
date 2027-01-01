@@ -3,8 +3,12 @@ import { makeTestDb } from './helpers.js';
 import { createTask } from '../src/ops/createTask.js';
 import { updateStatus } from '../src/ops/updateStatus.js';
 import { answerBlock } from '../src/ops/answerBlock.js';
+import { addComment } from '../src/ops/addComment.js';
+import { claimNextTask } from '../src/ops/claimNextTask.js';
 import { listTasks } from '../src/ops/listTasks.js';
 import { getTask } from '../src/ops/getTask.js';
+import { createCore } from '../src/index.js';
+import { buildFailureComment, isRestartMarker } from '../src/failure.js';
 import { formatBlockNote, parseBlockNote, type DecisionRequest } from '../src/decision.js';
 import { InvalidTransitionError, ValidationError } from '../src/errors.js';
 
@@ -164,5 +168,40 @@ describe('answerBlock', () => {
       const label = input.optionId ? closing.options.find((o) => o.id === input.optionId)!.label : null;
       expect(detail.activity.find((a) => a.type === 'status_change' && a.toStatus === 'queued')!.body).toBe(label ? `answered: ${label}` : 'answered');
     }
+  });
+
+  it('clears a spent dispatcher failure so failure is null and attempt 1 can be claimed', () => {
+    const { db, key } = blockedTask('need guidance');
+    const core = createCore(db);
+    for (let i = 1; i <= 2; i++) {
+      const r = core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 2 })!;
+      core.settleRetry(r.id, { state: 'failed', reason: 'crash' });
+    }
+    addComment(db, key, {
+      actor: 'agent',
+      body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+    });
+    expect(core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 2 })).toBeNull();
+
+    const detail = answerBlock(db, key, { answer: 'proceed with option A', actorUserId: 9, actorDelegate: 'helper' });
+
+    expect(detail.status).toBe('queued');
+    expect(detail.failure).toBeNull();
+    const markers = detail.activity.filter((a) => a.type === 'comment' && isRestartMarker(a.body));
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({
+      actor: 'human',
+      actorUserId: 9,
+      actorDelegate: 'helper',
+      body: 'restart/v1 — re-queued by a person — fresh attempt budget',
+    });
+    expect(core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 2 })).toMatchObject({ attempt: 1, generation: 2 });
+    expect(claimNextTask(db, { taskKey: key, claimedBy: 'worker-1' })?.status).toBe('in_progress');
+  });
+
+  it('appends no restart comment when answering a block without a current failure', () => {
+    const { db, key } = blockedTask('plain question');
+    const detail = answerBlock(db, key, { answer: 'yes' });
+    expect(detail.activity.filter((a) => a.type === 'comment' && isRestartMarker(a.body))).toHaveLength(0);
   });
 });

@@ -2,7 +2,8 @@ import type { DB } from '../db.js';
 import type { TaskDetail, Status, Actor, ExpectedRevision } from '../types.js';
 import { transaction } from '../transaction.js';
 import { assertTransition } from '../transitions.js';
-import { findRowByKey, intakeForTask, toDetail, setStatus, type TaskRow } from '../repo/tasks.js';
+import { findRowByKey, failureFor, intakeForTask, toDetail, setStatus, type TaskRow } from '../repo/tasks.js';
+import { buildRestartComment } from '../failure.js';
 import { intakeQueueGate } from '../intake.js';
 import { getIntakeSettings } from './intakeSettings.js';
 import { appendActivity } from '../repo/activity.js';
@@ -124,8 +125,17 @@ export function updateStatusWithinTransaction(db: DB, key: string, status: Statu
     // A human unblocking or reopening a task hands the worker new work, not another retry of the
     // rounds that ended there — without a fresh budget the dispatcher silently skips it. (Releasing
     // a stranded claim above is still a retry and keeps counting.)
-    if (status === 'queued' && actor === 'human' && (row.status === 'blocked' || row.status === 'done' || row.status === 'cancelled'))
+    if (status === 'queued' && actor === 'human' && (row.status === 'blocked' || row.status === 'done' || row.status === 'cancelled')) {
       advanceRetryBudget(db, row.id, `dispatcher:${row.stage}`, ts, 'human re-queue');
+      const failure = failureFor(db, row.id);
+      if (failure && (failure.source === 'dispatcher' || failure.source === null)) {
+        appendActivity(db, {
+          taskId: row.id, type: 'comment', actor: 'human',
+          body: buildRestartComment('re-queued by a person — fresh attempt budget'),
+          createdAt: ts, actorUserId, actorDelegate,
+        });
+      }
+    }
     return toDetail(db, findRowByKey(db, key)!);
 }
 

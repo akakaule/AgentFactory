@@ -3,9 +3,14 @@ import { makeTestDb } from './helpers.js';
 import { createTask } from '../src/ops/createTask.js';
 import { updateStatus } from '../src/ops/updateStatus.js';
 import { claimNextTask } from '../src/ops/claimNextTask.js';
+import { addComment } from '../src/ops/addComment.js';
+import { listTasks } from '../src/ops/listTasks.js';
 import { listLiveAgents } from '../src/ops/agentSession.js';
 import { findRowByKey } from '../src/repo/tasks.js';
 import { recentActivity } from '../src/repo/activity.js';
+import { createCore } from '../src/index.js';
+import { buildFailureComment, isRestartMarker } from '../src/failure.js';
+import { needsYou } from '../src/needsYou.js';
 import { NotFoundError, InvalidTransitionError } from '../src/errors.js';
 import type { Status, Actor } from '../src/types.js';
 
@@ -307,4 +312,98 @@ describe('updateStatus — a raw in_review → done is still an approval', () =>
     const { db, task } = inReview('ai-review/v1 — 1 finding (codex)\n```json\n{"reviewer":"codex","verdict":"findings","findings":[{"severity":"warning","title":"Slow"}]}\n```');
     expect(updateStatus(db, task.key, 'done', 'human', fixedNow).status).toBe('done');
   });
+});
+
+describe('updateStatus — human re-queue clears stale dispatcher failure', () => {
+  function seedSpentDispatcher(db: ReturnType<typeof makeTestDb>, finalStatus: 'cancelled' | 'blocked' | 'done') {
+    const core = createCore(db);
+    const task = createTask(db, { title: 'Spent', spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, task.key, 'queued', 'human');
+    for (let i = 1; i <= 2; i++) {
+      const r = core.reserveRetry(task.key, { operation: 'dispatcher:implementation', maxAttempts: 2 })!;
+      core.settleRetry(r.id, { state: 'failed', reason: 'crash' });
+    }
+    addComment(db, task.key, {
+      actor: 'agent',
+      body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+    });
+    db.prepare('UPDATE task SET status = ? WHERE key = ?').run(finalStatus, task.key);
+    return { core, key: task.key };
+  }
+
+  it.each<['cancelled' | 'blocked' | 'done']>([['cancelled'], ['blocked'], ['done']])(
+    '%s → queued clears dispatcher failure with restart/v1 and allows attempt 1 to be claimed',
+    (from) => {
+      const db = makeTestDb();
+      const { core, key } = seedSpentDispatcher(db, from);
+      expect(core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 2 })).toBeNull();
+
+      const detail = updateStatus(db, key, 'queued', 'human', fixedNow, 7, undefined, undefined, null, 'helper-bot');
+
+      expect(detail.status).toBe('queued');
+      expect(detail.failure).toBeNull();
+      expect(needsYou(listTasks(db))).toEqual([]);
+      const markers = detail.activity.filter((a) => a.type === 'comment' && isRestartMarker(a.body));
+      expect(markers).toHaveLength(1);
+      expect(markers[0]).toMatchObject({
+        actor: 'human',
+        actorUserId: 7,
+        actorDelegate: 'helper-bot',
+        body: 'restart/v1 — re-queued by a person — fresh attempt budget',
+      });
+      const attempt1 = core.reserveRetry(key, { operation: 'dispatcher:implementation', maxAttempts: 2 });
+      expect(attempt1).toMatchObject({ attempt: 1, generation: 2 });
+      const claimed = claimNextTask(db, { taskKey: key, claimedBy: 'worker-1' });
+      expect(claimed).not.toBeNull();
+      expect(claimed!.status).toBe('in_progress');
+    },
+  );
+
+  it('also clears a legacy failure note with null source', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'Legacy', spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, task.key, 'queued', 'human');
+    addComment(db, task.key, {
+      actor: 'agent',
+      body: 'failure/v1 — old failure\n\n```json\n{"reason":"max_attempts","detail":"old","attempt":2,"maxAttempts":2}\n```',
+    });
+    updateStatus(db, task.key, 'cancelled', 'human');
+
+    const detail = updateStatus(db, task.key, 'queued', 'human', fixedNow);
+
+    expect(detail.failure).toBeNull();
+    expect(detail.activity.filter((a) => a.type === 'comment' && isRestartMarker(a.body))).toHaveLength(1);
+  });
+
+  it('appends no restart comment when there is no current failure', () => {
+    const db = makeTestDb();
+    const task = createTask(db, { title: 'Clean', spec: 'S', acceptanceCriteria: 'A' });
+    updateStatus(db, task.key, 'queued', 'human');
+    updateStatus(db, task.key, 'cancelled', 'human');
+    const commentsBefore = recentActivity(db, task.id, 100).filter((a) => a.type === 'comment').length;
+
+    const detail = updateStatus(db, task.key, 'queued', 'human', fixedNow);
+
+    expect(detail.failure).toBeNull();
+    expect(detail.activity.filter((a) => a.type === 'comment')).toHaveLength(commentsBefore);
+  });
+
+  it.each<['reviewer' | 'watcher']>([['reviewer'], ['watcher']])(
+    'leaves a %s failure untouched without appending a restart marker',
+    (source) => {
+      const db = makeTestDb();
+      const task = createTask(db, { title: `Keep ${source}`, spec: 'S', acceptanceCriteria: 'A' });
+      updateStatus(db, task.key, 'queued', 'human');
+      addComment(db, task.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: source === 'reviewer' ? 'review_failed' : 'ci_failed', detail: `${source} issue`, source, attempt: 2, maxAttempts: 2 }),
+      });
+      updateStatus(db, task.key, 'cancelled', 'human');
+
+      const detail = updateStatus(db, task.key, 'queued', 'human', fixedNow);
+
+      expect(detail.failure).toMatchObject({ source });
+      expect(detail.activity.filter((a) => a.type === 'comment' && isRestartMarker(a.body))).toHaveLength(0);
+    },
+  );
 });

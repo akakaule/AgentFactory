@@ -1212,4 +1212,107 @@ describe('Notifier — short texts without names, links, review wait, setup rule
       db.close();
     }
   });
+
+  it('does not re-alert a spent task after acknowledge, cancel, round, reopen, round', async () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    try {
+      const ff = makeFakeFetch();
+      const n = new Notifier(
+        { webhooks: ['http://127.0.0.1:9/hook'], events: new Set<NotifyEvent>(['skip_listed']), pollMs: 1000, retryBaseMs: 0, retryMaxMs: 0 },
+        { core, fetch: ff.fetch, console: { log() {}, warn() {}, error() {} } },
+      );
+      await n.tick();
+
+      const task = core.createTask({ title: 'Reopened task', spec: 's', acceptanceCriteria: 'a' });
+      core.updateStatus(task.key, 'queued', 'human');
+      for (let i = 1; i <= 2; i++) {
+        const r = core.reserveRetry(task.key, { operation: 'dispatcher:implementation', maxAttempts: 2 })!;
+        core.settleRetry(r.id, { state: 'failed', reason: 'crash' });
+      }
+      core.addComment(task.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: 'max_attempts', detail: 'reached maxAttempts (2)', source: 'dispatcher', attempt: 2, maxAttempts: 2 }),
+      });
+
+      await n.tick();
+      expect(ff.calls.map((c) => c.text)).toEqual([`${task.key} has no attempts left.`]);
+
+      core.resolveAttention(core.listOpenAttention({ taskKey: task.key }).occurrences[0]!.id);
+      core.updateStatus(task.key, 'cancelled', 'human');
+      await n.tick();
+      core.updateStatus(task.key, 'queued', 'human');
+      await n.tick();
+
+      expect(ff.calls).toHaveLength(1);
+      expect(needsYou(core.listTasks())).toEqual([]);
+      expect(core.getTask(task.key).failure).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('closes an open alert without sending when a task is cancelled and archived between rounds, and ignores archived failed activity', async () => {
+    const db = openDb(':memory:');
+    runMigrations(db);
+    const core = createCore(db);
+    try {
+      let failDelivery = true;
+      const delivered: string[] = [];
+      const n = new Notifier(
+        { webhooks: ['http://127.0.0.1:9/hook'], events: new Set<NotifyEvent>(['setup_needed', 'failed']), pollMs: 1000, retryBaseMs: 0, retryMaxMs: 0 },
+        {
+          core,
+          console: { log() {}, warn() {}, error() {} },
+          fetch: async (_u, init) => {
+            if (failDelivery) return { ok: false, status: 500 };
+            delivered.push((JSON.parse(init.body) as { text: string }).text);
+            return { ok: true, status: 200 };
+          },
+        },
+      );
+      await n.tick();
+
+      // Astra's sequence: ENOENT -> delivery fails -> cancel -> archive -> round -> nothing sent, alert closed
+      const task = core.createTask({ title: 'Cancelled and archived', spec: 's', acceptanceCriteria: 'a' });
+      core.updateStatus(task.key, 'queued', 'human');
+      core.addComment(task.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: 'crashed', detail: 'could not start codex: ENOENT', source: 'dispatcher', attempt: 1, maxAttempts: 3 }),
+      });
+      await n.tick();
+      expect(delivered).toEqual([]);
+      expect(core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(1);
+
+      // Also record a transient failed comment before cancelling and archiving
+      core.addComment(task.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: 'timeout', detail: 'timed out', source: 'dispatcher', attempt: 2, maxAttempts: 3 }),
+      });
+      core.updateStatus(task.key, 'cancelled', 'human');
+      core.archiveTask(task.key);
+      failDelivery = false;
+
+      await n.tick();
+      expect(delivered).toEqual([]);
+      expect(core.listOpenAttention({ taskKey: task.key }).occurrences).toHaveLength(0);
+      expect(core.listTasks({ doneSince: new Date(Date.now() - 86_400_000).toISOString() }).some((t) => t.key === task.key)).toBe(false);
+
+      // Another task that had a failed event, then cancelled & archived with no open alert -> still gives nothing
+      const task2 = core.createTask({ title: 'Archived with failed only', spec: 's', acceptanceCriteria: 'a' });
+      core.updateStatus(task2.key, 'queued', 'human');
+      core.addComment(task2.key, {
+        actor: 'agent',
+        body: buildFailureComment({ reason: 'timeout', detail: 'timed out', source: 'dispatcher', attempt: 1, maxAttempts: 3 }),
+      });
+      core.updateStatus(task2.key, 'cancelled', 'human');
+      core.archiveTask(task2.key);
+
+      await n.tick();
+      expect(delivered).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
 });
