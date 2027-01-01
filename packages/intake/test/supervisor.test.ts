@@ -147,7 +147,9 @@ describe('intake supervisor', () => {
     core.claimNextTask({ claimedBy: 'writer' });
     const sub = core.submitResult(t.key, { summary: 'spec', spec: 'the written spec', acceptanceCriteria: 'AC1' }).submission!;
     // a clean review bound to the submission it read (only a bound one auto-advances a tracked doc stage)
-    core.addComment(t.key, { actor: 'agent', body: `ai-review/v1 - clean (codex)\nok\n\`\`\`json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n\`\`\`\n${formatReviewRevision({ submissionId: sub.id })}` });
+    const run = core.reserveExecution(t.key, { operation: 'reviewer:description', maxAttempts: 2, startImmediately: true })!;
+    core.addComment(t.key, { actor: 'agent', executionId: run.id, body: `ai-review/v1 - clean (codex)\nok\n\`\`\`json\n{"reviewer":"codex","verdict":"clean","findings":[]}\n\`\`\`\n${formatReviewRevision({ submissionId: sub.id })}` });
+    core.settleRetry(run.id, { state: 'succeeded' });
     expect(core.getTask(t.key).intakeHold).not.toBeNull();
     const provider = new FixtureTaskIntakeDecisionProvider();
     const assess = vi.spyOn(provider, 'assess');
