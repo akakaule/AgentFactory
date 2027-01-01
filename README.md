@@ -240,7 +240,7 @@ The board itself never runs the engine — a supervisor posts the verdict: the i
 | --- | --- |
 | the reviewer, from its run | published; may approve |
 | the reviewer on a plain service token (board mode) | published; approves nothing |
-| the reviewer, from a run that has ended but is still the latest | published; approves nothing |
+| the reviewer, from a run that has not started yet, or that succeeded or failed and is still the latest | published; approves nothing |
 | a person, `/review-task`, or an outside review loop | kept as advice; approves nothing |
 | any other run (a worker's, another stage's, a cancelled or replaced one), or an agent that names no run while one is live | refused |
 

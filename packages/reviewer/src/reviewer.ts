@@ -80,9 +80,9 @@ const RETRY_RESERVATION_GRACE_MS = 30_000;
 /**
  * The review supervisor. Polls the queue read-only for `in_review` tasks that still need a
  * review, spawns one fresh headless engine (codex/claude) per task with the prompt on STDIN,
- * and reaps each exit to post an `ai-review/v1` verdict via `add_comment`. The board's
- * add_comment hook does the rest: a doc-stage verdict with no error finding auto-advances; an
- * error finding and the implementation stage escalate to the human gate. The reviewer is ADVISORY — it never
+ * and reaps each exit to post an `ai-review/v1` verdict through core's `addComment`. That op
+ * does the rest: a doc-stage verdict with no error finding auto-advances; an error finding escalates to
+ * the human gate, and so does an implementation unless its workspace opted in to auto-approval. The reviewer is ADVISORY — it never
  * approves, requests changes, or changes status. All side effects are injected via deps.
  */
 export class Reviewer {
@@ -1179,8 +1179,8 @@ export class Reviewer {
       if (session.bound) body += `\n\n${session.includeChange ? `${formatChangeText(changeText)}\n` : ''}${formatReviewRevision(session.bound)}`;
     }
     try {
-      // A doc-stage verdict with no error finding auto-advances via core's add_comment hook;
-      // implementation and error findings stay in_review for the human gate; a feedback-eval verdict is advisory on a
+      // A doc-stage verdict with no error finding auto-advances in core's addComment;
+      // error findings stay in_review for the human gate, and so does an implementation unless its workspace opted in; a feedback-eval verdict is advisory on a
       // delivering task (the human clicks "Apply fix"). The reviewer only posts.
       if (session.round) {
         const detail = await this.deps.core.getTask(session.key);

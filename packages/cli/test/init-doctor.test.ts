@@ -194,17 +194,17 @@ describe('init and doctor', () => {
     expect(intake?.hint).toContain('npm run token -- --service"');
   });
 
-  it('doctor asks for a worker token on a board-mode dispatcher that has none', async () => {
+  it('doctor asks for a worker token on a board-mode dispatcher that has none, and does not call that config valid', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-cli-doctor-worker-token-'));
     temps.push(dir);
     mkdirSync(join(dir, 'node_modules'), { recursive: true });
     const off = { enabled: false };
     writeFileSync(join(dir, 'agentfactory.json'), JSON.stringify({ version: 1, dev: true, services: { web: off, dispatcher: { enabled: true, config: 'dispatcher.config.json' }, reviewer: off, watcher: off, intake: off } }), 'utf8');
     writeFileSync(join(dir, 'dispatcher.config.json'), JSON.stringify({ board: { url: 'http://board:8787', token: 'test', workerTokenEnv: 'AF_WORKER_TOKEN' } }), 'utf8');
-    const check = async (env: NodeJS.ProcessEnv) => (await runDoctor({ rootDir: dir, nodeVersion: 'v26.13.1', probePort: false, platform: 'linux', env,
-      tools: { git: '/usr/bin/git', claude: '/usr/bin/claude', codex: null, agy: null }, log: () => {} })).checks.find((c) => c.id === 'config:dispatcher:worker-token');
-    expect(await check({})).toMatchObject({ status: 'fail', detail: expect.stringContaining('AF_WORKER_TOKEN') });
-    expect(await check({ AF_WORKER_TOKEN: 'plain' })).toBeUndefined();
+    const checks = async (env: NodeJS.ProcessEnv) => (await runDoctor({ rootDir: dir, nodeVersion: 'v26.13.1', probePort: false, platform: 'linux', env,
+      tools: { git: '/usr/bin/git', claude: '/usr/bin/claude', codex: null, agy: null }, log: () => {} })).checks.filter((c) => c.id.startsWith('config:dispatcher'));
+    expect(await checks({})).toEqual([expect.objectContaining({ id: 'config:dispatcher:worker-token', status: 'fail', detail: expect.stringContaining('AF_WORKER_TOKEN') })]);
+    expect(await checks({ AF_WORKER_TOKEN: 'plain' })).toEqual([expect.objectContaining({ id: 'config:dispatcher', status: 'ok' })]);
   });
 
   it('doctor passes cleanly when prerequisites and configs are valid', async () => {

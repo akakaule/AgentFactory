@@ -14,7 +14,7 @@ ado-bridge `Run-ReviewerLoop.ps1` for in-repo use.
 ## Advisory only — the board does the rest
 
 The reviewer **only posts a verdict**; it never approves, requests changes, or moves a task.
-The leverage is the board's existing `add_comment` hook: a **verdict with no `error` finding on a doc stage**
+The leverage is what the board does with that verdict: a **verdict with no `error` finding on a doc stage**
 (description/plan) **auto-advances** the task to its next stage, while an **`error` finding** stays
 `in_review` for the human gate (the curated-findings flow is unchanged). So does an
 **implementation**, unless its workspace opted in to auto-approval of clean reviews. So review is a pure function — read the task, run the engine, post the marker.
@@ -140,7 +140,7 @@ server's `/v1/logs` receiver with `task.key` set — see [`docs/token-telemetry.
 - **Spawns** the engine with the per-stage review prompt on STDIN, cwd = `logs/` (neutral),
   one session per task labelled `<ws>#<key>-r<attempt>`.
 - **Reaps** each exit: reads the verdict (codex output file / claude stdout), ensures the
-  `ai-review/v1` marker, and posts it via `add_comment` (actor `agent`). A doc-stage
+  `ai-review/v1` marker, and publishes it from its own review run (actor `agent`). A doc-stage
   verdict with no `error` finding auto-advances; everything else stays `in_review`, except a clean
   implementation review in a workspace that opted in to auto-approval.
 - **Fails visibly** (advisory): a timeout, crash, or empty verdict posts a `failure/v1` note,

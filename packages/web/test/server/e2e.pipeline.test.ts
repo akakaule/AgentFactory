@@ -84,11 +84,6 @@ describe('e2e: default flow (spec/description → implementation)', () => {
       acceptanceCriteria: '- GET /ping responds 200 with {"ok":true}\n- responds within 100ms',
     });
 
-    // a clean review typed on the board is advice: the stage waits for a person or the reviewer
-    const typed = await post(app, `/api/tasks/${KEY}/comment`, { body: cleanFor(described.submission!.id) });
-    expect(typed.status).toBe(201);
-    expect(coreAgent.getTask(KEY)).toMatchObject({ status: 'in_review', stage: 'description' });
-
     // the reviewer posts its CLEAN verdict from its own run
     publishReview(coreAgent, KEY, cleanFor(described.submission!.id));
 
@@ -132,6 +127,25 @@ describe('e2e: default flow (spec/description → implementation)', () => {
 
     // queue is empty — the task never duplicated itself across stages
     expect(coreAgent.claimNextTask()).toBeNull();
+  });
+
+  it('a clean review typed on the board is advice: a person approves the stage', async () => {
+    dbHuman = openDb(DB_PATH);
+    runMigrations(dbHuman);
+    dbAgent = openDb(DB_PATH);
+    const coreAgent = createCore(dbAgent);
+    const app = buildApp(createCore(dbHuman));
+
+    const { key } = await (await post(app, '/api/tasks', { title: 'T', spec: 'raw', stage: 'description' })).json() as { key: string };
+    await post(app, `/api/tasks/${key}/status`, { status: 'queued' });
+    coreAgent.claimNextTask();
+    const submissionId = coreAgent.submitResult(key, { summary: 'v1', spec: 'draft', acceptanceCriteria: '- AC' }).submission!.id;
+
+    expect((await post(app, `/api/tasks/${key}/comment`, { body: cleanFor(submissionId) })).status).toBe(201);
+    expect(coreAgent.getTask(key)).toMatchObject({ status: 'in_review', stage: 'description', aiReview: { verdict: 'clean' } });
+
+    expect((await post(app, `/api/tasks/${key}/approve`, { submissionId })).status).toBe(200);
+    expect(coreAgent.getTask(key)).toMatchObject({ status: 'queued', stage: 'implementation' });
   });
 
   it('findings on a doc stage escalate: human requests changes, the stage repeats, then advances clean', async () => {

@@ -24,7 +24,7 @@ export type ReviewerProfile = z.infer<typeof reviewerProfileSchema>;
  * one review at a time, a 20 min per-review cap, 120k diff chars, two attempts.
  */
 export const baseConfigSchema = z.object({
-  /** Path to the agentfactory sqlite DB (read for in_review tasks, written via add_comment).
+  /** Path to the agentfactory sqlite DB (read for in_review tasks, written via core's addComment).
    *  XOR with `board`. */
   db: z.string().min(1).optional(),
   /** Remote board (#46): url + a supervisor token (inline or via tokenEnv), or a plain service
