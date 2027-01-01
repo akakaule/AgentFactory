@@ -42,6 +42,11 @@ describe('automatic approval over HTTP needs the reviewer\'s run and a superviso
     expect(core.getTask(key).aiReview?.verdict).toBe('clean');
   });
 
+  it('a caller that declines to approve stays declined over HTTP', async () => {
+    await http('supervisor').addComment(key, { actor: 'agent', body: clean, executionId: run(), mayApprove: false });
+    expect(where()).toBe('in_review description');
+  });
+
   it('a supervisor token without a review run approves nothing', async () => {
     await http('supervisor').addComment(key, { actor: 'agent', body: clean });
     expect(where()).toBe('in_review description');

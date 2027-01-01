@@ -240,8 +240,11 @@ The board itself never runs the engine — a supervisor posts the verdict: the i
 | --- | --- |
 | the reviewer, from its run | published; may approve |
 | the reviewer on a plain service token (board mode) | published; approves nothing |
+| the reviewer, from a run that has ended but is still the latest | published; approves nothing |
 | a person, `/review-task`, or an outside review loop | kept as advice; approves nothing |
-| any other run, such as a worker's | refused |
+| any other run (a worker's, another stage's, a cancelled or replaced one), or an agent that names no run while one is live | refused |
+
+A review kept as advice that names the current submission counts as its review: the reviewer does not review that submission again, so a person decides.
 
 A program that opens the database file directly has full access to it, so in local mode (`db`) this is a rule between AgentFactory's own programs, not a barrier against someone who can write to the file.
 

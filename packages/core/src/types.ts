@@ -782,8 +782,8 @@ export interface AddTaskMetricsInput {
 }
 export interface AddCommentInput {
   actor: Actor; body: string; actorUserId?: number | null; actorDelegate?: string | null; executionId?: string | undefined;
-  /** Set by the adapter from what it knows about the caller, never from the request: false = a review in
-   *  this comment approves nothing, whatever run it names. Absent = the run alone decides (direct database). */
+  /** false = a review in this comment approves nothing, whatever run it names. An adapter sets it from what
+   *  it knows about the caller; a request may only decline. Absent = the run alone decides (direct database). */
   mayApprove?: boolean | undefined;
 }
 export interface AddAttachmentInput { filename: string; mime: string; dataBase64: string; }

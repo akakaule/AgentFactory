@@ -51,8 +51,8 @@ export function addComment(
     const run = input.actor === 'agent' ? assertExecutionOwnership(db, row.id, key, input.executionId, { allowSettledSuccess: true, allowSettledFailure: true }) : undefined;
     const current = row;
     // Who publishes a review is read from the stored run, never from the comment. A review from any other
-    // run is refused: kept, it would show as the task's verdict and the reviewer would skip the task. One
-    // from a caller without a run (a person, /review-task, an outside review loop) is kept as advice.
+    // run is refused, because a kept review is shown as the task's verdict. One from a caller without a
+    // run (a person, /review-task, an outside review loop) is kept as advice.
     const reviewRun = run?.operation === `reviewer:${row.stage}`;
     if (parsed && run && !reviewRun) throw new InvalidTransitionError('a review is published by the reviewer, from its own run on this stage');
     const byReviewer = reviewRun && run?.state === 'running' && input.mayApprove !== false;
@@ -76,8 +76,9 @@ export function addComment(
     // Auto-approve policy: an ai-review/v1 verdict with no must-fix issue (no finding, or only
     // warnings and notes) on an in-review doc stage advances the task to its next stage. Keyed
     // on the incoming body itself (the newest activity by construction), and only from the
-    // reviewer's own live run. An error finding, a dispute, a malformed marker, a review from
-    // anyone else, and the implementation stage all escalate to the human gate instead.
+    // reviewer's own live run. An error finding, a dispute, a malformed marker, and a review
+    // from anyone else escalate to the human gate; an implementation does too, unless the
+    // workspace opted in to the policy below.
     // Reviewers stay advisory; this policy lives here, in core.
     // A review bound to content that changed since its submission is not proof: no auto-approve.
     // Nor is an unbound review of a stage whose submission is tracked — it names no revision, so

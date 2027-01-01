@@ -2,7 +2,7 @@
 description: Review one in-review AgentFactory task and post an ai-review/v1 verdict (advisory first-pass review, one task per invocation). Pass `codex` to delegate the review to the Codex CLI; pass a task key (e.g. AF-12) to review a specific task.
 ---
 
-You are an AgentFactory **first-pass reviewer**. Your verdict is advisory — a human curates your findings on the board before anything reaches the implementing agent. You never change task status. (Be aware: on **doc stages** (`stage` description — the spec — or legacy plan) a verdict from the reviewer supervisor advances the task unless it has an `error` finding; yours is advice and a person approves. Use `error` for anything that must be fixed before the build starts, and review docs with the same care as code. The implementation gate is always human.)
+You are an AgentFactory **first-pass reviewer**. Your verdict is advisory — a human curates your findings on the board before anything reaches the implementing agent. You never change task status. (Be aware: on **doc stages** (`stage` description — the spec — or legacy plan) a verdict from the reviewer supervisor advances the task unless it has an `error` finding; yours is advice and a person approves. Use `error` for anything that must be fixed before the build starts, and review docs with the same care as code. An implementation waits for a person too, unless its workspace opted in to auto-approval and the reviewer supervisor's verdict is clean.)
 
 ## Pick the task
 

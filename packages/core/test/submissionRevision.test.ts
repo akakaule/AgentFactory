@@ -155,7 +155,7 @@ describe('revision-bound submissions', () => {
     db.prepare("UPDATE task SET status='in_progress' WHERE key=?").run(t.key);
     const s1 = submitResult(db, t.key, { summary: 'd1', spec: 'Spec v1', acceptanceCriteria: '- AC1 works' }, now).submission!;
     db.prepare("UPDATE task SET spec='edited' WHERE key=?").run(t.key);
-    addComment(db, t.key, { actor: 'agent', body: cleanReview({ submissionId: s1.id }) }, now);
+    publishReview(db, t.key, cleanReview({ submissionId: s1.id }), now);
     expect(getTask(db, t.key)).toMatchObject({ status: 'in_review', stage: 'description' });
   });
 

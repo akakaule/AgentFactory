@@ -150,6 +150,17 @@ function validateSupervisorConfigFile(
         detail: `Valid board-mode config (${String(board['url'] ?? 'url unset')})`,
       });
     }
+    const workerEnv = typeof board['workerTokenEnv'] === 'string' ? board['workerTokenEnv'] : null;
+    const hasWorkerToken = (typeof board['workerToken'] === 'string' && board['workerToken'].trim().length > 0) || Boolean(workerEnv && env[workerEnv]?.trim());
+    if (sup === 'dispatcher' && !hasWorkerToken) {
+      checks.push({
+        id: 'config:dispatcher:worker-token',
+        label: 'dispatcher worker token',
+        status: 'fail',
+        detail: workerEnv ? `Board-mode config requires worker token env ${workerEnv} (not set)` : 'Board-mode config requires board.workerToken or board.workerTokenEnv',
+        hint: 'Mint a plain service token via "npm run token -- --label worker --service". The dispatcher does not start without one.',
+      });
+    }
   }
 
   // Supervisor-specific credential / provider checks
