@@ -1,5 +1,5 @@
-import { DELIVERY_WAIT_MS, REVIEW_WAIT_MS, isAgentEngine, isReviewReady, needsSetup, parseFailureComment } from '@agentfactory/core';
-import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, NotificationOutboxEntry, NotificationEventType, QuotaView, SupervisorView, Task, Status } from '@agentfactory/core';
+import { DELIVERY_WAIT_MS, REVIEW_WAIT_MS, isAgentEngine, isRestartMarker, isReviewReady, needsSetup, parseFailureComment } from '@agentfactory/core';
+import type { ActivityFeedRow, AttentionReason, CaptureNotificationsInput, NotificationOutboxEntry, NotificationEventType, NotificationSnapshot, QuotaView, SupervisorView, Task, Status } from '@agentfactory/core';
 
 /**
  * The unattended-loop notifier. A poll loop in the always-on web process that derives "you're
@@ -91,6 +91,8 @@ export interface NotifierCore {
   listSupervisors(): SupervisorView[];
   getQuota?(): QuotaView;
   listTasks(opts?: { status?: Status | undefined; doneSince?: string | undefined }): Task[];
+  /** Reads tasks and the activity high-water mark together in one read transaction. */
+  notificationSnapshot?(opts?: { doneSince?: string | undefined }): NotificationSnapshot;
   /** Resolves a task an activity row names that the scoped listing left out (a long-done one). */
   getTask?(key: string): Task;
   captureNotifications?: (input: CaptureNotificationsInput) => void | Promise<void>;
@@ -254,11 +256,11 @@ export class Notifier {
     if (rows.length) this.deps.core.setKv(CURSOR_KEY, String(this.cursor));
   }
 
-  private classify(row: ActivityFeedRow): { type: NotifyEvent; text: string } | null {
+  private classify(row: ActivityFeedRow): { type: NotifyEvent; text: string; setup?: boolean } | null {
     return this.classifyText(row);
   }
 
-  private classifyText(row: ActivityFeedRow): { type: NotifyEvent; text: string } | null {
+  private classifyText(row: ActivityFeedRow): { type: NotifyEvent; text: string; setup?: boolean } | null {
     if (row.type === 'status_change' && row.toStatus === 'in_review') {
       return { type: 'in_review', text: this.taskText(formatNotification({ event: 'in_review', taskKey: row.taskKey }), row.taskKey) };
     }
@@ -267,7 +269,7 @@ export class Notifier {
       if (f) {
         const skip = f.reason === 'max_attempts' || (f.attempt !== null && f.maxAttempts !== null && f.attempt >= f.maxAttempts);
         const event: TaskNotifyEvent = skip ? 'skip_listed' : 'failed';
-        return { type: event, text: this.taskText(formatNotification({ event, taskKey: row.taskKey }), row.taskKey) };
+        return { type: event, text: this.taskText(formatNotification({ event, taskKey: row.taskKey }), row.taskKey), setup: needsSetup({ failure: f }) };
       }
     }
     return null;
@@ -298,16 +300,15 @@ export class Notifier {
 
   /** New path: capture all derived events before attempting any network delivery. */
   private async durableTick(): Promise<void> {
-    // Task state is read BEFORE activity: a transition another process commits between the two reads
-    // then arrives as a row whose task still shows its old state (the row closes the old episode, and
-    // the next tick observes the new state once) — never as a state whose entry row a later tick replays.
-    // Done tasks drop out once settled: finished more than a day ago with no open alert. The day
-    // covers the tick that resolves a finishing task's alerts even across a notifier outage; an
-    // alert still open keeps its task listed until it is resolved.
-    const tasks = this.deps.core.listTasks({ doneSince: new Date(Date.now() - DONE_SETTLE_MS).toISOString() });
+    // Tasks and the newest activity id are read in one read transaction: every activity row up to
+    // that id is already reflected in `tasks`, and rows committed later wait for the next tick so
+    // the cursor never passes the snapshot and no stale snapshot can reopen a newer episode.
+    // Done tasks drop out once settled: finished more than a day ago with no open alert.
+    const doneSince = new Date(Date.now() - DONE_SETTLE_MS).toISOString();
+    const snapshot = this.deps.core.notificationSnapshot?.({ doneSince });
+    const tasks = snapshot ? snapshot.tasks : this.deps.core.listTasks({ doneSince });
+    const snapshotActivityId = snapshot ? snapshot.latestActivityId : null;
     const current = this.taskOccurrences(tasks);
-    const taskUpdatedMs = new Map(tasks.map((t) => [t.key, Date.parse(t.updatedAt)]));
-    const newestStatusMs = new Map<string, number>();
     const outside = new Map<string, Task | undefined>();
     const taskFor = (key: string): Task | undefined => {
       const listed = tasks.find(t => t.key === key);
@@ -320,24 +321,26 @@ export class Notifier {
       }
       return outside.get(key);
     };
-    // Drain the activity backlog (one bounded capture per page) before observing current state, so a
-    // state's entry row can't be consumed after its alert went out (more than a page of downtime activity).
+    // Drain activity up to `snapshotActivityId` (one bounded capture per page) before applying
+    // `current`, so episode-closing rows always land before the snapshot's state observations.
     for (;;) {
-      const rows = this.deps.core.activitySince(this.cursor, ACTIVITY_PAGE);
-      const drained = rows.length < ACTIVITY_PAGE;
+      const raw = snapshotActivityId !== null && this.cursor >= snapshotActivityId
+        ? []
+        : this.deps.core.activitySince(this.cursor, ACTIVITY_PAGE);
+      const rows = snapshotActivityId === null ? raw : raw.filter((r) => r.id <= snapshotActivityId);
+      const drained = snapshotActivityId === null
+        ? raw.length < ACTIVITY_PAGE
+        : raw.length < ACTIVITY_PAGE || rows.length < raw.length || (rows.length > 0 && rows[rows.length - 1]!.id >= snapshotActivityId);
       const occurrences: CaptureNotificationsInput['occurrences'] = [];
       const episodeStarts = new Set<string>();
       for (const row of rows) {
         const task = taskFor(row.taskKey);
-        if (row.type === 'status_change') {
-          const ms = Date.parse(row.createdAt);
-          if (Number.isFinite(ms)) {
-            const prev = newestStatusMs.get(row.taskKey);
-            if (prev === undefined || ms > prev) newestStatusMs.set(row.taskKey, ms);
-          }
-          if (task && row.toStatus) {
-            for (const eventType of STATUS_EPISODES[row.toStatus] ?? []) episodeStarts.add(`task:${task.key}:${eventType}`);
-          }
+        if (task && row.type === 'status_change' && row.toStatus) {
+          for (const eventType of STATUS_EPISODES[row.toStatus] ?? []) episodeStarts.add(`task:${task.key}:${eventType}`);
+        }
+        if (task && row.type === 'comment' && isRestartMarker(row.body)) {
+          episodeStarts.add(`task:${task.key}:setup_needed`);
+          episodeStarts.add(`task:${task.key}:skip_listed`);
         }
         // Current task state owns review/blocked/setup/exhaustion edges; activity still captures
         // transient failures and tasks that cannot be resolved through listTasks. Review entries are
@@ -346,7 +349,7 @@ export class Notifier {
         if (row.type === 'status_change' && row.toStatus === 'in_review') continue;
         const event = this.classify(row);
         if (!event || !this.cfg.events.has(event.type)) continue;
-        if (task && (event.type === 'skip_listed' || needsSetup(task))) continue;
+        if (task && (event.type === 'skip_listed' || event.setup)) continue;
         if (task?.status === 'backlog' && event.type === 'failed') continue;
         occurrences.push({
           key: `activity:${row.id}`, eventType: event.type,
@@ -354,20 +357,11 @@ export class Notifier {
         });
       }
       const nextCursor = rows.length ? rows[rows.length - 1]!.id : this.cursor;
-      // A logged entry into a status starts a new episode of its attention, even when the task left
-      // and re-entered that status between two polls (or while the notifier was down). Close the
-      // previous episode first, so its delivered or acknowledged alert can't absorb the new one; an
-      // active observation from a task snapshot older than its newest status row waits for next tick.
+      // A logged status entry or restart begins a new episode even when it happened between polls
+      // or while the notifier was down. Close the previous episode first so an acknowledged alert
+      // cannot absorb the new one; the consistent snapshot applied once drained decides what alerts.
       occurrences.push(...current.filter(o => o.stateKey !== undefined && episodeStarts.has(o.stateKey)).map(o => ({ ...o, active: false })));
-      if (drained) {
-        const fresh = current.filter((o) => {
-          if (o.active === false || !o.taskKey) return true;
-          const statusMs = newestStatusMs.get(o.taskKey);
-          const updatedMs = taskUpdatedMs.get(o.taskKey);
-          return statusMs === undefined || updatedMs === undefined || !Number.isFinite(updatedMs) || updatedMs >= statusMs;
-        });
-        occurrences.push(...this.stateOccurrences(), ...fresh);
-      }
+      if (drained) occurrences.push(...this.stateOccurrences(), ...current);
       const quotaAlerts = this.quotaAlerts;
       this.quotaAlerts = null; // if the write fails, the next round starts from what is stored
       await this.deps.core.captureNotifications!({

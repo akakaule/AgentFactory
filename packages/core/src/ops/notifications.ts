@@ -2,8 +2,33 @@ import type { DB } from '../db.js';
 import { transaction } from '../transaction.js';
 import { ValidationError } from '../errors.js';
 import { nowIso } from '../time.js';
-import type { AttentionOccurrence, CaptureNotificationsInput, NotificationOutboxEntry, OpenAttention, SettleNotificationInput } from '../types.js';
+import type { AttentionOccurrence, CaptureNotificationsInput, NotificationOutboxEntry, OpenAttention, SettleNotificationInput, Task } from '../types.js';
 import { captureNotifications as captureRows, MAX_NOTIFICATION_TEXT, selectAllNotificationOutbox, selectAttentionOccurrences, selectOpenAttention, selectReadyNotificationOutbox, settleNotificationOutbox as settleRow, resolveAttention as resolveRow, snoozeAttention as snoozeRow } from '../repo/notifications.js';
+import { latestActivityId } from '../repo/activity.js';
+import { listTasks } from './listTasks.js';
+
+export interface NotificationSnapshot {
+  tasks: Task[];
+  latestActivityId: number;
+}
+
+/** Read tasks and the activity high-water mark in one deferred read transaction (`BEGIN`, never
+ *  taking the write lock) so every activity row up to `latestActivityId` is reflected in `tasks`. */
+export function notificationSnapshot(
+  db: DB,
+  opts: { doneSince?: string | undefined } = {},
+): NotificationSnapshot {
+  db.exec('BEGIN');
+  try {
+    const tasks = listTasks(db, { doneSince: opts.doneSince });
+    const latest = latestActivityId(db);
+    db.exec('COMMIT');
+    return { tasks, latestActivityId: latest };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
 
 function validateCapture(input: CaptureNotificationsInput): void {
   if (!Number.isInteger(input.sourceCursor) || input.sourceCursor < 0) throw new ValidationError('notification source cursor must be a nonnegative integer');

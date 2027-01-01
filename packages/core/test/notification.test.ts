@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { createCore } from '../src/index.js';
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCore, openDb, runMigrations } from '../src/index.js';
 import { makeTestDb } from './helpers.js';
 
 const NOW = '2026-09-14T18:00:00.000Z';
@@ -238,5 +241,58 @@ describe('recoverable attention notifications', () => {
     const unfiltered = core.listNotificationOutbox(NOW, 100);
     expect(unfiltered).toHaveLength(100);
     expect(unfiltered.every((r) => r.destination === 'http://removed.invalid/hook')).toBe(true);
+  });
+
+  it('reads tasks and latestActivityId in one deferred BEGIN transaction without taking a write lock', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-snap-'));
+    const dbPath = join(dir, 'board.db');
+    const db1 = openDb(dbPath);
+    runMigrations(db1);
+    const db2 = openDb(dbPath);
+    try {
+      const core1 = createCore(db1);
+      const core2 = createCore(db2);
+      const t1 = core1.createTask({ title: 'First', spec: 's', acceptanceCriteria: 'a' });
+
+      // SQL-level check: uses BEGIN (not BEGIN IMMEDIATE) and commits cleanly
+      const execSpy = vi.spyOn(db1, 'exec');
+      const snap = core1.notificationSnapshot({ doneSince: '2020-01-01T00:00:00.000Z' });
+      expect(snap.tasks.map((t) => t.key)).toEqual([t1.key]);
+      expect(snap.latestActivityId).toBe(core1.latestActivityId());
+      const sqls = execSpy.mock.calls.map((c) => String(c[0]).trim().toUpperCase());
+      expect(sqls).toEqual(['BEGIN', 'COMMIT']);
+      execSpy.mockRestore();
+
+      // Concurrency check: while db1 holds a BEGIN read snapshot, db2 can write without SQLITE_BUSY,
+      // and db1 still sees its consistent snapshot until COMMIT.
+      db1.exec('BEGIN');
+      try {
+        const beforeMax = (db1.prepare('SELECT MAX(id) AS m FROM activity').get() as { m: number | null }).m ?? 0;
+        const t2 = core2.createTask({ title: 'Second on writer', spec: 's', acceptanceCriteria: 'a' });
+        expect(t2.key).not.toBe(t1.key);
+        const insideMax = (db1.prepare('SELECT MAX(id) AS m FROM activity').get() as { m: number | null }).m ?? 0;
+        expect(insideMax).toBe(beforeMax);
+      } finally {
+        db1.exec('COMMIT');
+      }
+      const after = core1.notificationSnapshot({ doneSince: '2020-01-01T00:00:00.000Z' });
+      expect(after.tasks).toHaveLength(2);
+      expect(after.latestActivityId).toBe(core2.latestActivityId());
+
+      // Error check: rolls back cleanly on failure inside the read transaction
+      const origPrepare = db1.prepare.bind(db1);
+      const failOnce = vi.spyOn(db1, 'prepare').mockImplementationOnce(() => { throw new Error('boom'); });
+      const execErrSpy = vi.spyOn(db1, 'exec');
+      expect(() => core1.notificationSnapshot()).toThrow('boom');
+      expect(execErrSpy.mock.calls.map((c) => String(c[0]).trim().toUpperCase())).toEqual(['BEGIN', 'ROLLBACK']);
+      failOnce.mockRestore();
+      execErrSpy.mockRestore();
+      // Connection is usable afterwards (not stuck in a transaction)
+      expect(origPrepare('SELECT 1 AS ok').get()).toEqual({ ok: 1 });
+    } finally {
+      db2.close();
+      db1.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,4 +1,4 @@
-import type { Task } from './types.js';
+import type { FailureSummary, Task } from './types.js';
 
 /** What a task needs from the human. Ordered by how directly the human unblocks work. */
 export type NeedKind = 'question' | 'review' | 'attempts' | 'setup' | 'host' | 'delivery' | 'spec';
@@ -17,7 +17,7 @@ export const REVIEW_WAIT_MS = 30 * 60000;
 export const DELIVERY_WAIT_MS = 60 * 60000;
 
 /** A failure only a human can fix (credentials, permissions, a missing tool) — same rule as the notifier. */
-export function needsSetup(task: Pick<Task, 'failure'>): boolean {
+export function needsSetup(task: { failure?: Pick<FailureSummary, 'reason' | 'detail'> | null | undefined }): boolean {
   const f = task.failure;
   return !!f && (f.reason === 'spawn_failed' ||
     /^could not start [a-z0-9_-]+: ENOENT\b/.test(f.detail ?? '') ||
