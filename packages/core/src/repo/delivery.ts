@@ -169,11 +169,12 @@ const EARLIER_PR_RE = /^PR (\S+) belongs to an earlier round of this task, so it
 export const isEarlierPrNote = (body: string): boolean => EARLIER_PR_RE.test(body.trim());
 /**
  * Does this merged PR belong to a round before a person last started the task anew? All three moves
- * below drop the delivery as new work. With a known approved commit it does when it was merged
- * before that commit was first handed in (first: the same commit may be handed in again after the
- * merge), or when its head was handed in by the reopening (merged since, it still holds only the old
- * work). A PR whose head is the approved commit holds this round's work, whenever it was merged.
- * Without one nothing shows a mismatch, so only a merge by the reopening counts.
+ * below drop the delivery as new work. With a known approved commit it is taken as an earlier
+ * round's when it was merged at or before the later of the reopening and that commit's first hand-in
+ * (first: the same commit may be handed in again after the merge), or when its head was handed in by
+ * the reopening. This goes by times and heads, not by what the commits contain. A PR whose head is
+ * the approved commit is this round's, whenever it was merged. Without a known approved commit
+ * nothing shows a mismatch, so only a merge at or before the reopening counts.
  */
 export function isEarlierRoundPr(db: DB, row: DeliveryRow, obs: DeliveryObservation): boolean {
   if (obs.prState !== 'merged' || (obs.headSha && obs.headSha === row.approved_head_sha)) return false;
