@@ -22,7 +22,7 @@ const prUrl = (p: Provider, n: number): string => (p === 'github'
 
 /** A host whose default branch is `main`, listing `prs` newest first, every check green. */
 function host(p: Provider, prs: Pr[]) {
-  const state = { prs, writes: [] as string[], reads: [] as string[], runs: [{ name: 'build', status: 'completed', conclusion: 'success', html_url: null, details_url: null }] as unknown[] };
+  const state = { prs, builds: [] as unknown[], writes: [] as string[], reads: [] as string[], runs: [{ name: 'build', status: 'completed', conclusion: 'success', html_url: null, details_url: null }] as unknown[] };
   const render = (pr: Pr): unknown => (p === 'github'
     ? ghPr({ number: pr.n, html_url: prUrl(p, pr.n), state: pr.state === 'open' ? 'open' : 'closed', merged: pr.state === 'merged',
       ...(pr.conflict ? { mergeable: false } : {}),
@@ -56,7 +56,8 @@ function host(p: Provider, prs: Pr[]) {
     if (url.includes('/check-suites')) return ok({ check_suites: [] });
     if (url.includes('/statuses')) return ok({ value: [{ state: state.prs.some((pr) => pr.red) ? 'failed' : 'succeeded', context: { name: 'Build' } }] });
     if (url.includes('/status')) return ok({ statuses: [] });
-    if (url.includes('/policy/evaluations') || url.includes('/build/builds')) return ok({ value: [] });
+    if (url.includes('/build/builds')) return ok({ value: state.builds });
+    if (url.includes('/policy/evaluations')) return ok({ value: [] });
     return ok({ default_branch: 'main', defaultBranch: 'refs/heads/main' });
   }) as FetchJson;
   return { state, fetchJson };
@@ -257,9 +258,10 @@ describe.each(MATRIX)('a pull request into another branch than the meant one (%s
     const { core, key } = approved(p);
     const { state, fetchJson } = host(p, [{ n: 43, state: 'merged', into: 'main' }, { n: 44, state: 'merged', into: 'release' }]);
     state.runs = [{ name: 'build', status: 'in_progress', conclusion: null, html_url: null, details_url: null }];
+    state.builds = [{ id: 31, status: 'inProgress', result: null, sourceVersion: MERGE, definition: { name: 'CI' } }];
     const w = watcherFor(p, backendFor(core, backend), fetchJson, false, true);
     await w.tick();
-    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 43) } });
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 43), checksState: 'pending' } });
     core.updateWorkspace('default', { baseBranch: 'release' });
     state.prs[0]!.red = true;
     await w.tick();
@@ -305,6 +307,169 @@ describe.each(MATRIX)('a pull request into another branch than the meant one (%s
     const silent: FetchJson = async (url, init) => JSON.parse(JSON.stringify(await fetchJson(url, init)).replaceAll(/"(base|targetRefName)":/g, '"unnamed":')) as FetchResponse;
     await watcherFor(p, backendFor(core, backend), silent).tick();
     expect(statusOf(core, key)).toBe('done');
+  });
+
+  /** #43 at HEAD is red; the repair hands in HEAD_2 with #44 into release. */
+  const repaired = async () => {
+    const { core, key } = approved(p);
+    const { state, fetchJson } = host(p, [{ n: 43, state: 'open', into: 'main', red: true }]);
+    const w = watcherFor(p, backendFor(core, backend), fetchJson);
+    await w.tick();
+    expect(statusOf(core, key)).toBe('queued');
+    const revision = handIn(p, core, key, HEAD_2, [44]);
+    state.prs[0]!.red = false;
+    state.prs.push({ n: 44, state: 'open', into: 'release', head: HEAD_2 });
+    return { core, key, state, w, revision };
+  };
+  const deliveredBy44 = async ({ core, key, state, w }: Awaited<ReturnType<typeof repaired>>) => {
+    for (let i = 0; i < 3; i++) await w.tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: ref(p, 44), prState: 'open' } });
+    expect(comments(core, key)).toContain(note(p, 44, 'release'));
+    Object.assign(state.prs[1]!, { into: 'main', state: 'merged' });
+    await w.tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 44), prState: 'merged' } });
+  };
+
+  it('a merge of the commit before the repair does not complete the task after the repair is approved', async () => {
+    const r = await repaired();
+    r.state.prs[0]!.state = 'merged';
+    await r.w.tick();
+    expect(statusOf(r.core, r.key)).toBe('in_review');
+    approve(r.core, r.key, r.revision);
+    await deliveredBy44(r);
+  });
+
+  it('the same when the older one was still open at the approval and is merged later', async () => {
+    const r = await repaired();
+    approve(r.core, r.key, r.revision);
+    await r.w.tick();
+    expect(r.core.getTask(r.key).delivery).toMatchObject({ prId: ref(p, 43), prState: 'open' });
+    r.state.prs[0]!.state = 'merged';
+    await deliveredBy44(r);
+  });
+
+  it('the one into main was closed, the linked one was moved to main and merged: done without a repair', async () => {
+    const { core, key } = approved(p, [44]);
+    const { state, fetchJson } = host(p, [{ n: 44, state: 'open', into: 'release' }, { n: 43, state: 'open', into: 'main' }]);
+    const w = watcherFor(p, backendFor(core, backend), fetchJson);
+    await w.tick();
+    expect(core.getTask(key).delivery).toMatchObject({ prId: ref(p, 43) });
+    state.prs[1]!.state = 'closed';
+    Object.assign(state.prs[0]!, { into: 'main', state: 'merged' });
+    await w.tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 44) } });
+    expect(comments(core, key)).toEqual([note(p, 44, 'release')]);
+  });
+
+  it.each(['open', 'merged'] as const)('the linked one into main was closed and another one into main is %s: that one completes the task', async (prState) => {
+    const { core, key } = approved(p, [43]);
+    const { state, fetchJson } = host(p, [{ n: 43, state: 'closed', into: 'main' }, { n: 44, state: prState, into: 'main' }]);
+    const w = watcherFor(p, backendFor(core, backend), fetchJson);
+    await w.tick();
+    state.prs[1]!.state = 'merged';
+    for (let i = 0; i < 2; i++) await w.tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 44) } });
+    expect(comments(core, key)).toEqual([]);
+  });
+
+  it.each([['alone', []], ['beside one into release', [{ n: 44, state: 'open' as const, into: 'release' }]]])('a closed one into main %s gives its one repair', async (_how, others) => {
+    const { core, key } = approved(p, [43]);
+    const { fetchJson } = host(p, [...others, { n: 43, state: 'closed', into: 'main' }]);
+    const w = watcherFor(p, backendFor(core, backend), fetchJson);
+    await w.tick();
+    await w.tick();
+    expect(statusOf(core, key)).toBe('queued');
+    expect(comments(core, key)).toHaveLength(1);
+    expect(comments(core, key)[0]).toContain('pr_closed');
+  });
+
+  it('the base branch setting is cleared before the answer is recorded: judged by the default branch', async () => {
+    const { core, key } = approved(p);
+    core.updateWorkspace('default', { baseBranch: 'integration' });
+    const { fetchJson } = host(p, [{ n: 44, state: 'merged', into: 'release' }]);
+    const board = backendFor(core, backend);
+    const cleared: WatcherCore = { ...board, recordDeliveryCheck: (k, obs) => {
+      core.updateWorkspace('default', { baseBranch: null });
+      return board.recordDeliveryCheck(k, obs);
+    } };
+    await watcherFor(p, cleared, fetchJson).tick();
+    expect(statusOf(core, key)).toBe('delivering');
+    expect(comments(core, key)).toEqual([note(p, 44, 'release')]);
+  });
+
+  it('a stored one that was closed is not shown as open after another was merged into staging', async () => {
+    const { core, key } = approved(p);
+    const { state, fetchJson } = host(p, [{ n: 44, state: 'open', into: 'release' }]);
+    const w = watcherFor(p, backendFor(core, backend), fetchJson);
+    await w.tick();
+    state.prs[0]!.state = 'closed';
+    state.prs.push({ n: 45, state: 'merged', into: 'staging' });
+    await w.tick();
+    const shown = () => { const t = core.getTask(key); return { status: t.status, updatedAt: t.updatedAt, delivery: t.delivery, activity: t.activity }; };
+    const after = shown();
+    expect(after).toMatchObject({ status: 'delivering', delivery: { prUrl: null, prId: null, prState: 'unknown' } });
+    await w.tick();
+    expect(shown()).toEqual(after);
+    expect(comments(core, key)).toEqual([note(p, 44, 'release'), note(p, 45, 'staging')]);
+    expect(state.writes).toEqual([]);
+  });
+
+  it('the same one first open, then merged into release: no longer shown as open', async () => {
+    const { core, key } = approved(p);
+    const { state, fetchJson } = host(p, [{ n: 44, state: 'open', into: 'release' }]);
+    const w = watcherFor(p, backendFor(core, backend), fetchJson);
+    await w.tick();
+    state.prs[0]!.state = 'merged';
+    await w.tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, prState: 'unknown' } });
+    expect(comments(core, key)).toEqual([note(p, 44, 'release')]);
+  });
+
+  it('moved to release while the repair is being prepared: no repair', async () => {
+    const { core, key } = approved(p);
+    const { state, fetchJson } = host(p, [{ n: 43, state: 'open', into: 'main', red: true }]);
+    const board = backendFor(core, backend);
+    const slow: WatcherCore = { ...board, failDelivery: async (k, input) => {
+      state.prs[0]!.into = 'release';
+      await watcherFor(p, board, fetchJson).tick();
+      return board.failDelivery(k, input);
+    } };
+    await watcherFor(p, slow, fetchJson).tick();
+    expect(statusOf(core, key)).toBe('delivering');
+    expect(comments(core, key)).toEqual([note(p, 43, 'release')]);
+  });
+
+  it('a branch that is itself named refs/heads/main is not main', async () => {
+    const { core, key } = approved(p);
+    const { fetchJson } = host(p, [{ n: 44, state: 'merged', into: 'refs/heads/main' }]);
+    await watcherFor(p, backendFor(core, backend), fetchJson).tick();
+    expect(statusOf(core, key)).toBe('delivering');
+  });
+
+  it('a base branch stored as a full ref means that branch', async () => {
+    const { core, key } = approved(p);
+    core.updateWorkspace('default', { baseBranch: 'refs/heads/main' });
+    const { fetchJson } = host(p, [{ n: 43, state: 'merged', into: 'main' }]);
+    await watcherFor(p, backendFor(core, backend), fetchJson).tick();
+    expect(statusOf(core, key)).toBe('done');
+  });
+
+  it.runIf(p === 'azdo')('the default branch is read only when it is needed, and a failure there backs off', async () => {
+    const { core, key } = approved(p);
+    const { state, fetchJson } = host(p, [{ n: 44, state: 'merged', into: 'release' }]);
+    const isRepo = (url: string): boolean => url.includes('/repositories/widgets?');
+    const failing: FetchJson = async (url, init) => (isRepo(url) ? { status: 500, headers: {}, body: null } : fetchJson(url, init));
+    const w = watcherFor(p, backendFor(core, backend), failing);
+    await w.tick();
+    const reads = state.reads.length;
+    await w.tick();
+    expect(state.reads).toHaveLength(reads); // backed off
+    expect(statusOf(core, key)).toBe('delivering');
+    expect(comments(core, key)).toEqual([]);
+    core.updateWorkspace('default', { baseBranch: 'release' });
+    await watcherFor(p, backendFor(core, backend), fetchJson).tick();
+    expect(statusOf(core, key)).toBe('done');
+    expect(state.reads.filter(isRepo)).toEqual([]);
   });
 
   it.runIf(p === 'github')('with automatic merging, an approved green one into release is not merged', async () => {

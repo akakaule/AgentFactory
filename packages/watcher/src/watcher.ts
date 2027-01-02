@@ -3,7 +3,7 @@ import type { WatcherConfig } from './config.js';
 import type { WatcherDeps } from './types.js';
 import { makeGitHubProvider } from './providers/github.js';
 import { makeAzdoProvider } from './providers/azdo.js';
-import { ProviderHttpError, goesElsewhere, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './providers/types.js';
+import { ProviderHttpError, goesElsewhere, isOtherHead, type Meant, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './providers/types.js';
 import { resolveCredential } from './credentials.js';
 import { makeAzdoWorkItems } from './providers/azdoWorkItems.js';
 import { syncInbound, syncOutbound } from './adoSync.js';
@@ -33,11 +33,6 @@ export function extractAdoWorkItemIds(detail: {
     if (byLabel) add(Number(byLabel[1]));
   }
   return [...seen];
-}
-
-/** Both heads known and different: a check verdict on `observed` says nothing about the approved commit. */
-function isOtherHead(observed: string | null | undefined, approved: string | null | undefined): boolean {
-  return !!observed && !!approved && observed.toLowerCase() !== approved.toLowerCase();
 }
 
 /** The hidden line that, together with the board's record, proves a PR is the watcher's own early draft. */
@@ -477,12 +472,16 @@ export class Watcher {
     if (this.isScopePaused(scope)) return;
 
     const latestLinkUrl = [...detail.links].reverse().find((l) => l.kind === 'pr')?.url ?? null;
-    const prUrl = delivery.prUrl ?? (latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null);
+    // Core holds back a stored merge while the newest link names another PR. Once that hand-in is the
+    // approved one, look at its link again instead of staying at the merge.
+    const heldBack = delivery.prState === 'merged' && detail.status !== 'done' && (detail.submission?.id ?? null) === (delivery.submissionId ?? null);
+    const link = latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null;
+    const prUrl = (heldBack ? link : null) ?? delivery.prUrl ?? link;
     const cred = await this.credentialFor(detail.workspace, delivery.provider);
     const provider = this.buildProvider(delivery.provider, cred.token);
     const profile = this.workspaceProfiles.get(detail.workspace);
     // A completed task keeps the PR that completed it, whatever the base branch setting says by now.
-    const meant = detail.status === 'done' ? undefined : { base: profile?.baseBranch ?? null };
+    const meant: Meant | undefined = detail.status === 'done' ? undefined : { base: profile?.baseBranch ?? null, approvedHead: delivery.approvedHeadSha ?? null };
     let result: DeliveryCheckResult;
     // a board-issued read ticket taken before the provider request: core records what this poll saw
     // only if no read that started later (a git refresh that saw a push) was recorded meanwhile —
@@ -592,7 +591,8 @@ export class Watcher {
     // An exhausted repair budget is its own outcome: core keeps the task in Delivering and posts
     // one `repair_exhausted` note instead of bouncing it.
     const bounce = async (input: Parameters<typeof core.failDelivery>[1], what: string): Promise<void> => {
-      const after = await core.failDelivery(key, input);
+      // Only for the state this poll recorded: another check may have seen the PR move since.
+      const after = await core.failDelivery(key, { ...input, ...(recorded.stateChangedAt ? { expectedStateChangedAt: recorded.stateChangedAt } : {}) });
       if (after.status === 'delivering' && after.delivery?.repairExhausted) {
         console.warn(`[watcher] ${key}: ${what}, but the delivery repair budget is exhausted — left in Delivering until a human restarts the task`);
       } else {

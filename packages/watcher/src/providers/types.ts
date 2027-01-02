@@ -36,24 +36,39 @@ export interface DeliveryCheckResult {
    *  when the poll read no checks (no PR, unknown commit, merge conflict). */
   observed?: ObservedCheck[];
   incomplete?: true;
-  /** The stored or linked PR, when it goes into another branch and another PR was taken instead. */
+  /** The stored or linked PR, when another PR was taken instead (it goes into another branch, or is closed). */
   passedOver?: PrObservation;
   /** The commit the checks describe; only 'merge_commit' is post-merge evidence. Absent = head. */
   checksTarget?: DeliveryChecksTarget;
 }
 
-export const goesElsewhere = (pr: PrObservation, meant: { base: string | null } | undefined): boolean =>
+/** What an active delivery's PR is judged by: the workspace's base branch and the approved commit. */
+export interface Meant { base: string | null; approvedHead: string | null }
+
+export const goesElsewhere = (pr: PrObservation, meant: Meant | undefined): boolean =>
   !!meant && targetFit(pr.target, meant.base, pr.defaultBranch) === 'mismatch';
+
+/** Is the stored or linked PR reason to look for another one of the branch? */
+export const mayGiveWay = (pr: PrObservation, meant: Meant | undefined): boolean =>
+  goesElsewhere(pr, meant) || (!!meant && pr.state === 'closed' && !!pr.target);
+
+/** Both heads known and different: what is said of `observed` says nothing about the approved commit. */
+export function isOtherHead(observed: string | null | undefined, approved: string | null | undefined): boolean {
+  return !!observed && !!approved && observed.toLowerCase() !== approved.toLowerCase();
+}
 
 /**
  * The PR of a branch: one into the meant branch first, merged before open. Without one, the stored
- * or linked PR stays unless it is closed; then any merged or open one. Null when `list` and `kept`
- * hold nothing but closed PRs that nobody named.
+ * or linked PR stays, unless it is closed and went into another branch; then any merged or open one.
+ * A merge of another commit than the approved one never takes the place of a stored or linked PR.
+ * `kept` was read by itself, so its entry in the list, which may be older, does not count.
+ * Null when `all` and `kept` hold nothing but closed PRs that nobody named.
  */
-export function choosePr<T>(kept: T | null, list: T[], obs: (p: T) => PrObservation, meant: { base: string | null } | undefined): T | null {
+export function choosePr<T>(kept: T | null, all: T[], obs: (p: T) => PrObservation, meant: Meant | undefined): T | null {
+  const list = all.filter((p) => !(kept && (obs(p).id === obs(kept).id || (obs(p).state === 'merged' && isOtherHead(obs(p).headSha, meant?.approvedHead)))));
   const live = (prs: T[]): T | undefined => prs.find((p) => obs(p).state === 'merged') ?? prs.find((p) => obs(p).state === 'open');
   return live(list.filter((p) => !goesElsewhere(obs(p), meant)))
-    ?? (kept && obs(kept).state !== 'closed' ? kept : live(list) ?? kept);
+    ?? (kept && !(obs(kept).state === 'closed' && goesElsewhere(obs(kept), meant)) ? kept : live(list) ?? kept);
 }
 
 /** Commit status published by the watcher to attest a proven local runner verification. */
@@ -78,9 +93,9 @@ export interface DeliveryProviderApi {
    * Observe the PR (by `prUrl` when the finish protocol recorded one, else by head branch)
    * and its checks. `postMergeChecks` switches a merged PR's check target from the PR head
    * to the merge commit. With `meant`, a PR into another branch than the meant one (`base`, else the
-   * default branch) gives way to one into it, and its checks are not read. Throws ProviderHttpError on HTTP failure — the watcher backs off.
+   * default branch) gives way to one into it, and its checks are not read; a closed one gives way too. Throws ProviderHttpError on HTTP failure — the watcher backs off.
    */
-  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[]; meant?: { base: string | null } }): Promise<DeliveryCheckResult>;
+  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[]; meant?: Meant }): Promise<DeliveryCheckResult>;
   /**
    * Best-effort: pull concise error excerpts for a failing verdict — the build-log issues (ADO
    * timeline) or check-run output (GitHub) behind the red checks — so the requeue note hands the

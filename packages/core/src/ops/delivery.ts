@@ -7,7 +7,7 @@ import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
-import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, formatOtherTargetBody, hasOtherTargetNote, isNotedOtherTarget, targetFit, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
+import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, formatOtherTargetBody, hasOtherTargetNote, isPassedOver, targetFit, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
 import { insertDependency } from '../repo/taskDependencies.js';
 import { createTaskWithinTransaction } from './createTask.js';
 import { buildFailureComment } from '../failure.js';
@@ -126,7 +126,7 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     const otherTarget = current && row.status !== 'done' && !!prRef && noteOtherTarget(db, row, prRef, obs.prTarget, obs.hostDefaultBranch, ts);
     if (current && row.status !== 'done' && obs.passedOver) noteOtherTarget(db, row, obs.passedOver.id, obs.passedOver.target, obs.hostDefaultBranch, ts);
     if (otherTarget && obs.prState === 'merged') {
-      if (isSpentPr([prRef], { id: d.pr_id, url: d.pr_url })) {
+      if (d.pr_id || d.pr_url) { // whatever PR the row holds, the watcher passed it over for this one
         upsertDelivery(db, row.id, { provider: d.provider, branch: d.branch, prUrl: null, submissionId: d.submission_id, approvedHeadSha: d.approved_head_sha }, ts);
         touch(db, row.id, ts);
       }
@@ -155,7 +155,7 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       if (changed) touch(db, row.id, ts);
       return { changed, accepted, stateChangedAt };
     }
-    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence)) return { changed: true, accepted, stateChangedAt };
+    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence, obs)) return { changed: true, accepted, stateChangedAt };
     if (changed) touch(db, row.id, ts);
     return { changed, accepted, stateChangedAt, ...(otherTarget ? { otherTarget } : {}) };
   });
@@ -239,7 +239,7 @@ export function completeDelivery(db: DB, key: string, note: string, expectedStat
 }
 
 /** Runs inside the caller's transaction (observation, retry, or claim); never nests a transaction. */
-export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false): boolean {
+export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false, seen?: DeliveryObservation): boolean {
   if (row.archived_at || row.kind !== 'code' || row.stage !== 'implementation' ||
       !['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(row.status)) return false;
   const d = deliveryRowFor(db, row.id);
@@ -247,9 +247,12 @@ export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?:
   const spent = spentPrsFor(db, row.id, row.status);
   if (isSpentPr(spent, { id: d.pr_id, url: d.pr_url })) return false;
   // A repair may already have submitted a replacement PR, pending its own approval. A newest link
-  // known to go into another branch is no replacement, unless a later hand-in came with it.
+  // known to go into another branch, or passed over as closed, is no replacement, unless a later
+  // hand-in came with it or the merge is of another commit than the approved one.
   const latestPr = latestPrLinkUrl(db, row.id, spent);
-  if (latestPr && latestPr !== d.pr_url && !(isNotedOtherTarget(db, row.id, latestPr, d.pr_url) &&
+  const head = seen?.headSha ?? d.head_sha;
+  if (latestPr && latestPr !== d.pr_url && !(isPassedOver(db, row.id, latestPr, d.pr_url, seen?.passedOver?.id) &&
+      (!d.approved_head_sha || !head || head === d.approved_head_sha) &&
       (latestSubmissionFor(db, row.id, 'implementation')?.id ?? null) === d.submission_id)) return false;
   assertTransition(row.status, 'done', 'agent');
   setStatus(db, row.id, 'done', ts);

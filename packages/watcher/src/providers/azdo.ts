@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, isSpentPr, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, choosePr, goesElsewhere, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, choosePr, goesElsewhere, mayGiveWay, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
 import { azdoGuard, basicPat } from './azdoHttp.js';
 import { fitBody } from '../prBody.js';
 
@@ -340,11 +340,12 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       const base = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}/_apis/git/repositories/${e(remote.repo)}`;
 
       let pr: AdoPr | null = null;
-      // No PR answer names the default branch: read it once, and only to judge a target by it.
+      // No PR answer names the default branch: read it once, when no base branch is set or a target
+      // differs from it (core judges by the setting as it is then, which may be gone).
       let defaultBranch: string | undefined;
       const observe = (p: AdoPr): PrObservation => ({ ...toPr(remote, p), ...(defaultBranch ? { defaultBranch } : {}) });
       const readDefault = async (prs: AdoPr[]): Promise<void> => {
-        if (meant && !meant.base && defaultBranch === undefined && prs.some((p) => p.targetRefName))
+        if (meant && defaultBranch === undefined && prs.some((p) => p.targetRefName && (!meant.base || goesElsewhere(observe(p), meant))))
           defaultBranch = ((await get(`${base}?api-version=${apiVersion}`)) as { defaultBranch?: string }).defaultBranch?.replace(/^refs\/heads\//, '') ?? '';
       };
       const num = prUrl && !isSpentPr(spentPrs, { url: prUrl }) ? /\/pullrequest\/(\d+)(?:$|[/?#])/i.exec(prUrl)?.[1] : undefined;
@@ -354,7 +355,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       }
       const kept = pr;
       if (pr) await readDefault([pr]);
-      if (!pr || goesElsewhere(observe(pr), meant)) {
+      if (!pr || mayGiveWay(observe(pr), meant)) {
         const list = (await get(
           `${base}/pullrequests?searchCriteria.sourceRefName=${e(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=10&api-version=${apiVersion}`,
         )) as { value?: AdoPr[] };

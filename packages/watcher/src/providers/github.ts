@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, choosePr, goesElsewhere, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type DraftReadyCheck, type MarkReadyOutcome, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, choosePr, goesElsewhere, mayGiveWay, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type DraftReadyCheck, type MarkReadyOutcome, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
 /**
  * GitHub via REST with a token — deliberately not the `gh` CLI: a long-lived poller wants the
@@ -253,7 +253,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
         if (!isSpentPr(spentPrs, { id: `#${direct.number}`, url: direct.html_url })) pr = direct;
       }
       const kept = pr;
-      if (!pr || goesElsewhere(toPr(pr), meant)) {
+      if (!pr || mayGiveWay(toPr(pr), meant)) {
         const list = ((await get(
           `${repo}/pulls?head=${encodeURIComponent(`${remote.owner}:${branch}`)}&state=all&sort=updated&direction=desc&per_page=10`,
         )) as GitHubPr[]).filter((p) => !isSpentPr(spentPrs, { id: `#${p.number}`, url: p.html_url }));

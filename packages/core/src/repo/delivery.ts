@@ -40,7 +40,7 @@ export interface DeliveryObservation {
   /** The branch the PR goes into now, or went into when merged, and the host's default branch. */
   prTarget?: string | null | undefined;
   hostDefaultBranch?: string | null | undefined;
-  /** The stored or linked PR the watcher passed over because it goes into another branch. */
+  /** The stored or linked PR the watcher passed over: it goes into another branch, or is closed. */
   passedOver?: { id: string; target: string } | undefined;
   /** When the watcher started the provider request, on its own clock: display only ("as of"). */
   readStartedAt?: string | undefined;
@@ -172,11 +172,11 @@ const MERGED_COMPLETION_RE = /^PR (\S+) merged; checks (?:(?:green|not configure
 export const formatEarlierPrBody = (prRef: string): string => `PR ${prRef} belongs to an earlier round of this task, so it does not complete this one.`;
 const EARLIER_PR_RE = /^PR (\S+) belongs to an earlier round of this task, so it does not complete this one\.$/;
 export const isEarlierPrNote = (body: string): boolean => EARLIER_PR_RE.test(body.trim());
-/** Does a PR go into the meant branch: the workspace's base branch, else the host's default branch? */
+/** Does a PR go into the meant branch: the workspace's base branch, else the host's default branch?
+ *  Both names from the host are bare; only the workspace's setting can be stored as a full ref. */
 export function targetFit(target: string | null | undefined, baseBranch: string | null | undefined, hostDefault: string | null | undefined): 'match' | 'mismatch' | 'unknown' {
-  const bare = (ref: string | null | undefined): string => ref?.replace(/^refs\/heads\//, '') ?? '';
-  const into = bare(target), meant = bare(baseBranch) || bare(hostDefault);
-  return !into || !meant ? 'unknown' : into === meant ? 'match' : 'mismatch';
+  const meant = baseBranch?.replace(/^refs\/heads\//, '') || hostDefault;
+  return !target || !meant ? 'unknown' : target === meant ? 'match' : 'mismatch';
 }
 /** The note for a PR into another branch than the meant one. It does not make the PR spent: its
  *  target can change. Like the note above, addComment refuses it from an agent. */
@@ -189,10 +189,10 @@ export function hasOtherTargetNote(db: DB, taskId: number, prRef: string, target
   const rows = db.prepare(`SELECT body FROM activity WHERE task_id = ? AND type = 'comment' AND actor = 'agent' AND body LIKE 'PR % goes into %'`).all(taskId) as Array<{ body: string }>;
   return rows.some((r) => r.body.startsWith(start) && isOtherTargetNote(r.body));
 }
-/** Is `url` a PR of the same repository as `deliveredUrl` that has such a note? */
-export function isNotedOtherTarget(db: DB, taskId: number, url: string, deliveredUrl: string): boolean {
+/** Is `url` a PR of the same repository as `deliveredUrl` that has such a note, or that this check read and passed over? */
+export function isPassedOver(db: DB, taskId: number, url: string, deliveredUrl: string, passedOver: string | undefined): boolean {
   const repo = (u: string): string => u.replace(/\d+$/, ''), id = prIdFromUrl(url);
-  return id !== null && repo(url) === repo(deliveredUrl) && hasOtherTargetNote(db, taskId, id);
+  return id !== null && repo(url) === repo(deliveredUrl) && (id === passedOver || hasOtherTargetNote(db, taskId, id));
 }
 /**
  * Does this merged PR belong to a round before a person last started the task anew? All three moves
