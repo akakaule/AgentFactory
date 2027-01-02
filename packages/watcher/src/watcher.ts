@@ -3,7 +3,7 @@ import type { WatcherConfig } from './config.js';
 import type { WatcherDeps } from './types.js';
 import { makeGitHubProvider } from './providers/github.js';
 import { makeAzdoProvider } from './providers/azdo.js';
-import { ProviderHttpError, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './providers/types.js';
+import { ProviderHttpError, goesElsewhere, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './providers/types.js';
 import { resolveCredential } from './credentials.js';
 import { makeAzdoWorkItems } from './providers/azdoWorkItems.js';
 import { syncInbound, syncOutbound } from './adoSync.js';
@@ -480,6 +480,9 @@ export class Watcher {
     const prUrl = delivery.prUrl ?? (latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null);
     const cred = await this.credentialFor(detail.workspace, delivery.provider);
     const provider = this.buildProvider(delivery.provider, cred.token);
+    const profile = this.workspaceProfiles.get(detail.workspace);
+    // A completed task keeps the PR that completed it, whatever the base branch setting says by now.
+    const meant = detail.status === 'done' ? undefined : { base: profile?.baseBranch ?? null };
     let result: DeliveryCheckResult;
     // a board-issued read ticket taken before the provider request: core records what this poll saw
     // only if no read that started later (a git refresh that saw a push) was recorded meanwhile —
@@ -491,6 +494,7 @@ export class Watcher {
       result = await provider.check(remote, delivery.branch, prUrl, {
         postMergeChecks: this.config.postMergeChecks,
         ...(delivery.spentPrs ? { spentPrs: delivery.spentPrs } : {}),
+        ...(meant ? { meant } : {}),
       });
     } catch (err) {
       this.noteFailure(key, err, cred, 'provider check', { scope, workspace: detail.workspace });
@@ -503,14 +507,13 @@ export class Watcher {
     this.commandTokenEvictedAt.delete(detail.workspace);
 
     let { pr, checks } = result;
-    // A closed PR this episode never attributed (no prUrl yet) belongs to an EARLIER delivery
+    // A closed PR that neither this episode nor the task names (found by its branch) belongs to an EARLIER delivery
     // episode — e.g. the PR a pr_closed bounce left behind before the re-approval. It must not
     // bounce this episode: treat it as no PR, so a fresh one is opened below.
-    if (pr?.state === 'closed' && !delivery.prUrl) {
+    if (pr?.state === 'closed' && !prUrl) {
       pr = null;
       checks = { state: 'unknown', failing: [] };
     }
-    const profile = this.workspaceProfiles.get(detail.workspace);
     // Publish local-CI commit status BEFORE opening the PR so the host's pull_request workflow
     // sees `agentfactory/local-ci = success` immediately on the approved commit.
     // Only pass `result.observed` when `pr` is the retained PR from this poll (never a discarded closed PR).
@@ -554,11 +557,17 @@ export class Watcher {
       // approval marks the approved submission stale (only full SHAs — the board validates them)
       ...(pr?.headSha && FULL_SHA.test(pr.headSha) ? { headSha: pr.headSha } : {}),
       ...(result.checksTarget === 'merge_commit' && pr?.mergeCommitSha && FULL_SHA.test(pr.mergeCommitSha) ? { mergeCommitSha: pr.mergeCommitSha } : {}),
+      // core judges the target by the workspace's base branch as it is then, and writes the note
+      ...(pr?.target ? { prTarget: pr.target } : {}),
+      ...(pr?.defaultBranch ? { hostDefaultBranch: pr.defaultBranch } : {}),
       ...(pr?.mergedAt ? { mergedAt: pr.mergedAt } : {}), // core tells an earlier round's merge by it
       ...fence,
     });
     if (recorded.skipped) return;
     if (recorded.changed) console.log(`[watcher] ${key}: ${pr ? `PR ${pr.id} ${pr.state}` : 'no PR found'} · checks ${checks.state}`);
+
+    // Into another branch than the meant one: not merged, and no reason for a repair.
+    if (recorded.otherTarget || (pr && goesElsewhere(pr, meant))) return;
 
     if (pr?.state === 'open') await this.syncPrBody(key, detail, provider, remote, pr);
     // Approved on the board and green on the approved head: merge it; the next poll sees the merge.
@@ -580,7 +589,8 @@ export class Watcher {
     // An exhausted repair budget is its own outcome: core keeps the task in Delivering and posts
     // one `repair_exhausted` note instead of bouncing it.
     const bounce = async (input: Parameters<typeof core.failDelivery>[1], what: string): Promise<void> => {
-      const after = await core.failDelivery(key, input);
+      // Only for the state this poll recorded: another check may have seen the PR move since.
+      const after = await core.failDelivery(key, { ...input, ...(recorded.stateChangedAt ? { expectedStateChangedAt: recorded.stateChangedAt } : {}) });
       if (after.status === 'delivering' && after.delivery?.repairExhausted) {
         console.warn(`[watcher] ${key}: ${what}, but the delivery repair budget is exhausted — left in Delivering until a human restarts the task`);
       } else {

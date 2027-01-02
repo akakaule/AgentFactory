@@ -43,9 +43,9 @@ describe('DeliveryChip', () => {
     expect(container.querySelector('.af-delivery.fail')).toBeTruthy();
   });
 
-  it('shows "no PR found" when the PR is absent', () => {
+  it('shows "no matching PR" when none was found or only one into another branch', () => {
     render(<DeliveryChip delivery={delivery({ prState: 'not_found', checksState: 'unknown', prId: null })} />);
-    expect(screen.getByText('no PR found')).toBeInTheDocument();
+    expect(screen.getByText('no matching PR')).toBeInTheDocument();
   });
 
   it('renders as a link when a PR URL is known', () => {

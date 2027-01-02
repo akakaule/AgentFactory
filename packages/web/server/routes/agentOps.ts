@@ -51,6 +51,8 @@ const deliveryCheckBody = z.object({
   headSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(), // the PR head the provider reports
   mergeCommitSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
   mergedAt: z.string().nullable().optional(), // when the host says the PR was merged; core ignores an unreadable one
+  prTarget: z.string().nullable().optional(), // the branch the PR goes into, judged against the workspace's base branch
+  hostDefaultBranch: z.string().nullable().optional(),
   readStartedAt: z.string().datetime().optional(), // when the provider request began, on the watcher's clock (display only)
   readTicket: readTicket.optional(), // the board-issued read ticket taken before the request (orders observations)
 }).passthrough();

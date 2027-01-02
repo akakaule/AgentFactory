@@ -59,7 +59,7 @@ export { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFai
 export type { EarlyPrWork, EarlyPrReservation, EarlyPrState, RecordEarlyPrInput } from './ops/earlyPr.js';
 export { evaluateSubmissionCi, type SubmissionCheckItem, type SubmissionCheckOutcome, type SubmissionChecksRecord, type SubmissionChecksState, type SubmissionCiInput, type SubmissionCiVerdict } from './submissionCi.js';
 export { COMPLETE_RECHECK_MS, type SubmissionCheckTicket, type RecordSubmissionChecksInput } from './ops/submissionChecks.js';
-export { isSpentPr, type DeliveryObservation, type DeliveryChecksTarget } from './repo/delivery.js';
+export { isSpentPr, targetFit, type DeliveryObservation, type DeliveryChecksTarget } from './repo/delivery.js';
 export { addComment } from './ops/addComment.js';
 export { submitResult } from './ops/submitResult.js';
 export { updateStatus } from './ops/updateStatus.js';

@@ -25,7 +25,7 @@ export function DeliveryChip({ delivery }: { delivery: DeliverySummary | null })
     : null;
 
   const label =
-    prState === 'not_found' ? 'no PR found'
+    prState === 'not_found' ? 'no matching PR' // none found, or only one into another branch
     : prState === 'merged' ? `${prRef} merged · ${checksText ?? 'checks unknown'}`
     : prState === 'closed' ? `${prRef} closed`
     : prState === 'open' ? (checksText ? `${prRef} · ${checksText}` : `${prRef} open`)

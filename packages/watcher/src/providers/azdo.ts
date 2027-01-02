@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, isSpentPr, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, goesElsewhere, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
 import { azdoGuard, basicPat } from './azdoHttp.js';
 import { fitBody } from '../prBody.js';
 
@@ -99,6 +99,7 @@ function toPr(remote: { organization: string; project: string; repo: string }, p
     ...(pr.status === 'completed' && pr.closedDate ? { mergedAt: pr.closedDate } : {}),
     // Azure DevOps omits the field when the description is empty
     body: pr.description ?? '',
+    ...(pr.targetRefName ? { target: pr.targetRefName.replace(/^refs\/heads\//, '') } : {}),
   };
   if (obs.state === 'open' && pr.mergeStatus === 'conflicts') {
     return { ...obs, mergeConflict: { detail: pr.mergeFailureMessage?.trim() || 'Azure DevOps reports mergeStatus=conflicts' } };
@@ -333,12 +334,20 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
 
   return {
     key: 'azdo',
-    async check(remote, branch, prUrl, { postMergeChecks, spentPrs }): Promise<DeliveryCheckResult> {
+    async check(remote, branch, prUrl, { postMergeChecks, spentPrs, meant }): Promise<DeliveryCheckResult> {
       if (remote.provider !== 'azdo') throw new Error('azdo provider got a non-azdo remote');
       const e = encodeURIComponent;
       const base = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}/_apis/git/repositories/${e(remote.repo)}`;
 
       let pr: AdoPr | null = null;
+      // No PR answer names the default branch: read it once, when no base branch is set or a target
+      // differs from it (core judges by the setting as it is then, which may be gone).
+      let defaultBranch: string | undefined;
+      const observe = (p: AdoPr): PrObservation => ({ ...toPr(remote, p), ...(defaultBranch ? { defaultBranch } : {}) });
+      const readDefault = async (prs: AdoPr[]): Promise<void> => {
+        if (meant && defaultBranch === undefined && prs.some((p) => p.targetRefName && (!meant.base || goesElsewhere(observe(p), meant))))
+          defaultBranch = ((await get(`${base}?api-version=${apiVersion}`)) as { defaultBranch?: string }).defaultBranch?.replace(/^refs\/heads\//, '') ?? '';
+      };
       const num = prUrl && !isSpentPr(spentPrs, { url: prUrl }) ? /\/pullrequest\/(\d+)(?:$|[/?#])/i.exec(prUrl)?.[1] : undefined;
       if (num) {
         const direct = (await get(`${base}/pullrequests/${num}?api-version=${apiVersion}`)) as AdoPr;
@@ -351,8 +360,10 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         const isForeignFork = (p: AdoPr): boolean =>
           p.forkSource != null && (!p.repository?.id || p.forkSource.repository?.id !== p.repository.id);
         const prs = (list.value ?? []).filter((p) => !isForeignFork(p) && !isSpentPr(spentPrs, { id: `!${p.pullRequestId}`, url: prWebUrl(remote, p.pullRequestId) }));
-        // a completed (merged) PR wins, then the active one, then the newest id (abandoned retries)
-        pr = prs.find((p) => p.status === 'completed') ?? prs.find((p) => p.status === 'active')
+        await readDefault(prs);
+        // one into the meant branch first; then a completed (merged) PR wins, then the active one, then the newest id (abandoned retries)
+        const live = (l: AdoPr[]) => l.find((p) => p.status === 'completed') ?? l.find((p) => p.status === 'active');
+        pr = live(prs.filter((p) => !goesElsewhere(observe(p), meant))) ?? live(prs)
           ?? prs.sort((a, b) => b.pullRequestId - a.pullRequestId)[0] ?? null;
         // A list response cuts descriptions to 400 characters; the body sync of an open PR needs
         // the whole description, so read the PR itself.
@@ -360,7 +371,9 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       }
       if (!pr) return { pr: null, checks: { state: 'unknown', failing: [] } };
 
-      const obs = toPr(remote, pr);
+      await readDefault([pr]); // the PR as it was read last, which may differ from its entry in the list
+      const obs = observe(pr);
+      if (goesElsewhere(obs, meant)) return { pr: obs, checks: { state: 'unknown', failing: [] } };
       if (obs.state === 'open' && obs.mergeConflict) {
         return { pr: obs, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
       }

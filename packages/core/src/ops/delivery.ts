@@ -7,7 +7,7 @@ import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
-import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
+import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, formatOtherTargetBody, hasOtherTargetNote, targetFit, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
 import { insertDependency } from '../repo/taskDependencies.js';
 import { createTaskWithinTransaction } from './createTask.js';
 import { buildFailureComment } from '../failure.js';
@@ -89,7 +89,7 @@ export function beginDelivery(db: DB, key: string, seed: { provider: DeliveryPro
  * the current delivery in this transaction, including during repair. Terminal/archived tasks and stale
  * observations are ignored so a slow provider response cannot overwrite a newer delivery.
  */
-export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservation, now: () => string = nowIso): { changed: boolean; skipped?: boolean; accepted: boolean; stateChangedAt: string | null } {
+export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservation, now: () => string = nowIso): { changed: boolean; skipped?: boolean; accepted: boolean; stateChangedAt: string | null; otherTarget?: true } {
   return transaction(db, () => {
     const row = requireRow(db, key);
     const d = deliveryRowFor(db, row.id);
@@ -120,6 +120,14 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       touch(db, row.id, ts);
       return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
     }
+    // A PR into another branch than the meant one completes nothing: say so once, and record the
+    // check as one that found no PR, so no merge is stored that could complete the task later. A
+    // completed task keeps its PR, whatever the workspace's setting says by now.
+    const otherTarget = current && row.status !== 'done' && !!prRef && noteOtherTarget(db, row, prRef, obs, ts);
+    // One that the watcher found and stored stays the one it follows; a linked one is found by its link.
+    const kept = d.pr_url !== latestPrLinkUrl(db, row.id, spentPrsFor(db, row.id, row.status));
+    if (otherTarget) obs = { expected: obs.expected, expectedStateChangedAt: obs.expectedStateChangedAt, readStartedAt: obs.readStartedAt, readTicket: obs.readTicket,
+      prUrl: kept ? d.pr_url : null, prId: kept ? d.pr_id : null, prState: 'not_found', checksState: 'unknown', headSha: null };
     // An answer whose read ticket lost to a read that started later reports an outdated head: keep
     // the rest of it (PR/checks state) but not the head, here or on the submission below.
     const lateHead = d.submission_id !== null && !ticketCounts(db, d.submission_id, obs.readTicket);
@@ -144,8 +152,20 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     }
     if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence)) return { changed: true, accepted, stateChangedAt };
     if (changed) touch(db, row.id, ts);
-    return { changed, accepted, stateChangedAt };
+    return { changed, accepted, stateChangedAt, ...(otherTarget ? { otherTarget } : {}) };
   });
+}
+
+/** Does this PR go into another branch than the meant one? Says so on the task, once per PR and target. */
+function noteOtherTarget(db: DB, row: TaskRow, prRef: string, obs: DeliveryObservation, ts: string): boolean {
+  const { base } = db.prepare('SELECT base_branch AS base FROM workspace WHERE id = ?').get(row.workspace_id) as { base: string | null };
+  const target = obs.prTarget;
+  if (!target || targetFit(target, base, obs.hostDefaultBranch) !== 'mismatch') return false;
+  if (!hasOtherTargetNote(db, row.id, prRef, target)) {
+    appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', body: formatOtherTargetBody(prRef, target, base ?? obs.hostDefaultBranch!), createdAt: ts });
+    touch(db, row.id, ts);
+  }
+  return true;
 }
 
 /** May an answer read under `ticket` still be recorded for the bound submission? A ticket for

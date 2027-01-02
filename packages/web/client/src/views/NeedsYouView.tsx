@@ -206,7 +206,7 @@ function DeliveryBody({ task: t, since, onOpen }: { task: Task; since: string; o
   const failing = d?.failing ?? [];
   const text = d?.checksState === 'failing'
     ? `Checks failing${failing.length ? `: ${failing.map((c) => c.name).join(', ')}` : ''}.`
-    : !d?.prUrl ? `No pull request yet after ${shortTime(since)} — check the watcher and the workspace token.`
+    : !d?.prUrl || d.prState === 'not_found' ? `No pull request that can complete this task after ${shortTime(since)}. If a note on the task names one that goes into another branch, follow it. Otherwise check the watcher and the workspace token.`
     : `No change for ${shortTime(since)} (PR ${d.prState}, checks ${d.checksState}). A merge may be refused by branch protection.`;
   return (
     <>

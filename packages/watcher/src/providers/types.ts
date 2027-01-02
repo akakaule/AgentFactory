@@ -1,4 +1,4 @@
-import type { RemoteRef, DeliveryChecksState, DeliveryChecksTarget, DeliveryFailingCheck, SubmissionCheckItem } from '@agentfactory/core';
+import { targetFit, type RemoteRef, type DeliveryChecksState, type DeliveryChecksTarget, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 
 /** What one provider poll observed about a task's PR. */
 export interface PrObservation {
@@ -10,6 +10,10 @@ export interface PrObservation {
   mergeCommitSha: string | null;
   /** When the host merged it, as the host wrote it; absent while unmerged or not reported. */
   mergedAt?: string;
+  /** The bare name of the branch it goes into now, or went into when merged. */
+  target?: string;
+  /** The repository's default branch; absent when the host did not say. */
+  defaultBranch?: string;
   mergeConflict?: { detail: string | null };
   /** The PR description as the host returned it ('' when empty); absent when the response did not
    *  carry one, so the watcher leaves the board-managed section alone. */
@@ -36,6 +40,10 @@ export interface DeliveryCheckResult {
   checksTarget?: DeliveryChecksTarget;
 }
 
+/** Does the PR go into another branch than the meant one (`base`, else the host's default branch)? */
+export const goesElsewhere = (pr: PrObservation, meant: { base: string | null } | undefined): boolean =>
+  !!meant && targetFit(pr.target, meant.base, pr.defaultBranch) === 'mismatch';
+
 /** Commit status published by the watcher to attest a proven local runner verification. */
 export interface CommitStatusInput {
   context: string;
@@ -57,9 +65,10 @@ export interface DeliveryProviderApi {
   /**
    * Observe the PR (by `prUrl` when the finish protocol recorded one, else by head branch)
    * and its checks. `postMergeChecks` switches a merged PR's check target from the PR head
-   * to the merge commit. Throws ProviderHttpError on HTTP failure — the watcher backs off.
+   * to the merge commit. With `meant`, the search takes a PR into the meant branch first, and the
+   * checks of a PR into another one are not read. Throws ProviderHttpError on HTTP failure — the watcher backs off.
    */
-  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[] }): Promise<DeliveryCheckResult>;
+  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[]; meant?: { base: string | null } }): Promise<DeliveryCheckResult>;
   /**
    * Best-effort: pull concise error excerpts for a failing verdict — the build-log issues (ADO
    * timeline) or check-run output (GitHub) behind the red checks — so the requeue note hands the

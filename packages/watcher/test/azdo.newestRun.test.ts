@@ -127,6 +127,7 @@ describe('azdo PR statuses: newest build id wins per (genre, name)', () => {
           : url.includes('/pullRequests/7/statuses') ? { value: statuses }
           : url.includes('/policy/evaluations') ? { value: [] }
           : url.includes('/timeline') ? { records: [] }
+          : url.includes('/repositories/widgets?') ? { defaultBranch: 'refs/heads/main' }
           : null;
         if (body === null) throw new Error(`unrouted ${url}`);
         return { status: 200, headers: {}, body };
@@ -215,6 +216,7 @@ describe('azdo merge commit: newest build id per definition and parameters', () 
         : url.includes('/pullrequests/7?') ? completed
         : url.includes('/commits/mrgsha/statuses') ? { value: [] }
         : url.includes('/_apis/build/builds?') ? { value: builds }
+        : url.includes('/repositories/widgets?') ? { defaultBranch: 'refs/heads/main' }
         : null;
       if (body === null) throw new Error(`unrouted ${url}`);
       return { status: 200, headers: {}, body };
@@ -319,6 +321,7 @@ describe('ciMode required gives the same answers', () => {
           : url.includes('/pullRequests/7/statuses') ? { value: statuses }
           : url.includes('/policy/evaluations') ? { value: [] }
           : url.includes('/timeline') ? { records: [] }
+          : url.includes('/repositories/widgets?') ? { defaultBranch: 'refs/heads/main' }
           : null;
         if (body === null) throw new Error(`unrouted ${url}`);
         return { status: 200, headers: {}, body };
@@ -354,6 +357,7 @@ describe('ciMode required gives the same answers', () => {
           : url.includes('/commits/mrgsha/statuses') ? { value: [] }
           : url.includes('/_apis/build/builds?') ? { value: builds }
           : url.includes('/timeline') ? { records: [] }
+          : url.includes('/repositories/widgets?') ? { defaultBranch: 'refs/heads/main' }
           : null;
         if (body === null) throw new Error(`unrouted ${url}`);
         return { status: 200, headers: {}, body };
