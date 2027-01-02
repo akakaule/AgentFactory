@@ -63,7 +63,7 @@ function storePostMerge(db: DB, row: TaskRow, d: DeliveryRow, rec: PostMergeReco
     const followUp = ensurePostMergeFollowUp(db, row, ts);
     if (followUp) noteFollowUp(db, row, d, followUp, ts);
   }
-  const visible = (r: PostMergeRecord): string => JSON.stringify({ ...r, lastReadAt: null, lastAttemptAt: null, attempt: 0 });
+  const visible = (r: PostMergeRecord): string => JSON.stringify({ ...r, lastReadAt: r.lastReadAt !== null, lastAttemptAt: null, attempt: 0, attemptStartedAt: null });
   const changed = visible(rec) !== visible(next);
   if (changed) touch(db, row.id, ts);
   return changed;
@@ -75,9 +75,10 @@ const noteFollowUp = (db: DB, row: TaskRow, d: DeliveryRow, followUp: string, ts
 };
 
 /**
- * The watcher calls this at the start of each tick for every open merge-commit record it serves,
- * before anything can keep it from reading: it settles a record whose time is up, or gives out
- * the next number. Only the answer to the newest number counts, so the read that started last wins.
+ * The watcher calls this right before it asks the host about an open merge-commit record: it gives
+ * out the next number and keeps the time. Only the answer to the newest number counts, so the read
+ * that started last wins. A record whose time is up is settled instead and gets no number; the
+ * watcher also calls it for those at the start of a tick, before anything can keep it from reading.
  */
 export function beginPostMergeRead(db: DB, key: string, now: () => string = nowIso): { attempt: number | null } {
   return transaction(db, () => {
@@ -88,7 +89,7 @@ export function beginPostMergeRead(db: DB, key: string, now: () => string = nowI
     const ts = now();
     const settled = settlePostMergeIfDue(rec, ts);
     if (settled !== rec) { storePostMerge(db, row, d, rec, settled, ts); return { attempt: null }; }
-    savePostMerge(db, row.id, { ...rec, attempt: rec.attempt + 1 });
+    savePostMerge(db, row.id, { ...rec, attempt: rec.attempt + 1, attemptStartedAt: ts });
     return { attempt: rec.attempt + 1 };
   });
 }
@@ -138,7 +139,7 @@ export function beginDelivery(db: DB, key: string, seed: { provider: DeliveryPro
  * the current delivery in this transaction, including during repair. Terminal/archived tasks and stale
  * observations are ignored so a slow provider response cannot overwrite a newer delivery.
  */
-export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservation, now: () => string = nowIso): { changed: boolean; skipped?: boolean; accepted: boolean; stateChangedAt: string | null } {
+export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservation, now: () => string = nowIso): { changed: boolean; skipped?: boolean; accepted: boolean; stateChangedAt: string | null; postMerge?: PostMergeRecord['state'] } {
   return transaction(db, () => {
     const row = requireRow(db, key);
     const d = deliveryRowFor(db, row.id);
@@ -159,11 +160,12 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     if (rec && tracked) {
       const next = applyPostMergeRead(rec, obs.postMerge!, obs.prUrl ?? null, ts);
       if (next === rec) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
-      return { changed: storePostMerge(db, row, d, rec, next, ts), accepted: true, stateChangedAt: d.state_changed_at };
+      return { changed: storePostMerge(db, row, d, rec, next, ts), accepted: true, stateChangedAt: d.state_changed_at, postMerge: next.state };
     }
-    // From here the record speaks for the merge commit. Without one, what was read there only for
-    // the setting (turned off meanwhile) is no evidence the older follow-up may use.
-    if (obs.prState === 'merged' && (obs.postMerge?.settingOnly || verifyMergeNames(db, row, d)))
+    // This merge gets a record, and only numbered reads are evidence for that. A task that was done
+    // before the setting came on has none and stays on the older path.
+    const found: PostMergeRead = { ...obs.postMerge, sha: obs.postMerge?.sha ?? obs.mergeCommitSha };
+    if (obs.prState === 'merged' && row.status !== 'done' && verifyMergeNames(db, row, d))
       obs = { ...obs, checksState: 'unknown', checksTarget: undefined, failing: undefined, checks: undefined };
     if (obs.prState === 'merged' && isSpentPr(spentPrsFor(db, row.id, row.status), {
       id: obs.prId !== undefined ? obs.prId : d.pr_id, url: obs.prUrl !== undefined ? obs.prUrl : d.pr_url,
@@ -189,7 +191,7 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       if (changed) touch(db, row.id, ts);
       return { changed, accepted, stateChangedAt };
     }
-    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence, obs.postMerge)) return { changed: true, accepted, stateChangedAt };
+    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence, found, d.pr_url)) return { changed: true, accepted, stateChangedAt };
     if (changed) touch(db, row.id, ts);
     return { changed, accepted, stateChangedAt };
   });
@@ -274,7 +276,7 @@ export function completeDelivery(db: DB, key: string, note: string, expectedStat
 }
 
 /** Runs inside the caller's transaction (observation, retry, or claim); never nests a transaction. */
-export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false, read?: PostMergeRead): boolean {
+export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false, found?: PostMergeRead, knownUrl: string | null = null): boolean {
   if (row.archived_at || row.kind !== 'code' || row.stage !== 'implementation' ||
       !['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(row.status)) return false;
   const d = deliveryRowFor(db, row.id);
@@ -292,12 +294,9 @@ export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?:
   const live = currentExecution(db, row.id);
   if (live && operationPhase(live.operation) === 'queued') settleExecution(db, live.id, 'cancelled', ts, 'delivery already merged');
   const names = verifyMergeNames(db, row, d);
-  if (names) {
-    const fresh = newPostMergeRecord(names, d.pr_url, read, ts);
-    savePostMerge(db, row.id, read ? applyPostMergeRead(fresh, { ...read, attempt: undefined }, d.pr_url, ts) : settlePostMergeIfDue(fresh, ts));
-  }
+  if (names) savePostMerge(db, row.id, newPostMergeRecord(names, d.pr_url, found ?? { sha: toDeliverySummary(d).mergeCommitSha }, knownUrl, ts));
   // Failing PR-head checks on a merged PR are history, not post-merge evidence: no follow-up.
-  const followUp = names || postMergeEvidence ? ensurePostMergeFollowUp(db, row, ts) : null;
+  const followUp = postMergeEvidence ? ensurePostMergeFollowUp(db, row, ts) : null;
   const body = formatMergedCompletionBody(d.pr_id ?? d.pr_url, names ? toDeliverySummary(deliveryRowFor(db, row.id)!, ts).checksState : d.checks_state, followUp);
   appendActivity(db, { taskId: row.id, type: 'status_change', actor: 'agent', fromStatus: row.status,
     toStatus: 'done', body: note ? `${body}\n${note}` : body, createdAt: ts });

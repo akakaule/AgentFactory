@@ -391,6 +391,7 @@ export interface PostMergeRecord {
   lastError: string | null;            // why the last attempt failed; null after one that did not
   settledAt: string | null;            // null = still watched
   attempt: number;                     // the newest number given out: only its answer counts
+  attemptStartedAt: string | null;     // when that number was given out, right before the host was asked
   followUp: string | null;
 }
 /** One check the host reported on the delivery, folded to the three states a verdict needs. */

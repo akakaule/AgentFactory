@@ -92,9 +92,9 @@ export function savePostMerge(db: DB, taskId: number, rec: PostMergeRecord): voi
   db.prepare('UPDATE task_delivery SET post_merge = ?, checked_at = COALESCE(?, checked_at) WHERE task_id = ?').run(JSON.stringify(rec), rec.lastReadAt, taskId);
 }
 
-/** Settle every open record of a workspace whose setting was turned off. */
+/** Settle the open records of a workspace whose setting was turned off. */
 export function switchOffPostMergeRecords(db: DB, workspaceId: number, ts: string): void {
-  const rows = db.prepare('SELECT d.* FROM task_delivery d JOIN task t ON t.id = d.task_id WHERE t.workspace_id = ? AND d.post_merge IS NOT NULL').all(workspaceId) as unknown as DeliveryRow[];
+  const rows = db.prepare('SELECT d.* FROM task_delivery d JOIN task t ON t.id = d.task_id WHERE t.workspace_id = ? AND json_extract(d.post_merge, \'$.settledAt\') IS NULL AND d.post_merge IS NOT NULL').all(workspaceId) as unknown as DeliveryRow[];
   for (const r of rows) savePostMerge(db, r.task_id, switchOffPostMerge(postMergeOf(r)!, ts));
 }
 

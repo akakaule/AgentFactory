@@ -221,15 +221,14 @@ export class Watcher {
     const candidates = (await core.listTasks({ delivery: true })).filter(t => mine(t) && !t.archivedAt &&
       (t.status === 'delivering' || (t.delivery && ['queued', 'in_progress', 'blocked', 'in_review'].includes(t.status)) ||
         (t.status === 'done' && this.awaitingPostMergeChecks(t.delivery))));
-    // Every open merge-commit record first: the board settles it or numbers this tick's read of it,
-    // whatever pause, back-off or missing credential keeps that read from happening below.
-    const attempts = new Map<string, number | null>();
-    for (const t of candidates) {
-      if (!t.delivery?.postMerge) continue;
-      try { attempts.set(t.key, (await core.beginPostMergeRead(t.key)).attempt); }
-      catch (err) { attempts.set(t.key, null); this.warnOnce(`post-merge:${t.key}`, `[watcher] ${t.key}: could not start a read of the merge commit (${err instanceof Error ? err.message : String(err)})`); }
+    // A merge-commit record whose time is up already reads as its outcome: the board settles it here,
+    // whatever pause, back-off or missing credential keeps this watcher from reading below.
+    const due = candidates.filter((t) => t.delivery?.postMerge?.reason);
+    for (const t of due) {
+      try { await core.beginPostMergeRead(t.key); }
+      catch (err) { this.warnOnce(`post-merge:${t.key}`, `[watcher] ${t.key}: could not settle the merge commit's record (${err instanceof Error ? err.message : String(err)})`); }
     }
-    const tasks = candidates.filter((t) => attempts.get(t.key) !== null);
+    const tasks = candidates.filter((t) => !due.includes(t));
     try {
       await core.recordSupervisorHeartbeat({
         name: this.config.name, kind: 'watcher', workspaces: served,
@@ -245,7 +244,7 @@ export class Watcher {
       // pauses itself, and a core throw (e.g. the task was deleted between listTasks and here)
       // must not abort the remaining delivering tasks' checks for this tick.
       try {
-        await this.checkTask(t.key, attempts.get(t.key) ?? undefined);
+        await this.checkTask(t.key);
       } catch (err) {
         console.error(`[watcher] ${t.key}: check failed:`, err);
       }
@@ -454,7 +453,7 @@ export class Watcher {
     return this.config.postMergeChecks && !!delivery && awaitingPostMergeChecks(delivery, this.deps.now());
   }
 
-  private async checkTask(key: string, postMergeAttempt?: number): Promise<void> {
+  private async checkTask(key: string): Promise<void> {
     const { core, console, now } = this.deps;
     if ((this.backoffUntil.get(key) ?? 0) > now()) return;
 
@@ -462,7 +461,6 @@ export class Watcher {
     if (detail.archivedAt) return;
     if (!['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(detail.status) &&
         !(detail.status === 'done' && this.awaitingPostMergeChecks(detail.delivery))) return;
-    if (detail.delivery?.postMerge && postMergeAttempt === undefined) return; // completed since the listing: the next tick numbers its read
     let delivery = detail.delivery;
 
     // Self-heal a raw in_review → delivering drag: approve seeds the delivery row, a drag
@@ -493,8 +491,8 @@ export class Watcher {
     const cred = await this.credentialFor(detail.workspace, delivery.provider);
     const provider = this.buildProvider(delivery.provider, cred.token);
     const profile = this.workspaceProfiles.get(detail.workspace);
-    const verifyMerge = postMergeAttempt !== undefined ? 'tracked'
-      : detail.status !== 'done' && delivery.provider === 'github' && profile?.verifyMerge && profile.requiredChecks?.length ? 'discover' : null;
+    const verifyMerge = detail.status === 'done' ? delivery.postMerge?.required
+      : delivery.provider === 'github' && profile?.verifyMerge && profile.requiredChecks?.length ? 'find' : undefined;
     let result: DeliveryCheckResult;
     // a board-issued read ticket taken before the provider request: core records what this poll saw
     // only if no read that started later (a git refresh that saw a push) was recorded meanwhile —
@@ -502,6 +500,9 @@ export class Watcher {
     // start is only the observation's display time.
     const ticket = typeof delivery.submissionId === 'number' ? await core.issueRevisionReadTicket(key, delivery.submissionId) : null;
     const fence = { readStartedAt: new Date(this.deps.now()).toISOString(), ...(ticket ? { readTicket: ticket } : {}) };
+    // the number comes last, right before the request: a watcher that only waits takes none
+    const postMergeAttempt = Array.isArray(verifyMerge) ? (await core.beginPostMergeRead(key)).attempt : undefined;
+    if (postMergeAttempt === null) return;
     try {
       result = await provider.check(remote, delivery.branch, prUrl, {
         postMergeChecks: this.config.postMergeChecks,
@@ -512,11 +513,8 @@ export class Watcher {
       await this.recordCheckFailure(key, err, detail.status, delivery, { ...fence, ...(postMergeAttempt !== undefined ? { postMergeAttempt } : {}) });
       return;
     }
-    if (result.readError) this.noteFailure(key, result.readError, cred, 'reading the merge commit', { scope, workspace: detail.workspace });
-    else {
-      this.backoffUntil.delete(key);
-      this.backoffLevel.delete(key);
-    }
+    this.backoffUntil.delete(key);
+    this.backoffLevel.delete(key);
     this.warned.delete(key);
     this.commandTokenEvictedAt.delete(detail.workspace);
 
@@ -572,12 +570,12 @@ export class Watcher {
       ...(pr?.headSha && FULL_SHA.test(pr.headSha) ? { headSha: pr.headSha } : {}),
       ...(result.checksTarget === 'merge_commit' && pr?.mergeCommitSha && FULL_SHA.test(pr.mergeCommitSha) ? { mergeCommitSha: pr.mergeCommitSha } : {}),
       ...(result.postMerge && remote.provider === 'github' ? { postMerge: {
-        ...result.postMerge, repo: `${remote.owner}/${remote.repo}`, settingOnly: !this.config.postMergeChecks, ...(postMergeAttempt !== undefined ? { attempt: postMergeAttempt } : {}),
+        ...result.postMerge, repo: `${remote.owner}/${remote.repo}`, ...(postMergeAttempt !== undefined ? { attempt: postMergeAttempt } : {}),
       } } : {}),
       ...fence,
     });
     if (recorded.skipped) return;
-    if (recorded.changed) console.log(`[watcher] ${key}: ${pr ? `PR ${pr.id} ${pr.state}` : 'no PR found'} · checks ${checks.state}`);
+    if (recorded.changed) console.log(`[watcher] ${key}: ${pr ? `PR ${pr.id} ${pr.state}` : 'no PR found'} · ${recorded.postMerge ? `merge commit ${recorded.postMerge}` : `checks ${checks.state}`}`);
 
     if (pr?.state === 'open') await this.syncPrBody(key, detail, provider, remote, pr);
     // Approved on the board and green on the approved head: merge it; the next poll sees the merge.

@@ -1,6 +1,6 @@
 import type { DeliverySummary } from '../types.js';
 import { I } from '../icons.js';
-import { postMergeLabel, postMergeTone } from '../postMerge.js';
+import { postMergeLabel, postMergeTone, usePostMerge } from '../postMerge.js';
 
 /**
  * Delivery-state chip, including while a task is being repaired — a one-line read of the watcher's last
@@ -10,8 +10,9 @@ import { postMergeLabel, postMergeTone } from '../postMerge.js';
  * the task, not the PR). Renders nothing without a delivery summary.
  */
 export function DeliveryChip({ delivery }: { delivery: DeliverySummary | null }) {
+  const postMerge = usePostMerge(delivery?.postMerge);
   if (!delivery) return null;
-  const { prState, checksState, prId, prUrl, headSha, approvedHeadSha, ciMode, postMerge } = delivery;
+  const { prState, checksState, prId, prUrl, headSha, approvedHeadSha, ciMode } = delivery;
   // The PR head is not the approved commit (a push after approval): its check verdict says nothing
   // about the approved delivery, and the watcher won't bounce for it.
   const otherCommit = !!headSha && !!approvedHeadSha && headSha.toLowerCase() !== approvedHeadSha.toLowerCase();

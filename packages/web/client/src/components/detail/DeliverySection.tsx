@@ -1,7 +1,7 @@
 import type { TaskDetailView } from '../../types.js';
 import { api } from '../../api.js';
 import { timeAgo } from '../../time.js';
-import { postMergeCheckResult, postMergeLabel, postMergeReason } from '../../postMerge.js';
+import { postMergeCheckResult, postMergeLabel, postMergeReason, usePostMerge } from '../../postMerge.js';
 import { nextAction } from '../../reviewConcerns.js';
 import { DeliveryChip } from '../DeliveryChip.js';
 import { DeliveringFeedback } from '../DeliveringFeedback.js';
@@ -14,7 +14,8 @@ interface Props {
 }
 
 /** Whether the workspace's named checks ran and passed on exactly the merge commit, and if not, why. */
-function MergeCommit({ merge }: { merge: NonNullable<NonNullable<TaskDetailView['delivery']>['postMerge']> }) {
+function MergeCommit({ stored }: { stored: NonNullable<NonNullable<TaskDetailView['delivery']>['postMerge']> }) {
+  const merge = usePostMerge(stored);
   const reason = postMergeReason(merge);
   return (
     <div className="af-postmerge">
@@ -28,7 +29,8 @@ function MergeCommit({ merge }: { merge: NonNullable<NonNullable<TaskDetailView[
         ))}
       </ul>
       <div className="checked">
-        merged {timeAgo(merge.mergedAt)} · {merge.lastReadAt ? `last read ${timeAgo(merge.lastReadAt)}` : 'never read'}
+        merged {timeAgo(merge.mergedAt)} · {merge.lastReadAt ? `last ${merge.state === 'red' ? '' : 'complete '}read ${timeAgo(merge.lastReadAt)}` : 'never read completely'}
+        {merge.lastAttemptAt && merge.lastAttemptAt !== merge.lastReadAt && <> · last attempt {timeAgo(merge.lastAttemptAt)}</>}
         {merge.followUp && <> · follow-up {merge.followUp} tracks the repair</>}
       </div>
     </div>
@@ -47,7 +49,7 @@ export function DeliverySection({ task, runAction, onMutated }: Props) {
           <span className="checked">last checked {timeAgo(task.delivery.checkedAt)}</span>
         )}
       </div>
-      {task.delivery.postMerge && <MergeCommit merge={task.delivery.postMerge} />}
+      {task.delivery.postMerge && <MergeCommit stored={task.delivery.postMerge} />}
       {!task.delivery.postMerge && task.delivery.failing.length > 0 && (
         <ul className="af-delivery-fails">
           {task.delivery.failing.map((c, i) => (

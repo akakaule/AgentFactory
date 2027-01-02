@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { DeliverySection } from '../../client/src/components/detail/DeliverySection.js';
 import { DeliveryChip } from '../../client/src/components/DeliveryChip.js';
 import type { DeliverySummary, TaskDetailView } from '../../client/src/types.js';
@@ -8,7 +8,7 @@ type Post = NonNullable<DeliverySummary['postMerge']>;
 const post = (over: Partial<Post>): Post => ({
   required: ['gate'], prUrl: 'https://github.com/acme/widgets/pull/42', mergedAt: '2026-03-01T12:00:00.000Z', sha: 'b'.repeat(40),
   state: 'watching', reason: null, checks: [{ name: 'gate', outcome: 'missing', url: null }],
-  lastReadAt: '2026-03-01T13:00:00.000Z', lastAttemptAt: '2026-03-01T13:00:00.000Z', lastError: null, settledAt: null, attempt: 2, followUp: null, ...over,
+  lastReadAt: '2026-03-01T13:00:00.000Z', lastAttemptAt: '2026-03-01T13:00:00.000Z', lastError: null, settledAt: null, attempt: 2, attemptStartedAt: '2026-03-01T13:00:00.000Z', followUp: null, ...over,
 });
 const delivery = (p: Partial<Post>): DeliverySummary => ({
   provider: 'github', branch: 'b', prUrl: 'https://github.com/acme/widgets/pull/42', prId: '#42', prState: 'merged', checksState: 'unknown', failing: [],
@@ -30,7 +30,7 @@ describe('DeliverySection: the merge commit', () => {
     expect(text).toContain('gate');
     expect(text).toContain('never ran');
     expect(text).toContain('merged 2h ago');
-    expect(text).toContain('last read 1h ago');
+    expect(text).toContain('last complete read 1h ago');
   });
 
   it.each([
@@ -47,6 +47,29 @@ describe('DeliverySection: the merge commit', () => {
     const chip = render(<DeliveryChip delivery={delivery(p)} />);
     expect(screen.getByText(`PR #42 merge: ${label}`)).toBeInTheDocument();
     expect(chip.container.firstElementChild!.className).toBe('af-delivery' + tone);
+  });
+
+  it.each([
+    [{ state: 'unknown', reason: 'not_finished', settledAt, checks: [{ name: 'gate', outcome: 'pending', url: null }] }, ['still running when last read', 'gate: running when last read']],
+    [{ state: 'unknown', reason: 'not_read_in_time', settledAt }, ['no complete read from 1 hour after the merge', 'gate: not seen']],
+    [{ state: 'red', settledAt, checks: [{ name: 'gate', outcome: 'red', url: null }, { name: 'lint', outcome: 'missing', url: null }] }, ['gate: failed', 'lint: not seen']],
+  ] as Array<[Partial<Post>, string[]]>)('says what was last seen, not what is true now: %j', (p, words) => {
+    const { container } = show(p);
+    for (const w of words) expect(container.textContent).toContain(w);
+    expect(container.textContent).not.toContain('never ran');
+  });
+
+  it('a page left open stops saying green so far or still checking when the six hours are over', () => {
+    vi.useRealTimers(); vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2026-03-01T17:59:00.000Z'));
+    const green = show({ state: 'green', checks: [{ name: 'gate', outcome: 'success', url: null }] });
+    const waiting = render(<DeliveryChip delivery={delivery({ state: 'watching', checks: [{ name: 'gate', outcome: 'pending', url: null }] })} />);
+    expect(green.container.textContent).toContain('green so far');
+    expect(waiting.container.textContent).toContain('still checking');
+    act(() => { vi.advanceTimersByTime(2 * 60_000); });
+    expect(green.container.textContent).not.toContain('green so far');
+    expect(green.container.textContent).toContain('Merge commit: unknown');
+    expect(waiting.container.textContent).toContain('unknown');
   });
 
   it('links a check and names the follow-up', () => {

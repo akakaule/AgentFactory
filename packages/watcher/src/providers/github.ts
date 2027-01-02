@@ -1,4 +1,4 @@
-import { LOCAL_CI_STATUS_CONTEXT, POST_MERGE_GIVE_UP_MS, isSpentPr, type PostMergeRead, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, postMergeOutcome, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
 import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type DraftReadyCheck, type MarkReadyOutcome, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
@@ -182,8 +182,9 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
 
   const get = async (url: string): Promise<unknown> => guard(await fetchJson(url, { headers }), url).body;
   // Every page up to CHECK_RUNS_MAX_PAGES; `complete` is true only when a short page ended the list.
-  const getPaged = async <T>(path: string, field: string, nameKey?: string): Promise<{ items: T[]; complete: boolean }> => {
-    const items: T[] = [], seen = new Set<string | number>();
+  // `items` may be the caller's own list: it keeps what was read when a later request throws.
+  const getPaged = async <T>(path: string, field: string, nameKey?: string, items: T[] = []): Promise<{ items: T[]; complete: boolean }> => {
+    const seen = new Set<string | number>();
     let malformed = false, total: number | null = null, distinct = 0;
     for (let page = 1; page <= CHECK_RUNS_MAX_PAGES; page++) {
       const body = await get(`${path}${path.includes('?') ? '&' : '?'}per_page=${CHECK_RUNS_PER_PAGE}&page=${page}`);
@@ -201,10 +202,24 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
     }
     return { items, complete: false };
   };
-  const readCommitChecks = async (repo: string, sha: string) => {
-    const runs = await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs', 'name');
-    const statuses = await getPaged<CommitStatus>(`${repo}/commits/${sha}/status`, 'statuses', 'context');
+  const readCommitChecks = async (repo: string, sha: string, into: { runs: CheckRun[]; statuses: CommitStatus[] } = { runs: [], statuses: [] }) => {
+    const runs = await getPaged<CheckRun>(`${repo}/commits/${sha}/check-runs`, 'check_runs', 'name', into.runs);
+    const statuses = await getPaged<CommitStatus>(`${repo}/commits/${sha}/status`, 'statuses', 'context', into.statuses);
     return { runs: runs.items, statuses: statuses.items, complete: runs.complete && statuses.complete };
+  };
+  /** The named checks on a merge commit in the host's own words, made valid: the board refuses a whole report over one bad field. */
+  const readNamedChecks = async (repo: string, sha: string, names: readonly string[]) => {
+    const text = (v: unknown): string | null => typeof v === 'string' && v ? v : null;
+    const into: { runs: CheckRun[]; statuses: CommitStatus[] } = { runs: [], statuses: [] };
+    const named = () => [
+      ...into.runs.map((r) => ({ name: r.name, url: text(r.html_url) ?? text(r.details_url), result: r.status !== 'completed' ? 'pending' : text(r.conclusion) ?? 'unknown' })),
+      ...into.statuses.map((s) => ({ name: s.context, url: text(s.target_url), result: s.state === 'error' ? 'failure' : text(s.state) ?? 'unknown' })),
+    ].filter((c) => names.includes(c.name));
+    try { const { complete } = await readCommitChecks(repo, sha, into); return { checks: named(), complete }; }
+    catch (err) { // what was read before is enough only when it already shows red
+      if (!named().some((c) => postMergeOutcome(c.result) === 'red')) throw err;
+      return { checks: named(), complete: false };
+    }
   };
   const readSuiteWorkflows = async (repo: string, sha: string): Promise<Map<number, SuiteWorkflow> | null> => {
     const map = new Map<number, SuiteWorkflow>();
@@ -263,22 +278,12 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       if (obs.state === 'open' && obs.mergeConflict) {
         return { pr: obs, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
       }
-      let named: Awaited<ReturnType<typeof readCommitChecks>> | undefined;
-      let postMerge: PostMergeRead | undefined;
       if (verifyMerge && obs.state === 'merged') {
-        const mergeSha = FULL_SHA.test(obs.mergeCommitSha ?? '') ? obs.mergeCommitSha! : null;
-        const found = { mergedAt: pr.merged_at ?? null, sha: mergeSha };
-        const only = (read: PostMergeRead, readError?: unknown): DeliveryCheckResult =>
-          ({ pr: obs, checks: { state: 'unknown', failing: [] }, postMerge: { ...found, ...read }, ...(readError ? { readError } : {}) });
-        if (!mergeSha) return only({ error: 'the host names no merge commit' });
-        if (verifyMerge === 'discover' && now() - Date.parse(found.mergedAt ?? '') >= POST_MERGE_GIVE_UP_MS) return only({});
-        try { named = await readCommitChecks(repo, mergeSha); }
-        catch (err) { return only({ error: (err instanceof Error ? err.message : String(err)).slice(0, 500) || 'no reason given' }, err); }
-        postMerge = { ...found, complete: named.complete, checks: [
-          ...named.runs.map((r) => ({ name: r.name, url: r.html_url ?? r.details_url ?? null, result: r.status !== 'completed' ? 'pending' : r.conclusion ?? 'unknown' })),
-          ...named.statuses.map((s) => ({ name: s.context, url: s.target_url ?? null, result: s.state === 'error' ? 'failure' : s.state })),
-        ] };
-        if (!postMergeChecks) return only(postMerge);
+        const sha = FULL_SHA.test(obs.mergeCommitSha ?? '') ? obs.mergeCommitSha! : null, at = Date.parse(pr.merged_at ?? '');
+        return { pr: obs, checks: { state: 'unknown', failing: [] }, postMerge: {
+          sha, mergedAt: Number.isFinite(at) ? new Date(at).toISOString() : null,
+          ...(verifyMerge !== 'find' && sha ? await readNamedChecks(repo, sha, verifyMerge) : {}),
+        } };
       }
       // Pre-merge semantics check the PR head; postMergeChecks moves a merged PR's target to
       // the merge commit (falling back to the head when the API returns no merge sha).
@@ -287,7 +292,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       const checksTarget = onMergeCommit ? 'merge_commit' : 'head';
       if (!sha) return { pr: obs, checks: { state: 'unknown', failing: [] }, checksTarget };
 
-      const { runs, statuses, complete: runsComplete } = named ?? await readCommitChecks(repo, sha);
+      const { runs, statuses, complete: runsComplete } = await readCommitChecks(repo, sha);
       let checks = combineChecks(runs, statuses, runsComplete);
       const observed = observedChecks(runs, statuses);
       let complete = runsComplete;
@@ -296,7 +301,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
         try { suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${sha}/check-suites`, 'check_suites', 'status'); }
         catch (err) {
           if (obs.state !== 'merged') throw err;
-          return { pr: obs, checks: { state: 'unknown', failing: [] }, observed, incomplete: true, checksTarget, ...(postMerge ? { postMerge } : {}) };
+          return { pr: obs, checks: { state: 'unknown', failing: [] }, observed, incomplete: true, checksTarget };
         }
         const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS, ' (workflow)');
         complete = suitesPage.complete;
@@ -312,7 +317,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
           if (!workflows || hasUnresolvedSuite(suitesPage.items, workflows)) checks = { state: 'unknown', failing: [] };
         }
       }
-      return { pr: obs, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget, ...(postMerge ? { postMerge } : {}) };
+      return { pr: obs, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget };
     },
 
     async describeFailures(remote, result, { postMergeChecks }): Promise<string[]> {

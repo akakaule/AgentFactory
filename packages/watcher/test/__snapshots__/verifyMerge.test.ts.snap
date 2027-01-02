@@ -1,7 +1,16 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing 1`] = `
+exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing, {"postMergeChecks":false,"ciMode":"legacy"} 1`] = `
 {
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR !7 merged; checks unknown. Original delivery complete; further CI repair is separate work.",
+  ],
   "calls": [
     "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests?searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2FAF-1-ship-the-widget&searchCriteria.status=all&$top=10&api-version=7.1",
     "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullRequests/7/statuses?api-version=7.1",
@@ -31,10 +40,241 @@ exports[`with the setting off or not configured > case seven, Azure DevOps: the 
     "stateChangedAt": "2026-03-01T12:00:00.000Z",
     "submissionId": 1,
   },
+  "follow": 0,
+  "whole": "72d393b3048b625fc87ee322d3472b8e29e35dd9e25033c96a3b73195367da71",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"legacy","how":"no names"} 1`] = `
+exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing, {"postMergeChecks":false,"ciMode":"none"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR !7 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests?searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2FAF-1-ship-the-widget&searchCriteria.status=all&$top=10&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullRequests/7/statuses?api-version=7.1",
+    "https://dev.azure.com/acme/_apis/projects/Widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2FWidgets%2F7&$top=100&$skip=0&api-version=7.1-preview.1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "status",
+        "state": "pending",
+        "url": null,
+      },
+    ],
+    "checksState": "none",
+    "checksTarget": "head",
+    "ciMode": "none",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "!7",
+    "prState": "merged",
+    "prUrl": "https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7",
+    "provider": "azdo",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+  "whole": "5839fd92c3d83a75a081660fb7447230a4d95347ba88f763c1a3ea2abc5f552a",
+}
+`;
+
+exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing, {"postMergeChecks":false,"ciMode":"required"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR !7 merged; checks pending. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests?searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2FAF-1-ship-the-widget&searchCriteria.status=all&$top=10&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullRequests/7/statuses?api-version=7.1",
+    "https://dev.azure.com/acme/_apis/projects/Widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2FWidgets%2F7&$top=100&$skip=0&api-version=7.1-preview.1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "status",
+        "state": "pending",
+        "url": null,
+      },
+    ],
+    "checksState": "pending",
+    "checksTarget": "head",
+    "ciMode": "required",
+    "failing": [
+      {
+        "missing": true,
+        "name": "gate",
+        "url": null,
+      },
+    ],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "!7",
+    "prState": "merged",
+    "prUrl": "https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7",
+    "provider": "azdo",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+  "whole": "21a198c9bc8a6a76e7f2645bb38ac9cc03ce95afb583c16e6dea9e5b9125813a",
+}
+`;
+
+exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing, {"postMergeChecks":true,"ciMode":"legacy"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR !7 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests?searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2FAF-1-ship-the-widget&searchCriteria.status=all&$top=10&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/statuses?latestOnly=true&top=100&skip=0&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/build/builds?repositoryId=widgets&repositoryType=TfsGit&queryOrder=queueTimeDescending&$top=100&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests/7?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullRequests/undefined/statuses?api-version=7.1",
+    "https://dev.azure.com/acme/_apis/projects/Widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2FWidgets%2Fundefined&$top=100&$skip=0&api-version=7.1-preview.1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checksState": "none",
+    "checksTarget": "merge_commit",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "!7",
+    "prState": "merged",
+    "prUrl": "https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7",
+    "provider": "azdo",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+  "whole": "20d64fa331b0a01430b4c37c9d242127deead2878744775eafb760d38a33e964",
+}
+`;
+
+exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing, {"postMergeChecks":true,"ciMode":"none"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR !7 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests?searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2FAF-1-ship-the-widget&searchCriteria.status=all&$top=10&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/statuses?latestOnly=true&top=100&skip=0&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/build/builds?repositoryId=widgets&repositoryType=TfsGit&queryOrder=queueTimeDescending&$top=100&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests/7?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullRequests/undefined/statuses?api-version=7.1",
+    "https://dev.azure.com/acme/_apis/projects/Widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2FWidgets%2Fundefined&$top=100&$skip=0&api-version=7.1-preview.1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checksState": "none",
+    "checksTarget": "merge_commit",
+    "ciMode": "none",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "!7",
+    "prState": "merged",
+    "prUrl": "https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7",
+    "provider": "azdo",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+  "whole": "b99c66d4b4d982716b5989dd0980f15733eb46c34ade627680dc02cda611cb5d",
+}
+`;
+
+exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing, {"postMergeChecks":true,"ciMode":"required"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR !7 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests?searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2FAF-1-ship-the-widget&searchCriteria.status=all&$top=10&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/statuses?latestOnly=true&top=100&skip=0&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/build/builds?repositoryId=widgets&repositoryType=TfsGit&queryOrder=queueTimeDescending&$top=100&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests/7?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullRequests/undefined/statuses?api-version=7.1",
+    "https://dev.azure.com/acme/_apis/projects/Widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2FWidgets%2Fundefined&$top=100&$skip=0&api-version=7.1-preview.1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checksState": "none",
+    "checksTarget": "merge_commit",
+    "ciMode": "required",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "!7",
+    "prState": "merged",
+    "prUrl": "https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7",
+    "provider": "azdo",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+  "whole": "2e096804cdc09521fdb2b1847198756c83a7df5b6576385e4b3d3fce663171bb",
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":false,"ciMode":"legacy","how":"no names"} 1`] = `
 {
   "activity": [
     "",
@@ -75,10 +315,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "1d1f94c3b52ba539fef62f75593014dcefe8344fbc47b4243605e5e68f220e4f",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"legacy","how":"off"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":false,"ciMode":"legacy","how":"off"} 1`] = `
 {
   "activity": [
     "",
@@ -119,10 +360,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "1d1f94c3b52ba539fef62f75593014dcefe8344fbc47b4243605e5e68f220e4f",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"none","how":"no names"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":false,"ciMode":"none","how":"no names"} 1`] = `
 {
   "activity": [
     "",
@@ -164,10 +406,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "ed88fca4a5f5f7557a7a42be95cf0e22eb6e5c39ac0d997084f672dc677403c2",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"none","how":"off"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":false,"ciMode":"none","how":"off"} 1`] = `
 {
   "activity": [
     "",
@@ -209,10 +452,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "ed88fca4a5f5f7557a7a42be95cf0e22eb6e5c39ac0d997084f672dc677403c2",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"required","how":"no names"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":false,"ciMode":"required","how":"no names"} 1`] = `
 {
   "activity": [
     "",
@@ -254,10 +498,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "b779bf0a8ac7565ade0f0895db9bae48e3efa93c767409c0196c624e6516916d",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"required","how":"off"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":false,"ciMode":"required","how":"off"} 1`] = `
 {
   "activity": [
     "",
@@ -299,10 +544,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "b779bf0a8ac7565ade0f0895db9bae48e3efa93c767409c0196c624e6516916d",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"legacy","how":"no names"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":true,"ciMode":"legacy","how":"no names"} 1`] = `
 {
   "activity": [
     "",
@@ -348,10 +594,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 1,
+  "whole": "9661157634664b8473be4e9fc8687b429819e8e5d1dc4312c3dcc5ed45531e50",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"legacy","how":"off"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":true,"ciMode":"legacy","how":"off"} 1`] = `
 {
   "activity": [
     "",
@@ -397,10 +644,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 1,
+  "whole": "9661157634664b8473be4e9fc8687b429819e8e5d1dc4312c3dcc5ed45531e50",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"none","how":"no names"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":true,"ciMode":"none","how":"no names"} 1`] = `
 {
   "activity": [
     "",
@@ -445,10 +693,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "d3d3e4b622c6abff70af1398d7b5cd9243ccc507fc872342a745bf57057e594d",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"none","how":"off"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":true,"ciMode":"none","how":"off"} 1`] = `
 {
   "activity": [
     "",
@@ -493,10 +742,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "d3d3e4b622c6abff70af1398d7b5cd9243ccc507fc872342a745bf57057e594d",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"required","how":"no names"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":true,"ciMode":"required","how":"no names"} 1`] = `
 {
   "activity": [
     "",
@@ -541,10 +791,11 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 0,
+  "whole": "f076bac3fecebf82b11b83975e6daba825e479362b365092d1f4bbb0111de47e",
 }
 `;
 
-exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"required","how":"off"} 1`] = `
+exports[`with the setting off or not configured > case seven: the same requests, rows and answers, {"postMergeChecks":true,"ciMode":"required","how":"off"} 1`] = `
 {
   "activity": [
     "",
@@ -591,5 +842,6 @@ exports[`with the setting off or not configured > case seven: the same requests 
     "submissionId": 1,
   },
   "follow": 1,
+  "whole": "48956320a0597527e16fb6715b405005ee3a6727a6cad33af6b37dea0f0385d8",
 }
 `;
