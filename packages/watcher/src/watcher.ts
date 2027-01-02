@@ -576,6 +576,7 @@ export class Watcher {
       ...(result.postMerge && remote.provider === 'github' ? { postMerge: {
         ...result.postMerge, repo: `${remote.owner}/${remote.repo}`, ...(postMergeAttempt !== undefined ? { attempt: postMergeAttempt } : {}),
       } } : {}),
+      ...(pr?.mergedAt ? { mergedAt: pr.mergedAt } : {}), // core tells an earlier round's merge by it
       ...fence,
     });
     if (recorded.skipped) return;

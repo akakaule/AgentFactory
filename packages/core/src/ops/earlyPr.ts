@@ -35,7 +35,7 @@ export type EarlyPrWork = { key: string; workspace: string; repoPath: string; br
   | { action: 'watch'; submissionId: number; headSha: string; mark: string; prId: string; prUrl: string }
   | { action: 'ready'; mark: string; prId: string; prUrl: string; approvedHeadSha: string });
 
-/** `mark` goes into the pull request's text; `spentPrs` already completed the task once (it was reopened since). */
+/** `mark` goes into the pull request's text; `spentPrs` completed the task before or were passed over as an earlier round's (it was reopened since). */
 export interface EarlyPrReservation { mark: string; branch: string; spentPrs: string[] }
 export interface RecordEarlyPrInput { mark: string; state: Exclude<EarlyPrState, 'opening'>; prId?: string | undefined; prUrl?: string | undefined; readyHead?: string | undefined; note?: string | undefined }
 

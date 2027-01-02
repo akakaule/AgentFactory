@@ -423,7 +423,7 @@ export interface DeliverySummary {
   submissionId?: number | null;        // the approved submission this delivery episode is bound to (migration #30)
   repairExhausted?: boolean;           // derived on task reads: the repair budget is spent and its repair_exhausted note posted (until Restart task)
   postMerge?: PostMergeRecord;         // the named checks on the merge commit; absent unless the workspace asked for them at the merge (#52)
-  spentPrs?: string[];                 // PR refs that already completed this task once (omitted when empty or task is done)
+  spentPrs?: string[];                 // PR refs that completed this task before or were passed over as an earlier round's (omitted when empty or task is done)
 }
 
 /** Why a blocked task is blocked: the reason the agent gave when it blocked, and the structured

@@ -105,6 +105,7 @@ function toPr(pr: GitHubPr): PrObservation {
     ...(pr.draft ? { draft: true } : {}),
     headSha: pr.head.sha,
     mergeCommitSha: pr.merge_commit_sha,
+    ...(pr.merged_at ? { mergedAt: pr.merged_at } : {}),
     ...(pr.body !== undefined ? { body: pr.body ?? '' } : {}),
   };
   return detail ? { ...obs, mergeConflict: { detail } } : obs;

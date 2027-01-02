@@ -7,7 +7,7 @@ import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
-import { deliveryRowFor, formatMergedCompletionBody, isSpentPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, postMergeOf, savePostMerge, type DeliveryObservation, type DeliveryRow } from '../repo/delivery.js';
+import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, postMergeOf, savePostMerge, type DeliveryObservation, type DeliveryRow } from '../repo/delivery.js';
 import { applyPostMergeRead, newPostMergeRecord, repoOf, POST_MERGE_GIVE_UP_MS, settlePostMergeIfDue, type PostMergeRead } from '../postMerge.js';
 import { findWorkspaceByName } from '../repo/workspaces.js';
 import { parseRequiredChecks } from '../workspaceProfile.js';
@@ -182,9 +182,21 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       // the workspace points at another repository now: keep the address, so that the merge shows it
       else if (obs.prUrl && d.pr_url && repoOf(obs.prUrl) !== repoOf(d.pr_url)) obs = { ...obs, prUrl: d.pr_url };
     }
-    if (obs.prState === 'merged' && isSpentPr(spentPrsFor(db, row.id, row.status), {
-      id: obs.prId !== undefined ? obs.prId : d.pr_id, url: obs.prUrl !== undefined ? obs.prUrl : d.pr_url,
-    })) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
+    const pr = { id: obs.prId !== undefined ? obs.prId : obs.prUrl !== undefined ? null : d.pr_id, url: obs.prUrl !== undefined ? obs.prUrl : d.pr_url };
+    if (obs.prState === 'merged' && isSpentPr(spentPrsFor(db, row.id, row.status), pr)) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
+    // A spent PR stays spent, also when its head is the approved commit: that exception is only for the rule below.
+    // An earlier round's merge that a person completed by hand left no note: write one, so the PR is
+    // spent from here on, and start the delivery's observation anew: the address is dropped, so the next
+    // poll looks for this round's own PR, and a slower poll that saw this one open is refused.
+    const prRef = pr.id ?? pr.url;
+    const current = obs.expectedStateChangedAt === undefined || obs.expectedStateChangedAt === d.state_changed_at;
+    if (prRef && current && row.status !== 'done' && isEarlierRoundPr(db, d, obs)) {
+      if ((!d.pr_id && !d.pr_url) || isSpentPr([prRef], { id: d.pr_id, url: d.pr_url }))
+        upsertDelivery(db, row.id, { provider: d.provider, branch: d.branch, prUrl: null, submissionId: d.submission_id, approvedHeadSha: d.approved_head_sha }, ts);
+      appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', body: formatEarlierPrBody(prRef), createdAt: ts });
+      touch(db, row.id, ts);
+      return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
+    }
     // An answer whose read ticket lost to a read that started later reports an outdated head: keep
     // the rest of it (PR/checks state) but not the head, here or on the submission below.
     const lateHead = d.submission_id !== null && !ticketCounts(db, d.submission_id, obs.readTicket);

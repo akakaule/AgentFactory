@@ -8,6 +8,8 @@ export interface PrObservation {
   draft?: boolean;
   headSha: string | null;
   mergeCommitSha: string | null;
+  /** When the host merged it, as the host wrote it; absent while unmerged or not reported. */
+  mergedAt?: string;
   mergeConflict?: { detail: string | null };
   /** The PR description as the host returned it ('' when empty); absent when the response did not
    *  carry one, so the watcher leaves the board-managed section alone. */
