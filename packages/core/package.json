@@ -7,7 +7,6 @@
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./needs-you": { "types": "./dist/needsYou.d.ts", "default": "./dist/needsYou.js" },
-    "./post-merge": { "types": "./dist/postMerge.d.ts", "default": "./dist/postMerge.js" },
     "./usage": { "types": "./dist/usage/index.d.ts", "default": "./dist/usage/index.js" },
     "./usage-worker": "./dist/bin/usageWorker.js",
     "./antigravity-runner": "./dist/bin/antigravityRunner.js"

@@ -381,7 +381,7 @@ export interface PostMergeCheck { name: string; outcome: PostMergeOutcome; url: 
 export interface PostMergeRecord {
   required: string[];
   prUrl: string;
-  mergedAt: string;
+  mergedAt: string | null;             // null only on a record that was settled at once because the time was not reported
   sha: string | null;                  // the full merge commit, fixed by the first answer that names it
   state: 'watching' | 'green' | 'red' | 'not_verified' | 'unknown'; // 'green' without settledAt = green so far
   reason: PostMergeReason | null;

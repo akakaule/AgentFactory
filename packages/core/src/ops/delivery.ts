@@ -8,7 +8,7 @@ import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
 import { deliveryRowFor, formatMergedCompletionBody, isSpentPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, postMergeOf, savePostMerge, type DeliveryObservation, type DeliveryRow } from '../repo/delivery.js';
-import { applyPostMergeRead, newPostMergeRecord, settlePostMergeIfDue, type PostMergeRead } from '../postMerge.js';
+import { applyPostMergeRead, newPostMergeRecord, repoOf, POST_MERGE_GIVE_UP_MS, settlePostMergeIfDue, type PostMergeRead } from '../postMerge.js';
 import { findWorkspaceByName } from '../repo/workspaces.js';
 import { parseRequiredChecks } from '../workspaceProfile.js';
 import { insertDependency } from '../repo/taskDependencies.js';
@@ -53,13 +53,13 @@ function verifyMergeNames(db: DB, row: TaskRow, d: DeliveryRow): string[] | null
   return ws?.verify_merge === 1 ? parseRequiredChecks(ws.required_checks) : null;
 }
 
-/** A page shows when the last complete read was: how far that may move before the task is refreshed for it. */
+/** A page shows when the last attempt was: how far that may move before the task is refreshed for it. */
 const READ_REFRESH_MS = 10 * 60_000;
 
 const isTracked = (row: TaskRow, rec: PostMergeRecord | null): rec is PostMergeRecord =>
   rec !== null && rec.settledAt === null && row.status === 'done' && !row.archived_at;
 
-/** Store a record's next state; a red one gets its follow-up here. Touches the task only when something visible changed, or the last read moved on. */
+/** Store a record's next state; a red one gets its follow-up here. Touches the task only when something visible changed, or the last attempt moved on. */
 function storePostMerge(db: DB, row: TaskRow, d: DeliveryRow, rec: PostMergeRecord, next: PostMergeRecord, ts: string): boolean {
   savePostMerge(db, row.id, next);
   if (next.state === 'red' && rec.state !== 'red') {
@@ -68,7 +68,7 @@ function storePostMerge(db: DB, row: TaskRow, d: DeliveryRow, rec: PostMergeReco
   }
   const visible = (r: PostMergeRecord): string => JSON.stringify({ ...r, lastReadAt: r.lastReadAt !== null, lastAttemptAt: null, attempt: 0, attemptStartedAt: null });
   const changed = visible(rec) !== visible(next) ||
-    (next.lastReadAt !== rec.lastReadAt && next.lastReadAt !== null && Date.parse(next.lastReadAt) - Date.parse(row.updated_at) >= READ_REFRESH_MS);
+    (next.lastAttemptAt !== rec.lastAttemptAt && Date.parse(ts) - Date.parse(row.updated_at) >= READ_REFRESH_MS);
   if (changed) touch(db, row.id, ts);
   return changed;
 }
@@ -96,6 +96,14 @@ export function beginPostMergeRead(db: DB, key: string, now: () => string = nowI
     savePostMerge(db, row.id, { ...rec, attempt: rec.attempt + 1, attemptStartedAt: ts });
     return { attempt: rec.attempt + 1 };
   });
+}
+
+/** The board's own server calls this for its open pages: they learn the outcome also when no watcher runs. */
+export function settleDuePostMerges(db: DB, now: () => string = nowIso): void {
+  const due = db.prepare(`SELECT t.key FROM task_delivery d JOIN task t ON t.id = d.task_id WHERE t.status = 'done' AND t.archived_at IS NULL
+    AND d.post_merge IS NOT NULL AND json_extract(d.post_merge, '$.settledAt') IS NULL AND json_extract(d.post_merge, '$.mergedAt') <= ?`)
+    .all(new Date(Date.parse(now()) - POST_MERGE_GIVE_UP_MS).toISOString()) as unknown as Array<{ key: string }>;
+  for (const { key } of due) beginPostMergeRead(db, key, now);
 }
 
 /** The watcher's reasons for bouncing a delivering task back to the queue. */
@@ -166,11 +174,14 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       if (next === rec) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
       return { changed: storePostMerge(db, row, d, rec, next, ts), accepted: true, stateChangedAt: d.state_changed_at, postMerge: next.state };
     }
-    // This merge gets a record, and only numbered reads are evidence for that. A task that was done
-    // before the setting came on has none and stays on the older path.
+    // This delivery gets a record at the merge, and only numbered reads are evidence for that. A task
+    // that was done before the setting came on has none and stays on the older path.
     const found: PostMergeRead = { ...obs.postMerge, sha: obs.postMerge?.sha ?? obs.mergeCommitSha };
-    if (obs.prState === 'merged' && row.status !== 'done' && verifyMergeNames(db, row, d))
-      obs = { ...obs, checksState: 'unknown', checksTarget: undefined, failing: undefined, checks: undefined };
+    if (row.status !== 'done' && verifyMergeNames(db, row, d)) {
+      if (obs.prState === 'merged') obs = { ...obs, checksState: 'unknown', checksTarget: undefined, failing: undefined, checks: undefined };
+      // the workspace points at another repository now: keep the address, so that the merge shows it
+      else if (obs.prUrl && d.pr_url && repoOf(obs.prUrl) !== repoOf(d.pr_url)) obs = { ...obs, prUrl: d.pr_url };
+    }
     if (obs.prState === 'merged' && isSpentPr(spentPrsFor(db, row.id, row.status), {
       id: obs.prId !== undefined ? obs.prId : d.pr_id, url: obs.prUrl !== undefined ? obs.prUrl : d.pr_url,
     })) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { DeliverySection } from '../../client/src/components/detail/DeliverySection.js';
 import { DeliveryChip } from '../../client/src/components/DeliveryChip.js';
 import type { DeliverySummary, TaskDetailView } from '../../client/src/types.js';
@@ -59,23 +59,21 @@ describe('DeliverySection: the merge commit', () => {
     expect(container.textContent).not.toContain('never ran');
   });
 
-  it('a page left open stops saying green so far or still checking when the six hours are over', () => {
-    vi.useRealTimers(); vi.useFakeTimers();
-    vi.setSystemTime(Date.parse('2026-03-01T17:59:00.000Z'));
-    const green = show({ state: 'green', checks: [{ name: 'gate', outcome: 'success', url: null }] });
-    const waiting = render(<DeliveryChip delivery={delivery({ state: 'watching', checks: [{ name: 'gate', outcome: 'pending', url: null }] })} />);
-    expect(green.container.textContent).toContain('green so far');
-    expect(waiting.container.textContent).toContain('still checking');
-    act(() => { vi.advanceTimersByTime(2 * 60_000); });
-    expect(green.container.textContent).not.toContain('green so far');
-    expect(green.container.textContent).toContain('Merge commit: unknown');
-    expect(waiting.container.textContent).toContain('unknown');
+  it('the verdict is the board\'s, whatever the clock of this computer says', () => {
+    vi.setSystemTime(Date.parse('2026-03-01T20:00:00.000Z'));
+    expect(show({ state: 'green' }).container.textContent).toContain('Merge commit: green so far');
+  });
+
+  it('says that the time of the merge is not known', () => {
+    const { container } = show({ state: 'unknown', reason: 'read_error', mergedAt: null, lastError: 'the merge was found without the time it happened', settledAt });
+    expect(container.textContent).toContain('merged at an unknown time');
+    expect(container.textContent).toContain('the merge was found without the time it happened');
   });
 
   it('links a check and names the follow-up', () => {
     show({ state: 'red', settledAt, followUp: 'AF-7', checks: [{ name: 'gate', outcome: 'red', url: 'https://ci/gate' }] });
     expect(screen.getByRole('link', { name: 'gate' })).toHaveAttribute('href', 'https://ci/gate');
-    expect(screen.getByText(/follow-up AF-7 was made for the repair/)).toBeInTheDocument();
+    expect(screen.getByText(/linked task AF-7/)).toBeInTheDocument();
   });
 
   it('says why a read failed and that nothing was read', () => {

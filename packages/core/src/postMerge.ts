@@ -11,6 +11,7 @@ export interface PostMergeRead {
   attempt?: number | undefined;
   /** owner/name of the workspace's origin: the pull request must belong to it. */
   repo?: string | undefined;
+  /** When the host says it was merged; null = the host gave no usable time. Absent = not read for this setting. */
   mergedAt?: string | null | undefined;
   /** The full merge commit, or null when the host named none. */
   sha?: string | null | undefined;
@@ -38,7 +39,7 @@ const judge = (required: string[], seen: NonNullable<PostMergeRead['checks']>): 
   return reports.sort((a, b) => WORST.indexOf(a.outcome) - WORST.indexOf(b.outcome))[0] ?? { name, outcome: 'missing', url: null };
 });
 
-const ageOf = (rec: PostMergeRecord, ts: string): number => Date.parse(ts) - Date.parse(rec.mergedAt);
+const ageOf = (rec: PostMergeRecord, ts: string): number => Date.parse(ts) - Date.parse(rec.mergedAt ?? '');
 const postMergeDue = (rec: PostMergeRecord, ts: string): boolean => rec.settledAt === null && ageOf(rec, ts) >= POST_MERGE_GIVE_UP_MS;
 const unknown = (rec: PostMergeRecord, reason: PostMergeReason, settledAt: string | null): PostMergeRecord => ({ ...rec, state: 'unknown', reason, settledAt });
 
@@ -47,13 +48,13 @@ const giveUp = (rec: PostMergeRecord, settledAt: string | null): PostMergeRecord
   rec.lastError !== null ? 'read_error' : rec.checks.some((c) => c.outcome === 'pending') ? 'not_finished' : 'not_read_in_time', settledAt);
 
 /** What a record says at `ts`. One whose time is up reads as its outcome even when no watcher settled it. */
-export const postMergeAt = (rec: PostMergeRecord, ts: string): PostMergeRecord => postMergeDue(rec, ts) ? giveUp(rec, null) : rec;
+const postMergeAt = (rec: PostMergeRecord, ts: string): PostMergeRecord => postMergeDue(rec, ts) ? giveUp(rec, null) : rec;
 export const settlePostMergeIfDue = (rec: PostMergeRecord, ts: string): PostMergeRecord => postMergeDue(rec, ts) ? giveUp(rec, ts) : rec;
 /** For an open record only. */
 export const switchOffPostMerge = (rec: PostMergeRecord, ts: string): PostMergeRecord =>
   postMergeDue(rec, ts) ? giveUp(rec, ts) : unknown(rec, 'switched_off', ts);
 
-const repoOf = (prUrl: string): string => /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/\d+/i.exec(prUrl)?.[1]?.toLowerCase() ?? '';
+export const repoOf = (prUrl: string): string => /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/\d+/i.exec(prUrl)?.[1]?.toLowerCase() ?? '';
 /** The record's end when one of the pull request's addresses names another repository than the one that was asked; else null. */
 function ofAnotherRepo(rec: PostMergeRecord, repo: string | undefined, urls: Array<string | null>, ts: string): PostMergeRecord | null {
   const url = repo === undefined ? undefined : urls.find((u) => u !== null && repoOf(u) !== repo.toLowerCase());
@@ -68,6 +69,9 @@ export function newPostMergeRecord(required: string[], prUrl: string, read: Post
     state: 'watching', reason: null, checks: required.map((name) => ({ name, outcome: 'missing', url: null })),
     lastReadAt: null, lastAttemptAt: null, lastError: null, settledAt: null, attempt: 0, attemptStartedAt: null, followUp: null,
   };
+  // Found by a read that was not made for this setting: the hours cannot be counted, so nothing is read later either.
+  if (read.mergedAt === undefined)
+    return { ...unknown(rec, 'read_error', ts), mergedAt: null, lastError: 'the merge was found without the time it happened' };
   return ofAnotherRepo(rec, read.repo, [knownUrl, prUrl], ts) ?? settlePostMergeIfDue(rec, ts);
 }
 
@@ -91,10 +95,10 @@ export function applyPostMergeRead(rec: PostMergeRecord, read: PostMergeRead, pr
   const has = (o: PostMergeOutcome): boolean => checks.some((c) => c.outcome === o);
   const seen = { ...base, checks, lastReadAt: ts, lastAttemptAt: ts, lastError: null };
   if (has('red')) return { ...seen, state: 'red', reason: null, settledAt: ts };
-  if (!read.complete) {
-    const running = checks.filter((c) => c.outcome === 'pending');
+  if (!read.complete) { // a success proves nothing here, and anything else ends "green so far"
+    const other = checks.filter((c) => c.outcome === 'pending' || c.outcome === 'no_verdict');
     return { ...failed(read.error ?? 'the host gave an incomplete list of checks'),
-      ...(running.length > 0 ? { state: 'watching' as const, checks: rec.checks.map((c) => running.find((r) => r.name === c.name) ?? c) } : {}) };
+      ...(other.length > 0 ? { state: 'watching' as const, checks: rec.checks.map((c) => other.find((o) => o.name === c.name) ?? c) } : {}) };
   }
   // the hour counts from the start of the read: a check may have appeared while it was under way
   const late = rec.attemptStartedAt !== null && ageOf(rec, rec.attemptStartedAt) >= POST_MERGE_SETTLE_MS;

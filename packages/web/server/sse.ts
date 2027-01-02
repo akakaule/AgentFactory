@@ -10,12 +10,14 @@ interface Subscriber {
 }
 
 const DEFAULT_KEEPALIVE_MS = 15_000;
+const SETTLE_EVERY_MS = 60_000;
 
 export function registerSse(app: Hono, core: Core, intervalMs = 1000): void {
   const subscribers = new Set<Subscriber>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let lastVersion: string | null = null;
   let idleTicks = 0;
+  let settledAt = 0;
   // Send a keepalive ping roughly every 15s in production (1000ms poll interval), and every idle
   // tick for fast test intervals (< 1000ms) so short stream-drain helpers exit cleanly.
   const pingEveryTicks = intervalMs >= 1000 ? Math.max(1, Math.round(DEFAULT_KEEPALIVE_MS / intervalMs)) : 1;
@@ -39,6 +41,8 @@ export function registerSse(app: Hono, core: Core, intervalMs = 1000): void {
 
     let version: string;
     try {
+      // time alone changes no row: settle the merge-commit records whose hours are over, so that it does
+      if (Date.now() - settledAt >= SETTLE_EVERY_MS) { settledAt = Date.now(); core.settleDuePostMerges(); }
       version = String(core.getVersion());
     } catch {
       // Transient SQLITE_BUSY or DB contention must never kill connected SSE streams.

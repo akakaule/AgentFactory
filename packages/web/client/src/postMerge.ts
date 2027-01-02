@@ -1,20 +1,6 @@
-import { useEffect, useState } from 'react';
-import { postMergeAt } from '@agentfactory/core/post-merge';
 import type { DeliverySummary } from './types.js';
 
 type PostMerge = NonNullable<DeliverySummary['postMerge']>;
-
-/** The record as it reads now. Time alone sends no event, so an open page looks again each minute while it is unsettled. */
-export function usePostMerge<T extends PostMerge | undefined>(stored: T): T | PostMerge {
-  const [, redraw] = useState(0);
-  const open = stored !== undefined && stored.settledAt === null;
-  useEffect(() => {
-    if (!open) return;
-    const t = setInterval(() => redraw((n) => n + 1), 60_000);
-    return () => clearInterval(t);
-  }, [open]);
-  return stored && postMergeAt(stored, new Date().toISOString());
-}
 
 /** What the board says about the named checks on the merge commit, for the chip and the detail alike. */
 export function postMergeLabel(p: PostMerge): string {
@@ -32,7 +18,7 @@ export function postMergeReason(p: PostMerge): string | null {
     case 'no_verdict': return 'A named check ended without a result (skipped or cancelled, for example). Nothing failed, but nothing is proven either.';
     case 'not_finished': return 'A named check was still running when last read, and the 6 hours after the merge are over.';
     case 'not_read_in_time': return 'There was no complete read from 1 hour after the merge until the 6 hours were over. Is the watcher running?';
-    case 'read_error': return `The last attempt to read the checks failed: ${p.lastError ?? 'no reason was given'}.`;
+    case 'read_error': return `There is no usable answer: ${p.lastError ?? 'no reason was given'}.`;
     case 'switched_off': return 'The setting was turned off before there was an answer.';
     default: return p.settledAt === null && p.lastError ? `The last attempt failed: ${p.lastError}. It is tried again.` : null;
   }
