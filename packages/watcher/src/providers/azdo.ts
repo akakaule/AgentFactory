@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_GENRE, LOCAL_CI_STATUS_NAME, isSpentPr, type DeliveryChecksState, type DeliveryFailingCheck } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, choosePr, goesElsewhere, mayGiveWay, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, goesElsewhere, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './types.js';
 import { azdoGuard, basicPat } from './azdoHttp.js';
 import { fitBody } from '../prBody.js';
 
@@ -353,9 +353,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         const direct = (await get(`${base}/pullrequests/${num}?api-version=${apiVersion}`)) as AdoPr;
         if (!isSpentPr(spentPrs, { id: `!${direct.pullRequestId}`, url: prWebUrl(remote, direct.pullRequestId) })) pr = direct;
       }
-      const kept = pr;
-      if (pr) await readDefault([pr]);
-      if (!pr || mayGiveWay(observe(pr), meant)) {
+      if (!pr) {
         const list = (await get(
           `${base}/pullrequests?searchCriteria.sourceRefName=${e(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=10&api-version=${apiVersion}`,
         )) as { value?: AdoPr[] };
@@ -363,20 +361,21 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
           p.forkSource != null && (!p.repository?.id || p.forkSource.repository?.id !== p.repository.id);
         const prs = (list.value ?? []).filter((p) => !isForeignFork(p) && !isSpentPr(spentPrs, { id: `!${p.pullRequestId}`, url: prWebUrl(remote, p.pullRequestId) }));
         await readDefault(prs);
-        // into the meant branch first; then a completed (merged) PR wins, then the active one, then the newest id (abandoned retries)
-        pr = choosePr(pr, prs, observe, meant)
+        // one into the meant branch first; then a completed (merged) PR wins, then the active one, then the newest id (abandoned retries)
+        const live = (l: AdoPr[]) => l.find((p) => p.status === 'completed') ?? l.find((p) => p.status === 'active');
+        pr = live(prs.filter((p) => !goesElsewhere(observe(p), meant))) ?? live(prs)
           ?? prs.sort((a, b) => b.pullRequestId - a.pullRequestId)[0] ?? null;
         // A list response cuts descriptions to 400 characters; the body sync of an open PR needs
         // the whole description, so read the PR itself.
-        if (pr?.status === 'active' && pr !== kept) pr = (await get(`${base}/pullrequests/${pr.pullRequestId}?api-version=${apiVersion}`)) as AdoPr;
+        if (pr?.status === 'active') pr = (await get(`${base}/pullrequests/${pr.pullRequestId}?api-version=${apiVersion}`)) as AdoPr;
       }
       if (!pr) return { pr: null, checks: { state: 'unknown', failing: [] } };
 
+      await readDefault([pr]); // the PR as it was read last, which may differ from its entry in the list
       const obs = observe(pr);
-      const passedOver = kept && kept.pullRequestId !== pr.pullRequestId ? { passedOver: observe(kept) } : {};
-      if (goesElsewhere(obs, meant)) return { pr: obs, checks: { state: 'unknown', failing: [] }, ...passedOver };
+      if (goesElsewhere(obs, meant)) return { pr: obs, checks: { state: 'unknown', failing: [] } };
       if (obs.state === 'open' && obs.mergeConflict) {
-        return { pr: obs, ...passedOver, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
+        return { pr: obs, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
       }
       const mergeCommit = obs.state === 'merged' && postMergeChecks ? obs.mergeCommitSha : null;
       if (mergeCommit) {
@@ -392,7 +391,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
         const buildUrl = (id: number): string => `${projectBase}/_build/results?buildId=${id}`;
         const checks = combineAdoMergeCommitChecks(commitStatuses.items, builds.items, mergeCommit, buildUrl, complete);
         const observed = observedAdoMergeCommitChecks(commitStatuses.items, builds.items, mergeCommit, buildUrl);
-        return { pr: obs, ...passedOver, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget: 'merge_commit' };
+        return { pr: obs, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget: 'merge_commit' };
       }
       const statuses = extract<AdoPrStatus>(await getRes(`${base}/pullRequests/${pr.pullRequestId}/statuses?api-version=${apiVersion}`));
       const projectBase = `https://dev.azure.com/${e(remote.organization)}/${e(remote.project)}`;
@@ -406,7 +405,7 @@ export function makeAzdoProvider(opts: { fetchJson: FetchJson; pat: string | nul
       const complete = statuses.ok && !statuses.token && evaluations.complete && !merged.some((s) => s.state === 'unknown' && !s.context?.name);
       // Merge completion is independent of checks; preserve the provider's actual status evidence.
       // PR statuses describe the PR, never the merge commit, so they are not post-merge evidence.
-      return { pr: obs, ...passedOver, checks: combineAdoStatuses(merged, complete), observed: observedAdoStatuses(merged), ...(complete ? {} : { incomplete: true }), checksTarget: 'head' };
+      return { pr: obs, checks: combineAdoStatuses(merged, complete), observed: observedAdoStatuses(merged), ...(complete ? {} : { incomplete: true }), checksTarget: 'head' };
     },
 
     async describeFailures(remote, result): Promise<string[]> {

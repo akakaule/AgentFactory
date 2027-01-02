@@ -3,7 +3,7 @@ import type { WatcherConfig } from './config.js';
 import type { WatcherDeps } from './types.js';
 import { makeGitHubProvider } from './providers/github.js';
 import { makeAzdoProvider } from './providers/azdo.js';
-import { ProviderHttpError, goesElsewhere, isOtherHead, type Meant, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './providers/types.js';
+import { ProviderHttpError, goesElsewhere, type DeliveryCheckResult, type DeliveryProviderApi, type ObservedCheck, type PrObservation } from './providers/types.js';
 import { resolveCredential } from './credentials.js';
 import { makeAzdoWorkItems } from './providers/azdoWorkItems.js';
 import { syncInbound, syncOutbound } from './adoSync.js';
@@ -33,6 +33,11 @@ export function extractAdoWorkItemIds(detail: {
     if (byLabel) add(Number(byLabel[1]));
   }
   return [...seen];
+}
+
+/** Both heads known and different: a check verdict on `observed` says nothing about the approved commit. */
+function isOtherHead(observed: string | null | undefined, approved: string | null | undefined): boolean {
+  return !!observed && !!approved && observed.toLowerCase() !== approved.toLowerCase();
 }
 
 /** The hidden line that, together with the board's record, proves a PR is the watcher's own early draft. */
@@ -472,16 +477,12 @@ export class Watcher {
     if (this.isScopePaused(scope)) return;
 
     const latestLinkUrl = [...detail.links].reverse().find((l) => l.kind === 'pr')?.url ?? null;
-    // Core holds back a stored merge while the newest link names another PR. Once that hand-in is the
-    // approved one, look at its link again instead of staying at the merge.
-    const heldBack = delivery.prState === 'merged' && detail.status !== 'done' && (detail.submission?.id ?? null) === (delivery.submissionId ?? null);
-    const link = latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null;
-    const prUrl = (heldBack ? link : null) ?? delivery.prUrl ?? link;
+    const prUrl = delivery.prUrl ?? (latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null);
     const cred = await this.credentialFor(detail.workspace, delivery.provider);
     const provider = this.buildProvider(delivery.provider, cred.token);
     const profile = this.workspaceProfiles.get(detail.workspace);
     // A completed task keeps the PR that completed it, whatever the base branch setting says by now.
-    const meant: Meant | undefined = detail.status === 'done' ? undefined : { base: profile?.baseBranch ?? null, approvedHead: delivery.approvedHeadSha ?? null };
+    const meant = detail.status === 'done' ? undefined : { base: profile?.baseBranch ?? null };
     let result: DeliveryCheckResult;
     // a board-issued read ticket taken before the provider request: core records what this poll saw
     // only if no read that started later (a git refresh that saw a push) was recorded meanwhile —
@@ -506,13 +507,10 @@ export class Watcher {
     this.commandTokenEvictedAt.delete(detail.workspace);
 
     let { pr, checks } = result;
-    // A closed PR this episode never attributed (no prUrl yet) belongs to an EARLIER delivery
+    // A closed PR that neither this episode nor the task names (found by its branch) belongs to an EARLIER delivery
     // episode — e.g. the PR a pr_closed bounce left behind before the re-approval. It must not
     // bounce this episode: treat it as no PR, so a fresh one is opened below.
-    // Nor does a closed one into another branch than the meant one.
-    let passedOver = result.passedOver;
-    if (pr?.state === 'closed' && (!delivery.prUrl || goesElsewhere(pr, meant))) {
-      if (prUrl && goesElsewhere(pr, meant)) passedOver ??= pr;
+    if (pr?.state === 'closed' && !prUrl) {
       pr = null;
       checks = { state: 'unknown', failing: [] };
     }
@@ -561,17 +559,17 @@ export class Watcher {
       ...(result.checksTarget === 'merge_commit' && pr?.mergeCommitSha && FULL_SHA.test(pr.mergeCommitSha) ? { mergeCommitSha: pr.mergeCommitSha } : {}),
       // core judges the target by the workspace's base branch as it is then, and writes the note
       ...(pr?.target ? { prTarget: pr.target } : {}),
-      ...(result.pr?.defaultBranch ? { hostDefaultBranch: result.pr.defaultBranch } : {}),
-      ...(passedOver?.target ? { passedOver: { id: passedOver.id, target: passedOver.target } } : {}),
+      ...(pr?.defaultBranch ? { hostDefaultBranch: pr.defaultBranch } : {}),
       ...(pr?.mergedAt ? { mergedAt: pr.mergedAt } : {}), // core tells an earlier round's merge by it
       ...fence,
     });
     if (recorded.skipped) return;
     if (recorded.changed) console.log(`[watcher] ${key}: ${pr ? `PR ${pr.id} ${pr.state}` : 'no PR found'} · checks ${checks.state}`);
 
-    if (pr?.state === 'open') await this.syncPrBody(key, detail, provider, remote, pr);
     // Into another branch than the meant one: not merged, and no reason for a repair.
     if (recorded.otherTarget || (pr && goesElsewhere(pr, meant))) return;
+
+    if (pr?.state === 'open') await this.syncPrBody(key, detail, provider, remote, pr);
     // Approved on the board and green on the approved head: merge it; the next poll sees the merge.
     if (pr?.state === 'open' && !pr.draft && !pr.mergeConflict && checks.state === 'passing' && detail.status === 'delivering') {
       await this.mergePr(key, detail.workspace, provider, remote, pr, delivery.approvedHeadSha ?? null, cred);

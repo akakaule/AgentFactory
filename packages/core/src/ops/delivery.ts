@@ -7,7 +7,7 @@ import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
-import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, formatOtherTargetBody, hasOtherTargetNote, isPassedOver, targetFit, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
+import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, formatOtherTargetBody, hasOtherTargetNote, targetFit, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
 import { insertDependency } from '../repo/taskDependencies.js';
 import { createTaskWithinTransaction } from './createTask.js';
 import { buildFailureComment } from '../failure.js';
@@ -120,19 +120,12 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       touch(db, row.id, ts);
       return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
     }
-    // A PR into another branch than the meant one completes nothing: a merge is not recorded (a stored
-    // one would complete the task later), an open PR is recorded without a verdict on its checks. A
+    // A PR into another branch than the meant one completes nothing: say so once, and record the
+    // check as one that found no PR, so no merge is stored that could complete the task later. A
     // completed task keeps its PR, whatever the workspace's setting says by now.
-    const otherTarget = current && row.status !== 'done' && !!prRef && noteOtherTarget(db, row, prRef, obs.prTarget, obs.hostDefaultBranch, ts);
-    if (current && row.status !== 'done' && obs.passedOver) noteOtherTarget(db, row, obs.passedOver.id, obs.passedOver.target, obs.hostDefaultBranch, ts);
-    if (otherTarget && obs.prState === 'merged') {
-      if (d.pr_id || d.pr_url) { // whatever PR the row holds, the watcher passed it over for this one
-        upsertDelivery(db, row.id, { provider: d.provider, branch: d.branch, prUrl: null, submissionId: d.submission_id, approvedHeadSha: d.approved_head_sha }, ts);
-        touch(db, row.id, ts);
-      }
-      return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
-    }
-    if (otherTarget) obs = { ...obs, checksState: 'unknown', failing: undefined, checks: undefined };
+    const otherTarget = current && row.status !== 'done' && !!prRef && noteOtherTarget(db, row, prRef, obs, ts);
+    if (otherTarget) obs = { expected: obs.expected, expectedStateChangedAt: obs.expectedStateChangedAt, readStartedAt: obs.readStartedAt, readTicket: obs.readTicket,
+      prUrl: null, prId: null, prState: 'not_found', checksState: 'unknown', headSha: null };
     // An answer whose read ticket lost to a read that started later reports an outdated head: keep
     // the rest of it (PR/checks state) but not the head, here or on the submission below.
     const lateHead = d.submission_id !== null && !ticketCounts(db, d.submission_id, obs.readTicket);
@@ -155,18 +148,19 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       if (changed) touch(db, row.id, ts);
       return { changed, accepted, stateChangedAt };
     }
-    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence, obs)) return { changed: true, accepted, stateChangedAt };
+    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence)) return { changed: true, accepted, stateChangedAt };
     if (changed) touch(db, row.id, ts);
     return { changed, accepted, stateChangedAt, ...(otherTarget ? { otherTarget } : {}) };
   });
 }
 
 /** Does this PR go into another branch than the meant one? Says so on the task, once per PR and target. */
-function noteOtherTarget(db: DB, row: TaskRow, prRef: string, target: string | null | undefined, hostDefault: string | null | undefined, ts: string): boolean {
+function noteOtherTarget(db: DB, row: TaskRow, prRef: string, obs: DeliveryObservation, ts: string): boolean {
   const { base } = db.prepare('SELECT base_branch AS base FROM workspace WHERE id = ?').get(row.workspace_id) as { base: string | null };
-  if (!target || targetFit(target, base, hostDefault) !== 'mismatch') return false;
+  const target = obs.prTarget;
+  if (!target || targetFit(target, base, obs.hostDefaultBranch) !== 'mismatch') return false;
   if (!hasOtherTargetNote(db, row.id, prRef, target)) {
-    appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', body: formatOtherTargetBody(prRef, target, base ?? hostDefault!), createdAt: ts });
+    appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', body: formatOtherTargetBody(prRef, target, base ?? obs.hostDefaultBranch!), createdAt: ts });
     touch(db, row.id, ts);
   }
   return true;
@@ -239,21 +233,16 @@ export function completeDelivery(db: DB, key: string, note: string, expectedStat
 }
 
 /** Runs inside the caller's transaction (observation, retry, or claim); never nests a transaction. */
-export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false, seen?: DeliveryObservation): boolean {
+export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false): boolean {
   if (row.archived_at || row.kind !== 'code' || row.stage !== 'implementation' ||
       !['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(row.status)) return false;
   const d = deliveryRowFor(db, row.id);
   if (!d || d.pr_state !== 'merged' || !d.pr_url || !d.checked_at || d.branch !== row.branch) return false;
   const spent = spentPrsFor(db, row.id, row.status);
   if (isSpentPr(spent, { id: d.pr_id, url: d.pr_url })) return false;
-  // A repair may already have submitted a replacement PR, pending its own approval. A newest link
-  // known to go into another branch, or passed over as closed, is no replacement, unless a later
-  // hand-in came with it or the merge is of another commit than the approved one.
+  // A repair may already have submitted a replacement PR, pending its own approval.
   const latestPr = latestPrLinkUrl(db, row.id, spent);
-  const head = seen?.headSha ?? d.head_sha;
-  if (latestPr && latestPr !== d.pr_url && !(isPassedOver(db, row.id, latestPr, d.pr_url, seen?.passedOver?.id) &&
-      (!d.approved_head_sha || !head || head === d.approved_head_sha) &&
-      (latestSubmissionFor(db, row.id, 'implementation')?.id ?? null) === d.submission_id)) return false;
+  if (latestPr && latestPr !== d.pr_url) return false;
   assertTransition(row.status, 'done', 'agent');
   setStatus(db, row.id, 'done', ts);
   endSession(db, row.id, ts);

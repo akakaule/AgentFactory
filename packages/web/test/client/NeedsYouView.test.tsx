@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NeedsYouView } from '../../client/src/views/NeedsYouView.js';
+import { DeliveryChip } from '../../client/src/components/DeliveryChip.js';
 import type { Task } from '../../client/src/types.js';
 
 vi.mock('../../client/src/api.js', () => ({
@@ -41,6 +42,14 @@ describe('NeedsYouView', () => {
     const c = card('AF-9');
     expect(c).toHaveAccessibleName('AF-9 Waiting for host');
     expect(c).toHaveTextContent('No running dispatcher on CTX-WS1 serves repo-a');
+  });
+
+  it('a delivery whose only pull request goes into another branch: points at the note, and blames nothing that works', () => {
+    const since = new Date(Date.now() - 61 * 60_000).toISOString();
+    const delivery: NonNullable<Task['delivery']> = { provider: 'github', branch: 'feature/x', prUrl: null, prId: null, prState: 'not_found', checksState: 'unknown', failing: [], checkedAt: now, stateChangedAt: since };
+    render(<><NeedsYouView tasks={[task('AF-8', { status: 'delivering', delivery })]} multiWs={false} onOpen={vi.fn()} onChanged={vi.fn()} /><DeliveryChip delivery={delivery} /></>);
+    expect(card('AF-8')).toHaveTextContent('No pull request that can complete this task after 1h. If a note on the task names one that goes into another branch, follow it. Otherwise check the watcher and the workspace token.');
+    expect(screen.getByTitle('Delivery: no matching PR')).toBeInTheDocument();
   });
 
   it('shows an agent question with its options, the recommended one preselected, and sends the answer', async () => {

@@ -53,7 +53,6 @@ const deliveryCheckBody = z.object({
   mergedAt: z.string().nullable().optional(), // when the host says the PR was merged; core ignores an unreadable one
   prTarget: z.string().nullable().optional(), // the branch the PR goes into, judged against the workspace's base branch
   hostDefaultBranch: z.string().nullable().optional(),
-  passedOver: z.object({ id: z.string().min(1), target: z.string().min(1) }).optional(),
   readStartedAt: z.string().datetime().optional(), // when the provider request began, on the watcher's clock (display only)
   readTicket: readTicket.optional(), // the board-issued read ticket taken before the request (orders observations)
 }).passthrough();

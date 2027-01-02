@@ -1,6 +1,6 @@
 import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
-import { ProviderHttpError, capExcerpts, choosePr, goesElsewhere, mayGiveWay, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type DraftReadyCheck, type MarkReadyOutcome, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
+import { ProviderHttpError, capExcerpts, goesElsewhere, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type DraftReadyCheck, type MarkReadyOutcome, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
 /**
  * GitHub via REST with a token — deliberately not the `gh` CLI: a long-lived poller wants the
@@ -252,29 +252,28 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
         const direct = (await get(`${repo}/pulls/${num}`)) as GitHubPr;
         if (!isSpentPr(spentPrs, { id: `#${direct.number}`, url: direct.html_url })) pr = direct;
       }
-      const kept = pr;
-      if (!pr || mayGiveWay(toPr(pr), meant)) {
+      if (!pr) {
         const list = ((await get(
           `${repo}/pulls?head=${encodeURIComponent(`${remote.owner}:${branch}`)}&state=all&sort=updated&direction=desc&per_page=10`,
         )) as GitHubPr[]).filter((p) => !isSpentPr(spentPrs, { id: `#${p.number}`, url: p.html_url }));
-        // into the meant branch first; then a merged PR wins, then the open one, then the most recently updated (a closed retry
+        // one into the meant branch first; then a merged PR wins, then the open one, then the most recently updated (a closed retry
         // can be updated more recently than the PR that is still open)
-        pr = choosePr(pr, list, toPr, meant) ?? list[0] ?? null;
+        const live = (prs: GitHubPr[]) => prs.find((p) => p.merged_at !== null) ?? prs.find((p) => p.state === 'open');
+        pr = live(list.filter((p) => !goesElsewhere(toPr(p), meant))) ?? live(list) ?? list[0] ?? null;
       }
       if (!pr) return { pr: null, checks: { state: 'unknown', failing: [] } };
 
       const obs = toPr(pr);
-      const passedOver = kept && kept.number !== pr.number ? { passedOver: toPr(kept) } : {};
-      if (goesElsewhere(obs, meant)) return { pr: obs, checks: { state: 'unknown', failing: [] }, ...passedOver };
+      if (goesElsewhere(obs, meant)) return { pr: obs, checks: { state: 'unknown', failing: [] } };
       if (obs.state === 'open' && obs.mergeConflict) {
-        return { pr: obs, ...passedOver, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
+        return { pr: obs, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
       }
       // Pre-merge semantics check the PR head; postMergeChecks moves a merged PR's target to
       // the merge commit (falling back to the head when the API returns no merge sha).
       const onMergeCommit = obs.state === 'merged' && postMergeChecks && !!obs.mergeCommitSha;
       const sha = onMergeCommit ? obs.mergeCommitSha : obs.headSha;
       const checksTarget = onMergeCommit ? 'merge_commit' : 'head';
-      if (!sha) return { pr: obs, ...passedOver, checks: { state: 'unknown', failing: [] }, checksTarget };
+      if (!sha) return { pr: obs, checks: { state: 'unknown', failing: [] }, checksTarget };
 
       const { runs, statuses, complete: runsComplete } = await readCommitChecks(repo, sha);
       let checks = combineChecks(runs, statuses, runsComplete);
@@ -285,7 +284,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
         try { suitesPage = await getPaged<CheckSuite>(`${repo}/commits/${sha}/check-suites`, 'check_suites', 'status'); }
         catch (err) {
           if (obs.state !== 'merged') throw err;
-          return { pr: obs, ...passedOver, checks: { state: 'unknown', failing: [] }, observed, incomplete: true, checksTarget };
+          return { pr: obs, checks: { state: 'unknown', failing: [] }, observed, incomplete: true, checksTarget };
         }
         const suiteFails = failingSuites(suitesPage.items, runs, SUITE_FAILING_CONCLUSIONS, ' (workflow)');
         complete = suitesPage.complete;
@@ -301,7 +300,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
           if (!workflows || hasUnresolvedSuite(suitesPage.items, workflows)) checks = { state: 'unknown', failing: [] };
         }
       }
-      return { pr: obs, ...passedOver, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget };
+      return { pr: obs, checks, observed, ...(complete ? {} : { incomplete: true }), checksTarget };
     },
 
     async describeFailures(remote, result, { postMergeChecks }): Promise<string[]> {
