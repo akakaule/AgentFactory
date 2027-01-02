@@ -159,6 +159,20 @@ describe('createHttpCore ⇄ buildApp contract', () => {
       failing: [{ name: 'build', url: null, missing: true }] });
   });
 
+  it('carries the merge time over HTTP, so a pull request merged before the reopening does not complete the task', async () => {
+    const task = core.createTask({ title: 'Reopened', spec: 's', acceptanceCriteria: 'a' });
+    core.updateStatus(task.key, 'queued', 'human');
+    core.updateStatus(task.key, 'cancelled', 'human');
+    core.updateStatus(task.key, 'queued', 'human');
+    const claim = core.claimNextTask({ claimedBy: 'worker' })!;
+    core.submitResult(task.key, { summary: 'done', revision: { headSha: 'a'.repeat(40), source: 'origin' } });
+    core.updateStatus(task.key, 'delivering', 'human', null, undefined, undefined, { submissionId: core.getTask(task.key).submission!.id });
+    await http.beginDelivery(task.key, { provider: 'github', branch: claim.branch! });
+    const merged = { prUrl: 'https://github.com/acme/widgets/pull/42', prId: '#42', prState: 'merged' as const, checksState: 'passing' as const, failing: [], headSha: 'b'.repeat(40) };
+    expect(await http.recordDeliveryCheck(task.key, { ...merged, mergedAt: '2020-01-01T00:00:00Z' })).toMatchObject({ skipped: true });
+    expect(await http.getTask(task.key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, spentPrs: ['#42'] } });
+  });
+
   it('records a failed provider check over HTTP as unknown revision freshness', async () => {
     const task = core.createTask({ title: 'Delivery outage', spec: 's', acceptanceCriteria: 'a' });
     core.updateStatus(task.key, 'queued', 'human');

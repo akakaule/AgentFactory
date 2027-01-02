@@ -50,6 +50,7 @@ const deliveryCheckBody = z.object({
   ciMode: z.enum(CI_MODES).optional(), // the workspace ciMode the checks were judged under (AF-173)
   headSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(), // the PR head the provider reports
   mergeCommitSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
+  mergedAt: z.string().nullable().optional(), // when the host says the PR was merged; core ignores an unreadable one
   readStartedAt: z.string().datetime().optional(), // when the provider request began, on the watcher's clock (display only)
   readTicket: readTicket.optional(), // the board-issued read ticket taken before the request (orders observations)
 }).passthrough();

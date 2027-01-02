@@ -35,6 +35,8 @@ export interface DeliveryObservation {
   /** The PR's head commit as the provider reports it; undefined = not reported (keeps the stored one). */
   headSha?: string | null | undefined;
   mergeCommitSha?: string | null | undefined;
+  /** When the host says the PR was merged; absent from an older watcher. */
+  mergedAt?: string | null | undefined;
   /** When the watcher started the provider request, on its own clock: display only ("as of"). */
   readStartedAt?: string | undefined;
   /** The read ticket the watcher took from the board before its provider request: when a read that
@@ -161,6 +163,31 @@ export function updateDeliveryObservation(db: DB, row: DeliveryRow, obs: Deliver
 export const formatMergedCompletionBody = (prRef: string, checksState: string, followUp: string | null): string =>
   `PR ${prRef} merged; checks ${checksState}. Original delivery complete; ` + (followUp ? `follow-up ${followUp} tracks the post-merge check repair.` : 'further CI repair is separate work.');
 const MERGED_COMPLETION_RE = /^PR (\S+) merged; checks (?:(?:green|not configured)$|\S+; merge resolved the original task \(CI status retained\)$|\S+\. Original delivery complete; (?:further CI repair is separate work\.|follow-up \S+ tracks the post-merge check repair\.)(?:\n|$))/;
+/** The note for a merged PR of an earlier round, and its reader. Only recordDeliveryCheck writes it: addComment refuses it from an agent. */
+export const formatEarlierPrBody = (prRef: string): string => `PR ${prRef} belongs to an earlier round of this task, so it does not complete this one.`;
+const EARLIER_PR_RE = /^PR (\S+) belongs to an earlier round of this task, so it does not complete this one\.$/;
+export const isEarlierPrNote = (body: string): boolean => EARLIER_PR_RE.test(body.trim());
+/**
+ * Does this merged PR belong to a round before a person last started the task anew? All three moves
+ * below drop the delivery as new work. With a known approved commit it is taken as an earlier
+ * round's when it was merged at or before the later of the reopening and that commit's first hand-in
+ * (first: the same commit may be handed in again after the merge), or when its head was handed in by
+ * the reopening. This goes by times and heads, not by what the commits contain. A PR whose head is
+ * the approved commit is this round's, whenever it was merged. Without a known approved commit
+ * nothing shows a mismatch, so only a merge at or before the reopening counts.
+ */
+export function isEarlierRoundPr(db: DB, row: DeliveryRow, obs: DeliveryObservation): boolean {
+  if (obs.prState !== 'merged' || (obs.headSha && obs.headSha === row.approved_head_sha)) return false;
+  const reopened = db.prepare(`SELECT created_at AS at FROM activity WHERE task_id = ? AND type = 'status_change' AND actor = 'human'
+    AND to_status = 'queued' AND from_status IN ('done', 'delivering', 'cancelled') ORDER BY id DESC LIMIT 1`).get(row.task_id) as { at: string } | undefined;
+  if (!reopened) return false;
+  const firstHandedIn = (head: string | null | undefined): number => head ? Date.parse((db.prepare(`SELECT MIN(created_at) AS at FROM task_submission
+    WHERE task_id = ? AND stage = 'implementation' AND head_sha = ?`).get(row.task_id, head) as { at: string | null }).at ?? '') : NaN;
+  const reopenedMs = Date.parse(reopened.at), approvedMs = firstHandedIn(row.approved_head_sha);
+  // an unreadable time is NaN, and every comparison with it is false
+  if (Date.parse(obs.mergedAt ?? '') <= (approvedMs > reopenedMs ? approvedMs : reopenedMs)) return true;
+  return row.approved_head_sha !== null && firstHandedIn(obs.headSha) <= reopenedMs;
+}
 const prIdFromUrl = (url: string | null | undefined): string | null => {
   const gh = url ? /\/pull\/(\d+)(?:$|[/?#])/.exec(url) : null;
   if (gh) return `#${gh[1]}`;
@@ -178,9 +205,9 @@ export function spentPrsByTaskIds(db: DB, taskIds: number[]): Map<number, string
   const out = new Map<number, string[]>();
   if (taskIds.length === 0) return out;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = (db.prepare(`SELECT a.task_id, a.body FROM activity a JOIN task t ON t.id = a.task_id WHERE a.task_id IN (${taskIds.map(() => '?').join(',')}) AND t.status != 'done' AND a.type = 'status_change' AND a.actor = 'agent' AND a.to_status = 'done' ORDER BY a.id ASC`).all as (...a: any[]) => unknown)(...taskIds) as Array<{ task_id: number; body: string | null }>;
+  const rows = (db.prepare(`SELECT a.task_id, a.type, a.body FROM activity a JOIN task t ON t.id = a.task_id WHERE a.task_id IN (${taskIds.map(() => '?').join(',')}) AND t.status != 'done' AND a.actor = 'agent' AND ((a.type = 'status_change' AND a.to_status = 'done') OR (a.type = 'comment' AND a.body LIKE 'PR % belongs to an earlier round of this task, %')) ORDER BY a.id ASC`).all as (...a: any[]) => unknown)(...taskIds) as Array<{ task_id: number; type: string; body: string | null }>;
   for (const r of rows) {
-    const m = r.body ? MERGED_COMPLETION_RE.exec(r.body) : null;
+    const m = r.body ? (r.type === 'comment' ? EARLIER_PR_RE : MERGED_COMPLETION_RE).exec(r.body) : null;
     if (!m || m[1] === 'current') continue;
     const list = out.get(r.task_id) ?? [];
     if (!list.includes(m[1]!)) list.push(m[1]!);
