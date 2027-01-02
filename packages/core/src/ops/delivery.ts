@@ -53,10 +53,13 @@ function verifyMergeNames(db: DB, row: TaskRow, d: DeliveryRow): string[] | null
   return ws?.verify_merge === 1 ? parseRequiredChecks(ws.required_checks) : null;
 }
 
+/** A page shows when the last complete read was: how far that may move before the task is refreshed for it. */
+const READ_REFRESH_MS = 10 * 60_000;
+
 const isTracked = (row: TaskRow, rec: PostMergeRecord | null): rec is PostMergeRecord =>
   rec !== null && rec.settledAt === null && row.status === 'done' && !row.archived_at;
 
-/** Store a record's next state; a red one gets its follow-up here. Touches the task only when something visible changed. */
+/** Store a record's next state; a red one gets its follow-up here. Touches the task only when something visible changed, or the last read moved on. */
 function storePostMerge(db: DB, row: TaskRow, d: DeliveryRow, rec: PostMergeRecord, next: PostMergeRecord, ts: string): boolean {
   savePostMerge(db, row.id, next);
   if (next.state === 'red' && rec.state !== 'red') {
@@ -64,7 +67,8 @@ function storePostMerge(db: DB, row: TaskRow, d: DeliveryRow, rec: PostMergeReco
     if (followUp) noteFollowUp(db, row, d, followUp, ts);
   }
   const visible = (r: PostMergeRecord): string => JSON.stringify({ ...r, lastReadAt: r.lastReadAt !== null, lastAttemptAt: null, attempt: 0, attemptStartedAt: null });
-  const changed = visible(rec) !== visible(next);
+  const changed = visible(rec) !== visible(next) ||
+    (next.lastReadAt !== rec.lastReadAt && next.lastReadAt !== null && Date.parse(next.lastReadAt) - Date.parse(row.updated_at) >= READ_REFRESH_MS);
   if (changed) touch(db, row.id, ts);
   return changed;
 }

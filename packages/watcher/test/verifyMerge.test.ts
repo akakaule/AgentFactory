@@ -530,6 +530,65 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     expect(followUps(core)).toHaveLength(1);
   });
 
+  it('a check seen running before the status request is refused removes green so far', async () => {
+    host.runs = [run('gate', 'success')];
+    await watcher().tick();
+    at(10 * MIN); await watcher().tick();
+    expect(post(core, key).state).toBe('green');
+    host.runs = [run('gate', null)];
+    host.refuse = (u) => u.includes(`/commits/${MERGE}/status`) ? 403 : undefined;
+    at(20 * MIN); await watcher().tick();
+    expect(post(core, key)).toMatchObject({ state: 'watching', checks: [{ outcome: 'pending' }], lastReadAt: new Date(T0 + 10 * MIN).toISOString(), lastError: expect.stringContaining('403') });
+  });
+
+  it('a merge commit first named by a read whose checks fail stays fixed', async () => {
+    host.pr = { ...host.pr, merge_commit_sha: null };
+    await watcher().tick();
+    host.pr = { ...host.pr, merge_commit_sha: MERGE }; host.checksStatus = 403;
+    at(5 * MIN); await watcher().tick();
+    expect(post(core, key)).toMatchObject({ state: 'watching', sha: MERGE, lastError: expect.stringMatching(/^github auth failed \(403\)/) });
+    const { attempt } = await via(core).beginPostMergeRead(key);
+    await via(core).recordDeliveryCheck(key, { prUrl: URL42, prId: '#42', prState: 'merged', checksState: 'unknown', failing: [], postMerge: { attempt: attempt!, sha: 'c'.repeat(40), checks: [{ name: 'gate', result: 'failure', url: null }], complete: true } });
+    expect(post(core, key)).toMatchObject({ state: 'watching', sha: MERGE });
+  });
+
+  it.each([[429, 'rate limited'], [403, 'set a valid credential in'], [500, 'backing off']] as const)('red is recorded and the watcher still treats the refused request as a failure: %s', async (status, words) => {
+    const warn = vi.fn();
+    const w = new Watcher(makeConfig(), makeDeps(via(core) as Core, host.fetch, { console: { log: () => {}, warn, error: () => {} } }));
+    host.runs = [run('gate', 'failure')];
+    host.refuse = (u) => u.includes(`/commits/${MERGE}/status`) ? status : undefined;
+    await w.tick(); await w.tick();
+    expect(post(core, key).state).toBe('red');
+    expect(warn.mock.calls.flat().join()).toContain(words);
+    if (status !== 429) return;
+    deliverTask(core, 'Another delivery');
+    const asked = host.calls.length;
+    await w.tick();
+    expect(host.calls).toHaveLength(asked); // paused
+  });
+
+  it('a good read refreshes an open page again after ten minutes, not every time', async () => {
+    host.runs = [run('gate', null)];
+    const w = watcher();
+    await w.tick();
+    at(MIN); await w.tick();
+    const first = core.getVersion();
+    at(10 * MIN); await w.tick();
+    expect(core.getVersion()).toBe(first);
+    at(11 * MIN); await w.tick();
+    const second = core.getVersion();
+    expect(second).not.toBe(first);
+    at(20 * MIN); await w.tick();
+    expect(core.getVersion()).toBe(second);
+  });
+
+  it.each(['status', 'run'])('the named gate itself comes without a state, as a %s', async (kind) => {
+    if (kind === 'status') host.statuses = [{ context: 'gate' }]; else host.runs = [{ name: 'gate', status: 'completed' }];
+    const w = watcher();
+    await w.tick(); at(HOUR); await w.tick();
+    expect(post(core, key)).toMatchObject({ state: 'not_verified', reason: 'no_verdict', checks: [{ outcome: 'no_verdict', url: null }] });
+  });
+
   it('only an unrelated red check, or green, before a refused request is a failed attempt', async () => {
     host.runs = [run('gate', 'success'), run('deploy', 'failure')];
     host.refuse = (u) => u.includes(`/commits/${MERGE}/status`) ? 403 : undefined;

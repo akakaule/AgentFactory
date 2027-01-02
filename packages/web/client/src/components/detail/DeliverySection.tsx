@@ -31,7 +31,7 @@ function MergeCommit({ stored }: { stored: NonNullable<NonNullable<TaskDetailVie
       <div className="checked">
         merged {timeAgo(merge.mergedAt)} · {merge.lastReadAt ? `last ${merge.state === 'red' ? '' : 'complete '}read ${timeAgo(merge.lastReadAt)}` : 'never read completely'}
         {merge.lastAttemptAt && merge.lastAttemptAt !== merge.lastReadAt && <> · last attempt {timeAgo(merge.lastAttemptAt)}</>}
-        {merge.followUp && <> · follow-up {merge.followUp} tracks the repair</>}
+        {merge.followUp && <> · follow-up {merge.followUp} was made for the repair</>}
       </div>
     </div>
   );

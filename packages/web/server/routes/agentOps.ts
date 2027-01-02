@@ -55,7 +55,7 @@ const deliveryCheckBody = z.object({
     attempt: z.number().int().positive().optional(), repo: z.string().max(300).optional(), mergedAt: z.string().max(40).nullable().optional(),
     sha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
     checks: z.array(z.object({ name: z.string(), result: z.string(), url: z.string().nullable() })).optional(),
-    complete: z.boolean().optional(),
+    complete: z.boolean().optional(), error: z.string().min(1).max(2000).optional(),
   }).optional(),
   readTicket: readTicket.optional(), // the board-issued read ticket taken before the request (orders observations)
 }).passthrough();

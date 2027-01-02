@@ -55,7 +55,7 @@ export { listCredentialHealth, recordCredentialCheck, EXPIRY_WARN_DAYS, type Cre
 export { probeCredential, parseGithubExpiry } from './probeCredential.js';
 export { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
 export { AGENT_PROMPT_KEYS, getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt, getWorkspacePromptOverrides, isAgentPromptKey, type AgentPromptKey, type AgentPrompts } from './agentPrompts.js';
-export { postMergeOutcome, type PostMergeRead } from './postMerge.js';
+export { type PostMergeRead } from './postMerge.js';
 export { getDelivery, beginPostMergeRead, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, awaitingPostMergeChecks, POST_MERGE_CHECK_PUBLICATION_MS, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
 export type { EarlyPrWork, EarlyPrReservation, EarlyPrState, RecordEarlyPrInput } from './ops/earlyPr.js';
 export { evaluateSubmissionCi, type SubmissionCheckItem, type SubmissionCheckOutcome, type SubmissionChecksRecord, type SubmissionChecksState, type SubmissionCiInput, type SubmissionCiVerdict } from './submissionCi.js';

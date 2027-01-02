@@ -75,7 +75,7 @@ describe('DeliverySection: the merge commit', () => {
   it('links a check and names the follow-up', () => {
     show({ state: 'red', settledAt, followUp: 'AF-7', checks: [{ name: 'gate', outcome: 'red', url: 'https://ci/gate' }] });
     expect(screen.getByRole('link', { name: 'gate' })).toHaveAttribute('href', 'https://ci/gate');
-    expect(screen.getByText(/AF-7/)).toBeInTheDocument();
+    expect(screen.getByText(/follow-up AF-7 was made for the repair/)).toBeInTheDocument();
   });
 
   it('says why a read failed and that nothing was read', () => {

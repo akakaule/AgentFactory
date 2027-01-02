@@ -34,6 +34,8 @@ export interface DeliveryCheckResult {
   checksTarget?: DeliveryChecksTarget;
   /** The merge, and what was read on its commit, when the caller asked with `verifyMerge`. */
   postMerge?: PostMergeRead;
+  /** The merge is confirmed, but reading its checks failed with this; `postMerge` has what was read before. */
+  readError?: unknown;
 }
 
 /** Commit status published by the watcher to attest a proven local runner verification. */

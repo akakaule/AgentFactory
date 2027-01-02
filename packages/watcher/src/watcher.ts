@@ -513,10 +513,14 @@ export class Watcher {
       await this.recordCheckFailure(key, err, detail.status, delivery, { ...fence, ...(postMergeAttempt !== undefined ? { postMergeAttempt } : {}) });
       return;
     }
-    this.backoffUntil.delete(key);
-    this.backoffLevel.delete(key);
-    this.warned.delete(key);
-    this.commandTokenEvictedAt.delete(detail.workspace);
+    if (result.readError !== undefined) { // a provider failure like a thrown one, and its answer is still recorded below
+      this.noteFailure(key, result.readError, cred, 'reading the merge commit', { scope, workspace: detail.workspace });
+    } else {
+      this.backoffUntil.delete(key);
+      this.backoffLevel.delete(key);
+      this.warned.delete(key);
+      this.commandTokenEvictedAt.delete(detail.workspace);
+    }
 
     let { pr, checks } = result;
     // A closed PR this episode never attributed (no prUrl yet) belongs to an EARLIER delivery

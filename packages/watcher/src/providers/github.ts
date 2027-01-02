@@ -1,4 +1,4 @@
-import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, postMergeOutcome, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
+import { LOCAL_CI_STATUS_CONTEXT, isSpentPr, type RemoteRef, type DeliveryChecksState, type DeliveryFailingCheck, type SubmissionCheckItem } from '@agentfactory/core';
 import type { FetchJson, FetchResponse } from '../types.js';
 import { ProviderHttpError, capExcerpts, type CommitStatusInput, type DeliveryCheckResult, type DeliveryProviderApi, type DraftChecksResult, type DraftReadyCheck, type MarkReadyOutcome, type MergeOutcome, type ObservedCheck, type PrObservation } from './types.js';
 
@@ -216,10 +216,7 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       ...into.statuses.map((s) => ({ name: s.context, url: text(s.target_url), result: s.state === 'error' ? 'failure' : text(s.state) ?? 'unknown' })),
     ].filter((c) => names.includes(c.name));
     try { const { complete } = await readCommitChecks(repo, sha, into); return { checks: named(), complete }; }
-    catch (err) { // what was read before is enough only when it already shows red
-      if (!named().some((c) => postMergeOutcome(c.result) === 'red')) throw err;
-      return { checks: named(), complete: false };
-    }
+    catch (readError) { return { checks: named(), complete: false, readError }; }
   };
   const readSuiteWorkflows = async (repo: string, sha: string): Promise<Map<number, SuiteWorkflow> | null> => {
     const map = new Map<number, SuiteWorkflow>();
@@ -280,9 +277,10 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
       }
       if (verifyMerge && obs.state === 'merged') {
         const sha = FULL_SHA.test(obs.mergeCommitSha ?? '') ? obs.mergeCommitSha! : null, at = Date.parse(pr.merged_at ?? '');
-        return { pr: obs, checks: { state: 'unknown', failing: [] }, postMerge: {
-          sha, mergedAt: Number.isFinite(at) ? new Date(at).toISOString() : null,
-          ...(verifyMerge !== 'find' && sha ? await readNamedChecks(repo, sha, verifyMerge) : {}),
+        const { readError, ...read } = verifyMerge !== 'find' && sha ? await readNamedChecks(repo, sha, verifyMerge) : {};
+        return { pr: obs, checks: { state: 'unknown', failing: [] }, ...(readError !== undefined ? { readError } : {}), postMerge: {
+          sha, mergedAt: Number.isFinite(at) ? new Date(at).toISOString() : null, ...read,
+          ...(readError !== undefined ? { error: (readError instanceof Error ? readError.message : String(readError)).slice(0, 500) || 'no reason given' } : {}),
         } };
       }
       // Pre-merge semantics check the PR head; postMergeChecks moves a merged PR's target to

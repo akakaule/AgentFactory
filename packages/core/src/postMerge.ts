@@ -19,6 +19,7 @@ export interface PostMergeRead {
   /** Every check run and commit status was read. Names come only from these two lists, so the host's
    *  list of check suites, which names no check, has no part in it. */
   complete?: boolean | undefined;
+  /** Why the host did not answer, or not to the end: what it said before that is in `checks`. */
   error?: string | undefined;
 }
 
@@ -28,12 +29,12 @@ export interface PostMergeRead {
  * which proves nothing here. But nothing failed either, so it asks for no repair; and a cancelled
  * run is often just a newer push. The pull-request rules stay as they are.
  */
-export const postMergeOutcome = (result: string): PostMergeOutcome =>
+const outcomeOf = (result: string): PostMergeOutcome =>
   result === 'success' ? 'success' : result === 'failure' || result === 'timed_out' ? 'red' : result === 'pending' ? 'pending' : 'no_verdict';
 const WORST: PostMergeOutcome[] = ['red', 'pending', 'no_verdict', 'success'];
 
 const judge = (required: string[], seen: NonNullable<PostMergeRead['checks']>): PostMergeCheck[] => required.map((name) => {
-  const reports = seen.filter((c) => c.name === name).map((c) => ({ name, outcome: postMergeOutcome(c.result), url: c.url }));
+  const reports = seen.filter((c) => c.name === name).map((c) => ({ name, outcome: outcomeOf(c.result), url: c.url }));
   return reports.sort((a, b) => WORST.indexOf(a.outcome) - WORST.indexOf(b.outcome))[0] ?? { name, outcome: 'missing', url: null };
 });
 
@@ -80,10 +81,10 @@ export function applyPostMergeRead(rec: PostMergeRecord, read: PostMergeRead, pr
   if (!read.attempt || read.attempt !== rec.attempt) return rec; // a read that started later owns the record
   const foreign = ofAnotherRepo(rec, read.repo, [rec.prUrl, prUrl], ts);
   if (foreign) return foreign;
-  const error = read.error ?? (prUrl !== rec.prUrl ? `the answer was for another pull request (${prUrl})` : undefined);
-  if (error !== undefined) return { ...rec, lastAttemptAt: ts, lastError: error };
-  const base = { ...rec, sha: rec.sha ?? read.sha ?? null };
+  const sameUrl = prUrl === rec.prUrl;
+  const base = { ...rec, sha: rec.sha ?? (sameUrl && read.sha || null) };
   const failed = (lastError: string): PostMergeRecord => ({ ...base, lastAttemptAt: ts, lastError });
+  if (!sameUrl) return failed(prUrl === null && read.error ? read.error : `the answer was for another pull request (${prUrl})`);
   if (!read.sha || read.sha !== base.sha) return failed('the host named another merge commit than before, or none');
 
   const checks = judge(rec.required, read.checks ?? []);
@@ -92,7 +93,7 @@ export function applyPostMergeRead(rec: PostMergeRecord, read: PostMergeRead, pr
   if (has('red')) return { ...seen, state: 'red', reason: null, settledAt: ts };
   if (!read.complete) {
     const running = checks.filter((c) => c.outcome === 'pending');
-    return { ...failed('the host gave an incomplete list of checks'),
+    return { ...failed(read.error ?? 'the host gave an incomplete list of checks'),
       ...(running.length > 0 ? { state: 'watching' as const, checks: rec.checks.map((c) => running.find((r) => r.name === c.name) ?? c) } : {}) };
   }
   // the hour counts from the start of the read: a check may have appeared while it was under way
