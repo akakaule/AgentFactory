@@ -8,7 +8,7 @@ import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
 import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, postMergeOf, savePostMerge, type DeliveryObservation, type DeliveryRow } from '../repo/delivery.js';
-import { applyPostMergeRead, newPostMergeRecord, repoOf, POST_MERGE_GIVE_UP_MS, settlePostMergeIfDue, type PostMergeRead } from '../postMerge.js';
+import { applyPostMergeRead, newPostMergeRecord, POST_MERGE_GIVE_UP_MS, settlePostMergeIfDue } from '../postMerge.js';
 import { findWorkspaceByName } from '../repo/workspaces.js';
 import { parseRequiredChecks } from '../workspaceProfile.js';
 import { insertDependency } from '../repo/taskDependencies.js';
@@ -170,18 +170,14 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     if (expected && (expected.status !== row.status || expected.branch !== d.branch ||
         expected.prUrl !== d.pr_url || expected.stateChangedAt !== d.state_changed_at)) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
     if (rec && tracked) {
-      const next = applyPostMergeRead(rec, obs.postMerge!, obs.prUrl ?? null, ts);
+      const next = applyPostMergeRead(rec, obs.postMerge!, obs.prUrl ?? null, obs.mergeCommitSha ?? null, ts);
       if (next === rec) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
       return { changed: storePostMerge(db, row, d, rec, next, ts), accepted: true, stateChangedAt: d.state_changed_at, postMerge: next.state };
     }
     // This delivery gets a record at the merge, and only numbered reads are evidence for that. A task
     // that was done before the setting came on has none and stays on the older path.
-    const found: PostMergeRead = { ...obs.postMerge, sha: obs.postMerge?.sha ?? obs.mergeCommitSha };
-    if (row.status !== 'done' && verifyMergeNames(db, row, d)) {
-      if (obs.prState === 'merged') obs = { ...obs, checksState: 'unknown', checksTarget: undefined, failing: undefined, checks: undefined };
-      // the workspace points at another repository now: keep the address, so that the merge shows it
-      else if (obs.prUrl && d.pr_url && repoOf(obs.prUrl) !== repoOf(d.pr_url)) obs = { ...obs, prUrl: d.pr_url };
-    }
+    if (row.status !== 'done' && obs.prState === 'merged' && verifyMergeNames(db, row, d))
+      obs = { ...obs, checksState: 'unknown', checksTarget: undefined, failing: undefined, checks: undefined };
     const pr = { id: obs.prId !== undefined ? obs.prId : obs.prUrl !== undefined ? null : d.pr_id, url: obs.prUrl !== undefined ? obs.prUrl : d.pr_url };
     if (obs.prState === 'merged' && isSpentPr(spentPrsFor(db, row.id, row.status), pr)) return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
     // A spent PR stays spent, also when its head is the approved commit: that exception is only for the rule below.
@@ -218,7 +214,7 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       if (changed) touch(db, row.id, ts);
       return { changed, accepted, stateChangedAt };
     }
-    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence, found, d.pr_url)) return { changed: true, accepted, stateChangedAt };
+    if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence, obs)) return { changed: true, accepted, stateChangedAt };
     if (changed) touch(db, row.id, ts);
     return { changed, accepted, stateChangedAt };
   });
@@ -267,7 +263,7 @@ export function recordDeliveryCheckFailure(db: DB, key: string, input: DeliveryC
       const ts = now();
       const e = input.expected;
       const current = !e || (e.status === row.status && e.prUrl === d.pr_url && e.stateChangedAt === d.state_changed_at);
-      const next = current && isTracked(row, rec) ? applyPostMergeRead(rec, { attempt: input.postMergeAttempt, error: input.error.slice(0, 500) }, null, ts) : rec;
+      const next = current && isTracked(row, rec) ? applyPostMergeRead(rec, { attempt: input.postMergeAttempt, error: input.error.slice(0, 500) }, null, null, ts) : rec;
       if (!rec || !next || next === rec) return { recorded: false };
       storePostMerge(db, row, d, rec, next, ts);
       return { recorded: true };
@@ -303,7 +299,7 @@ export function completeDelivery(db: DB, key: string, note: string, expectedStat
 }
 
 /** Runs inside the caller's transaction (observation, retry, or claim); never nests a transaction. */
-export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false, found?: PostMergeRead, knownUrl: string | null = null): boolean {
+export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?: string, postMergeEvidence = false, found: DeliveryObservation | undefined = undefined): boolean {
   if (row.archived_at || row.kind !== 'code' || row.stage !== 'implementation' ||
       !['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(row.status)) return false;
   const d = deliveryRowFor(db, row.id);
@@ -321,7 +317,7 @@ export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?:
   const live = currentExecution(db, row.id);
   if (live && operationPhase(live.operation) === 'queued') settleExecution(db, live.id, 'cancelled', ts, 'delivery already merged');
   const names = verifyMergeNames(db, row, d);
-  if (names) savePostMerge(db, row.id, newPostMergeRecord(names, d.pr_url, found ?? { sha: toDeliverySummary(d).mergeCommitSha }, knownUrl, ts));
+  if (names) savePostMerge(db, row.id, newPostMergeRecord(names, d.pr_url, d.approved_head_sha, found ?? {}, ts));
   // Failing PR-head checks on a merged PR are history, not post-merge evidence: no follow-up.
   const followUp = postMergeEvidence ? ensurePostMergeFollowUp(db, row, ts) : null;
   const body = formatMergedCompletionBody(d.pr_id ?? d.pr_url, names ? toDeliverySummary(deliveryRowFor(db, row.id)!, ts).checksState : d.checks_state, followUp);

@@ -272,7 +272,9 @@ You review on the board and approve. When the workspace `origin` is on GitHub or
    - *verified green*: every named check succeeded there, read at least one hour after the merge. Before that it says *green so far*.
    - *red*: a named check failed or timed out there. This is final at once and makes one follow-up task per original task and pull request.
    - *not verified*: a named check never ran there, or ended without a verdict (skipped, neutral, cancelled). Nothing failed, so there is no repair task, but nothing is proven.
-   - *unknown*: no usable answer within six hours of the merge, with the reason.
+   - *unknown*: no usable answer within six hours of the merge, or another commit than the approved one was merged, with the reason.
+
+   Only a merge at exactly the approved commit is verified. After a push or **Update branch** between the approval and the merge, the result is always *unknown*: no checks are read and no follow-up task is made.
 
    Name the gate job that always runs; it can be green while the parts it judges were skipped. This works with every CI mode and does not depend on `postMergeChecks` in `watcher.config.json`. Only merges the watcher finds while the switch is on are checked, not one you close with **Mark done**. Upgrade the board and every watcher together before you turn it on: an older watcher reads nothing for it, so the result would end as *unknown*. The same goes for watchers that open the database file directly (`db` in the config): an old program does not know the new record and may still make a follow-up for an unrelated red check, so restart every one on the new build first.
 

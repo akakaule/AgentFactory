@@ -19,6 +19,7 @@ export function postMergeReason(p: PostMerge): string | null {
     case 'not_finished': return 'A named check was still running when last read, and the 6 hours after the merge are over.';
     case 'not_read_in_time': return 'There was no complete read from 1 hour after the merge until the 6 hours were over. Is the watcher running?';
     case 'read_error': return `There is no usable answer: ${p.lastError ?? 'no reason was given'}.`;
+    case 'other_commit': return 'The merged pull request is not at the approved commit, so its checks say nothing about what was approved.';
     case 'switched_off': return 'The setting was turned off before there was an answer.';
     default: return p.settledAt === null && p.lastError ? `The last attempt failed: ${p.lastError}. It is tried again.` : null;
   }

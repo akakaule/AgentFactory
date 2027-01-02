@@ -375,13 +375,13 @@ export type DeliveryChecksState = 'unknown' | 'none' | 'pending' | 'passing' | '
 export interface DeliveryFailingCheck { name: string; url: string | null; missing?: boolean; }
 /** What a named check proves about the merge commit; the worst report of a name counts. */
 export type PostMergeOutcome = 'success' | 'red' | 'pending' | 'no_verdict' | 'missing';
-export type PostMergeReason = 'check_missing' | 'no_verdict' | 'not_finished' | 'not_read_in_time' | 'read_error' | 'switched_off';
+export type PostMergeReason = 'check_missing' | 'no_verdict' | 'not_finished' | 'not_read_in_time' | 'read_error' | 'switched_off' | 'other_commit';
 export interface PostMergeCheck { name: string; outcome: PostMergeOutcome; url: string | null; }
 /** Whether a workspace's named checks ran and passed on the merge commit (`task_delivery.post_merge`, decided in postMerge.ts). */
 export interface PostMergeRecord {
   required: string[];
   prUrl: string;
-  mergedAt: string | null;             // null only on a record that was settled at once because the time was not reported
+  mergedAt: string | null;             // null only on a record that was settled at once because the host gave no usable time
   sha: string | null;                  // the full merge commit, fixed by the first answer that names it
   state: 'watching' | 'green' | 'red' | 'not_verified' | 'unknown'; // 'green' without settledAt = green so far
   reason: PostMergeReason | null;

@@ -34,7 +34,7 @@ export interface DeliveryCheckResult {
   incomplete?: true;
   /** The commit the checks describe; only 'merge_commit' is post-merge evidence. Absent = head. */
   checksTarget?: DeliveryChecksTarget;
-  /** The merge, and what was read on its commit, when the caller asked with `verifyMerge`. */
+  /** What was read on the merge commit, when the caller named checks with `verifyMerge`. */
   postMerge?: PostMergeRead;
   /** The merge is confirmed, but reading its checks failed with this; `postMerge` has what was read before. */
   readError?: unknown;
@@ -62,7 +62,7 @@ export interface DeliveryProviderApi {
    * Observe the PR (by `prUrl` when the finish protocol recorded one, else by head branch)
    * and its checks. `postMergeChecks` switches a merged PR's check target from the PR head
    * to the merge commit. `verifyMerge` (GitHub) is for the workspace's setting of that name: for a
-   * merged PR, 'find' reports the merge as `postMerge` and asks for no checks, a list of names reads
+   * merged PR, 'find' asks for no checks, a list of names reads
    * those checks on the merge commit, whatever `postMergeChecks` says. Throws ProviderHttpError on HTTP failure — the watcher backs off.
    */
   check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[]; verifyMerge?: 'find' | readonly string[] }): Promise<DeliveryCheckResult>;

@@ -53,8 +53,7 @@ const deliveryCheckBody = z.object({
   mergedAt: z.string().nullable().optional(), // when the host says the PR was merged; core ignores an unreadable one
   readStartedAt: z.string().datetime().optional(), // when the provider request began, on the watcher's clock (display only)
   postMerge: z.object({ // what was read on the merge commit for the workspace's verifyMerge setting
-    attempt: z.number().int().positive().optional(), repo: z.string().max(300).optional(), mergedAt: z.string().max(40).nullable().optional(),
-    sha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
+    attempt: z.number().int().positive().optional(),
     checks: z.array(z.object({ name: z.string(), result: z.string(), url: z.string().nullable() })).optional(),
     complete: z.boolean().optional(), error: z.string().min(1).max(2000).optional(),
   }).optional(),

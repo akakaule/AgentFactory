@@ -65,9 +65,15 @@ describe('DeliverySection: the merge commit', () => {
   });
 
   it('says that the time of the merge is not known', () => {
-    const { container } = show({ state: 'unknown', reason: 'read_error', mergedAt: null, lastError: 'the merge was found without the time it happened', settledAt });
+    const { container } = show({ state: 'unknown', reason: 'read_error', mergedAt: null, lastError: 'the host gave no usable time of the merge', settledAt });
     expect(container.textContent).toContain('merged at an unknown time');
-    expect(container.textContent).toContain('the merge was found without the time it happened');
+    expect(container.textContent).toContain('the host gave no usable time of the merge');
+  });
+
+  it('says that another commit than the approved one was merged', () => {
+    const { container } = show({ state: 'unknown', reason: 'other_commit', lastReadAt: null, lastAttemptAt: null, settledAt });
+    expect(container.textContent).toContain('The merged pull request is not at the approved commit, so its checks say nothing about what was approved.');
+    expect(container.textContent).toContain('gate: not read');
   });
 
   it('links a check and names the follow-up', () => {

@@ -5,16 +5,13 @@ export const POST_MERGE_SETTLE_MS = 60 * 60_000;
 /** After this nothing is read any more: the record gets its outcome from what is known. */
 export const POST_MERGE_GIVE_UP_MS = 6 * 60 * 60_000;
 
-/** What the watcher saw on the merge commit. It only reports; applyPostMergeRead decides. */
+/** A merge time at most this far ahead of the board's clock counts as now; one further ahead is not usable. */
+const CLOCK_SKEW_MS = 5 * 60_000;
+
+/** What a numbered read saw on the merge commit. The watcher only reports; applyPostMergeRead decides. */
 export interface PostMergeRead {
-  /** The number beginPostMergeRead gave out; absent on the read that finds the merge, which proves nothing. */
+  /** The number beginPostMergeRead gave out. */
   attempt?: number | undefined;
-  /** owner/name of the workspace's origin: the pull request must belong to it. */
-  repo?: string | undefined;
-  /** When the host says it was merged; null = the host gave no usable time. Absent = not read for this setting. */
-  mergedAt?: string | null | undefined;
-  /** The full merge commit, or null when the host named none. */
-  sha?: string | null | undefined;
   /** Every check by name with the host's own word ('pending' while it runs). Absent = not read. */
   checks?: Array<{ name: string; result: string; url: string | null }> | undefined;
   /** Every check run and commit status was read. Names come only from these two lists, so the host's
@@ -54,56 +51,47 @@ export const settlePostMergeIfDue = (rec: PostMergeRecord, ts: string): PostMerg
 export const switchOffPostMerge = (rec: PostMergeRecord, ts: string): PostMergeRecord =>
   postMergeDue(rec, ts) ? giveUp(rec, ts) : unknown(rec, 'switched_off', ts);
 
-export const repoOf = (prUrl: string): string => /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/\d+/i.exec(prUrl)?.[1]?.toLowerCase() ?? '';
-/** The record's end when one of the pull request's addresses names another repository than the one that was asked; else null. */
-function ofAnotherRepo(rec: PostMergeRecord, repo: string | undefined, urls: Array<string | null>, ts: string): PostMergeRecord | null {
-  const url = repo === undefined ? undefined : urls.find((u) => u !== null && repoOf(u) !== repo.toLowerCase());
-  return url ? { ...unknown(rec, 'read_error', ts), lastAttemptAt: ts, lastError: `the pull request ${url} does not belong to ${repo}` } : null;
-}
-
-/** The record of a merge that was just found. `knownUrl` is the pull request the board had before this answer. */
-export function newPostMergeRecord(required: string[], prUrl: string, read: PostMergeRead, knownUrl: string | null, ts: string): PostMergeRecord {
-  const merged = Date.parse(read.mergedAt ?? '');
+/**
+ * The record of a merge that was just found. Its commit is read only when the same answer shows that
+ * exactly the approved commit was merged: the checks on any other merge say nothing about the approval.
+ */
+export function newPostMergeRecord(required: string[], prUrl: string, approvedHead: string | null, found: { headSha?: string | null | undefined; mergedAt?: string | null | undefined; mergeCommitSha?: string | null | undefined }, ts: string): PostMergeRecord {
+  const at = Date.parse(found.mergedAt ?? ''), now = Date.parse(ts);
   const rec: PostMergeRecord = {
-    required, prUrl, mergedAt: Number.isFinite(merged) && merged <= Date.parse(ts) ? new Date(merged).toISOString() : ts, sha: read.sha ?? null,
+    required, prUrl, mergedAt: at <= now + CLOCK_SKEW_MS ? new Date(Math.min(at, now)).toISOString() : null, sha: found.mergeCommitSha ?? null,
     state: 'watching', reason: null, checks: required.map((name) => ({ name, outcome: 'missing', url: null })),
     lastReadAt: null, lastAttemptAt: null, lastError: null, settledAt: null, attempt: 0, attemptStartedAt: null, followUp: null,
   };
-  // Found by a read that was not made for this setting: the hours cannot be counted, so nothing is read later either.
-  if (read.mergedAt === undefined)
-    return { ...unknown(rec, 'read_error', ts), mergedAt: null, lastError: 'the merge was found without the time it happened' };
-  return ofAnotherRepo(rec, read.repo, [knownUrl, prUrl], ts) ?? settlePostMergeIfDue(rec, ts);
+  if (!approvedHead || found.headSha !== approvedHead) return unknown(rec, 'other_commit', ts);
+  if (rec.mergedAt === null) return { ...unknown(rec, 'read_error', ts), lastError: 'the host gave no usable time of the merge' };
+  return settlePostMergeIfDue(rec, ts);
 }
 
 /**
  * The one place that decides what an answer (or an error) about the merge commit means. Returns
  * the same object when the answer does not count. `ts` is the board's time.
  */
-export function applyPostMergeRead(rec: PostMergeRecord, read: PostMergeRead, prUrl: string | null, ts: string): PostMergeRecord {
+export function applyPostMergeRead(rec: PostMergeRecord, read: PostMergeRead, prUrl: string | null, sha: string | null, ts: string): PostMergeRecord {
   if (rec.settledAt !== null) return rec;
   if (postMergeDue(rec, ts)) return giveUp(rec, ts);
   if (!read.attempt || read.attempt !== rec.attempt) return rec; // a read that started later owns the record
-  const foreign = ofAnotherRepo(rec, read.repo, [rec.prUrl, prUrl], ts);
-  if (foreign) return foreign;
   const sameUrl = prUrl === rec.prUrl;
-  const base = { ...rec, sha: rec.sha ?? (sameUrl && read.sha || null) };
+  const base = { ...rec, sha: rec.sha ?? (sameUrl ? sha : null) };
   const failed = (lastError: string): PostMergeRecord => ({ ...base, lastAttemptAt: ts, lastError });
   if (!sameUrl) return failed(prUrl === null && read.error ? read.error : `the answer was for another pull request (${prUrl})`);
-  if (!read.sha || read.sha !== base.sha) return failed('the host named another merge commit than before, or none');
+  if (!sha || sha !== base.sha) return failed('the host named another merge commit than before, or none');
 
-  const checks = judge(rec.required, read.checks ?? []);
+  // in an incomplete answer a success proves nothing: what was shown for that check stays
+  const checks = judge(rec.required, read.checks ?? []).map((c, i) => read.complete || (c.outcome !== 'success' && c.outcome !== 'missing') ? c : rec.checks[i]!);
   const has = (o: PostMergeOutcome): boolean => checks.some((c) => c.outcome === o);
+  const allPassed = checks.every((c) => c.outcome === 'success');
   const seen = { ...base, checks, lastReadAt: ts, lastAttemptAt: ts, lastError: null };
   if (has('red')) return { ...seen, state: 'red', reason: null, settledAt: ts };
-  if (!read.complete) { // a success proves nothing here, and anything else ends "green so far"
-    const other = checks.filter((c) => c.outcome === 'pending' || c.outcome === 'no_verdict');
-    return { ...failed(read.error ?? 'the host gave an incomplete list of checks'),
-      ...(other.length > 0 ? { state: 'watching' as const, checks: rec.checks.map((c) => other.find((o) => o.name === c.name) ?? c) } : {}) };
-  }
+  if (!read.complete) return { ...failed(read.error ?? 'the host gave an incomplete list of checks'), checks, state: allPassed ? rec.state : 'watching' };
   // the hour counts from the start of the read: a check may have appeared while it was under way
   const late = rec.attemptStartedAt !== null && ageOf(rec, rec.attemptStartedAt) >= POST_MERGE_SETTLE_MS;
   if (has('pending')) return { ...seen, state: 'watching' };
-  if (checks.every((c) => c.outcome === 'success')) return { ...seen, state: 'green', settledAt: late ? ts : null };
+  if (allPassed) return { ...seen, state: 'green', settledAt: late ? ts : null };
   if (!late) return { ...seen, state: 'watching' };
   return { ...seen, state: 'not_verified', reason: has('missing') ? 'check_missing' : 'no_verdict', settledAt: ts };
 }

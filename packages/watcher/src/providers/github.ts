@@ -105,7 +105,7 @@ function toPr(pr: GitHubPr): PrObservation {
     ...(pr.draft ? { draft: true } : {}),
     headSha: pr.head.sha,
     mergeCommitSha: pr.merge_commit_sha,
-    ...(pr.merged_at ? { mergedAt: pr.merged_at } : {}),
+    ...(typeof pr.merged_at === 'string' ? { mergedAt: pr.merged_at } : {}),
     ...(pr.body !== undefined ? { body: pr.body ?? '' } : {}),
   };
   return detail ? { ...obs, mergeConflict: { detail } } : obs;
@@ -277,10 +277,10 @@ export function makeGitHubProvider(opts: { fetchJson: FetchJson; token: string |
         return { pr: obs, checks: { state: 'failing', failing: [{ name: 'merge conflict', url: obs.url }] } };
       }
       if (verifyMerge && obs.state === 'merged') {
-        const sha = FULL_SHA.test(obs.mergeCommitSha ?? '') ? obs.mergeCommitSha! : null, at = Date.parse(pr.merged_at ?? '');
-        const { readError, ...read } = verifyMerge !== 'find' && sha ? await readNamedChecks(repo, sha, verifyMerge) : {};
-        return { pr: obs, checks: { state: 'unknown', failing: [] }, ...(readError !== undefined ? { readError } : {}), postMerge: {
-          sha, mergedAt: Number.isFinite(at) ? new Date(at).toISOString() : null, ...read,
+        const checks = { state: 'unknown' as const, failing: [] };
+        if (verifyMerge === 'find') return { pr: obs, checks };
+        const { readError, ...read } = FULL_SHA.test(obs.mergeCommitSha ?? '') ? await readNamedChecks(repo, obs.mergeCommitSha!, verifyMerge) : {};
+        return { pr: obs, checks, ...(readError !== undefined ? { readError } : {}), postMerge: { ...read,
           ...(readError !== undefined ? { error: (readError instanceof Error ? readError.message : String(readError)).slice(0, 500) || 'no reason given' } : {}),
         } };
       }

@@ -32,9 +32,9 @@ describe('a record whose six hours are over', () => {
     const { key } = core.createTask({ title: 'Ship it', spec: 's', acceptanceCriteria: 'a' });
     core.updateStatus(key, 'queued', 'human');
     core.claimNextTask({ claimedBy: 'w' });
-    core.submitResult(key, { summary: 'done' });
+    core.submitResult(key, { summary: 'done', revision: { headSha: 'a'.repeat(40), source: 'origin' } });
     core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
-    core.recordDeliveryCheck(key, { prUrl: 'https://github.com/acme/widgets/pull/42', prId: '#42', prState: 'merged', checksState: 'unknown', postMerge: { mergedAt: new Date(start).toISOString(), sha: 'b'.repeat(40) } });
+    core.recordDeliveryCheck(key, { prUrl: 'https://github.com/acme/widgets/pull/42', prId: '#42', prState: 'merged', checksState: 'unknown', headSha: 'a'.repeat(40), mergedAt: new Date(start).toISOString(), mergeCommitSha: 'b'.repeat(40) });
     const app = buildApp(core, { sseIntervalMs: 10 });
     const page = new AbortController();
     const reader = (await app.request('/events', { signal: page.signal })).body!.getReader();

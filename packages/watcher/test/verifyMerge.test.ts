@@ -14,6 +14,8 @@ import { ADO_ORIGIN, GH_ORIGIN, deliverTask, ghPr, makeConfig, makeDeps } from '
 const T0 = Date.parse('2026-03-01T12:00:00.000Z');
 const MIN = 60_000, HOUR = 60 * MIN;
 const MERGE = 'b'.repeat(40);
+/** The commit every delivery here is approved at, and the head of the made-up pull request. */
+const HEAD = 'a'.repeat(40);
 const URL42 = 'https://github.com/acme/widgets/pull/42';
 
 const run = (name: string, conclusion: string | null, over: Record<string, unknown> = {}) =>
@@ -23,6 +25,8 @@ const run = (name: string, conclusion: string | null, over: Record<string, unkno
 class Host {
   calls: string[] = [];
   pr: Record<string, unknown> = ghPr({ state: 'closed', merged: true, merged_at: new Date(T0).toISOString(), merge_commit_sha: MERGE, head: { sha: 'a'.repeat(40) } });
+  /** An older pull request on the same branch, with the runs on its merge commit. */
+  older: { pr: Record<string, unknown>; runs: unknown[] } | null = null;
   headRuns: unknown[] = [run('gate', 'success')];
   runs: unknown[] = [];
   statuses: unknown[] = [];
@@ -43,7 +47,8 @@ class Host {
     const refused = this.refuse(url);
     if (refused) return ok({ message: 'refused' }, refused);
     if (url.includes('/pulls')) { const d = this.duringPr; this.duringPr = null; await d?.(); }
-    if (url.includes('/pulls')) return this.prStatus !== 200 ? ok({ message: 'no' }, this.prStatus) : ok(url.includes('/pulls?') ? [this.pr] : this.pr);
+    if (url.includes('/pulls')) return this.prStatus !== 200 ? ok({ message: 'no' }, this.prStatus) : ok(url.includes('/pulls?') ? [this.pr, ...(this.older ? [this.older.pr] : [])] : this.older && url.endsWith(`/${String(this.older.pr.number)}`) ? this.older.pr : this.pr);
+    if (this.older && url.includes(`/commits/${String(this.older.pr.merge_commit_sha)}/check-runs`)) return ok({ check_runs: this.older.runs });
     const onMerge = url.includes(`/commits/${MERGE}/`);
     if (onMerge && url.includes('/check-runs')) { const d = this.during; this.during = null; await d?.(); }
     if (onMerge && this.checksStatus !== 200) return ok({ message: 'refused' }, this.checksStatus);
@@ -62,6 +67,19 @@ const followUps = (core: Core) => core.listTasks({}).filter((t) => t.title.start
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); at(0); });
 afterEach(() => { vi.useRealTimers(); });
 
+/** Like deliverTask, with the approved commit known. */
+const deliverAt = (core: Core, title = 'Ship the widget', headSha: string | null = HEAD): string => {
+  const { key } = core.createTask({ title, spec: 'spec', acceptanceCriteria: 'ac' });
+  core.updateStatus(key, 'queued', 'human');
+  approveAt(core, key, headSha);
+  return key;
+};
+const approveAt = (core: Core, key: string, headSha: string | null): void => {
+  core.claimNextTask({ claimedBy: 'worker' });
+  core.submitResult(key, { summary: 'done', ...(headSha ? { revision: { headSha, source: 'origin' as const } } : {}) });
+  expect(core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key))).status).toBe('delivering');
+};
+
 describe.each(['database', 'http'] as const)('named checks on the merge commit, %s backend', (backend) => {
   let core: Core, host: Host, key: string;
   const via = (c: Core): WatcherCore => {
@@ -77,7 +95,7 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     core = openCore(':memory:', { resolveOrigin: () => GH_ORIGIN });
     host = new Host();
     core.updateWorkspace('default', { requiredChecks: ['gate'], verifyMerge: true });
-    key = deliverTask(core);
+    key = deliverAt(core);
   });
 
   it('case one: a red named check makes exactly one follow-up, also after ten more reads and a restart', async () => {
@@ -86,7 +104,7 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
       const file = join(dir, 'board.db');
       let c = openCore(file, { resolveOrigin: () => GH_ORIGIN });
       c.updateWorkspace('default', { requiredChecks: ['gate'], verifyMerge: true });
-      const k = deliverTask(c);
+      const k = deliverAt(c);
       host.runs = [run('gate', 'failure')];
       const w = watcher({}, c);
       await w.tick();
@@ -130,9 +148,9 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     const d = core.getTask(key).delivery!;
     const old = { prUrl: URL42, prId: '#42', prState: 'merged' as const, checksState: 'failing' as const, checksTarget: 'merge_commit' as const, failing: [{ name: 'deploy', url: null }] };
     expect(core.recordDeliveryCheck(key, { ...old, expected: { status: 'done', branch: d.branch, prUrl: d.prUrl, stateChangedAt: d.stateChangedAt } }).accepted).toBe(false);
-    const second = deliverTask(core, 'Merged while an older watcher ran');
+    const second = deliverAt(core, 'Merged while an older watcher ran');
     core.recordDeliveryCheck(second, { ...old, prUrl: URL42.replace('42', '43'), prId: '#43' });
-    expect(post(core, second)).toMatchObject({ state: 'unknown', reason: 'read_error', settledAt: expect.any(String) });
+    expect(post(core, second)).toMatchObject({ state: 'unknown', reason: 'other_commit', settledAt: expect.any(String) });
     expect(core.getTask(second).delivery!.failing).toEqual([]);
     expect(followUps(core)).toHaveLength(0);
   });
@@ -283,23 +301,6 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error', lastReadAt: new Date(T0 + 30 * MIN).toISOString() });
   });
 
-  it('a pull request of another repository with the same number gives no evidence', async () => {
-    host.pr = { ...host.pr, html_url: 'https://github.com/other/widgets/pull/42' };
-    host.runs = [run('gate', 'failure')];
-    await watcher({ postMergeChecks: true }).tick();
-    expect(core.getTask(key).status).toBe('done');
-    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error', lastError: expect.stringContaining('other'), settledAt: expect.any(String) });
-    expect(followUps(core)).toHaveLength(0);
-  });
-
-  it('the owner and repository compare without case', async () => {
-    host.pr = { ...host.pr, html_url: 'https://github.com/ACME/Widgets/pull/42' };
-    host.runs = [run('gate', 'failure')];
-    const w = watcher();
-    await w.tick(); await w.tick();
-    expect(post(core, key).state).toBe('red');
-  });
-
   it('a read begun before six hours and answered after them is dropped, also a red one', async () => {
     const w = watcher();
     await w.tick();
@@ -392,10 +393,9 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     expect(core.beginPostMergeRead(key).attempt).toBe(1);
     at(MIN);
     core.updateStatus(key, 'queued', 'human');
-    core.claimNextTask({ claimedBy: 'w2' });
-    core.submitResult(key, { summary: 'again' });
-    core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
-    host.pr = { ...host.pr, number: 43, html_url: URL42.replace('42', '43') };
+    approveAt(core, key, 'd'.repeat(40));
+    at(2 * MIN);
+    host.pr = { ...host.pr, number: 43, html_url: URL42.replace('42', '43'), merged_at: new Date(T0 + 2 * MIN).toISOString(), head: { sha: 'd'.repeat(40) } };
     await watcher().tick();
     expect(core.beginPostMergeRead(key).attempt).toBe(1);
     expect((await via(core).recordDeliveryCheckFailure(key, { error: 'late', expected, postMergeAttempt: 1 })).recorded).toBe(false);
@@ -425,10 +425,10 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     expect(core.getTask(key).delivery).not.toHaveProperty('postMerge');
   });
 
-  it('a merge time later than the board clock, or none, reads as the board clock', async () => {
-    host.pr = { ...host.pr, merged_at: new Date(T0 + 3 * HOUR).toISOString() };
+  it.each([[5 * MIN, 'watching', null], [5 * MIN + 1, 'unknown', 'read_error']] as const)('a merge time %s ms ahead of the board: %s', async (ahead, state, reason) => {
+    host.pr = { ...host.pr, merged_at: new Date(T0 + ahead).toISOString() };
     await watcher().tick();
-    expect(post(core, key).mergedAt).toBe(new Date(T0).toISOString());
+    expect(post(core, key)).toMatchObject({ state, reason, mergedAt: reason ? null : new Date(T0).toISOString() });
   });
 
   it('an archived task takes no late answer', async () => {
@@ -574,7 +574,7 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     at(5 * MIN); await watcher().tick();
     expect(post(core, key)).toMatchObject({ state: 'watching', sha: MERGE, lastError: expect.stringMatching(/^github auth failed \(403\)/) });
     const { attempt } = await via(core).beginPostMergeRead(key);
-    await via(core).recordDeliveryCheck(key, { prUrl: URL42, prId: '#42', prState: 'merged', checksState: 'unknown', failing: [], postMerge: { attempt: attempt!, sha: 'c'.repeat(40), checks: [{ name: 'gate', result: 'failure', url: null }], complete: true } });
+    await via(core).recordDeliveryCheck(key, { prUrl: URL42, prId: '#42', prState: 'merged', checksState: 'unknown', failing: [], mergeCommitSha: 'c'.repeat(40), postMerge: { attempt: attempt!, checks: [{ name: 'gate', result: 'failure', url: null }], complete: true } });
     expect(post(core, key)).toMatchObject({ state: 'watching', sha: MERGE });
   });
 
@@ -587,7 +587,7 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     expect(post(core, key).state).toBe('red');
     expect(warn.mock.calls.flat().join()).toContain(words);
     if (status !== 429) return;
-    deliverTask(core, 'Another delivery');
+    deliverAt(core, 'Another delivery');
     const asked = host.calls.length;
     await w.tick();
     expect(host.calls).toHaveLength(asked); // paused
@@ -623,20 +623,9 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     expect(post(core, key)).toMatchObject({ state: 'watching', lastReadAt: null, lastError: expect.stringContaining('403') });
   });
 
-  it.each([false, true])('the recorded pull request is of another repository and ours has the same number, global switch %s', async (postMergeChecks) => {
-    const other = 'https://github.com/other/widgets/pull/42';
-    core.recordDeliveryCheck(key, { prUrl: other, prId: '#42', prState: 'open', checksState: 'pending' });
-    host.runs = [run('gate', 'failure')];
-    const w = watcher({ postMergeChecks });
-    await w.tick(); await w.tick();
-    expect(core.getTask(key).status).toBe('done');
-    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error', lastError: expect.stringContaining(other), settledAt: expect.any(String) });
-    expect(followUps(core)).toHaveLength(0);
-  });
-
-  it('the merge commit comes from the older field when only that one is there', async () => {
-    await via(core).recordDeliveryCheck(key, { prUrl: URL42, prId: '#42', prState: 'merged', checksState: 'passing', checksTarget: 'merge_commit', failing: [], mergeCommitSha: MERGE });
-    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error', mergedAt: null, sha: MERGE, settledAt: expect.any(String) });
+  it('the merge commit comes from the one field of the report', async () => {
+    await via(core).recordDeliveryCheck(key, { prUrl: URL42, prId: '#42', prState: 'merged', checksState: 'passing', checksTarget: 'merge_commit', failing: [], mergeCommitSha: MERGE, headSha: HEAD, mergedAt: new Date(T0).toISOString() });
+    expect(post(core, key)).toMatchObject({ state: 'watching', sha: MERGE, mergedAt: new Date(T0).toISOString() });
   });
 
   it.each([false, true])('switched on during the read that finds an old merge: unknown, and no later read, global switch %s', async (postMergeChecks) => {
@@ -648,46 +637,101 @@ describe.each(['database', 'http'] as const)('named checks on the merge commit, 
     const asked = host.calls.length;
     at(8 * HOUR); await w.tick();
     expect(core.getTask(key).status).toBe('done');
-    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error', mergedAt: null, lastError: 'the merge was found without the time it happened' });
+    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'not_read_in_time', mergedAt: new Date(T0).toISOString() });
     expect(host.calls).toHaveLength(asked);
     expect(followUps(core)).toHaveLength(0);
   });
 
-  it.each([false, true])('the workspace points at another repository while the delivery is open there too, global switch %s', async (postMergeChecks) => {
-    const other = 'https://github.com/other/widgets/pull/42';
-    core.recordDeliveryCheck(key, { prUrl: other, prId: '#42', prState: 'open', checksState: 'pending' });
-    const merged = host.pr;
-    host.pr = ghPr({ head: { sha: 'a'.repeat(40) } });
-    host.headRuns = [run('gate', null)];
+  it.each([false, true])('the workspace points at another repository before the merge is found: unknown and no repair, global switch %s', async (postMergeChecks) => {
+    core.recordDeliveryCheck(key, { prUrl: 'https://github.com/other/widgets/pull/42', prId: '#42', prState: 'open', checksState: 'pending' });
+    const merged = { ...host.pr, head: { sha: 'f'.repeat(40) } };
+    host.pr = ghPr({ head: { sha: 'f'.repeat(40) } });
+    host.headRuns = [run('gate', null)]; host.runs = [run('gate', 'failure')];
     const w = watcher({ postMergeChecks });
     await w.tick(); await w.tick();
-    expect(core.getTask(key).delivery).toMatchObject({ prState: 'open', prUrl: other });
-    host.pr = merged; host.runs = [run('gate', 'failure')];
+    expect(core.getTask(key).status).toBe('delivering');
+    host.pr = merged; host.calls = [];
     await w.tick(); await w.tick();
     expect(core.getTask(key).status).toBe('done');
-    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error', lastError: expect.stringContaining(other) });
+    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'other_commit', settledAt: expect.any(String) });
+    expect(host.checksCalls()).toEqual([]);
     expect(followUps(core)).toHaveLength(0);
+  });
+
+  it.each([
+    ['after a push or Update branch past the approval', HEAD, 'f'.repeat(40)],
+    ['with no approved commit known', null, HEAD],
+    ['with no head in the answer', HEAD, null],
+  ])('merged %s: unknown, no checks request, no follow-up', async (_how, approved, head) => {
+    core.updateStatus(key, 'done', 'human');
+    const second = deliverAt(core, 'The one that was merged', approved);
+    host.pr = { ...host.pr, head: { sha: head } }; host.runs = [run('gate', 'failure')];
+    const w = watcher({ postMergeChecks: true });
+    await w.tick(); at(HOUR); await w.tick();
+    expect(core.getTask(second).status).toBe('done');
+    expect(post(core, second)).toMatchObject({ state: 'unknown', reason: 'other_commit', mergedAt: new Date(T0).toISOString(), settledAt: new Date(T0).toISOString() });
+    expect(host.checksCalls()).toEqual([]);
+    expect(followUps(core)).toHaveLength(0);
+  });
+
+  it.each([['success', 'failure', 'red', 1], ['failure', 'success', 'green', 0]] as const)('reopened after Mark done: the old pull request is %s, the new one %s, and only the new one decides', async (old, own, state, made) => {
+    core.updateStatus(key, 'done', 'human');
+    at(10 * MIN);
+    core.updateStatus(key, 'queued', 'human');
+    approveAt(core, key, 'd'.repeat(40));
+    host.older = { pr: { ...host.pr, merged_at: new Date(T0 + MIN).toISOString(), merge_commit_sha: 'e'.repeat(40) }, runs: [run('gate', old)] };
+    host.pr = { ...host.pr, number: 43, html_url: URL42.replace('42', '43'), merged_at: new Date(T0 + 25 * MIN).toISOString(), head: { sha: 'd'.repeat(40) } };
+    host.runs = [run('gate', own)];
+    const w = watcher();
+    at(30 * MIN); await w.tick(); await w.tick(); await w.tick();
+    at(90 * MIN); await w.tick();
+    expect(post(core, key)).toMatchObject({ state, prUrl: URL42.replace('42', '43'), sha: MERGE, settledAt: expect.any(String) });
+    expect(host.calls.some((u) => u.includes('e'.repeat(40)))).toBe(false);
+    expect(followUps(core)).toHaveLength(made);
+  });
+
+  it('red in an incomplete answer: a success in it does not replace what was shown for another check', async () => {
+    core.updateWorkspace('default', { requiredChecks: ['gate', 'lint'] });
+    host.runs = [run('gate', 'success'), run('lint', null)];
+    const w = watcher();
+    await w.tick(); await w.tick();
+    host.runs = [run('gate', 'failure'), run('lint', 'success')]; host.total = 9;
+    at(5 * MIN); await w.tick();
+    expect(post(core, key)).toMatchObject({ state: 'red', checks: [{ name: 'gate', outcome: 'red' }, { name: 'lint', outcome: 'pending' }] });
+    expect(followUps(core)).toHaveLength(1);
   });
 
   it('an answer for another pull request does not fix the merge commit', async () => {
     host.pr = { ...host.pr, merge_commit_sha: null };
     await watcher().tick();
     const { attempt } = await via(core).beginPostMergeRead(key);
-    await via(core).recordDeliveryCheck(key, { prUrl: URL42.replace('42', '43'), prId: '#43', prState: 'merged', checksState: 'unknown', failing: [], postMerge: { attempt: attempt!, sha: 'c'.repeat(40), checks: [], complete: true } });
+    await via(core).recordDeliveryCheck(key, { prUrl: URL42.replace('42', '43'), prId: '#43', prState: 'merged', checksState: 'unknown', failing: [], mergeCommitSha: 'c'.repeat(40), postMerge: { attempt: attempt!, checks: [], complete: true } });
     expect(post(core, key)).toMatchObject({ sha: null, lastError: expect.stringContaining('another pull request') });
   });
 
   it('a number below one is never the newest', async () => {
     await watcher().tick();
-    const answer = { prUrl: URL42, prState: 'merged' as const, checksState: 'unknown' as const, postMerge: { attempt: 0, sha: MERGE, checks: [{ name: 'gate', result: 'failure', url: null }], complete: true } };
+    const answer = { prUrl: URL42, prState: 'merged' as const, checksState: 'unknown' as const, mergeCommitSha: MERGE, postMerge: { attempt: 0, checks: [{ name: 'gate', result: 'failure', url: null }], complete: true } };
     expect(core.recordDeliveryCheck(key, answer).accepted).toBe(false);
   });
 
-  it.each(['x'.repeat(41), '2026-03-01T12:00:00.000000000000000000000000Z', 17, 'not a time'])('a merge time the host got wrong does not lose the merge: %s', async (merged_at) => {
-    host.pr = { ...host.pr, merged_at };
-    await watcher().tick();
+  it.each(['x'.repeat(41), 17, 'not a time', null])('a broken merge time does not lose the merge, and the right one later is not used: %s', async (merged_at) => {
+    host.pr = { ...host.pr, merged: true, merged_at }; host.runs = [run('gate', 'success')];
+    await core.recordDeliveryCheck(key, { prUrl: URL42, prId: '#42', prState: 'open', checksState: 'pending' }); // asked for by its number
+    const w = watcher();
+    await w.tick();
     expect(core.getTask(key).status).toBe('done');
-    expect(post(core, key)).toMatchObject({ state: 'watching', mergedAt: expect.stringMatching(/^\d{4}-.*Z$/) });
+    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error', mergedAt: null, settledAt: expect.any(String) });
+    host.pr = { ...host.pr, merged_at: new Date(T0).toISOString() };
+    at(HOUR); await w.tick();
+    expect(post(core, key)).toMatchObject({ state: 'unknown', reason: 'read_error' });
+    expect(host.checksCalls()).toEqual([]);
+  });
+
+  it('a merge time in an unusual but readable form counts', async () => {
+    host.pr = { ...host.pr, merged_at: '2026-03-01T12:00:00.000000000000000000000000Z' };
+    await watcher().tick();
+    expect(post(core, key)).toMatchObject({ state: 'watching', mergedAt: new Date(T0).toISOString() });
   });
 
   it('checks without a state, a conclusion or a usable link prove nothing and lose nothing', async () => {
