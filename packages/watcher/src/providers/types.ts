@@ -1,4 +1,4 @@
-import type { RemoteRef, DeliveryChecksState, DeliveryChecksTarget, DeliveryFailingCheck, SubmissionCheckItem } from '@agentfactory/core';
+import type { PostMergeRead, RemoteRef, DeliveryChecksState, DeliveryChecksTarget, DeliveryFailingCheck, SubmissionCheckItem } from '@agentfactory/core';
 
 /** What one provider poll observed about a task's PR. */
 export interface PrObservation {
@@ -32,6 +32,10 @@ export interface DeliveryCheckResult {
   incomplete?: true;
   /** The commit the checks describe; only 'merge_commit' is post-merge evidence. Absent = head. */
   checksTarget?: DeliveryChecksTarget;
+  /** What was read on the merge commit when the caller asked with `verifyMerge`. */
+  postMerge?: PostMergeRead;
+  /** The merge is confirmed, but the request for its checks failed with this. */
+  readError?: unknown;
 }
 
 /** Commit status published by the watcher to attest a proven local runner verification. */
@@ -55,9 +59,11 @@ export interface DeliveryProviderApi {
   /**
    * Observe the PR (by `prUrl` when the finish protocol recorded one, else by head branch)
    * and its checks. `postMergeChecks` switches a merged PR's check target from the PR head
-   * to the merge commit. Throws ProviderHttpError on HTTP failure — the watcher backs off.
+   * to the merge commit. `verifyMerge` (GitHub) reads a merged PR's merge commit for the workspace's
+   * own setting and reports it as `postMerge`; 'discover' = the merge is not on the board yet, so one
+   * found too late is reported without a checks request. Throws ProviderHttpError on HTTP failure — the watcher backs off.
    */
-  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[] }): Promise<DeliveryCheckResult>;
+  check(remote: RemoteRef, branch: string, prUrl: string | null, opts: { postMergeChecks: boolean; spentPrs?: readonly string[]; verifyMerge?: 'discover' | 'tracked' }): Promise<DeliveryCheckResult>;
   /**
    * Best-effort: pull concise error excerpts for a failing verdict — the build-log issues (ADO
    * timeline) or check-run output (GitHub) behind the red checks — so the requeue note hands the

@@ -1,6 +1,8 @@
 import type { DB } from '../db.js';
 import { deliveryExhaustionReportedByTaskIds } from './retry.js';
-import type { CiMode, DeliverySummary, DeliveryProvider, DeliveryPrState, DeliveryChecksState, DeliveryCheck, DeliveryFailingCheck, RevisionReadTicket, Status } from '../types.js';
+import { postMergeSummary, switchOffPostMerge, type PostMergeRead } from '../postMerge.js';
+import { nowIso } from '../time.js';
+import type { CiMode, PostMergeRecord, DeliverySummary, DeliveryProvider, DeliveryPrState, DeliveryChecksState, DeliveryCheck, DeliveryFailingCheck, RevisionReadTicket, Status } from '../types.js';
 
 export interface DeliveryRow {
   task_id: number; provider: DeliveryProvider; branch: string;
@@ -10,6 +12,7 @@ export interface DeliveryRow {
   created_at: string; updated_at: string;
   // migration #30: the approved submission/head, and the PR head the provider last reported
   submission_id: number | null; approved_head_sha: string | null; head_sha: string | null;
+  post_merge: string | null; // migration #52: JSON PostMergeRecord
 }
 
 /** What a watcher poll observed — the delta applied by updateDeliveryObservation. */
@@ -41,6 +44,8 @@ export interface DeliveryObservation {
    *  started later was already recorded (or the ticket is for another submission), the reported
    *  head is dropped and the rest of the answer kept. */
   readTicket?: RevisionReadTicket | undefined;
+  /** What was read on the merge commit for the workspace's verifyMerge setting. */
+  postMerge?: PostMergeRead | undefined;
 }
 
 export type DeliveryChecksTarget = 'head' | 'merge_commit';
@@ -81,7 +86,20 @@ const serializeDetail = (obs: Pick<DeliveryObservation, 'prState' | 'failing' | 
   return JSON.stringify({ ...(failing ? { failing } : {}), ...(checks ? { checks } : {}), ...(ciMode ? { ciMode } : {}), ...(target ? { checksTarget: target, ...(target === 'merge_commit' && obs.mergeCommitSha ? { mergeCommitSha: obs.mergeCommitSha } : {}) } : {}) });
 };
 
-export function toDeliverySummary(r: DeliveryRow): DeliverySummary {
+export const postMergeOf = (r: DeliveryRow): PostMergeRecord | null => r.post_merge === null ? null : JSON.parse(r.post_merge) as PostMergeRecord;
+
+export function savePostMerge(db: DB, taskId: number, rec: PostMergeRecord): void {
+  db.prepare('UPDATE task_delivery SET post_merge = ?, checked_at = COALESCE(?, checked_at) WHERE task_id = ?').run(JSON.stringify(rec), rec.lastReadAt, taskId);
+}
+
+/** Settle every open record of a workspace whose setting was turned off. */
+export function switchOffPostMergeRecords(db: DB, workspaceId: number, ts: string): void {
+  const rows = db.prepare('SELECT d.* FROM task_delivery d JOIN task t ON t.id = d.task_id WHERE t.workspace_id = ? AND d.post_merge IS NOT NULL').all(workspaceId) as unknown as DeliveryRow[];
+  for (const r of rows) savePostMerge(db, r.task_id, switchOffPostMerge(postMergeOf(r)!, ts));
+}
+
+export function toDeliverySummary(r: DeliveryRow, ts: string = nowIso()): DeliverySummary {
+  const rec = postMergeOf(r);
   return {
     provider: r.provider, branch: r.branch,
     prUrl: r.pr_url, prId: r.pr_id,
@@ -89,6 +107,7 @@ export function toDeliverySummary(r: DeliveryRow): DeliverySummary {
     ...parseDetail(r.detail),
     checkedAt: r.checked_at, stateChangedAt: r.state_changed_at,
     approvedHeadSha: r.approved_head_sha, headSha: r.head_sha, submissionId: r.submission_id,
+    ...(rec ? postMergeSummary(rec, ts) : {}),
   };
 }
 

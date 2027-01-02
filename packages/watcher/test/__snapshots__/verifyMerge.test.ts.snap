@@ -1,0 +1,595 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`with the setting off or not configured > case seven, Azure DevOps: the setting changes nothing 1`] = `
+{
+  "calls": [
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullrequests?searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2FAF-1-ship-the-widget&searchCriteria.status=all&$top=10&api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/git/repositories/widgets/pullRequests/7/statuses?api-version=7.1",
+    "https://dev.azure.com/acme/_apis/projects/Widgets?api-version=7.1",
+    "https://dev.azure.com/acme/Widgets/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2FWidgets%2F7&$top=100&$skip=0&api-version=7.1-preview.1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "status",
+        "state": "pending",
+        "url": null,
+      },
+    ],
+    "checksState": "unknown",
+    "checksTarget": "head",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "!7",
+    "prState": "merged",
+    "prUrl": "https://dev.azure.com/acme/Widgets/_git/widgets/pullrequest/7",
+    "provider": "azdo",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"legacy","how":"no names"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks passing. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-suites?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "passing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "passing",
+    "checksTarget": "head",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"legacy","how":"off"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks passing. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-suites?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "passing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "passing",
+    "checksTarget": "head",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"none","how":"no names"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-suites?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "passing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "none",
+    "checksTarget": "head",
+    "ciMode": "none",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"none","how":"off"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-suites?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "passing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "none",
+    "checksTarget": "head",
+    "ciMode": "none",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"required","how":"no names"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks passing. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-suites?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "passing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "passing",
+    "checksTarget": "head",
+    "ciMode": "required",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":false,"ciMode":"required","how":"off"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks passing. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-suites?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "passing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "passing",
+    "checksTarget": "head",
+    "ciMode": "required",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"legacy","how":"no names"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks failing. Original delivery complete; follow-up AF-2 tracks the post-merge check repair.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "failing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "failing",
+    "checksTarget": "merge_commit",
+    "failing": [
+      {
+        "name": "gate",
+        "url": "https://ci/gate",
+      },
+    ],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 1,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"legacy","how":"off"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks failing. Original delivery complete; follow-up AF-2 tracks the post-merge check repair.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "failing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "failing",
+    "checksTarget": "merge_commit",
+    "failing": [
+      {
+        "name": "gate",
+        "url": "https://ci/gate",
+      },
+    ],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 1,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"none","how":"no names"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/pulls/42",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:10:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "failing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "none",
+    "checksTarget": "merge_commit",
+    "ciMode": "none",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"none","how":"off"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/pulls/42",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:10:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "failing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "none",
+    "checksTarget": "merge_commit",
+    "ciMode": "none",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"required","how":"no names"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks none. Original delivery complete; further CI repair is separate work.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/pulls/42",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:10:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "failing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "none",
+    "checksTarget": "merge_commit",
+    "ciMode": "required",
+    "failing": [],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 0,
+}
+`;
+
+exports[`with the setting off or not configured > case seven: the same requests and rows, {"postMergeChecks":true,"ciMode":"required","how":"off"} 1`] = `
+{
+  "activity": [
+    "",
+    "",
+    "worker-1",
+    "done",
+    "",
+    "approved — awaiting PR merge; check results remain visible; approved submission #1 at an unknown revision",
+    "PR #42 merged; checks failing. Original delivery complete; follow-up AF-2 tracks the post-merge check repair.",
+  ],
+  "calls": [
+    "https://api.github.com/repos/acme/widgets/pulls?head=acme%3Afeature%2FAF-1-ship-the-widget&state=all&sort=updated&direction=desc&per_page=10",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/check-runs?per_page=100&page=1",
+    "https://api.github.com/repos/acme/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/status?per_page=100&page=1",
+  ],
+  "delivery": {
+    "approvedHeadSha": null,
+    "branch": "feature/AF-1-ship-the-widget",
+    "checkedAt": "2026-03-01T12:00:00.000Z",
+    "checks": [
+      {
+        "name": "gate",
+        "state": "failing",
+        "url": "https://ci/gate",
+      },
+    ],
+    "checksState": "failing",
+    "checksTarget": "merge_commit",
+    "ciMode": "required",
+    "failing": [
+      {
+        "name": "gate",
+        "url": "https://ci/gate",
+      },
+    ],
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mergeCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prId": "#42",
+    "prState": "merged",
+    "prUrl": "https://github.com/acme/widgets/pull/42",
+    "provider": "github",
+    "repairExhausted": false,
+    "stateChangedAt": "2026-03-01T12:00:00.000Z",
+    "submissionId": 1,
+  },
+  "follow": 1,
+}
+`;

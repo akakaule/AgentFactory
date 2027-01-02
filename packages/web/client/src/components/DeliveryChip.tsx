@@ -1,5 +1,6 @@
 import type { DeliverySummary } from '../types.js';
 import { I } from '../icons.js';
+import { postMergeLabel, postMergeTone } from '../postMerge.js';
 
 /**
  * Delivery-state chip, including while a task is being repaired — a one-line read of the watcher's last
@@ -10,7 +11,7 @@ import { I } from '../icons.js';
  */
 export function DeliveryChip({ delivery }: { delivery: DeliverySummary | null }) {
   if (!delivery) return null;
-  const { prState, checksState, prId, prUrl, headSha, approvedHeadSha, ciMode } = delivery;
+  const { prState, checksState, prId, prUrl, headSha, approvedHeadSha, ciMode, postMerge } = delivery;
   // The PR head is not the approved commit (a push after approval): its check verdict says nothing
   // about the approved delivery, and the watcher won't bounce for it.
   const otherCommit = !!headSha && !!approvedHeadSha && headSha.toLowerCase() !== approvedHeadSha.toLowerCase();
@@ -26,6 +27,7 @@ export function DeliveryChip({ delivery }: { delivery: DeliverySummary | null })
 
   const label =
     prState === 'not_found' ? 'no PR found'
+    : postMerge ? `${prRef} merge: ${postMergeLabel(postMerge)}` // short: a card cuts the end, and the verdict stands there
     : prState === 'merged' ? `${prRef} merged · ${checksText ?? 'checks unknown'}`
     : prState === 'closed' ? `${prRef} closed`
     : prState === 'open' ? (checksText ? `${prRef} · ${checksText}` : `${prRef} open`)
@@ -34,7 +36,8 @@ export function DeliveryChip({ delivery }: { delivery: DeliverySummary | null })
   // Tone: a failed pipeline reads as an error; a merged PR or green/no-op checks read as ok;
   // everything still in flight (pending / unknown / awaiting first poll) stays neutral.
   const tone =
-    otherCommit && prState !== 'merged' ? ''
+    postMerge ? postMergeTone(postMerge)
+    : otherCommit && prState !== 'merged' ? ''
     : checksState === 'failing' ? ' fail'
     : prState === 'merged' || checksState === 'passing' || checksState === 'none' ? ' ok'
     : '';

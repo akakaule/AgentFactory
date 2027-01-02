@@ -84,8 +84,10 @@
 .af-delivery .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .af-delivery.ok { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
 .af-delivery.fail { color: var(--st-blocked); background: color-mix(in srgb, var(--st-blocked) 14%, transparent); }
+.af-delivery.warn { color: var(--st-progress); background: color-mix(in srgb, var(--st-progress) 14%, transparent); }
 a.af-delivery:hover { background: color-mix(in srgb, var(--st-delivering, #2DD4BF) 26%, transparent); }
 a.af-delivery.ok:hover { background: color-mix(in srgb, var(--green) 24%, transparent); }
+a.af-delivery.warn:hover { background: color-mix(in srgb, var(--st-progress) 24%, transparent); }
 a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%, transparent); }
 
 /* Delivery section (drawer) — chip, last-checked, failing checks list, and human overrides */
@@ -95,6 +97,12 @@ a.af-delivery.fail:hover { background: color-mix(in srgb, var(--st-blocked) 24%,
 .af-delivery-fails { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .af-delivery-fails li { font-size: 12px; }
 .af-delivery-fails a, .af-delivery-fails span { color: var(--st-blocked); }
+.af-postmerge { margin-top: 8px; font-size: 12px; }
+.af-postmerge .why { margin-top: 3px; color: var(--ink-2); }
+.af-postmerge ul { list-style: none; margin: 5px 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.af-postmerge li a { color: inherit; }
+.af-postmerge li.red { color: var(--st-blocked); }
+.af-postmerge li.success { color: var(--green); }
 .af-delivery-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
 .af-airev-warn span { min-width: 0; overflow-wrap: anywhere; }
 .af-airev-warn { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--active-2); background: color-mix(in srgb, var(--active) 9%, var(--bg-deep)); border: 1px solid color-mix(in srgb, var(--active) 30%, var(--line-soft)); border-radius: 8px; padding: 8px 11px; margin-bottom: 9px; }

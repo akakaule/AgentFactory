@@ -7,7 +7,7 @@ export type PrSwitch = 'on' | 'off' | '';
 export type LocalCiStatusSwitch = 'on' | 'off';
 
 /** The editable form of the repository profile: required checks as comma-separated text, '' = unset. */
-export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch; publishVerificationStatus: LocalCiStatusSwitch; draftAtReview: boolean; targetHost: string }
+export interface ProfileDraft { baseBranch: string; requiredChecks: string; ciMode: CiMode | ''; createPullRequests: PrSwitch; publishVerificationStatus: LocalCiStatusSwitch; draftAtReview: boolean; verifyMerge: boolean; targetHost: string }
 
 const toPrSwitch = (v: boolean | null | undefined): PrSwitch => (v == null ? '' : v ? 'on' : 'off');
 const toLocalCiStatus = (v: boolean | null | undefined): LocalCiStatusSwitch => (v === true ? 'on' : 'off');
@@ -20,6 +20,7 @@ export function toProfileDraft(w: Workspace): ProfileDraft {
     createPullRequests: toPrSwitch(w.createPullRequests),
     publishVerificationStatus: toLocalCiStatus(w.publishVerificationStatus),
     draftAtReview: w.draftAtReview === true,
+    verifyMerge: w.verifyMerge === true,
     targetHost: w.targetHost ?? '',
   };
 }
@@ -35,11 +36,12 @@ export function normalizeProfileDraft(d: ProfileDraft): ProfileDraft {
     createPullRequests: d.createPullRequests,
     publishVerificationStatus: d.publishVerificationStatus,
     draftAtReview: d.draftAtReview,
+    verifyMerge: d.verifyMerge,
     targetHost: d.targetHost,
   };
 }
 
-export interface ProfilePatch { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null; draftAtReview?: boolean; targetHost?: string | null }
+export interface ProfilePatch { baseBranch?: string | null; requiredChecks?: string[] | null; ciMode?: CiMode | null; createPullRequests?: boolean | null; publishVerificationStatus?: boolean | null; draftAtReview?: boolean; verifyMerge?: boolean; targetHost?: string | null }
 
 /** The PATCH fields for the profile values the user changed (only those); '' / [] clears to null. */
 export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePatch {
@@ -51,6 +53,7 @@ export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePat
   if (d.createPullRequests !== initial.createPullRequests) out.createPullRequests = d.createPullRequests === '' ? null : d.createPullRequests === 'on';
   if (d.publishVerificationStatus !== initial.publishVerificationStatus) out.publishVerificationStatus = d.publishVerificationStatus === 'on';
   if (d.draftAtReview !== initial.draftAtReview) out.draftAtReview = d.draftAtReview;
+  if (d.verifyMerge !== initial.verifyMerge) out.verifyMerge = d.verifyMerge;
   if (d.targetHost !== initial.targetHost) out.targetHost = d.targetHost || null;
   return out;
 }
@@ -59,7 +62,7 @@ export function profilePatch(initial: ProfileDraft, d: ProfileDraft): ProfilePat
 export const PROFILE_FIELD_LABEL: Record<keyof ProfilePatch, string> = {
   baseBranch: 'Base branch', requiredChecks: 'Required checks', ciMode: 'CI mode',
   createPullRequests: 'Watcher opens PRs', publishVerificationStatus: 'Publish local CI status',
-  draftAtReview: 'Open a draft at review', targetHost: 'Default worker host',
+  draftAtReview: 'Open a draft at review', verifyMerge: 'Check the merge commit', targetHost: 'Default worker host',
 };
 
 const PROFILE_SOURCE: Record<EffectiveWorkspaceProfile[keyof EffectiveWorkspaceProfile]['source'], SourceKind | null> = {
@@ -119,6 +122,8 @@ export function CiGateFields(props: FieldProps) {
   const { workspace, draft } = props;
   const set = setter(props);
   const checksId = `ws-${workspace.id}-checks`;
+  const missing = workspace.remote?.provider !== 'github' ? 'Not configured: this works only with a GitHub origin.'
+    : checkList(draft.requiredChecks).length === 0 ? 'Not configured: name at least one required check first.' : null;
   return (
     <>
       <div className="af-wsf">
@@ -132,6 +137,18 @@ export function CiGateFields(props: FieldProps) {
         <input id={checksId} type="text" value={draft.requiredChecks} onChange={(e) => set('requiredChecks', e.target.value)}
           placeholder="e.g. build, test" />
         <Effective field="requiredChecks" profile={workspace.profile} />
+      </div>
+      <div className="af-wsf af-wsf-switch">
+        <Switch label="Check the merge commit" checked={draft.verifyMerge} disabled={missing !== null && !draft.verifyMerge}
+          onToggle={() => set('verifyMerge', !draft.verifyMerge)} />
+        <div>
+          <div className="af-wsf-head">
+            <span className="af-wsf-label">Check the merge commit</span>
+            <SourceBadge kind={workspace.verifyMerge ? 'set' : 'default'} testId="source-verifyMerge" />
+          </div>
+          {missing && <div className="af-wsf-hint">{missing}</div>}
+          <div className="af-wsf-hint">After a merge the watcher reads the required checks on exactly the merge commit and the task says whether they passed there. Green needs a check that ran and succeeded: a skipped, neutral or cancelled one proves nothing and reads as not verified. Red makes one follow-up task per original task and pull request. Name the gate job that always runs; it can be green while the parts it judges were skipped. The result is final between 1 and 6 hours after the merge, whatever the CI mode.</div>
+        </div>
       </div>
       <div className="af-wsf af-wsf-switch">
         <Switch label="Publish local CI status" checked={draft.publishVerificationStatus === 'on'}

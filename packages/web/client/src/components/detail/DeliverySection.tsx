@@ -1,6 +1,7 @@
 import type { TaskDetailView } from '../../types.js';
 import { api } from '../../api.js';
 import { timeAgo } from '../../time.js';
+import { postMergeCheckResult, postMergeLabel, postMergeReason } from '../../postMerge.js';
 import { nextAction } from '../../reviewConcerns.js';
 import { DeliveryChip } from '../DeliveryChip.js';
 import { DeliveringFeedback } from '../DeliveringFeedback.js';
@@ -10,6 +11,28 @@ interface Props {
   task: TaskDetailView;
   runAction: (promise: Promise<unknown>, fallback: string) => void;
   onMutated: () => void;
+}
+
+/** Whether the workspace's named checks ran and passed on exactly the merge commit, and if not, why. */
+function MergeCommit({ merge }: { merge: NonNullable<NonNullable<TaskDetailView['delivery']>['postMerge']> }) {
+  const reason = postMergeReason(merge);
+  return (
+    <div className="af-postmerge">
+      <div><strong>Merge commit: {postMergeLabel(merge)}</strong>{merge.sha && <> · <span className="mono" title={merge.sha}>{merge.sha.slice(0, 7)}</span></>}</div>
+      {reason && <div className="why">{reason}</div>}
+      <ul>
+        {merge.checks.map((c) => (
+          <li key={c.name} className={c.outcome}>
+            {c.url ? <a href={c.url} target="_blank" rel="noreferrer">{c.name}</a> : <span>{c.name}</span>}: {postMergeCheckResult(merge, c.outcome)}
+          </li>
+        ))}
+      </ul>
+      <div className="checked">
+        merged {timeAgo(merge.mergedAt)} · {merge.lastReadAt ? `last read ${timeAgo(merge.lastReadAt)}` : 'never read'}
+        {merge.followUp && <> · follow-up {merge.followUp} tracks the repair</>}
+      </div>
+    </div>
+  );
 }
 
 /** Delivery verification status, failing checks, create-PR link, and human delivery overrides. */
@@ -24,7 +47,8 @@ export function DeliverySection({ task, runAction, onMutated }: Props) {
           <span className="checked">last checked {timeAgo(task.delivery.checkedAt)}</span>
         )}
       </div>
-      {task.delivery.failing.length > 0 && (
+      {task.delivery.postMerge && <MergeCommit merge={task.delivery.postMerge} />}
+      {!task.delivery.postMerge && task.delivery.failing.length > 0 && (
         <ul className="af-delivery-fails">
           {task.delivery.failing.map((c, i) => (
             <li key={i}>

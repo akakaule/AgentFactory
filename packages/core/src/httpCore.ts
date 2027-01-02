@@ -49,7 +49,7 @@ export type HttpCore = Pick<
   | 'touchAgentSession' | 'endAgentSession' | 'listLiveAgents'
   | 'recordSupervisorHeartbeat' | 'resolveAgentPrompt' | 'resolveGitAuth' | 'getWorkspacePat' | 'getEngineSettings'
   | 'getAgentModels' | 'getAgentModelDefaults' | 'reportAgentModelDefaults' | 'beginQuotaRead' | 'recordQuotaRead' | 'getQuota' | 'setQuotaWaits'
-  | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'issueRevisionReadTicket'
+  | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'beginPostMergeRead' | 'issueRevisionReadTicket'
   | 'listEarlyPrWork' | 'reserveEarlyPr' | 'recordEarlyPr' | 'issueSubmissionCheckTicket' | 'recordSubmissionChecks'
   | 'listTasks' | 'getTask' | 'listWorkspaces' | 'getAttachment' | 'attachVisualization'
   | 'recordIntakeAssessment' | 'beginIntakeAssessment' | 'intakeRuntimeSettings'
@@ -220,6 +220,7 @@ export function createHttpCore(baseUrl: string, token: string, opts: HttpCoreOpt
       (await req('POST', `/api/agent/tasks/${enc(key)}/revision/read-ticket`, submissionId !== undefined ? { submissionId } : {})) as never,
     recordDeliveryCheck: async (key, obs) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/check`, obs)) as never,
     recordDeliveryCheckFailure: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/check-failed`, input)) as never,
+    beginPostMergeRead: async (key) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/post-merge-read`, {})) as never,
     completeDelivery: async (key, note, expectedStateChangedAt) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/complete`, { note, ...(expectedStateChangedAt !== undefined ? { expectedStateChangedAt } : {}) })) as never,
     failDelivery: async (key, input) => (await req('POST', `/api/agent/tasks/${enc(key)}/delivery/fail`, input)) as never,
     listEarlyPrWork: async () => (await req('GET', '/api/agent/early-prs?watch=1&ready=1')) as never,

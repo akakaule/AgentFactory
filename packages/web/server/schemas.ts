@@ -14,6 +14,7 @@ export const workspaceBody = z.object({ name: workspaceSlug, repoPath: z.string(
 // `createPullRequests` turns watcher PR creation on/off for the workspace (null follows the watcher config).
 // `publishVerificationStatus` publishes proven local runner verifications as `agentfactory/local-ci` commit statuses (null/false = off).
 // `draftAtReview` makes the watcher open a draft PR when an implementation goes to review (GitHub only; null/false = off).
+// `verifyMerge` checks that the requiredChecks passed on the merge commit of a merged PR (GitHub only; null/false = off).
 // `targetHost` is the default worker host: only a dispatcher on that machine runs the workspace's workers (null/blank = any).
 export const workspaceUpdateBody = z
   .object({
@@ -21,14 +22,14 @@ export const workspaceUpdateBody = z
     baseBranch: z.string().nullable().optional(), requiredChecks: z.array(z.string()).nullable().optional(), ciMode: z.enum(['legacy', 'required', 'none']).nullable().optional(),
     createPullRequests: z.boolean().nullable().optional(),
     publishVerificationStatus: z.boolean().nullable().optional(),
-    draftAtReview: z.boolean().nullable().optional(),
+    draftAtReview: z.boolean().nullable().optional(), verifyMerge: z.boolean().nullable().optional(),
     targetHost: z.string().max(200).nullable().optional(), baseInstallCommand: z.string().nullable().optional(),
   })
   .refine(
     (o) => o.repoPath !== undefined || o.policy !== undefined || o.verifyCommand !== undefined || o.pat !== undefined || o.promptOverrides !== undefined || o.adoSync !== undefined
       || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined
-      || o.draftAtReview !== undefined || o.targetHost !== undefined || o.baseInstallCommand !== undefined,
-    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, targetHost, baseInstallCommand)',
+      || o.draftAtReview !== undefined || o.verifyMerge !== undefined || o.targetHost !== undefined || o.baseInstallCommand !== undefined,
+    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, verifyMerge, targetHost, baseInstallCommand)',
   );
 // Global agent system prompts: a map of prompt-key → text (a blank value clears that key). Keys are
 // validated against the known set in core (setGlobalPrompts ignores unknown keys).

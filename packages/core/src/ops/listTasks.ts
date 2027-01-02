@@ -8,7 +8,7 @@ import { nowIso } from '../time.js';
 /**
  * `delivery: true` narrows the listing to what the watcher can act on, in SQL — delivering tasks,
  * tasks a delivery bounced back, and merged tasks still pending or inside the post-merge check
- * window — instead of loading every task with its derived state on each poll. It is a superset of
+ * window (or with an unsettled merge-commit record) — instead of loading every task with its derived state on each poll. It is a superset of
  * the watcher's own filter (which still runs), so done tasks long past their merge drop out.
  */
 /**

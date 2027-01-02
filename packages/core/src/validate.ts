@@ -79,14 +79,14 @@ export const updateWorkspaceSchema = z
     baseBranch: baseBranchInput.optional(), requiredChecks: requiredChecksInput.optional(), ciMode: z.enum(CI_MODES).nullable().optional(),
     createPullRequests: z.boolean().nullable().optional(),
     publishVerificationStatus: z.boolean().nullable().optional(),
-    draftAtReview: z.boolean().nullable().optional(),
+    draftAtReview: z.boolean().nullable().optional(), verifyMerge: z.boolean().nullable().optional(),
     targetHost: hostInput.optional(), baseInstallCommand: clearable.optional(),
   })
   .refine(
     (o) => o.repoPath !== undefined || o.policy !== undefined || o.verifyCommand !== undefined || o.pat !== undefined || o.promptOverrides !== undefined || o.adoSync !== undefined
       || o.baseBranch !== undefined || o.requiredChecks !== undefined || o.ciMode !== undefined || o.createPullRequests !== undefined || o.publishVerificationStatus !== undefined
-      || o.draftAtReview !== undefined || o.targetHost !== undefined || o.baseInstallCommand !== undefined,
-    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, targetHost, baseInstallCommand)',
+      || o.draftAtReview !== undefined || o.verifyMerge !== undefined || o.targetHost !== undefined || o.baseInstallCommand !== undefined,
+    'at least one field required (repoPath, policy, verifyCommand, pat, promptOverrides, adoSync, baseBranch, requiredChecks, ciMode, createPullRequests, publishVerificationStatus, draftAtReview, verifyMerge, targetHost, baseInstallCommand)',
   );
 export const updateTaskSchema = z
   .object({ title: nonEmpty.optional(), spec: nonEmpty.optional(), acceptanceCriteria: nonEmpty.optional(), workspace: workspaceSlug.optional(), stakeholderSummary: clearable.optional(), targetHost: hostInput.optional() })

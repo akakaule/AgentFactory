@@ -536,7 +536,8 @@ export function listRows(db: DB, opts: { status?: Status | undefined; workspaceI
   if (opts.deliverySince !== undefined) {
     where.push(`(task.status = 'delivering' OR EXISTS (SELECT 1 FROM task_delivery d WHERE d.task_id = task.id AND (
       task.status IN ('queued', 'in_progress', 'blocked', 'in_review')
-      OR (task.status = 'done' AND d.pr_state = 'merged' AND (d.checks_state = 'pending' OR d.state_changed_at >= ?)))))`);
+      OR (task.status = 'done' AND CASE WHEN d.post_merge IS NOT NULL THEN json_extract(d.post_merge, '$.settledAt') IS NULL
+        ELSE d.pr_state = 'merged' AND (d.checks_state = 'pending' OR d.state_changed_at >= ?) END))))`);
     vals.push(opts.deliverySince);
   }
   if (opts.doneSince !== undefined) {

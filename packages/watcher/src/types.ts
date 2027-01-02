@@ -13,7 +13,7 @@ export type WatcherCore = AwaitableSlice<
   Core,
   | 'listWorkspaces' | 'listTasks' | 'getTask'
   | 'recordSupervisorHeartbeat' | 'getWorkspacePat'
-  | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'issueRevisionReadTicket'
+  | 'beginDelivery' | 'recordDeliveryCheck' | 'recordDeliveryCheckFailure' | 'completeDelivery' | 'failDelivery' | 'beginPostMergeRead' | 'issueRevisionReadTicket'
   | 'importTask'
   | 'listEarlyPrWork' | 'reserveEarlyPr' | 'recordEarlyPr' | 'issueSubmissionCheckTicket' | 'recordSubmissionChecks'
 >;

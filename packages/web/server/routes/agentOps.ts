@@ -51,9 +51,15 @@ const deliveryCheckBody = z.object({
   headSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(), // the PR head the provider reports
   mergeCommitSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
   readStartedAt: z.string().datetime().optional(), // when the provider request began, on the watcher's clock (display only)
+  postMerge: z.object({ // what was read on the merge commit for the workspace's verifyMerge setting
+    attempt: z.number().int().positive().optional(), repo: z.string().max(300).optional(), mergedAt: z.string().max(40).nullable().optional(),
+    sha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).nullable().optional(),
+    checks: z.array(z.object({ name: z.string(), result: z.string(), url: z.string().nullable() })).optional(),
+    complete: z.boolean().optional(), error: z.string().min(1).max(2000).optional(), settingOnly: z.boolean().optional(),
+  }).optional(),
   readTicket: readTicket.optional(), // the board-issued read ticket taken before the request (orders observations)
 }).passthrough();
-const deliveryCheckFailedBody = z.object({ error: z.string().min(1).max(2000), expected: deliveryEpisode.optional(), submissionId: z.number().int().positive().nullable().optional(), readStartedAt: z.string().datetime().optional(), readTicket: readTicket.optional() });
+const deliveryCheckFailedBody = z.object({ error: z.string().min(1).max(2000), expected: deliveryEpisode.optional(), submissionId: z.number().int().positive().nullable().optional(), readStartedAt: z.string().datetime().optional(), readTicket: readTicket.optional(), postMergeAttempt: z.number().int().positive().optional() });
 const readTicketBody = z.object({ submissionId: z.number().int().positive().optional() });
 const earlyPrReserveBody = z.object({ submissionId: z.number().int().positive() });
 const earlyPrRecordBody = z.object({ mark: z.string().min(1), state: z.enum(['open', 'closed', 'left']), prId: z.string().optional(), prUrl: z.string().optional(), readyHead: z.string().min(1).optional(), note: z.string().min(1).max(500).optional() });
@@ -401,6 +407,7 @@ export function agentOpsRoutes(core: Core, opts: { buildVersion?: string } = {})
     c.json(core.recordDeliveryCheck(c.req.param('key'), c.req.valid('json') as Parameters<Core['recordDeliveryCheck']>[1])));
   r.post('/tasks/:key/delivery/check-failed', requireSupervisor, validated('json', deliveryCheckFailedBody), (c) =>
     c.json(core.recordDeliveryCheckFailure(c.req.param('key'), c.req.valid('json') as Parameters<Core['recordDeliveryCheckFailure']>[1])));
+  r.post('/tasks/:key/delivery/post-merge-read', requireSupervisor, (c) => c.json(core.beginPostMergeRead(c.req.param('key'))));
   r.post('/tasks/:key/delivery/complete', requireSupervisor, validated('json', deliveryCompleteBody), (c) =>
     c.json(core.completeDelivery(c.req.param('key'), c.req.valid('json').note, c.req.valid('json').expectedStateChangedAt)));
   r.post('/tasks/:key/delivery/fail', requireSupervisor, validated('json', deliveryFailBody), (c) =>

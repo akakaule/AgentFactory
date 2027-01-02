@@ -55,7 +55,8 @@ export { listCredentialHealth, recordCredentialCheck, EXPIRY_WARN_DAYS, type Cre
 export { probeCredential, parseGithubExpiry } from './probeCredential.js';
 export { perWorkspaceEnvVar, BASE_ENV_VAR } from './patEnv.js';
 export { AGENT_PROMPT_KEYS, getGlobalPrompts, setGlobalPrompts, resolveAgentPrompt, getWorkspacePromptOverrides, isAgentPromptKey, type AgentPromptKey, type AgentPrompts } from './agentPrompts.js';
-export { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, awaitingPostMergeChecks, POST_MERGE_CHECK_PUBLICATION_MS, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
+export { POST_MERGE_GIVE_UP_MS, type PostMergeRead } from './postMerge.js';
+export { getDelivery, beginPostMergeRead, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, awaitingPostMergeChecks, POST_MERGE_CHECK_PUBLICATION_MS, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
 export type { EarlyPrWork, EarlyPrReservation, EarlyPrState, RecordEarlyPrInput } from './ops/earlyPr.js';
 export { evaluateSubmissionCi, type SubmissionCheckItem, type SubmissionCheckOutcome, type SubmissionChecksRecord, type SubmissionChecksState, type SubmissionCiInput, type SubmissionCiVerdict } from './submissionCi.js';
 export { COMPLETE_RECHECK_MS, type SubmissionCheckTicket, type RecordSubmissionChecksInput } from './ops/submissionChecks.js';
@@ -148,7 +149,7 @@ import { addPrFeedback, type AddPrFeedbackInput } from './ops/addPrFeedback.js';
 import { applyFeedbackFix } from './ops/applyFeedbackFix.js';
 import { reviewApprove } from './ops/reviewApprove.js';
 import { reviewMarkDone, type ReviewMarkDoneInput } from './ops/reviewMarkDone.js';
-import { getDelivery, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
+import { getDelivery, beginPostMergeRead, beginDelivery, recordDeliveryCheck, recordDeliveryCheckFailure, completeDelivery, failDelivery, type DeliveryFailureReason, type DeliveryCheckFailureInput } from './ops/delivery.js';
 import type { DeliveryObservation } from './repo/delivery.js';
 import { listEarlyPrWork, recordEarlyPr, reserveEarlyPr, type RecordEarlyPrInput } from './ops/earlyPr.js';
 import { issueSubmissionCheckTicket, recordSubmissionChecks, type RecordSubmissionChecksInput } from './ops/submissionChecks.js';
@@ -397,6 +398,7 @@ export function createCore(db: DB, opts: CoreOptions = {}) {
     beginDelivery: (key: string, seed: { provider: DeliveryProvider; branch: string; prUrl?: string | null }) => beginDelivery(db, key, seed),
     recordDeliveryCheckFailure: (key: string, input: DeliveryCheckFailureInput) => recordDeliveryCheckFailure(db, key, input),
     recordDeliveryCheck: (key: string, obs: DeliveryObservation) => recordDeliveryCheck(db, key, obs),
+    beginPostMergeRead: (key: string) => beginPostMergeRead(db, key),
     completeDelivery: (key: string, note: string, expectedStateChangedAt?: string) => completeDelivery(db, key, note, expectedStateChangedAt),
     failDelivery: (key: string, input: { reason: DeliveryFailureReason; detail: string; body?: string | undefined; expectedStateChangedAt?: string | undefined }) => failDelivery(db, key, input),
     reviewPrReviewed: (key: string, input: { review?: string | undefined; actorUserId?: number | null; actorDelegate?: string | null }) => reviewPrReviewed(db, key, input),

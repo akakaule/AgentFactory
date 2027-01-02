@@ -170,6 +170,22 @@ describe('WorkspaceSettings — repository profile', () => {
     expect(screen.queryByRole('switch', name)).toBeNull();
   });
 
+  it('offers the merge commit check on GitHub once a required check is named, and sends it', async () => {
+    const user = userEvent.setup();
+    const name = { name: 'Check the merge commit' };
+    const { unmount } = renderSettings(ws({ remote: { provider: 'github' } }));
+    expect(screen.getByRole('switch', name)).toBeDisabled();
+    expect(screen.getByText(/Not configured: name at least one required check/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Required checks'), 'gate');
+    await user.click(screen.getByRole('switch', name));
+    await save();
+    expect(vi.mocked(api.updateWorkspace).mock.calls[0]![1]).toMatchObject({ requiredChecks: ['gate'], verifyMerge: true });
+    unmount();
+    renderSettings(ws({ remote: { provider: 'azdo', organization: 'o', project: 'p' }, requiredChecks: ['gate'] }));
+    expect(screen.getByRole('switch', name)).toBeDisabled();
+    expect(screen.getByText(/Not configured: this works only with a GitHub origin/)).toBeInTheDocument();
+  });
+
   it('Run diagnose lists every result with its status and reason', async () => {
     const diagnosis: WorkspaceDiagnosis = {
       workspace: 'repo-a', repoPath: '/a',

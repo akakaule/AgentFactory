@@ -5,7 +5,7 @@ export type { CiMode, EffectiveWorkspaceProfile, WorkspaceDiagnosis, DiagnosticC
 /** A workspace as GET /api/workspaces serves it: core's shape plus the board-only origin, for an
  *  Azure DevOps import the WIQL it runs, and the effective repository profile. Optional so older
  *  payloads/fixtures stay valid. */
-export type Workspace = Omit<CoreWorkspace, 'adoSync' | 'baseBranch' | 'requiredChecks' | 'ciMode' | 'createPullRequests' | 'publishVerificationStatus' | 'draftAtReview' | 'targetHost' | 'baseInstallCommand'> & {
+export type Workspace = Omit<CoreWorkspace, 'adoSync' | 'baseBranch' | 'requiredChecks' | 'ciMode' | 'createPullRequests' | 'publishVerificationStatus' | 'draftAtReview' | 'verifyMerge' | 'targetHost' | 'baseInstallCommand'> & {
   adoSync?: AdoSyncSettings | null;
   baseBranch?: string | null;
   requiredChecks?: string[] | null;
@@ -13,6 +13,7 @@ export type Workspace = Omit<CoreWorkspace, 'adoSync' | 'baseBranch' | 'required
   createPullRequests?: boolean | null;
   publishVerificationStatus?: boolean | null;
   draftAtReview?: boolean | null; // absent from an older server
+  verifyMerge?: boolean | null; // absent while off
   targetHost?: string | null; // worker host default; absent from an older server
   baseInstallCommand?: string | null;
   profile?: EffectiveWorkspaceProfile;

@@ -17,6 +17,7 @@ export interface WorkspaceRow {
   create_pull_requests: number | null; // watcher PR creation (#34); NULL = follow the watcher config
   publish_verification_status: number | null; // watcher local-CI commit status (#42); NULL/0 = off
   draft_at_review: number | null; // watcher opens a draft PR at review (#47); NULL/0 = off
+  verify_merge: number | null; // named checks on the merge commit (#52); NULL/0 = off
   target_host: string | null; // worker host default (#43); NULL = any host
 }
 
@@ -39,6 +40,7 @@ export function toWorkspace(r: WorkspaceRow): Workspace {
     createPullRequests: r.create_pull_requests == null ? null : r.create_pull_requests === 1,
     publishVerificationStatus: r.publish_verification_status == null ? null : r.publish_verification_status === 1,
     draftAtReview: r.draft_at_review == null ? null : r.draft_at_review === 1,
+    ...(r.verify_merge === 1 ? { verifyMerge: true as const } : {}),
     targetHost: r.target_host ?? null,
   };
 }
@@ -78,7 +80,7 @@ export function updateWorkspaceFields(
     baseBranch?: string | null | undefined; requiredChecks?: string[] | null | undefined; ciMode?: CiMode | null | undefined;
     createPullRequests?: boolean | null | undefined;
     publishVerificationStatus?: boolean | null | undefined;
-    draftAtReview?: boolean | null | undefined;
+    draftAtReview?: boolean | null | undefined; verifyMerge?: boolean | null | undefined;
     targetHost?: string | null | undefined; baseInstallCommand?: string | null | undefined;
   },
   ts: string,
@@ -114,6 +116,7 @@ export function updateWorkspaceFields(
     const v = fields.draftAtReview;
     sets.push('draft_at_review = ?'); vals.push(v === null ? null : v ? 1 : 0);
   }
+  if (fields.verifyMerge !== undefined) { sets.push('verify_merge = ?'); vals.push(fields.verifyMerge === null ? null : fields.verifyMerge ? 1 : 0); }
   if ('targetHost' in fields && fields.targetHost !== undefined) { sets.push('target_host = ?'); vals.push(fields.targetHost); }
   if (fields.baseInstallCommand !== undefined) { sets.push('base_install_command = ?'); vals.push(fields.baseInstallCommand); }
   if (sets.length === 0) return;

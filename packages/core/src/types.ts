@@ -110,6 +110,8 @@ export interface Workspace {
   // Whether the watcher opens a draft PR as soon as an implementation is handed in for review
   // (migration #47, GitHub only); null / false = off (default).
   draftAtReview: boolean | null;
+  // Whether the named requiredChecks must have passed on the merge commit of a merged PR (#52, GitHub only). Present only while on.
+  verifyMerge?: true;
   // The host whose dispatcher runs this workspace's workers unless a task names its own (#43); null = any.
   targetHost: string | null;
 }
@@ -371,6 +373,26 @@ export type DeliveryChecksState = 'unknown' | 'none' | 'pending' | 'passing' | '
 /** A check holding up a delivery. `missing`: a required check (workspace ciMode 'required') the
  *  host has not reported yet — listed while the delivery waits for it, never a failure. */
 export interface DeliveryFailingCheck { name: string; url: string | null; missing?: boolean; }
+/** What a named check proves about the merge commit; the worst report of a name counts. */
+export type PostMergeOutcome = 'success' | 'red' | 'pending' | 'no_verdict' | 'missing';
+export type PostMergeReason = 'check_missing' | 'no_verdict' | 'not_finished' | 'not_read_in_time' | 'read_error' | 'switched_off';
+export interface PostMergeCheck { name: string; outcome: PostMergeOutcome; url: string | null; }
+/** Whether a workspace's named checks ran and passed on the merge commit (`task_delivery.post_merge`, decided in postMerge.ts). */
+export interface PostMergeRecord {
+  required: string[];
+  prUrl: string;
+  mergedAt: string;
+  sha: string | null;                  // the full merge commit, fixed by the first answer that names it
+  state: 'watching' | 'green' | 'red' | 'not_verified' | 'unknown'; // 'green' without settledAt = green so far
+  reason: PostMergeReason | null;
+  checks: PostMergeCheck[];
+  lastReadAt: string | null;           // the last complete (or red) answer
+  lastAttemptAt: string | null;
+  lastError: string | null;            // why the last attempt failed; null after one that did not
+  settledAt: string | null;            // null = still watched
+  attempt: number;                     // the newest number given out: only its answer counts
+  followUp: string | null;
+}
 /** One check the host reported on the delivery, folded to the three states a verdict needs. */
 export interface DeliveryCheck { name: string; state: 'passing' | 'pending' | 'failing'; url: string | null; }
 
@@ -399,6 +421,7 @@ export interface DeliverySummary {
   headSha?: string | null;             // the PR head the provider last reported; differs ⇒ pushed after approval
   submissionId?: number | null;        // the approved submission this delivery episode is bound to (migration #30)
   repairExhausted?: boolean;           // derived on task reads: the repair budget is spent and its repair_exhausted note posted (until Restart task)
+  postMerge?: PostMergeRecord;         // the named checks on the merge commit; absent unless the workspace asked for them at the merge (#52)
   spentPrs?: string[];                 // PR refs that already completed this task once (omitted when empty or task is done)
 }
 
@@ -713,6 +736,7 @@ export interface UpdateWorkspaceInput {
   publishVerificationStatus?: boolean | null | undefined;
   // draft PR at review; null / false = off
   draftAtReview?: boolean | null | undefined;
+  verifyMerge?: boolean | null | undefined;
   // worker host default (#43); null or blank clears it
   targetHost?: string | null | undefined;
 }

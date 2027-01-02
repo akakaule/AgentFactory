@@ -32,6 +32,7 @@ export const baseConfigSchema = z.object({
    * true reads merge-commit checks after merge (GitHub check runs/statuses; Azure DevOps commit
    * statuses + builds of the merge commit). A confirmed merge completes the original delivery
    * regardless of this recorded check state; failing merge-commit checks create a backlog follow-up.
+   * A workspace's `verifyMerge` reads its named checks on the merge commit whatever this says.
    */
   postMergeChecks: z.boolean().default(false),
   /** Cap for the per-task exponential error backoff, seconds. */

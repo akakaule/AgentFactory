@@ -218,9 +218,18 @@ export class Watcher {
     const servedSet = new Set(served);
     const mine = (t: Task): boolean => servedSet.has(t.workspace);
     // `delivery: true` pre-filters in SQL so done tasks long past their merge aren't loaded each poll
-    const tasks = (await core.listTasks({ delivery: true })).filter(t => mine(t) && !t.archivedAt &&
+    const candidates = (await core.listTasks({ delivery: true })).filter(t => mine(t) && !t.archivedAt &&
       (t.status === 'delivering' || (t.delivery && ['queued', 'in_progress', 'blocked', 'in_review'].includes(t.status)) ||
         (t.status === 'done' && this.awaitingPostMergeChecks(t.delivery))));
+    // Every open merge-commit record first: the board settles it or numbers this tick's read of it,
+    // whatever pause, back-off or missing credential keeps that read from happening below.
+    const attempts = new Map<string, number | null>();
+    for (const t of candidates) {
+      if (!t.delivery?.postMerge) continue;
+      try { attempts.set(t.key, (await core.beginPostMergeRead(t.key)).attempt); }
+      catch (err) { attempts.set(t.key, null); this.warnOnce(`post-merge:${t.key}`, `[watcher] ${t.key}: could not start a read of the merge commit (${err instanceof Error ? err.message : String(err)})`); }
+    }
+    const tasks = candidates.filter((t) => attempts.get(t.key) !== null);
     try {
       await core.recordSupervisorHeartbeat({
         name: this.config.name, kind: 'watcher', workspaces: served,
@@ -236,7 +245,7 @@ export class Watcher {
       // pauses itself, and a core throw (e.g. the task was deleted between listTasks and here)
       // must not abort the remaining delivering tasks' checks for this tick.
       try {
-        await this.checkTask(t.key);
+        await this.checkTask(t.key, attempts.get(t.key) ?? undefined);
       } catch (err) {
         console.error(`[watcher] ${t.key}: check failed:`, err);
       }
@@ -440,10 +449,12 @@ export class Watcher {
    * published within core's publication window (followed up on red).
    */
   private awaitingPostMergeChecks(delivery: Task['delivery'] | undefined): boolean {
+    // a merge-commit record alone says whether its delivery is still watched, whatever the global switch
+    if (delivery?.postMerge) return delivery.postMerge.settledAt === null;
     return this.config.postMergeChecks && !!delivery && awaitingPostMergeChecks(delivery, this.deps.now());
   }
 
-  private async checkTask(key: string): Promise<void> {
+  private async checkTask(key: string, postMergeAttempt?: number): Promise<void> {
     const { core, console, now } = this.deps;
     if ((this.backoffUntil.get(key) ?? 0) > now()) return;
 
@@ -451,6 +462,7 @@ export class Watcher {
     if (detail.archivedAt) return;
     if (!['delivering', 'queued', 'in_progress', 'blocked', 'in_review'].includes(detail.status) &&
         !(detail.status === 'done' && this.awaitingPostMergeChecks(detail.delivery))) return;
+    if (detail.delivery?.postMerge && postMergeAttempt === undefined) return; // completed since the listing: the next tick numbers its read
     let delivery = detail.delivery;
 
     // Self-heal a raw in_review → delivering drag: approve seeds the delivery row, a drag
@@ -480,6 +492,9 @@ export class Watcher {
     const prUrl = delivery.prUrl ?? (latestLinkUrl && !isSpentPr(delivery.spentPrs, { url: latestLinkUrl }) ? latestLinkUrl : null);
     const cred = await this.credentialFor(detail.workspace, delivery.provider);
     const provider = this.buildProvider(delivery.provider, cred.token);
+    const profile = this.workspaceProfiles.get(detail.workspace);
+    const verifyMerge = postMergeAttempt !== undefined ? 'tracked'
+      : detail.status !== 'done' && delivery.provider === 'github' && profile?.verifyMerge && profile.requiredChecks?.length ? 'discover' : null;
     let result: DeliveryCheckResult;
     // a board-issued read ticket taken before the provider request: core records what this poll saw
     // only if no read that started later (a git refresh that saw a push) was recorded meanwhile —
@@ -490,15 +505,18 @@ export class Watcher {
     try {
       result = await provider.check(remote, delivery.branch, prUrl, {
         postMergeChecks: this.config.postMergeChecks,
-        ...(delivery.spentPrs ? { spentPrs: delivery.spentPrs } : {}),
+        ...(delivery.spentPrs ? { spentPrs: delivery.spentPrs } : {}), ...(verifyMerge ? { verifyMerge } : {}),
       });
     } catch (err) {
       this.noteFailure(key, err, cred, 'provider check', { scope, workspace: detail.workspace });
-      await this.recordCheckFailure(key, err, detail.status, delivery, fence);
+      await this.recordCheckFailure(key, err, detail.status, delivery, { ...fence, ...(postMergeAttempt !== undefined ? { postMergeAttempt } : {}) });
       return;
     }
-    this.backoffUntil.delete(key);
-    this.backoffLevel.delete(key);
+    if (result.readError) this.noteFailure(key, result.readError, cred, 'reading the merge commit', { scope, workspace: detail.workspace });
+    else {
+      this.backoffUntil.delete(key);
+      this.backoffLevel.delete(key);
+    }
     this.warned.delete(key);
     this.commandTokenEvictedAt.delete(detail.workspace);
 
@@ -510,7 +528,6 @@ export class Watcher {
       pr = null;
       checks = { state: 'unknown', failing: [] };
     }
-    const profile = this.workspaceProfiles.get(detail.workspace);
     // Publish local-CI commit status BEFORE opening the PR so the host's pull_request workflow
     // sees `agentfactory/local-ci = success` immediately on the approved commit.
     // Only pass `result.observed` when `pr` is the retained PR from this poll (never a discarded closed PR).
@@ -554,6 +571,9 @@ export class Watcher {
       // approval marks the approved submission stale (only full SHAs — the board validates them)
       ...(pr?.headSha && FULL_SHA.test(pr.headSha) ? { headSha: pr.headSha } : {}),
       ...(result.checksTarget === 'merge_commit' && pr?.mergeCommitSha && FULL_SHA.test(pr.mergeCommitSha) ? { mergeCommitSha: pr.mergeCommitSha } : {}),
+      ...(result.postMerge && remote.provider === 'github' ? { postMerge: {
+        ...result.postMerge, repo: `${remote.owner}/${remote.repo}`, settingOnly: !this.config.postMergeChecks, ...(postMergeAttempt !== undefined ? { attempt: postMergeAttempt } : {}),
+      } } : {}),
       ...fence,
     });
     if (recorded.skipped) return;
@@ -813,7 +833,7 @@ export class Watcher {
    *  freshness during the outage (core keeps the known head: a proven mismatch stays stale), unless
    *  the delivery episode the poll started for has since changed.
    *  Best-effort — the backoff above already handles the retry. */
-  private async recordCheckFailure(key: string, err: unknown, status: Status, delivery: DeliverySummary, fence: { readStartedAt: string; readTicket?: RevisionReadTicket }): Promise<void> {
+  private async recordCheckFailure(key: string, err: unknown, status: Status, delivery: DeliverySummary, fence: { readStartedAt: string; readTicket?: RevisionReadTicket; postMergeAttempt?: number }): Promise<void> {
     try {
       await this.deps.core.recordDeliveryCheckFailure(key, {
         error: `provider check failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500),

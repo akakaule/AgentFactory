@@ -682,3 +682,8 @@ ALTER TABLE retry_budget ADD COLUMN quota_refunds INTEGER NOT NULL DEFAULT 0 CHE
 // Migration #51 — keep the engine and real session id of every worker run on task_execution.
 export const MIGRATION_51_ENGINE_SQL = `ALTER TABLE task_execution ADD COLUMN engine TEXT;`;
 export const MIGRATION_51_SESSION_ID_SQL = `ALTER TABLE task_execution ADD COLUMN session_id TEXT;`;
+
+// Migration #52 — whether the named checks passed on the merge commit (postMerge.ts): the workspace
+// switch (NULL / 0 = off) and one JSON record per merged delivery that was completed while it was on.
+export const MIGRATION_52_WORKSPACE_SQL = `ALTER TABLE workspace ADD COLUMN verify_merge INTEGER CHECK (verify_merge IS NULL OR verify_merge IN (0,1));`;
+export const MIGRATION_52_DELIVERY_SQL = `ALTER TABLE task_delivery ADD COLUMN post_merge TEXT;`;

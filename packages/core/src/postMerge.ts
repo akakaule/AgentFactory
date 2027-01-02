@@ -1,0 +1,110 @@
+import type { DeliveryCheck, DeliverySummary, PostMergeCheck, PostMergeOutcome, PostMergeReason, PostMergeRecord } from './types.js';
+
+/** From here on a complete reading is final: by now every check of the merge commit had time to appear. */
+export const POST_MERGE_SETTLE_MS = 60 * 60_000;
+/** After this nothing is read any more: the record gets its outcome from what is known. */
+export const POST_MERGE_GIVE_UP_MS = 6 * 60 * 60_000;
+
+/** What the watcher saw on the merge commit. It only reports; applyPostMergeRead decides. */
+export interface PostMergeRead {
+  /** The number beginPostMergeRead gave out; absent on the read that discovers the merge. */
+  attempt?: number | undefined;
+  /** owner/name of the workspace's origin: the pull request must belong to it. */
+  repo?: string | undefined;
+  mergedAt?: string | null | undefined;
+  /** The full merge commit, or null when the host named none. */
+  sha?: string | null | undefined;
+  /** Every check by name with the host's own word ('pending' while it runs). Absent = not read. */
+  checks?: Array<{ name: string; result: string; url: string | null }> | undefined;
+  complete?: boolean | undefined;
+  error?: string | undefined;
+  /** The merge commit was read for the workspace's setting alone, not for the watcher's postMergeChecks. */
+  settingOnly?: boolean | undefined;
+}
+
+/**
+ * The question is whether the check ran and passed on exactly this commit, so only `success` is
+ * green. A skipped job did not run: the host lets it count as passed for the permission to merge,
+ * which proves nothing here. But nothing failed either, so it asks for no repair; and a cancelled
+ * run is often just a newer push. The pull-request rules stay as they are.
+ */
+const outcomeOf = (result: string): PostMergeOutcome =>
+  result === 'success' ? 'success' : result === 'failure' || result === 'timed_out' ? 'red' : result === 'pending' ? 'pending' : 'no_verdict';
+const WORST: PostMergeOutcome[] = ['red', 'pending', 'no_verdict', 'success'];
+
+const judge = (required: string[], seen: NonNullable<PostMergeRead['checks']>): PostMergeCheck[] => required.map((name) => {
+  const reports = seen.filter((c) => c.name === name).map((c) => ({ name, outcome: outcomeOf(c.result), url: c.url }));
+  return reports.sort((a, b) => WORST.indexOf(a.outcome) - WORST.indexOf(b.outcome))[0] ?? { name, outcome: 'missing', url: null };
+});
+
+const ageOf = (rec: PostMergeRecord, ts: string): number => Date.parse(ts) - Date.parse(rec.mergedAt);
+export const postMergeDue = (rec: PostMergeRecord, ts: string): boolean => rec.settledAt === null && ageOf(rec, ts) >= POST_MERGE_GIVE_UP_MS;
+const unknown = (rec: PostMergeRecord, reason: PostMergeReason, settledAt: string | null): PostMergeRecord => ({ ...rec, state: 'unknown', reason, settledAt });
+
+/** The outcome when the time is up. An early green is never turned into a final one. */
+const giveUp = (rec: PostMergeRecord, settledAt: string | null): PostMergeRecord => unknown(rec,
+  rec.lastError !== null ? 'read_error' : rec.checks.some((c) => c.outcome === 'pending') ? 'not_finished' : 'not_read_in_time', settledAt);
+
+export const settlePostMergeIfDue = (rec: PostMergeRecord, ts: string): PostMergeRecord => postMergeDue(rec, ts) ? giveUp(rec, ts) : rec;
+export const switchOffPostMerge = (rec: PostMergeRecord, ts: string): PostMergeRecord =>
+  rec.settledAt !== null ? rec : postMergeDue(rec, ts) ? giveUp(rec, ts) : unknown(rec, 'switched_off', ts);
+
+export function newPostMergeRecord(required: string[], prUrl: string, read: PostMergeRead | undefined, ts: string): PostMergeRecord {
+  const merged = Date.parse(read?.mergedAt ?? '');
+  return {
+    required, prUrl, mergedAt: Number.isFinite(merged) && merged <= Date.parse(ts) ? new Date(merged).toISOString() : ts, sha: read?.sha ?? null,
+    state: 'watching', reason: null, checks: required.map((name) => ({ name, outcome: 'missing', url: null })),
+    lastReadAt: null, lastAttemptAt: null, lastError: null, settledAt: null, attempt: 0, followUp: null,
+  };
+}
+
+const repoOf = (prUrl: string): string => /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/\d+/i.exec(prUrl)?.[1]?.toLowerCase() ?? '';
+
+/**
+ * The one place that decides what an answer (or an error) about the merge commit means. Returns
+ * the same object when the answer does not count. `ts` is the board's time.
+ */
+export function applyPostMergeRead(rec: PostMergeRecord, read: PostMergeRead, prUrl: string | null, ts: string): PostMergeRecord {
+  if (rec.settledAt !== null) return rec;
+  if (postMergeDue(rec, ts)) return giveUp(rec, ts);
+  const numbered = read.attempt !== undefined;
+  if (numbered && read.attempt !== rec.attempt) return rec; // a read that started later owns the record
+  if (read.repo !== undefined && prUrl !== null && repoOf(prUrl) !== read.repo.toLowerCase())
+    return { ...unknown(rec, 'read_error', ts), lastAttemptAt: ts, lastError: `the pull request ${prUrl} does not belong to ${read.repo}` };
+  const base = { ...rec, sha: rec.sha ?? read.sha ?? null };
+  const failed = (lastError: string): PostMergeRecord => ({ ...base, lastAttemptAt: ts, lastError });
+  if (read.error !== undefined) return failed(read.error);
+  if (prUrl !== rec.prUrl) return failed(`the answer was for another pull request (${prUrl})`);
+  if (!read.checks) return base;
+  if (!read.sha || read.sha !== base.sha) return failed('the host named another merge commit than before, or none');
+
+  const checks = judge(rec.required, read.checks);
+  const has = (o: PostMergeOutcome): boolean => checks.some((c) => c.outcome === o);
+  const seen = { ...base, checks, lastReadAt: ts, lastAttemptAt: ts, lastError: null };
+  if (has('red')) return { ...seen, state: 'red', reason: null, settledAt: ts };
+  if (!read.complete) {
+    const running = checks.filter((c) => c.outcome === 'pending');
+    return { ...failed('the host gave an incomplete list of checks'),
+      ...(running.length > 0 ? { state: 'watching' as const, checks: rec.checks.map((c) => running.find((r) => r.name === c.name) ?? c) } : {}) };
+  }
+  const late = ageOf(rec, ts) >= POST_MERGE_SETTLE_MS;
+  // the read that discovers the merge may settle red only: it took no number, so it has no place in the order
+  if (!numbered || has('pending')) return { ...seen, state: 'watching' };
+  if (checks.every((c) => c.outcome === 'success')) return { ...seen, state: 'green', settledAt: late ? ts : null };
+  if (!late) return { ...seen, state: 'watching' };
+  return { ...seen, state: 'not_verified', reason: has('missing') ? 'check_missing' : 'no_verdict', settledAt: ts };
+}
+
+const AS_DELIVERY_CHECK: Record<PostMergeOutcome, DeliveryCheck['state']> = { success: 'passing', red: 'failing', pending: 'pending', no_verdict: 'pending', missing: 'pending' };
+
+/** The delivery fields a record speaks for. A record whose time is up reads as its outcome even when no watcher settled it. */
+export function postMergeSummary(stored: PostMergeRecord, ts: string): Partial<DeliverySummary> {
+  const rec = postMergeDue(stored, ts) ? giveUp(stored, null) : stored;
+  return {
+    postMerge: rec,
+    checksState: rec.state === 'red' ? 'failing' : rec.state === 'green' && rec.settledAt !== null ? 'passing' : rec.state === 'watching' || rec.state === 'green' ? 'pending' : 'unknown',
+    failing: rec.checks.filter((c) => c.outcome === 'red').map(({ name, url }) => ({ name, url })),
+    checks: rec.checks.filter((c) => c.outcome !== 'missing').map(({ name, url, outcome }) => ({ name, url, state: AS_DELIVERY_CHECK[outcome] })),
+    checksTarget: 'merge_commit', ...(rec.sha !== null ? { mergeCommitSha: rec.sha } : {}),
+  };
+}
