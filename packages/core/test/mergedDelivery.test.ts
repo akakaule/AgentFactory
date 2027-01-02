@@ -227,7 +227,7 @@ describe('merged delivery recovery', () => {
     expect(core.getTask(key).delivery).toMatchObject({ prUrl: null, spentPrs: ['#10'] });
   });
 
-  describe('a merge from before the reopening', () => {
+  describe('a merged pull request of an earlier round', () => {
     const H1 = '1'.repeat(40), H2 = '2'.repeat(40);
     const early = { prUrl, prId: '#42', prState: 'merged' as const, checksState: 'passing' as const, headSha: H1, mergedAt: '2020-01-01T00:00:00Z' };
     /** Force-completed by a person, reopened, and approved again (at `head`; null = no recorded head). */
@@ -276,6 +276,67 @@ describe('merged delivery recovery', () => {
       expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: pr43, prId: '#43', prState: 'open', spentPrs: ['#42'] } });
     });
 
+    it('opens no follow-up for its red checks and leaves the approved submission current', () => {
+      const { core, key } = secondRound();
+      const before = core.getTask(key).submission;
+      core.recordDeliveryCheck(key, { ...early, checksState: 'failing', checksTarget: 'merge_commit', mergeCommitSha: '9'.repeat(40), failing: [{ name: 'verify', url: null }] });
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { spentPrs: ['#42'] } });
+      expect(core.getTask(key).submission).toEqual(before);
+      expect(core.listTasks()).toHaveLength(1);
+    });
+
+    it('names the reported pull request, not the tracked one, when the answer carries only an address', () => {
+      const { core, key } = secondRound();
+      const pr43 = prUrl.replace('42', '43');
+      core.recordDeliveryCheck(key, { prUrl: pr43, prId: '#43', prState: 'open', checksState: 'pending', headSha: H2 });
+      core.recordDeliveryCheck(key, { ...early, prId: undefined });
+      expect(core.getTask(key).delivery).toMatchObject({ prId: '#43', prState: 'open', spentPrs: [prUrl] });
+      core.recordDeliveryCheck(key, { prUrl: pr43, prId: '#43', prState: 'merged', checksState: 'passing', headSha: H2 });
+      expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: '#43' } });
+    });
+
+    it('refuses a slower watcher that still saw it open, when the delivery had no address yet', () => {
+      const { core, db, key } = secondRound();
+      db.prepare('UPDATE task_delivery SET pr_url = NULL').run(); // approved without a link: found by the branch
+      const d = core.getTask(key).delivery!;
+      const expected = { status: 'delivering' as const, branch: d.branch, prUrl: null, stateChangedAt: d.stateChangedAt };
+      core.recordDeliveryCheck(key, { ...early, expected });
+      const before = core.getTask(key);
+      expect(core.recordDeliveryCheck(key, { ...early, prState: 'open', mergedAt: undefined, expected })).toMatchObject({ skipped: true });
+      expect(core.getTask(key)).toMatchObject({ delivery: before.delivery, submission: before.submission });
+    });
+
+    it('goes by the latest reopening, also when the clock was set back in between', () => {
+      const { core, db, key } = secondRound();
+      // an older reopening with a later time than the real one
+      db.prepare("UPDATE activity SET created_at = '2999-01-01T00:00:00.000Z' WHERE from_status = 'done' AND to_status = 'queued'").run();
+      db.prepare("INSERT INTO activity (task_id, type, actor, from_status, to_status, body, created_at) SELECT id, 'status_change', 'human', 'done', 'queued', '', '2021-01-01T00:00:00.000Z' FROM task WHERE key = ?").run(key);
+      core.recordDeliveryCheck(key, { ...early, mergedAt: '2022-01-01T00:00:00Z' });
+      expect(core.getTask(key).status).toBe('done');
+    });
+
+    it('refuses an answer fenced only by an older expectedStateChangedAt', () => {
+      const { core, key } = secondRound();
+      const before = core.getTask(key);
+      expect(core.recordDeliveryCheck(key, { ...early, expectedStateChangedAt: '2020-01-01T00:00:00.000Z' })).toMatchObject({ skipped: true });
+      expect(core.getTask(key)).toMatchObject({ delivery: before.delivery, activity: before.activity });
+    });
+
+    it('a repair of a task that was never reopened completes by a merge at the older head', () => {
+      const db = makeTestDb();
+      const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+      const key = core.createTask({ title: 'Repair', spec: 's', acceptanceCriteria: 'a' }).key;
+      core.updateStatus(key, 'queued', 'human');
+      for (const head of [H1, H2]) {
+        core.claimNextTask({ claimedBy: 'worker' });
+        core.submitResult(key, { summary: 'work', revision: { headSha: head, source: 'origin' } });
+        core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+        if (head === H1) core.failDelivery(key, { reason: 'ci_failed', detail: 'red' });
+      }
+      core.recordDeliveryCheck(key, early);
+      expect(core.getTask(key).status).toBe('done');
+    });
+
     it('refuses an answer that was asked for before the reopening, without a note', () => {
       const { core, key } = fixture('delivering');
       const old = core.getTask(key).delivery!;
@@ -293,7 +354,7 @@ describe('merged delivery recovery', () => {
 
     it('is not something an agent can write as a comment, and a person writing it changes nothing', () => {
       const { core, key } = secondRound();
-      const body = 'PR #43 was merged before this task was reopened, so it does not complete this round.';
+      const body = 'PR #43 belongs to an earlier round of this task, so it does not complete this one.';
       expect(() => core.addComment(key, { actor: 'agent', body })).toThrow(InvalidTransitionError);
       expect(() => core.addComment(key, { actor: 'agent', body: `\n${body} ` })).toThrow(InvalidTransitionError);
       core.addComment(key, { actor: 'agent', body: `I saw this: ${body}` });

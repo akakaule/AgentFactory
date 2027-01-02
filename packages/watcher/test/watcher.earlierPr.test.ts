@@ -87,7 +87,7 @@ const COMPLETIONS = {
 } as const;
 const PROVIDERS: Provider[] = ['github', 'azdo'];
 
-describe('a pull request merged before the task was reopened', () => {
+describe('a pull request of an earlier round of the task', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); clock(0); });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -125,7 +125,7 @@ describe('a pull request merged before the task was reopened', () => {
       clock(20);
       return { core, key };
     };
-    const notes = (core: Core, key: string): string[] => core.getTask(key).activity.map((a) => a.body ?? '').filter((b) => b.includes('merged before this task was reopened'));
+    const notes = (core: Core, key: string): string[] => core.getTask(key).activity.map((a) => a.body ?? '').filter((b) => b.includes('belongs to an earlier round'));
 
     it.each(['done', 'delivering', 'cancelled'] as const)('counts a person moving the task from %s to queued as a reopening', async (move) => {
       const { core, key } = reopened(HEAD_2, move);
@@ -139,10 +139,52 @@ describe('a pull request merged before the task was reopened', () => {
       ['at an unknown time (none reported)', undefined, 'done'],
     ] as const)('merged %s the reopening', async (_when, mergedAt, status) => {
       const { core, key } = reopened();
-      const { fetchJson } = host(p, [{ n: 42, state: 'merged', head: HEAD_1, mergedAt }]);
+      const { fetchJson } = host(p, [{ n: 42, state: 'merged', head: HEAD_3, mergedAt }]); // a head nobody handed in: the time decides
       await watcherFor(p, core, fetchJson).tick();
       expect(core.getTask(key).status).toBe(status);
       expect(notes(core, key)).toHaveLength(status === 'done' ? 0 : 1);
+    });
+
+    it.each([['with its merge time', true], ['without it (an older watcher)', false]])('passes over one that was open at the reopening and merged later at the old commit, reported %s', async (_how, timed) => {
+      const { core, key } = reopened();
+      const { state, fetchJson } = host(p, [{ n: 42, state: 'merged', head: HEAD_1, mergedAt: at(15) }]);
+      const sent = timed ? core : { ...core, recordDeliveryCheck: (k: string, o: Parameters<Core['recordDeliveryCheck']>[1]) => core.recordDeliveryCheck(k, { ...o, mergedAt: undefined }) };
+      const w = watcherFor(p, sent, fetchJson);
+      await w.tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, spentPrs: [ref(p, 42)] } });
+      await w.tick();
+      Object.assign(state.prs[1]!, { state: 'merged', mergedAt: at(25) });
+      await w.tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 43) } });
+    });
+
+    it('prefers the open pull request at the approved commit over the old one merged after the reopening', async () => {
+      const { core, key } = reopened();
+      const { state, fetchJson } = host(p, [{ n: 42, state: 'merged', head: HEAD_1, mergedAt: at(15) }, { n: 43, state: 'open', head: HEAD_2 }], 44);
+      const w = watcherFor(p, core, fetchJson);
+      await w.tick();
+      await w.tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: ref(p, 43), prState: 'open' } });
+      Object.assign(state.prs[1]!, { state: 'merged', mergedAt: at(25) });
+      await w.tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 43) } });
+      expect(state.opened).toBe(0);
+    });
+
+    it('passes over the old one when the new round is approved by dragging the card', async () => {
+      const { core, key } = newTask(p);
+      COMPLETIONS['Mark done with the address of the pull request'](p, core, key);
+      clock(10);
+      core.updateStatus(key, 'queued', 'human');
+      core.updateStatus(key, 'delivering', 'human', null, undefined, undefined, handIn(core, key, HEAD_2));
+      expect(core.getTask(key).delivery).toBeNull();
+      const { fetchJson } = host(p, [{ n: 42, state: 'merged', head: HEAD_1, mergedAt: at(1) }]);
+      const w = watcherFor(p, core, fetchJson);
+      clock(20);
+      await w.tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, approvedHeadSha: HEAD_2, spentPrs: [ref(p, 42)] } });
+      await w.tick();
+      expect(core.getTask(key).delivery).toMatchObject({ prId: ref(p, 43), prState: 'open' });
     });
 
     it('completes by an earlier merge whose head is exactly the approved commit', async () => {
@@ -225,7 +267,7 @@ describe('a pull request merged before the task was reopened', () => {
           if (i === 5) { core.close(); core = open(); }
           await watcherFor(p, core, fetchJson).tick();
         }
-        expect(notes(core, key)).toEqual([`PR ${ref(p, 42)} was merged before this task was reopened, so it does not complete this round.`]);
+        expect(notes(core, key)).toEqual([`PR ${ref(p, 42)} belongs to an earlier round of this task, so it does not complete this one.`]);
         expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prId: ref(p, 43) } });
       } finally {
         core.close();
