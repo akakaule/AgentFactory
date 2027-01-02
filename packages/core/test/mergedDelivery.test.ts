@@ -226,4 +226,80 @@ describe('merged delivery recovery', () => {
     core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
     expect(core.getTask(key).delivery).toMatchObject({ prUrl: null, spentPrs: ['#10'] });
   });
+
+  describe('a merge from before the reopening', () => {
+    const H1 = '1'.repeat(40), H2 = '2'.repeat(40);
+    const early = { prUrl, prId: '#42', prState: 'merged' as const, checksState: 'passing' as const, headSha: H1, mergedAt: '2020-01-01T00:00:00Z' };
+    /** Force-completed by a person, reopened, and approved again (at `head`; null = no recorded head). */
+    const secondRound = (head: string | null = H2) => {
+      const f = fixture('delivering');
+      f.core.updateStatus(f.key, 'done', 'human');
+      f.core.updateStatus(f.key, 'queued', 'human');
+      f.core.claimNextTask({ claimedBy: 'worker-2' });
+      f.core.submitResult(f.key, { summary: 'second round', ...(head ? { revision: { headSha: head, source: 'origin' as const } } : {}) });
+      f.core.reviewApprove(f.key, undefined, undefined, expectedRevisionOf(f.core.getTask(f.key)));
+      expect(f.core.getTask(f.key).delivery).toMatchObject({ prUrl, approvedHeadSha: head });
+      return f;
+    };
+
+    it('records nothing of it, forgets its address and keeps what was approved', () => {
+      const { core, key } = secondRound();
+      const before = core.getTask(key).delivery!;
+      expect(core.recordDeliveryCheck(key, early)).toMatchObject({ skipped: true, accepted: false });
+      const after = core.getTask(key);
+      expect(after).toMatchObject({ status: 'delivering', delivery: { prUrl: null, prId: null, prState: 'unknown', headSha: null, checkedAt: null,
+        approvedHeadSha: H2, submissionId: before.submissionId, branch: before.branch, spentPrs: ['#42'] } });
+      expect(after.activity.at(-1)).toMatchObject({ type: 'comment', actor: 'agent' });
+      // the answer of a second watcher, started before the address was dropped, writes nothing more
+      core.recordDeliveryCheck(key, { ...early, expected: { status: 'delivering', branch: before.branch, prUrl, stateChangedAt: before.stateChangedAt } });
+      core.recordDeliveryCheck(key, early);
+      expect(core.getTask(key).activity).toEqual(after.activity);
+    });
+
+    it('goes by the time alone when the approved head is unknown', () => {
+      const { core, key } = secondRound(null);
+      core.recordDeliveryCheck(key, early);
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { spentPrs: ['#42'] } });
+    });
+
+    it.each([undefined, null, '', 'not a date'])('completes as before when the merge time is %j', (mergedAt) => {
+      const { core, key } = secondRound();
+      core.recordDeliveryCheck(key, { ...early, mergedAt });
+      expect(core.getTask(key).status).toBe('done');
+    });
+
+    it('leaves the pull request this round already has in place', () => {
+      const { core, key } = secondRound();
+      const pr43 = prUrl.replace('42', '43');
+      core.recordDeliveryCheck(key, { prUrl: pr43, prId: '#43', prState: 'open', checksState: 'pending', headSha: H2 });
+      core.recordDeliveryCheck(key, early);
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: pr43, prId: '#43', prState: 'open', spentPrs: ['#42'] } });
+    });
+
+    it('refuses an answer that was asked for before the reopening, without a note', () => {
+      const { core, key } = fixture('delivering');
+      const old = core.getTask(key).delivery!;
+      core.updateStatus(key, 'done', 'human');
+      core.updateStatus(key, 'queued', 'human');
+      core.claimNextTask({ claimedBy: 'worker-2' });
+      core.submitResult(key, { summary: 'second round', revision: { headSha: H2, source: 'origin' } });
+      core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+      const before = core.getTask(key);
+      const stale = '2020-01-01T00:00:00.000Z';
+      expect(core.recordDeliveryCheck(key, { ...early, expected: { status: 'delivering', branch: old.branch, prUrl, stateChangedAt: stale } })).toMatchObject({ skipped: true });
+      expect(core.recordDeliveryCheck(key, { ...early, expectedStateChangedAt: stale })).toMatchObject({ skipped: true });
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: before.delivery, activity: before.activity });
+    });
+
+    it('is not something an agent can write as a comment, and a person writing it changes nothing', () => {
+      const { core, key } = secondRound();
+      const body = 'PR #43 was merged before this task was reopened, so it does not complete this round.';
+      expect(() => core.addComment(key, { actor: 'agent', body })).toThrow(InvalidTransitionError);
+      expect(() => core.addComment(key, { actor: 'agent', body: `\n${body} ` })).toThrow(InvalidTransitionError);
+      core.addComment(key, { actor: 'agent', body: `I saw this: ${body}` });
+      core.addComment(key, { actor: 'agent', body: `${body}\nmore` });
+      core.addComment(key, { actor: 'human', body });
+      expect(core.getTask(key).delivery?.spentPrs).toBeUndefined();
+    });
+  });
 });

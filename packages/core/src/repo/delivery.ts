@@ -35,6 +35,8 @@ export interface DeliveryObservation {
   /** The PR's head commit as the provider reports it; undefined = not reported (keeps the stored one). */
   headSha?: string | null | undefined;
   mergeCommitSha?: string | null | undefined;
+  /** When the host says the PR was merged; absent from an older watcher (then the PR counts as this round's). */
+  mergedAt?: string | null | undefined;
   /** When the watcher started the provider request, on its own clock: display only ("as of"). */
   readStartedAt?: string | undefined;
   /** The read ticket the watcher took from the board before its provider request: when a read that
@@ -161,6 +163,22 @@ export function updateDeliveryObservation(db: DB, row: DeliveryRow, obs: Deliver
 export const formatMergedCompletionBody = (prRef: string, checksState: string, followUp: string | null): string =>
   `PR ${prRef} merged; checks ${checksState}. Original delivery complete; ` + (followUp ? `follow-up ${followUp} tracks the post-merge check repair.` : 'further CI repair is separate work.');
 const MERGED_COMPLETION_RE = /^PR (\S+) merged; checks (?:(?:green|not configured)$|\S+; merge resolved the original task \(CI status retained\)$|\S+\. Original delivery complete; (?:further CI repair is separate work\.|follow-up \S+ tracks the post-merge check repair\.)(?:\n|$))/;
+/** The note for a merged PR of an earlier round, and its reader. Only recordDeliveryCheck writes it: addComment refuses it from an agent. */
+export const formatEarlierPrBody = (prRef: string): string => `PR ${prRef} was merged before this task was reopened, so it does not complete this round.`;
+const EARLIER_PR_RE = /^PR (\S+) was merged before this task was reopened, so it does not complete this round\.$/;
+export const isEarlierPrNote = (body: string): boolean => EARLIER_PR_RE.test(body.trim());
+/**
+ * Was this merged PR merged before a person last started the task anew? All three moves below drop
+ * the delivery as new work. A PR whose head is the approved commit holds this round's work whenever
+ * it was merged. Without a readable merge time nothing is claimed.
+ */
+export function mergedBeforeReopening(db: DB, row: DeliveryRow, obs: DeliveryObservation): boolean {
+  const mergedMs = Date.parse(obs.mergedAt ?? '');
+  if (obs.prState !== 'merged' || !Number.isFinite(mergedMs) || (obs.headSha && obs.headSha === row.approved_head_sha)) return false;
+  const { at } = db.prepare(`SELECT MAX(created_at) AS at FROM activity WHERE task_id = ? AND type = 'status_change' AND actor = 'human'
+    AND to_status = 'queued' AND from_status IN ('done', 'delivering', 'cancelled')`).get(row.task_id) as { at: string | null };
+  return at !== null && mergedMs <= Date.parse(at);
+}
 const prIdFromUrl = (url: string | null | undefined): string | null => {
   const gh = url ? /\/pull\/(\d+)(?:$|[/?#])/.exec(url) : null;
   if (gh) return `#${gh[1]}`;
@@ -178,9 +196,9 @@ export function spentPrsByTaskIds(db: DB, taskIds: number[]): Map<number, string
   const out = new Map<number, string[]>();
   if (taskIds.length === 0) return out;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = (db.prepare(`SELECT a.task_id, a.body FROM activity a JOIN task t ON t.id = a.task_id WHERE a.task_id IN (${taskIds.map(() => '?').join(',')}) AND t.status != 'done' AND a.type = 'status_change' AND a.actor = 'agent' AND a.to_status = 'done' ORDER BY a.id ASC`).all as (...a: any[]) => unknown)(...taskIds) as Array<{ task_id: number; body: string | null }>;
+  const rows = (db.prepare(`SELECT a.task_id, a.type, a.body FROM activity a JOIN task t ON t.id = a.task_id WHERE a.task_id IN (${taskIds.map(() => '?').join(',')}) AND t.status != 'done' AND a.actor = 'agent' AND ((a.type = 'status_change' AND a.to_status = 'done') OR (a.type = 'comment' AND a.body LIKE 'PR % was merged before this task was reopened, %')) ORDER BY a.id ASC`).all as (...a: any[]) => unknown)(...taskIds) as Array<{ task_id: number; type: string; body: string | null }>;
   for (const r of rows) {
-    const m = r.body ? MERGED_COMPLETION_RE.exec(r.body) : null;
+    const m = r.body ? (r.type === 'comment' ? EARLIER_PR_RE : MERGED_COMPLETION_RE).exec(r.body) : null;
     if (!m || m[1] === 'current') continue;
     const list = out.get(r.task_id) ?? [];
     if (!list.includes(m[1]!)) list.push(m[1]!);

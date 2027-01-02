@@ -28,6 +28,7 @@ interface AdoPr {
   repository?: { id?: string; project?: { id?: string } | null } | null;
   forkSource?: { repository?: { id?: string } | null } | null;
   creationDate?: string;
+  closedDate?: string; // completed or abandoned at
   description?: string | null;
 }
 /** One branch-policy evaluation of a PR (`_apis/policy/evaluations`). */
@@ -95,6 +96,7 @@ function toPr(remote: { organization: string; project: string; repo: string }, p
     ...(pr.isDraft ? { draft: true } : {}),
     headSha: pr.lastMergeSourceCommit?.commitId ?? null,
     mergeCommitSha: pr.lastMergeCommit?.commitId ?? null,
+    ...(pr.status === 'completed' && pr.closedDate ? { mergedAt: pr.closedDate } : {}),
     // Azure DevOps omits the field when the description is empty
     body: pr.description ?? '',
   };

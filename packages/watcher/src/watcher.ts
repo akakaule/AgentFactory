@@ -554,6 +554,7 @@ export class Watcher {
       // approval marks the approved submission stale (only full SHAs — the board validates them)
       ...(pr?.headSha && FULL_SHA.test(pr.headSha) ? { headSha: pr.headSha } : {}),
       ...(result.checksTarget === 'merge_commit' && pr?.mergeCommitSha && FULL_SHA.test(pr.mergeCommitSha) ? { mergeCommitSha: pr.mergeCommitSha } : {}),
+      ...(pr?.mergedAt ? { mergedAt: pr.mergedAt } : {}), // core tells an earlier round's merge by it
       ...fence,
     });
     if (recorded.skipped) return;
