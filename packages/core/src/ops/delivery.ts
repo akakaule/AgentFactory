@@ -7,7 +7,7 @@ import { appendActivity } from '../repo/activity.js';
 import { endSession } from '../repo/agentSessions.js';
 import { currentExecution, operationPhase, settleExecution } from '../repo/execution.js';
 import { latestPrLinkUrl } from '../repo/links.js';
-import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
+import { deliveryRowFor, formatEarlierPrBody, formatMergedCompletionBody, formatOtherTargetBody, hasOtherTargetNote, isNotedOtherTarget, targetFit, isSpentPr, isEarlierRoundPr, spentPrsFor, updateDeliveryObservation, upsertDelivery, toDeliverySummary, type DeliveryObservation } from '../repo/delivery.js';
 import { insertDependency } from '../repo/taskDependencies.js';
 import { createTaskWithinTransaction } from './createTask.js';
 import { buildFailureComment } from '../failure.js';
@@ -89,7 +89,7 @@ export function beginDelivery(db: DB, key: string, seed: { provider: DeliveryPro
  * the current delivery in this transaction, including during repair. Terminal/archived tasks and stale
  * observations are ignored so a slow provider response cannot overwrite a newer delivery.
  */
-export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservation, now: () => string = nowIso): { changed: boolean; skipped?: boolean; accepted: boolean; stateChangedAt: string | null } {
+export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservation, now: () => string = nowIso): { changed: boolean; skipped?: boolean; accepted: boolean; stateChangedAt: string | null; otherTarget?: true } {
   return transaction(db, () => {
     const row = requireRow(db, key);
     const d = deliveryRowFor(db, row.id);
@@ -120,6 +120,19 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
       touch(db, row.id, ts);
       return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
     }
+    // A PR into another branch than the meant one completes nothing: a merge is not recorded (a stored
+    // one would complete the task later), an open PR is recorded without a verdict on its checks. A
+    // completed task keeps its PR, whatever the workspace's setting says by now.
+    const otherTarget = current && row.status !== 'done' && !!prRef && noteOtherTarget(db, row, prRef, obs.prTarget, obs.hostDefaultBranch, ts);
+    if (current && row.status !== 'done' && obs.passedOver) noteOtherTarget(db, row, obs.passedOver.id, obs.passedOver.target, obs.hostDefaultBranch, ts);
+    if (otherTarget && obs.prState === 'merged') {
+      if (isSpentPr([prRef], { id: d.pr_id, url: d.pr_url })) {
+        upsertDelivery(db, row.id, { provider: d.provider, branch: d.branch, prUrl: null, submissionId: d.submission_id, approvedHeadSha: d.approved_head_sha }, ts);
+        touch(db, row.id, ts);
+      }
+      return { changed: false, skipped: true, accepted: false, stateChangedAt: null };
+    }
+    if (otherTarget) obs = { ...obs, checksState: 'unknown', failing: undefined, checks: undefined };
     // An answer whose read ticket lost to a read that started later reports an outdated head: keep
     // the rest of it (PR/checks state) but not the head, here or on the submission below.
     const lateHead = d.submission_id !== null && !ticketCounts(db, d.submission_id, obs.readTicket);
@@ -144,8 +157,19 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     }
     if (reconcileMergedDelivery(db, row, ts, undefined, postMergeEvidence)) return { changed: true, accepted, stateChangedAt };
     if (changed) touch(db, row.id, ts);
-    return { changed, accepted, stateChangedAt };
+    return { changed, accepted, stateChangedAt, ...(otherTarget ? { otherTarget } : {}) };
   });
+}
+
+/** Does this PR go into another branch than the meant one? Says so on the task, once per PR and target. */
+function noteOtherTarget(db: DB, row: TaskRow, prRef: string, target: string | null | undefined, hostDefault: string | null | undefined, ts: string): boolean {
+  const { base } = db.prepare('SELECT base_branch AS base FROM workspace WHERE id = ?').get(row.workspace_id) as { base: string | null };
+  if (!target || targetFit(target, base, hostDefault) !== 'mismatch') return false;
+  if (!hasOtherTargetNote(db, row.id, prRef, target)) {
+    appendActivity(db, { taskId: row.id, type: 'comment', actor: 'agent', body: formatOtherTargetBody(prRef, target, base ?? hostDefault!), createdAt: ts });
+    touch(db, row.id, ts);
+  }
+  return true;
 }
 
 /** May an answer read under `ticket` still be recorded for the bound submission? A ticket for
@@ -222,9 +246,11 @@ export function reconcileMergedDelivery(db: DB, row: TaskRow, ts: string, note?:
   if (!d || d.pr_state !== 'merged' || !d.pr_url || !d.checked_at || d.branch !== row.branch) return false;
   const spent = spentPrsFor(db, row.id, row.status);
   if (isSpentPr(spent, { id: d.pr_id, url: d.pr_url })) return false;
-  // A repair may already have submitted a replacement PR, pending its own approval.
+  // A repair may already have submitted a replacement PR, pending its own approval. A newest link
+  // known to go into another branch is no replacement, unless a later hand-in came with it.
   const latestPr = latestPrLinkUrl(db, row.id, spent);
-  if (latestPr && latestPr !== d.pr_url) return false;
+  if (latestPr && latestPr !== d.pr_url && !(isNotedOtherTarget(db, row.id, latestPr, d.pr_url) &&
+      (latestSubmissionFor(db, row.id, 'implementation')?.id ?? null) === d.submission_id)) return false;
   assertTransition(row.status, 'done', 'agent');
   setStatus(db, row.id, 'done', ts);
   endSession(db, row.id, ts);

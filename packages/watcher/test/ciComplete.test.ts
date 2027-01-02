@@ -545,6 +545,7 @@ describe('both providers: halfway error, mixed lists, ciMode required, and traps
       if (url.includes('/pullrequests?searchCriteria')) return ok({ value: [adoPr({ status: 'completed' })] });
       if (url.includes(`/commits/${M}/statuses`)) return ok({ value: [] });
       if (url.includes('/_apis/build/builds')) return ok({});
+      if (url.includes('/repositories/widgets?')) return ok({ defaultBranch: 'refs/heads/main' });
       throw new Error(`unrouted ${url}`);
     };
     await new Watcher(makeConfig({ postMergeChecks: true }), makeDeps(core, fetchJson, { resolveOrigin: () => ADO_ORIGIN })).tick();

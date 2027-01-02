@@ -150,6 +150,7 @@ function azdoMerged(checks: Check[]): FetchJson {
       : url.includes('/_apis/build/builds?') ? { value: builds }
       : url.includes('/timeline') ? { records: [] }
       : url.includes('/pullRequests/7/statuses') ? { value: [] }
+      : url.includes('/repositories/widgets?') ? { defaultBranch: 'refs/heads/main' }
       : null;
     if (body === null) throw new Error(`unrouted ${url}`);
     return { status: 200, headers: {}, body };

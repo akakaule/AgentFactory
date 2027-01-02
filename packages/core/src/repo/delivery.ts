@@ -37,6 +37,11 @@ export interface DeliveryObservation {
   mergeCommitSha?: string | null | undefined;
   /** When the host says the PR was merged; absent from an older watcher. */
   mergedAt?: string | null | undefined;
+  /** The branch the PR goes into now, or went into when merged, and the host's default branch. */
+  prTarget?: string | null | undefined;
+  hostDefaultBranch?: string | null | undefined;
+  /** The stored or linked PR the watcher passed over because it goes into another branch. */
+  passedOver?: { id: string; target: string } | undefined;
   /** When the watcher started the provider request, on its own clock: display only ("as of"). */
   readStartedAt?: string | undefined;
   /** The read ticket the watcher took from the board before its provider request: when a read that
@@ -167,6 +172,28 @@ const MERGED_COMPLETION_RE = /^PR (\S+) merged; checks (?:(?:green|not configure
 export const formatEarlierPrBody = (prRef: string): string => `PR ${prRef} belongs to an earlier round of this task, so it does not complete this one.`;
 const EARLIER_PR_RE = /^PR (\S+) belongs to an earlier round of this task, so it does not complete this one\.$/;
 export const isEarlierPrNote = (body: string): boolean => EARLIER_PR_RE.test(body.trim());
+/** Does a PR go into the meant branch: the workspace's base branch, else the host's default branch? */
+export function targetFit(target: string | null | undefined, baseBranch: string | null | undefined, hostDefault: string | null | undefined): 'match' | 'mismatch' | 'unknown' {
+  const bare = (ref: string | null | undefined): string => ref?.replace(/^refs\/heads\//, '') ?? '';
+  const into = bare(target), meant = bare(baseBranch) || bare(hostDefault);
+  return !into || !meant ? 'unknown' : into === meant ? 'match' : 'mismatch';
+}
+/** The note for a PR into another branch than the meant one. It does not make the PR spent: its
+ *  target can change. Like the note above, addComment refuses it from an agent. */
+export const formatOtherTargetBody = (prRef: string, target: string, meant: string): string =>
+  `PR ${prRef} goes into \`${target}\`, not \`${meant}\`, so merging it does not complete this task. Point it at \`${meant}\`, open another pull request, or use Mark done.`;
+export const isOtherTargetNote = (body: string): boolean => /^PR \S+ goes into `.+`, not `.+`, so merging it does not complete this task\./.test(body.trim());
+/** Was that note written for this PR (and, when given, this target)? */
+export function hasOtherTargetNote(db: DB, taskId: number, prRef: string, target?: string): boolean {
+  const start = `PR ${prRef} goes into \`${target === undefined ? '' : `${target}\`, not \``}`;
+  const rows = db.prepare(`SELECT body FROM activity WHERE task_id = ? AND type = 'comment' AND actor = 'agent' AND body LIKE 'PR % goes into %'`).all(taskId) as Array<{ body: string }>;
+  return rows.some((r) => r.body.startsWith(start) && isOtherTargetNote(r.body));
+}
+/** Is `url` a PR of the same repository as `deliveredUrl` that has such a note? */
+export function isNotedOtherTarget(db: DB, taskId: number, url: string, deliveredUrl: string): boolean {
+  const repo = (u: string): string => u.replace(/\d+$/, ''), id = prIdFromUrl(url);
+  return id !== null && repo(url) === repo(deliveredUrl) && hasOtherTargetNote(db, taskId, id);
+}
 /**
  * Does this merged PR belong to a round before a person last started the task anew? All three moves
  * below drop the delivery as new work. With a known approved commit it is taken as an earlier

@@ -61,6 +61,7 @@ export function ghPr(overrides: Partial<Record<string, unknown>> = {}): Record<s
     merged_at: null,
     head: { sha: 'headsha' },
     merge_commit_sha: 'mergesha',
+    base: { ref: 'main', repo: { default_branch: 'main' } },
     ...overrides,
   };
 }
