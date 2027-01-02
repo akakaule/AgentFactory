@@ -124,8 +124,10 @@ export function recordDeliveryCheck(db: DB, key: string, obs: DeliveryObservatio
     // check as one that found no PR, so no merge is stored that could complete the task later. A
     // completed task keeps its PR, whatever the workspace's setting says by now.
     const otherTarget = current && row.status !== 'done' && !!prRef && noteOtherTarget(db, row, prRef, obs, ts);
+    // One that the watcher found and stored stays the one it follows; a linked one is found by its link.
+    const kept = d.pr_url !== latestPrLinkUrl(db, row.id, spentPrsFor(db, row.id, row.status));
     if (otherTarget) obs = { expected: obs.expected, expectedStateChangedAt: obs.expectedStateChangedAt, readStartedAt: obs.readStartedAt, readTicket: obs.readTicket,
-      prUrl: null, prId: null, prState: 'not_found', checksState: 'unknown', headSha: null };
+      prUrl: kept ? d.pr_url : null, prId: kept ? d.pr_id : null, prState: 'not_found', checksState: 'unknown', headSha: null };
     // An answer whose read ticket lost to a read that started later reports an outdated head: keep
     // the rest of it (PR/checks state) but not the head, here or on the submission below.
     const lateHead = d.submission_id !== null && !ticketCounts(db, d.submission_id, obs.readTicket);

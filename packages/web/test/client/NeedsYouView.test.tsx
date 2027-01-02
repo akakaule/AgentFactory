@@ -52,6 +52,14 @@ describe('NeedsYouView', () => {
     expect(screen.getByTitle('Delivery: no matching PR')).toBeInTheDocument();
   });
 
+  it('the same for a pull request the watcher had stored before it was moved away', () => {
+    const since = new Date(Date.now() - 61 * 60_000).toISOString();
+    const delivery: NonNullable<Task['delivery']> = { provider: 'github', branch: 'feature/x', prUrl: 'https://github.com/acme/widgets/pull/44', prId: '#44', prState: 'not_found', checksState: 'unknown', failing: [], checkedAt: now, stateChangedAt: since };
+    render(<><NeedsYouView tasks={[task('AF-8', { status: 'delivering', delivery })]} multiWs={false} onOpen={vi.fn()} onChanged={vi.fn()} /><DeliveryChip delivery={delivery} /></>);
+    expect(card('AF-8')).toHaveTextContent('No pull request that can complete this task after 1h. If a note on the task names one that goes into another branch, follow it. Otherwise check the watcher and the workspace token.');
+    expect(screen.getByTitle('Delivery: no matching PR')).toBeInTheDocument();
+  });
+
   it('shows an agent question with its options, the recommended one preselected, and sends the answer', async () => {
     const onChanged = vi.fn();
     render(<NeedsYouView multiWs={false} onOpen={vi.fn()} onChanged={onChanged} tasks={[

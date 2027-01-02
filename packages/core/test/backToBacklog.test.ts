@@ -178,6 +178,19 @@ describe('queued -> backlog (move back to Backlog)', () => {
     expect(core.getTask(key).status).toBe('queued');
   });
 
+  it('does not call a stored pull request open that went into another branch', () => {
+    const { core, createQueued } = setup();
+    const key = createQueued();
+    core.claimNextTask({ claimedBy: 'worker-1' });
+    const submitted = core.submitResult(key, { summary: 'done' });
+    core.reviewApprove(key, null, null, expectedRevisionOf(submitted));
+    core.recordDeliveryCheck(key, { prUrl: PR_URL, prId: '#42', prState: 'open', checksState: 'failing', prTarget: 'main', hostDefaultBranch: 'main' });
+    core.failDelivery(key, { reason: 'ci_failed', detail: 'red' });
+    core.recordDeliveryCheck(key, { prUrl: PR_URL, prId: '#42', prState: 'merged', checksState: 'unknown', prTarget: 'release', hostDefaultBranch: 'main' });
+    expect(core.getTask(key)).toMatchObject({ status: 'queued', delivery: { prUrl: PR_URL, prId: '#42', prState: 'not_found' } });
+    expect(() => core.updateStatus(key, 'backlog', 'human')).toThrow(/is still waiting for a pull request/);
+  });
+
   it('refuses a queued task whose delivery is still waiting for a pull request', () => {
     const { db, core, createQueued } = setup();
     const key = createQueued();

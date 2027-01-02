@@ -167,7 +167,7 @@ function assertDequeueable(db: DB, row: TaskRow, actorDelegate: string | null): 
     throw new InvalidTransitionError(`${row.key} cannot move to Backlog because a dispatcher has reserved it to start a worker.`);
   const d = deliveryRowFor(db, row.id);
   if (d && d.pr_state !== 'merged' && d.pr_state !== 'closed') {
-    const pr = d.pr_id ?? d.pr_url;
+    const pr = d.pr_state === 'not_found' ? null : d.pr_id ?? d.pr_url; // one kept there goes into another branch
     throw new InvalidTransitionError(pr
       ? `${row.key} cannot move to Backlog while pull request ${pr} is still open.`
       : `${row.key} cannot move to Backlog while its delivery on ${d.branch} is still waiting for a pull request.`);

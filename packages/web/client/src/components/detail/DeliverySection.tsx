@@ -45,7 +45,7 @@ export function DeliverySection({ task, runAction, onMutated }: Props) {
                 href={task.createPrUrl}
                 target="_blank"
                 rel="noreferrer"
-                title="Opens the git host's create-PR page with this task's branch preselected; the watcher picks the PR up on its next poll, unless the task already links another one."
+                title="Opens the git host's create-PR page with this task's branch preselected; the watcher picks the PR up on its next poll, unless the task already links or follows another one."
               >
                 {task.delivery.provider === 'azdo' ? 'Open PR in Azure DevOps' : 'Open PR on GitHub'}
               </a>

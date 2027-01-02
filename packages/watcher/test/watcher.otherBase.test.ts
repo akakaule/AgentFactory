@@ -103,6 +103,9 @@ const watcherFor = (p: Provider, core: WatcherCore, fetchJson: FetchJson, mergeP
 const MATRIX = (['github', 'azdo'] as const).flatMap((p) => (['database', 'HTTP board'] as const).map((b) => [p, b] as const));
 
 describe.each(MATRIX)('a pull request into another branch than the meant one (%s, %s)', (p, backend) => {
+  /** Refused like NO_PR, but one that was stored before keeps its address, so the next check reads it again. */
+  const kept = (n: number) => ({ ...NO_PR, prUrl: prUrl(p, n), prId: ref(p, n) });
+
   it('the own one into main is open, the same branch was merged into release: the task is not completed', async () => {
     const { core, key } = approved(p);
     const { fetchJson } = host(p, [{ n: 43, state: 'open', into: 'main' }, { n: 44, state: 'merged', into: 'release' }]);
@@ -327,7 +330,7 @@ describe.each(MATRIX)('a pull request into another branch than the meant one (%s
     expect(core.getTask(key)).toMatchObject({ status: 'in_review', delivery: { prState: 'merged' } });
     const { fetchJson } = host(p, [{ n: 44, state: 'merged', into: 'release' }]);
     await watcherFor(p, backendFor(core, backend), fetchJson).tick();
-    expect(core.getTask(key)).toMatchObject({ status: 'in_review', delivery: NO_PR });
+    expect(core.getTask(key)).toMatchObject({ status: 'in_review', delivery: kept(44) });
   });
 
   it('a target or default branch the host does not name counts as before', async () => {
@@ -407,7 +410,7 @@ describe.each(MATRIX)('a pull request into another branch than the meant one (%s
     expect(statusOf(core, key)).toBe('queued');
     Object.assign(state.prs[0]!, { into: 'release', state: 'merged' });
     await w.tick();
-    expect(core.getTask(key)).toMatchObject({ status: 'queued', delivery: NO_PR });
+    expect(core.getTask(key)).toMatchObject({ status: 'queued', delivery: kept(43) });
     expect(core.claimNextTask({ claimedBy: 'next' })).toMatchObject({ key, status: 'in_progress' });
   });
 
@@ -481,6 +484,67 @@ describe.each(MATRIX)('a pull request into another branch than the meant one (%s
     await w.tick();
     expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: NO_PR });
     expect(comments(core, key)).toEqual([note(p, 44, 'release')]);
+  });
+
+  /** The watcher found #44 into main and stored it; nobody linked it. Then it was moved to release. */
+  const storedElsewhere = async (ticks: number) => {
+    const { core, key } = approved(p);
+    const { state, fetchJson } = host(p, [{ n: 44, state: 'open', into: 'main' }]);
+    const w = watcherFor(p, backendFor(core, backend), fetchJson);
+    await w.tick();
+    expect(core.getTask(key).delivery).toMatchObject({ prId: ref(p, 44), prState: 'open' });
+    state.prs[0]!.into = 'release';
+    for (let i = 0; i < ticks; i++) await w.tick();
+    return { core, key, state, fetchJson, w };
+  };
+
+  it('a stored one that was moved away stays the one that is followed, with one note', async () => {
+    const { core, key, state } = await storedElsewhere(5);
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: kept(44) });
+    expect(comments(core, key)).toEqual([note(p, 44, 'release')]);
+    expect(state.writes).toEqual([]);
+  });
+
+  it('a stored one that was moved away and back, rebased and merged, while another one came and was closed: done without a repair', async () => {
+    const { core, key, state, w } = await storedElsewhere(1);
+    state.prs.push({ n: 45, state: 'open', into: 'main' });
+    await w.tick();
+    state.prs[1]!.state = 'closed';
+    Object.assign(state.prs[0]!, { into: 'main', state: 'merged', head: HEAD_2 });
+    await w.tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 44), prState: 'merged' } });
+    expect(comments(core, key)).toEqual([note(p, 44, 'release')]);
+  });
+
+  it.each([['', false], [', listed as still open', true]])('a stored one that was moved away: another one merged into main at an older commit does not complete the task%s', async (_how, outdated) => {
+    const { core, key, state, fetchJson } = await storedElsewhere(0);
+    Object.assign(state.prs[0]!, { head: HEAD_2 });
+    state.prs.push({ n: 45, state: 'merged', into: 'main', head: HEAD_2 });
+    const stale: FetchJson = async (url, init) => {
+      const res = await fetchJson(url, init);
+      if (!outdated || !url.includes('searchCriteria')) return res;
+      return { ...res, body: { value: (res.body as { value: object[] }).value.map((pr) => ({ ...pr, status: 'active' })) } };
+    };
+    for (let i = 0; i < 2; i++) await watcherFor(p, backendFor(core, backend), stale).tick();
+    expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: kept(44) });
+  });
+
+  it('a stored one that was moved away and then merged rightly, behind twelve newer closed ones: done, and none is opened', async () => {
+    const { core, key, state, w } = await storedElsewhere(1);
+    for (let n = 50; n < 62; n++) state.prs.push({ n, state: 'closed', into: 'main' });
+    Object.assign(state.prs[0]!, { into: 'main', state: 'merged' });
+    await w.tick();
+    expect(state.writes).toEqual([]);
+    expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 44), prState: 'merged' } });
+  });
+
+  it('a stored one that was moved away: a replacement hand-in that waits for approval is not completed by another merge', async () => {
+    const { core, key, state, w } = await storedElsewhere(1);
+    core.failDelivery(key, { reason: 'ci_failed', detail: 'red' });
+    handIn(p, core, key, HEAD_2);
+    state.prs.push({ n: 45, state: 'merged', into: 'main' });
+    for (let i = 0; i < 2; i++) await w.tick();
+    expect(statusOf(core, key)).toBe('in_review');
   });
 
   it('moved to release while the repair is being prepared: no repair', async () => {
