@@ -171,6 +171,42 @@ describe('a pull request of an earlier round of the task', () => {
       expect(state.opened).toBe(0);
     });
 
+    it.each([
+      ['at the commit handed in before', HEAD_1, false], ['at a commit nobody handed in', HEAD_3, false], ["at a commit nobody handed in, with this round's own open", HEAD_3, true],
+    ] as const)('passes over one merged after the reopening and before the new commit was handed in, %s', async (_which, head, ownOpen) => {
+      const { core, key } = newTask(p);
+      COMPLETIONS['Mark done without any link'](p, core, key);
+      clock(10);
+      core.updateStatus(key, 'queued', 'human');
+      clock(15); // merged at minute 12
+      approve(core, key, HEAD_2);
+      const { state, fetchJson } = host(p, [{ n: 42, state: 'merged', head, mergedAt: at(12) }, ...(ownOpen ? [{ n: 43, state: 'open' as const, head: HEAD_2 }] : [])]);
+      const w = watcherFor(p, core, fetchJson);
+      clock(20);
+      await w.tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { prUrl: null, spentPrs: [ref(p, 42)] } });
+      await w.tick();
+      Object.assign(state.prs[1]!, { state: 'merged', mergedAt: at(25) });
+      await w.tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 43) } });
+      expect(state.opened).toBe(ownOpen ? 0 : 1);
+    });
+
+    it('completes by one updated and merged during the review when the same commit is handed in again', async () => {
+      const { core, key } = newTask(p);
+      COMPLETIONS['Mark done without any link'](p, core, key);
+      clock(10);
+      core.updateStatus(key, 'queued', 'human');
+      clock(11);
+      handIn(core, key, HEAD_2);
+      clock(15); // merged at minute 13, holding HEAD_2
+      core.reviewRequestChanges(key, { feedback: 'describe it better' });
+      approve(core, key, HEAD_2);
+      const { fetchJson } = host(p, [{ n: 42, state: 'merged', head: HEAD_3, mergedAt: at(13) }]);
+      await watcherFor(p, core, fetchJson).tick();
+      expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: ref(p, 42) } });
+    });
+
     it('passes over the old one when the new round is approved by dragging the card', async () => {
       const { core, key } = newTask(p);
       COMPLETIONS['Mark done with the address of the pull request'](p, core, key);

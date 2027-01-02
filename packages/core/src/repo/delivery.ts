@@ -169,18 +169,23 @@ const EARLIER_PR_RE = /^PR (\S+) belongs to an earlier round of this task, so it
 export const isEarlierPrNote = (body: string): boolean => EARLIER_PR_RE.test(body.trim());
 /**
  * Does this merged PR belong to a round before a person last started the task anew? All three moves
- * below drop the delivery as new work. It does when it was merged by then, or when its head was
- * handed in by then (merged since, it still holds only the old work). A PR whose head is the
- * approved commit holds this round's work, whenever it was merged.
+ * below drop the delivery as new work. With a known approved commit it does when it was merged
+ * before that commit was first handed in (first: the same commit may be handed in again after the
+ * merge), or when its head was handed in by the reopening (merged since, it still holds only the old
+ * work). A PR whose head is the approved commit holds this round's work, whenever it was merged.
+ * Without one nothing shows a mismatch, so only a merge by the reopening counts.
  */
 export function isEarlierRoundPr(db: DB, row: DeliveryRow, obs: DeliveryObservation): boolean {
   if (obs.prState !== 'merged' || (obs.headSha && obs.headSha === row.approved_head_sha)) return false;
   const reopened = db.prepare(`SELECT created_at AS at FROM activity WHERE task_id = ? AND type = 'status_change' AND actor = 'human'
     AND to_status = 'queued' AND from_status IN ('done', 'delivering', 'cancelled') ORDER BY id DESC LIMIT 1`).get(row.task_id) as { at: string } | undefined;
   if (!reopened) return false;
-  if (Date.parse(obs.mergedAt ?? '') <= Date.parse(reopened.at)) return true; // false without a readable merge time
-  return !!obs.headSha && db.prepare(`SELECT 1 FROM task_submission WHERE task_id = ? AND stage = 'implementation' AND head_sha = ? AND created_at <= ? LIMIT 1`)
-    .get(row.task_id, obs.headSha, reopened.at) !== undefined;
+  const firstHandedIn = (head: string | null | undefined): number => head ? Date.parse((db.prepare(`SELECT MIN(created_at) AS at FROM task_submission
+    WHERE task_id = ? AND stage = 'implementation' AND head_sha = ?`).get(row.task_id, head) as { at: string | null }).at ?? '') : NaN;
+  const reopenedMs = Date.parse(reopened.at), approvedMs = firstHandedIn(row.approved_head_sha);
+  // an unreadable time is NaN, and every comparison with it is false
+  if (Date.parse(obs.mergedAt ?? '') <= (approvedMs > reopenedMs ? approvedMs : reopenedMs)) return true;
+  return row.approved_head_sha !== null && firstHandedIn(obs.headSha) <= reopenedMs;
 }
 const prIdFromUrl = (url: string | null | undefined): string | null => {
   const gh = url ? /\/pull\/(\d+)(?:$|[/?#])/.exec(url) : null;

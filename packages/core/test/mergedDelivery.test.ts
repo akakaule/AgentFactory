@@ -242,6 +242,20 @@ describe('merged delivery recovery', () => {
       return f;
     };
 
+    const nextRound = (core: ReturnType<typeof createCore>, key: string, head: string | null) => {
+      core.claimNextTask({ claimedBy: 'worker' });
+      core.submitResult(key, { summary: 'work', ...(head ? { revision: { headSha: head, source: 'origin' as const } } : {}) });
+      core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
+    };
+    /** A task in its first round, approved at `head`. */
+    const makeRound = (head: string) => {
+      const core = createCore(makeTestDb(), { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
+      const key = core.createTask({ title: 'Round', spec: 's', acceptanceCriteria: 'a' }).key;
+      core.updateStatus(key, 'queued', 'human');
+      nextRound(core, key, head);
+      return { core, key };
+    };
+
     it('records nothing of it, forgets its address and keeps what was approved', () => {
       const { core, key } = secondRound();
       const before = core.getTask(key).delivery!;
@@ -306,8 +320,25 @@ describe('merged delivery recovery', () => {
       expect(core.getTask(key)).toMatchObject({ delivery: before.delivery, submission: before.submission });
     });
 
+    it.each([['with', '2999-01-01T00:00:00Z'], ['without', undefined]])('completes by a later merge at the old head when the approved head is unknown, %s a merge time', (_how, mergedAt) => {
+      const { core, key } = makeRound(H1);
+      core.updateStatus(key, 'queued', 'human'); // pulled back; no code change is needed
+      nextRound(core, key, null);
+      core.recordDeliveryCheck(key, { ...early, mergedAt });
+      expect(core.getTask(key)).toMatchObject({ status: 'done', delivery: { prId: '#42', approvedHeadSha: null } });
+    });
+
+    it('keeps a passed-over pull request spent when a later round approves exactly its head', () => {
+      const { core, key } = secondRound();
+      core.recordDeliveryCheck(key, early);
+      core.updateStatus(key, 'queued', 'human');
+      nextRound(core, key, H1);
+      expect(core.recordDeliveryCheck(key, early)).toMatchObject({ skipped: true });
+      expect(core.getTask(key)).toMatchObject({ status: 'delivering', delivery: { approvedHeadSha: H1, spentPrs: ['#42'] } });
+    });
+
     it('goes by the latest reopening, also when the clock was set back in between', () => {
-      const { core, db, key } = secondRound();
+      const { core, db, key } = secondRound(null);
       // an older reopening with a later time than the real one
       db.prepare("UPDATE activity SET created_at = '2999-01-01T00:00:00.000Z' WHERE from_status = 'done' AND to_status = 'queued'").run();
       db.prepare("INSERT INTO activity (task_id, type, actor, from_status, to_status, body, created_at) SELECT id, 'status_change', 'human', 'done', 'queued', '', '2021-01-01T00:00:00.000Z' FROM task WHERE key = ?").run(key);
@@ -323,16 +354,9 @@ describe('merged delivery recovery', () => {
     });
 
     it('a repair of a task that was never reopened completes by a merge at the older head', () => {
-      const db = makeTestDb();
-      const core = createCore(db, { resolveOrigin: () => 'https://github.com/acme/widgets.git' });
-      const key = core.createTask({ title: 'Repair', spec: 's', acceptanceCriteria: 'a' }).key;
-      core.updateStatus(key, 'queued', 'human');
-      for (const head of [H1, H2]) {
-        core.claimNextTask({ claimedBy: 'worker' });
-        core.submitResult(key, { summary: 'work', revision: { headSha: head, source: 'origin' } });
-        core.reviewApprove(key, undefined, undefined, expectedRevisionOf(core.getTask(key)));
-        if (head === H1) core.failDelivery(key, { reason: 'ci_failed', detail: 'red' });
-      }
+      const { core, key } = makeRound(H1);
+      core.failDelivery(key, { reason: 'ci_failed', detail: 'red' });
+      nextRound(core, key, H2);
       core.recordDeliveryCheck(key, early);
       expect(core.getTask(key).status).toBe('done');
     });
